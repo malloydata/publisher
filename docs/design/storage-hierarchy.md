@@ -42,8 +42,8 @@ to read a stored table gives another.
    changed ([the capture list](#the-capture-list)).
 2. **A save that is missing or damaged** is made again when a query needs it. Saves may be deleted at any time, so this
    cannot be ruled out.
-3. **A build plan** compiles its build files on the worker each time somebody asks for the plan
-   ([part 8](#the-build-plan)).
+3. **A build run, and a request for a build plan,** compile the generated models of the stored tables on the worker, each
+   time ([part 8](#the-build-plan)). Until row S4e of the release plan lands, this works as in 0.30.0.
 
 There is no other. Nothing is retried by a compile after ready, no kind of package has a path of its own, and no setting
 turns saving off.
@@ -194,8 +194,10 @@ and their imports, compile again in each round that finds a new SQL text in the 
 model is not served: the version reports `loaded: false` with the reason.
 
 **A guard keeps it so.** A lint rule allows two places to build a Malloy runtime: the maker, and the query compiler, which
-compiles a caller's own query text over saved models and can read no database. A test makes Malloy's translator throw for
-any text but a caller's query, then starts, lists, queries and binds every test package.
+compiles a caller's own query text over saved models and can read no database. Until row S4e of the release plan lands, the
+rule also names one call that serves nothing: the compile of a build run's plan on the main thread. S4e deletes that call and
+its place in the rule. A test makes Malloy's translator throw for any text but a caller's query, then starts, lists, queries
+and binds every test package.
 
 ## 5. What is stored where
 
@@ -214,7 +216,9 @@ holds the version's content hash, so that a row left for other content is ignore
 has opened `publisher.db` since,** with two rare exceptions (part 14). That release may have bound other tables from a
 manifest at the same location, and it does not know this row. So after a stay on an older release, a version whose stored
 tables come from a manifest has none bound until that manifest can be read. Until then its sources answer live or refuse.
-The change to `publisher.db` only adds, so that 0.30.x can still open it.
+The tables that a manifest names also count only if the row's manifest location is the version's own. The part that says
+where the version's extract builds are does not need that, since it is true under any manifest. The change to `publisher.db`
+only adds, so that 0.30.x can still open it.
 
 **A record holds no model.** An entry holds one save, Malloy's query model built from it at first use, and a bounded set of
 copies: those that apply gates, and those cut to what a package shows. Nothing of one version is in an entry. What belongs
@@ -369,8 +373,20 @@ that were not tried because another table answered.
 
 ### The build plan
 
-A build plan is made on the worker when asked for, from the saves, and is not kept. Each request compiles the plan's build
-files again: about 0.1 seconds for a medium version, measured on a laptop.
+A build plan comes from the version file and the settings of that moment, as a bind's does. So a build run and a load have
+one plan by construction, and neither a run nor a request for the plan compiles anything on the main thread.
+
+- **The load worker makes only what the file lacks:** the generated models of the stored tables, sent back as data, and the
+  run's key checks. These models are not saved, so each run and each request for a plan compiles them again. No start, bind
+  or query pays this. Their cost is measured while building. The worker does this behind starts, publishes and loads.
+- **The main thread makes each build's SQL** from those models and the tables that the run has built.
+- **A package under development without a version file** gets its facts and its models from the same job.
+- **A run uses the types in the file.** If a table has changed since, the checks at the start of a build and before the new
+  table replaces the old one stop the run. It does not make another plan.
+- **If the worker cannot make its part,** the run fails and says so. It can be tried again when the cause is a timeout or a
+  worker that died. The last good tables stay. There is no second path on the main thread.
+
+This is row S4e of the [release plan](../plans/0.31.0-plan.md). Until it lands, a run works as in 0.30.0.
 
 **Serving reads no plan.** 0.30.0 keeps one for each loaded version, and compiles it again after an edit of a connection
 it uses. In 0.31.0, the maker makes the plan once, together with a version's saves, and writes the facts that serving
@@ -400,19 +416,19 @@ A watched or unversioned package uses the same path.
 
 ## 10. The API
 
-| Name                                | Meaning                                                                                                                    |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `loaded`, `serving`                 | this server answers queries for the version. When false, the reason stands until a restart, a reload or an edit removes it |
-| `saved`                             | the version file is there, so the version answers without compiling                                                        |
-| `startup` in `/status`              | how far the start is                                                                                                       |
-| 503 `SERVER_STARTING`               | the server is not ready                                                                                                    |
-| 503 `PACKAGE_MANIFEST_UNAVAILABLE`  | the version's manifest cannot be read                                                                                      |
-| 503 `STORED_TABLE_UNAVAILABLE`      | a stored table is lost or has expired, and its source may not answer live. Try again after the rebuild                     |
-| `store.directory`                   | where the store is                                                                                                         |
-| `packageLoad.modelCacheMaxBytes`    | the cache's limit                                                                                                          |
-| `packageLoad.rebuildCompiledModels` | makes every save again at the next start: the remedy if a save is ever wrong                                               |
-| `servedRevision`                    | the same field, with a steadier value ([part 5](#5-what-is-stored-where))                                                  |
-| `queryKind`, `viewCount`            | what kind of query met a rollup ([part 8](#rollups))                                                                       |
+| Name                                | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loaded`, `serving`                 | this server takes queries for the version. False, with `load_failed`, `bind_failed` or `archived`, when it does not. `load_failed` has two cases, and `notLoadedMessage` says which: after a failed load (one that ran out of time and a full disk included), until a restart, a reload, or an edit that removes the reason; and while `index.malloy` reads a table that cannot be read and the version has no whole contract yet, until a later try reads it. A version that has a whole contract stays `loaded` when a table cannot be read; the queries that read it are refused |
+| `saved`                             | the version file is there, so the version answers without compiling                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `startup` in `/status`              | how far the start is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 503 `SERVER_STARTING`               | the server is not ready                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 503 `PACKAGE_MANIFEST_UNAVAILABLE`  | the version's manifest cannot be read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 503 `STORED_TABLE_UNAVAILABLE`      | a stored table is lost or has expired, and its source may not answer live. Try again after the rebuild                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `store.directory`                   | where the store is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `packageLoad.modelCacheMaxBytes`    | the cache's limit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `packageLoad.rebuildCompiledModels` | makes every save again at the next start: the remedy if a save is ever wrong                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `servedRevision`                    | the same field, with a steadier value ([part 5](#5-what-is-stored-where))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `queryKind`, `viewCount`            | what kind of query met a rollup ([part 8](#rollups))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 No answer depends on what is in memory. `not_requested` and `memory_unloaded` stay in the schema and are no longer sent. The
 digest of the bound manifest changes only after the binding row is written.
@@ -510,14 +526,15 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 | A query that loses one stored table goes live as a whole                                                                                      | slower queries, or refusals, until a rebuild                                | whole-query live answers and 503s                                                                      |
 | Rollups through a join or an extension answer live; one model for each importing file                                                         | slower queries; more compiles at a bind                                     | the share of each `queryKind`; the time of a bind                                                      |
 | One compiler output digest: an update of Malloy, of DuckDB or of a library that Malloy pulls in, or a changed patch file, compiles everything | a long start after each such update, also when no model changed             | time to ready at those starts                                                                          |
-| The build plan is not saved                                                                                                                   | a compile on the worker for each request and each build                     | plan compiles a day, and their CPU                                                                     |
+| The models that Publisher generates to build stored tables are not saved                                                                      | they compile again at each build run and each plan request                  | the time of that compile on a large package                                                            |
+| No plan is kept: it is put together from the version file each time                                                                           | the work of a bind for each request and each build                          | plans made a day, and their CPU                                                                        |
 | No formula for the workers used before ready                                                                                                  | a first start up to four times longer on four cores                         | time to ready at the first start                                                                       |
 | No retry after ready                                                                                                                          | a version stays down after a passing fault                                  | how many, and for how long                                                                             |
 | The capture list does not record why a schema was missing                                                                                     | one compile for each new set of missing tables                              | compiles of versions with no contract                                                                  |
 | Every SQL input of a version is in the key of each of its files                                                                               | a new version that changes one compiles the whole package again             | files compiled only because of SQL that they do not read                                               |
 | A notebook's cells and a report's tiles share their file's one save                                                                           | an edit of one cell or tile compiles the whole file again                   | the time to save an edit in the report builder on a large report                                       |
 | What a version adds to an entry is worked out again after each bind                                                                           | a slower first query after a bind                                           | that query's time against later ones                                                                   |
-| Saves are read on the main thread, one file in one go                                                                                         | a much larger file holds up other requests longer                           | the longest time the main thread is held; other requests during one load and during two                |
+| Saves are read on the main thread, and the JSON text of one file is parsed in one go                                                          | a much larger file holds up other requests longer                           | the longest time the main thread is held; other requests during one load and during two                |
 | Over the limit, the entry used longest ago leaves the cache first, however recent that use                                                    | a read from disk at each use, when more versions are in steady use than fit | the share of reads that come from disk, at a sensible limit under a real workload; the time of queries |
 | Each entry holds a copy of what it imports                                                                                                    | about 20% of a version's memory in the cache (measured on a laptop)         | memory of the cache                                                                                    |
 | Saves are removed only at a start                                                                                                             | disk used by a watched package                                              | size of the store                                                                                      |
