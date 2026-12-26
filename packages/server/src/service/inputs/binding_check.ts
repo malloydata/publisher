@@ -1285,7 +1285,8 @@ export function statusFinding(finding: LoadFinding): LoadFinding {
  * The `SOURCE_REFUSED` finding of an extract's reader the extract cannot
  * answer (docs/extracts.md): an extract refused when the package loaded
  * carries its refusal's own `extract-*` code, and one with no generation
- * bound here, `load-table-unbuilt`.
+ * bound here, `load-table-unbuilt`. `fixedBy` is who can repair it, where the
+ * refusal says so.
  */
 export function extractUnavailableFinding(
    reason: "EXTRACT_REFUSED" | "EXTRACT_AWAITING_BUILD",
@@ -1293,13 +1294,14 @@ export function extractUnavailableFinding(
    findingCode: string | undefined,
    where: { environment: string; package: string; versionId?: string },
    at: Date,
+   fixedBy?: LoadFinding["fixedBy"],
 ): LoadFinding {
    const code =
       reason === "EXTRACT_AWAITING_BUILD"
          ? "load-table-unbuilt"
          : (findingCode ?? "load-table-unreadable");
    const words = findingWording(code, target);
-   return statusFinding(
+   const finding = statusFinding(
       finishFinding(
          {
             scope: "source",
@@ -1314,4 +1316,5 @@ export function extractUnavailableFinding(
          at,
       ),
    );
+   return { ...finding, ...(fixedBy ? { fixedBy } : {}) };
 }
