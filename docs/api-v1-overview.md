@@ -186,7 +186,7 @@ These are the rules the spec's `info` states, in the same words where they can b
   problem, a load warning or a render log message, is a `Problem`, located by `modelPath` and a 0-based `range`.
 - **Dry runs.** `?dryRun=true` runs every check and stores nothing, and answers 200 with no `Location`, ignoring
   `Idempotency-Key`: a connection's answers its test result (`ok: false` on any failure), a publish's the version it
-  would make (a `Version` with no `resource`, `revision` or timestamps, and no `ETag`), an environment's the environment the write would leave, after every refusal the write makes, with no `ETag`.
+  would make (a `Version` with no `resource`, `revision` or timestamps, and no `ETag`), an environment's the environment the write would leave, after the write's checks (a value the store cannot save fails only on the write), with no `ETag`.
 - **Booleans** are JSON `true`/`false` in bodies and `true`/`false` in query strings; anything else is 400
   `INVALID_REQUEST`.
 - **Status codes.** No operation answers 401; a gateway may answer 401 or 403 before a request reaches Publisher, in its

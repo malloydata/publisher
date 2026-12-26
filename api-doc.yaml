@@ -43,6 +43,15 @@ info:
     (https://github.com/malloydata/publisher/tree/main/examples); the package format is documented in
     docs/packages.md (https://github.com/malloydata/publisher/blob/main/docs/packages.md).
 
+    ## Dry runs
+
+    Three operations take `?dryRun=true`, each described there: `POST /environments`,
+    `PATCH /environments/{environmentName}` and
+    `POST /environments/{environmentName}/packages`. Every other operation that is not a GET
+    refuses it with a 400, `POST /connections/test` and the query operations included, and does
+    nothing, so a caller that believes it is testing never writes. `dryRun=false` is accepted
+    everywhere.
+
     ## Audience
 
     `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane
@@ -289,17 +298,21 @@ paths:
 
         ## Dry run
 
-        With `?dryRun=true` the request runs the checks the write runs, in the code the write
-        runs them in, and writes nothing: no package is downloaded or installed, no row is
-        stored, no connection is opened. It answers 200 with the environment as the write
-        would leave it, in its public view: `readme` is the one sent, and none for a create
-        that brings `packages`, which stores none;
+        With `?dryRun=true` the request runs the write's checks and stores nothing: no
+        package is downloaded or installed, no row is stored, no connection is opened. It may
+        leave an empty private temp directory on the server. It answers 200 with the
+        environment as the write would leave it, in its public view: `readme` is the one
+        sent, or, when none is sent or the body brings `packages` (whose create stores no
+        `readme`), the one the environment has now;
         `connections` and `storageDestinations` are the lists the write would keep (a
         connection listed twice under one name once, a body that carries none leaving the
-        stored list); `packages` is those the environment has now, and none for a name that
-        does not exist yet. A refusal is the write's own, with its status and message: a connection that does not
+        stored list); `packages` is those the environment has now, so none for a name that
+        does not exist yet: the ones the body brings are checked and not listed. A refusal by
+        one of those checks is the write's own, with its status and message: a connection that does not
         fit its type, a storage destination that is not accepted, a connection that lists a
-        schema a destination builds into, a package with no name or no location. A name
+        schema a destination builds into, a package with no name or no location. What only
+        the write can find, such as a package that cannot be fetched or a value the store cannot save,
+        is not reported. A name
         already loaded is an update, and is checked as one. A dry run does not check
         `syncs`, so a body that carries them is a 400. `dryRun` is `true` or `false`; any
         other value is a 400.
@@ -409,11 +422,14 @@ paths:
         the fields left out and changes nothing. A `connections` or `storageDestinations` entry that
         carries `syncs` is refused with a 400.
 
-        With `?dryRun=true` the request runs the checks the write runs, in the code the write runs them in, and stores
-        nothing, installs nothing and opens no connection. It answers 200 with the environment as the write would leave
+        With `?dryRun=true` the request runs the write's checks and stores
+        nothing, installs nothing and opens no connection; it may leave an empty private temp directory on the server. The
+        body is the one the write takes, so `connections` and `storageDestinations` are whole lists: an entry left out is
+        one the write deletes. To test one connection, use `POST /connections/test`. It answers 200 with the environment as the write would leave
         it, in its public view (`connections`, `storageDestinations` and `readme` as the write would leave them, and
-        what the body does not carry as it is now, the stored `syncs` included). Every refusal, and the 404 for an
-        environment that does not exist, is the write's own. A dry run does not check `syncs`, so a body that carries
+        what the body does not carry as it is now, the stored `syncs` included). A refusal by one of those checks, and the
+        404 for an environment that does not exist, is the write's own; a value the store cannot save fails only on the
+        write. A dry run does not check `syncs`, so a body that carries
         them is a 400. `dryRun` is `true` or `false`; any other value is a 400.
         A server from before `dryRun` ignores it and does the real write.
       parameters:
@@ -462,7 +478,7 @@ paths:
       description: |
         Permanently deletes an environment and all its associated resources including packages,
         connections, and metadata. This operation cannot be undone, so use with caution.
-        The environment must exist and be accessible for deletion. It has no dry run: `?dryRun=true` is a 400.
+        The environment must exist and be accessible for deletion.
 
         Since 0.27.0 the delete leaves nothing the environment owns and fails closed. From its
         start the environment answers 404 to every lookup. Each package is then deleted as
@@ -599,7 +615,6 @@ paths:
       description: |
         Creates a new database connection in the specified environment, named as the path names
         it: a body whose `name` names another connection is refused with a 400.
-        It has no dry run: `?dryRun=true` is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -660,7 +675,6 @@ paths:
         server cannot decrypt (424 `CONNECTION_SECRET_UNREADABLE` on use), the update must send
         every one of them, `null` for one no longer needed; otherwise it answers 400 naming the
         fields it must also send, never a value, and changes nothing.
-        It has no dry run: `?dryRun=true` is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -775,7 +789,6 @@ paths:
       summary: Delete a database connection
       description: |
         Permanently deletes a database connection from the environment.
-        It has no dry run: `?dryRun=true` is a 400.
       parameters:
         - name: environmentName
           in: path
@@ -2492,7 +2505,6 @@ paths:
         `description` is the package's. The `location` the version was published from may be sent
         back unchanged. Any other change is refused with 409 (`reason` `PACKAGE_IS_VERSIONED`), as
         is a package with no `latest` yet: publish a new version to change content.
-        It has no dry run: `?dryRun=true` is a 400.
 
         A PATCH never renames a package, versioned or not: `name`, when sent, must equal
         `{packageName}`, and any other `name` is refused with 400 before anything is applied. To
@@ -2633,7 +2645,6 @@ paths:
         Permanently deletes a package and all its associated resources including models,
         notebooks, databases, and metadata. This operation cannot be undone, so use with caution.
         The package must exist and be accessible for deletion.
-        It has no dry run: `?dryRun=true` is a 400.
 
         Since 0.27.0 the delete is synchronous with the warehouse and fails closed. Its running
         builds are stopped first; then, before anything of the package is removed, the tables
@@ -2761,7 +2772,6 @@ paths:
         Changes a version's lifecycle state. Content is never edited here: a published version
         is immutable. The body is `{"archived": true}` or `{"archived": false}`; any other
         body answers 400.
-        It has no dry run: `?dryRun=true` is a 400.
 
         - `archived: true` takes the version out of service: reads and queries that name it answer 410
           with `reason` `VERSION_ARCHIVED`, and it is unloaded from memory. The tables its own
@@ -2845,7 +2855,6 @@ paths:
         before the delete commits, so a refused delete changes nothing. It cannot be undone, and
         it frees the version id: a later publish of the same version is a new version, with
         whatever content it carries.
-        It has no dry run: `?dryRun=true` is a 400.
 
         An archived version can be deleted too; that is how its files are reclaimed. Deleting the
         package's only version deletes the package with it (its row, run records and ledger), so
@@ -2960,7 +2969,6 @@ paths:
         carries, and a healed one's answer again. Handles the push does not name keep their
         verdict. Under observe mode (`refuseOnDrift=false`) the generation is applied and
         nothing is refused.
-        It has no dry run: `?dryRun=true` is a 400.
 
         A push whose `generation` is not newer than the one applied answers 409
         `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing, except the
@@ -3128,7 +3136,6 @@ paths:
         Sets the version's `manifestLocation`, the externally computed build manifest its persist
         references resolve through, and rebinds that version's models to it right away. Only this
         version is affected.
-        It has no dry run: `?dryRun=true` is a 400.
 
         A version is owned by the host from then on once a manifest it named, by this route or by
         a publish, has bound (one whose fetch fails marks nothing), or once a run it instructed
@@ -3292,7 +3299,6 @@ paths:
         names no `versionId`. Nothing is rebuilt or re-fetched; the pointer moves. Pointing it at
         an earlier version is a rollback, and the next publish still moves `latest` under
         `versionPromotion: "on-publish"`.
-        It has no dry run: `?dryRun=true` is a 400.
 
         This is the only way `latest` moves when the server runs with
         `versionPromotion: "explicit"`, the mode for an orchestrator that decides when a

@@ -232,7 +232,7 @@ info:
     - A dry run (`?dryRun=true`) runs every check and stores nothing, and answers 200 with no `Location`, ignoring
     `Idempotency-Key`: a connection's answers its test result, a publish's the `Version` it would make, with no
     `resource`, `revision` or timestamps, and with no `ETag`, an environment's the environment the write would leave,
-    after every refusal the write makes.
+    after the write's checks (a value the store cannot save fails only on the write).
 
     - Booleans are JSON `true`/`false` in bodies and `true`/`false` in query strings; anything else is 400
     `INVALID_REQUEST`.
@@ -376,9 +376,10 @@ paths:
       tags:
         - environments
       summary: Create an environment
-      description: "With `?dryRun=true` it runs the write's checks, in the code the write runs them in, and stores,
-        installs and opens nothing, and answers 200 with the environment as the write would leave it: `connections` and
-        `destinations` as the write would keep them. It does not check `syncs`, so a body that carries them is a 400
+      description: "With `?dryRun=true` it runs the write's checks and stores, installs and opens nothing (it may leave
+        an empty private temp directory on the server), and answers 200 with the environment as the write would leave
+        it: `connections` and `destinations` as the write would keep them, and as `readme` the one sent, or the one the
+        environment has now when none is sent. It does not check `syncs`, so a body that carries them is a 400
         `INVALID_REQUEST`."
       parameters:
         - $ref: "#/components/parameters/idempotencyKey"
@@ -489,8 +490,8 @@ paths:
         alone. The environment's `syncs` list is such a list too: it replaces the stored syncs, each entry matched by
         `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. Use the connection routes to change one connection. Any change to the environment's
         connections, destinations or syncs, by this route or the connection routes, advances its `revision`. With
-        `?dryRun=true` it runs the write's checks, in the code the write runs them in, and stores, installs and opens
-        nothing, and answers 200 with the environment as the write would leave it: `connections`, `destinations` and
+        `?dryRun=true` it runs the write's checks and stores, installs and opens nothing (it may leave an empty private
+        temp directory on the server), and answers 200 with the environment as the write would leave it: `connections`, `destinations` and
         `readme` as the write would leave them, and what the body does not carry as stored now. It does not check
         `syncs`, so a body that carries them is a 400 `INVALID_REQUEST`."
       parameters:
