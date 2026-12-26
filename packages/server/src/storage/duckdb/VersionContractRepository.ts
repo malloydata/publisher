@@ -1,10 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { CatalogDriver } from "../catalog_driver";
+import { contractRowGuard } from "../../service/address/contract_row_guard";
+import { sha256Hex } from "../../service/address/digest";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type {
+   KeptVersionContract,
    StoredVersionContract,
    StoredVersionInputChecks,
+   WholeVersionContract,
 } from "../DatabaseInterface";
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
@@ -25,6 +29,121 @@ interface Row {
    content_hash: string | null;
    contract: string | null;
    contract_location: string | null;
+}
+
+/** A row with the columns that count only while `written_for` matches it. */
+interface WholeRow extends Row {
+   contract_file: string | null;
+   contract_hash: string | null;
+   contract_named: boolean | null;
+   inputs_hash: string | null;
+   captured_at: unknown;
+   written_for: string | null;
+}
+
+const guardOf = (row: Row): string =>
+   contractRowGuard({
+      contentHash: row.content_hash,
+      contract: row.contract,
+      contractLocation: row.contract_location,
+   });
+
+type VersionKey = readonly [
+   environmentId: string,
+   packageName: string,
+   versionId: string,
+];
+
+/** The whole contract of the version, for the content its row in `versions` has. */
+async function wholeContract(
+   db: CatalogQueries,
+   key: VersionKey,
+): Promise<KeptVersionContract | null> {
+   const row = await db.get<WholeRow>(
+      `SELECT c.* FROM version_contracts c JOIN versions v
+          ON v.environment_id = c.environment_id AND v.package_name = c.package_name AND v.version_id = c.version_id
+       WHERE c.environment_id = ? AND c.package_name = ? AND c.version_id = ?
+          AND v.content_hash = c.content_hash`,
+      [...key],
+   );
+   if (!row || row.written_for !== guardOf(row)) return null;
+   const text = row.contract_file ?? row.contract;
+   if (text === null || !row.contract_hash || !row.inputs_hash) return null;
+   return {
+      text,
+      hash: row.contract_hash,
+      named: row.contract_named === true,
+      inputsHash: row.inputs_hash,
+      capturedAt:
+         row.captured_at === null ? null : new Date(row.captured_at as string),
+   };
+}
+
+/** Records that this release wrote the row as it is now: what it added goes on counting. */
+async function guardRow(tx: CatalogQueries, key: VersionKey): Promise<void> {
+   const row = await tx.get<Row>(
+      `SELECT content_hash, contract, contract_location FROM version_contracts WHERE ${KEY}`,
+      [...key],
+   );
+   if (!row) return;
+   await tx.run(`UPDATE version_contracts SET written_for = ? WHERE ${KEY}`, [
+      guardOf(row),
+      ...key,
+   ]);
+}
+
+/**
+ * Keep `contract` as the version's, unless it has one, and answer the one it
+ * has then. The text goes into the column 0.30.x reads, so a server that goes
+ * back finds it. Call in a transaction.
+ */
+export async function keepWholeContract(
+   tx: CatalogQueries,
+   key: VersionKey,
+   contentHash: string,
+   { text, inputsHash, capturedAt }: WholeVersionContract,
+): Promise<KeptVersionContract | null> {
+   const kept = await wholeContract(tx, key);
+   if (kept) return kept;
+   const version = await tx.get(
+      `SELECT version_id FROM versions WHERE ${KEY} AND content_hash = ?`,
+      [...key, contentHash],
+   );
+   if (!version) return null;
+   // A location is tied to the content it was recorded for.
+   const located = await tx.get<Row>(
+      `SELECT contract_location FROM version_contracts WHERE ${KEY} AND content_hash = ?`,
+      [...key, contentHash],
+   );
+   const contractLocation = located?.contract_location ?? null;
+   await tx.run(
+      `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contract_location, contract_hash, contract_named, inputs_hash, captured_at, written_for, updated_at)
+       VALUES (?, ?, ?, ?, ?, CAST(? AS VARCHAR), ?, false, ?, CAST(? AS TIMESTAMP), ?, CAST(? AS TIMESTAMP))
+       ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+          content_hash = excluded.content_hash,
+          contract = excluded.contract,
+          contract_location = excluded.contract_location,
+          contract_file = NULL,
+          contract_hash = excluded.contract_hash,
+          contract_named = excluded.contract_named,
+          inputs_hash = excluded.inputs_hash,
+          capture_requests = NULL,
+          captured_at = excluded.captured_at,
+          written_for = excluded.written_for,
+          updated_at = excluded.updated_at`,
+      [
+         ...key,
+         contentHash,
+         text,
+         contractLocation,
+         sha256Hex(text),
+         inputsHash,
+         capturedAt?.toISOString() ?? null,
+         contractRowGuard({ contentHash, contract: text, contractLocation }),
+         new Date().toISOString(),
+      ],
+   );
+   return wholeContract(tx, key);
 }
 
 /**
@@ -52,7 +171,24 @@ export class VersionContractRepository {
       };
    }
 
-   /** Record the contract a load captured for the version's content. */
+   getWhole(...key: VersionKey): Promise<KeptVersionContract | null> {
+      return wholeContract(this.db, key);
+   }
+
+   keepWhole(
+      key: VersionKey,
+      contentHash: string,
+      contract: WholeVersionContract,
+   ): Promise<KeptVersionContract | null> {
+      return this.db.transaction((tx) =>
+         keepWholeContract(tx, key, contentHash, contract),
+      );
+   }
+
+   /**
+    * Record the contract a load captured for the version's content. A whole
+    * one that it has is never changed: then this writes nothing.
+    */
    async putCaptured(
       environmentId: string,
       packageName: string,
@@ -63,8 +199,12 @@ export class VersionContractRepository {
       },
    ): Promise<void> {
       const now = new Date().toISOString();
-      await this.db.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+      await this.db.transaction(async (tx) => {
+         if (await wholeContract(tx, [environmentId, packageName, versionId])) {
+            return;
+         }
+         await tx.run(
+            `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
           SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              content_hash = excluded.content_hash,
@@ -76,23 +216,27 @@ export class VersionContractRepository {
              END,
              contract = excluded.contract,
              updated_at = excluded.updated_at`,
-         [
-            environmentId,
-            packageName,
-            versionId,
-            captured.contentHash,
-            captured.contract,
-            now,
-            environmentId,
-            packageName,
-            versionId,
-            captured.contentHash,
-            captured.contentHash,
-         ],
-      );
+            [
+               environmentId,
+               packageName,
+               versionId,
+               captured.contentHash,
+               captured.contract,
+               now,
+               environmentId,
+               packageName,
+               versionId,
+               captured.contentHash,
+               captured.contentHash,
+            ],
+         );
+      });
    }
 
-   /** Record where the version's host keeps its contract; null forgets it. */
+   /**
+    * Record where the version's host keeps its contract; null forgets it. A
+    * whole contract that the version has stays.
+    */
    async setLocation(
       environmentId: string,
       packageName: string,
@@ -101,8 +245,11 @@ export class VersionContractRepository {
       contentHash: string | null,
    ): Promise<void> {
       const now = new Date().toISOString();
-      await this.db.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+      const key = [environmentId, packageName, versionId] as const;
+      await this.db.transaction(async (tx) => {
+         const kept = await wholeContract(tx, key);
+         await tx.run(
+            `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
           SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              -- A capture is tied to the content it was captured from: a
@@ -116,20 +263,22 @@ export class VersionContractRepository {
              content_hash = coalesce(excluded.content_hash, version_contracts.content_hash),
              contract_location = excluded.contract_location,
              updated_at = excluded.updated_at`,
-         [
-            environmentId,
-            packageName,
-            versionId,
-            contentHash,
-            location,
-            now,
-            environmentId,
-            packageName,
-            versionId,
-            contentHash,
-            contentHash,
-         ],
-      );
+            [
+               environmentId,
+               packageName,
+               versionId,
+               contentHash,
+               location,
+               now,
+               environmentId,
+               packageName,
+               versionId,
+               contentHash,
+               contentHash,
+            ],
+         );
+         if (kept) await guardRow(tx, key);
+      });
    }
 
    async delete(

@@ -196,6 +196,8 @@ export const SPEC_ONLY_EXPORTS = {
    "service/inputs/observations.ts#InputObservations": SPEC_ONLY,
    "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
    "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
+   "service/inputs/capture.ts#contractText": SPEC_ONLY,
+   "service/inputs/capture_tries.ts#CaptureTries": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,

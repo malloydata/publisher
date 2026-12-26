@@ -14,6 +14,7 @@ import {
    Version,
    VersionOrigin,
    VersionRestoreStatus,
+   WholeVersionContract,
 } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
@@ -24,6 +25,7 @@ import {
    forgetFailedFirstPublish,
 } from "./PackageListRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
+import { keepWholeContract } from "./VersionContractRepository";
 
 type Row = Record<string, unknown>;
 
@@ -145,6 +147,7 @@ export class VersionRepository {
          packageDescription?: string | null;
          contractLocation?: string;
          capturedContract?: CapturedVersionContract;
+         wholeContract?: WholeVersionContract;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -274,6 +277,14 @@ export class VersionRepository {
                   captured.contract,
                   now,
                ],
+            );
+         }
+         if (options.wholeContract !== undefined) {
+            await keepWholeContract(
+               tx,
+               [environmentId, packageName, versionId],
+               version.contentHash,
+               options.wholeContract,
             );
          }
          // One write of the package's row, so its revision moves once per

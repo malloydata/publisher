@@ -14,12 +14,14 @@
 
 import type {
    Connection,
+   FetchSchemaOptions,
    InfoConnection,
    LookupConnection,
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
 import {
+   nextRefreshTimestamp,
    readSqlSchema,
    readTableSchemas,
    type SchemaAnswers,
@@ -56,7 +58,8 @@ export const READ_LIVE_UNRECORDED: unique symbol = Symbol(
  * What a read that is not held gets: an error, or a read of the database that
  * is recorded. `capture` stores the read, and the compile is then answered
  * from what is held, never with what the database said: so the record and the
- * answer cannot differ.
+ * answer cannot differ. Such a read passes over what the connection remembers: a
+ * contract says how the database is now.
  */
 export type OnMiss =
    | "error"
@@ -172,14 +175,20 @@ function missedReads(
       if (answer) return answer;
       throw new Error("A capture does not hold a read it was given.");
    };
+   const fresh = (options: FetchSchemaOptions) => ({
+      ...options,
+      refreshTimestamp: nextRefreshTimestamp(),
+   });
    return {
       tables: async (tables, options) => {
-         const read = await live.tables(tables, options).catch((error) => ({
-            schemas: {} as Record<string, TableSourceDef>,
-            errors: Object.fromEntries(
-               Object.keys(tables).map((key) => [key, messageOf(error)]),
-            ) as Record<string, string>,
-         }));
+         const read = await live
+            .tables(tables, fresh(options))
+            .catch((error) => ({
+               schemas: {} as Record<string, TableSourceDef>,
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key) => [key, messageOf(error)]),
+               ) as Record<string, string>,
+            }));
          const schemas: Record<string, TableSourceDef> = {};
          const errors: Record<string, string> = {};
          for (const [key, path] of Object.entries(tables)) {
@@ -204,10 +213,12 @@ function missedReads(
             kind: "sql" as const,
             selectStr: sentence.selectStr,
          };
-         const read = await live.sql(sentence, options).catch((error) => ({
-            error: messageOf(error),
-            structDef: undefined,
-         }));
+         const read = await live
+            .sql(sentence, fresh(options))
+            .catch((error) => ({
+               error: messageOf(error),
+               structDef: undefined,
+            }));
          onMiss.capture(
             read.structDef
                ? { ...asked, schema: read.structDef }

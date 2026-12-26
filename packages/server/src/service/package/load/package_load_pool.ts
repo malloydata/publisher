@@ -26,7 +26,11 @@
  *   query may be waiting on it, and its caller compiles inline instead.
  */
 import { trackBackgroundWork } from "../../core/background_work";
-import { readSqlSchema, readTableSchemas } from "../../inputs/schema_reader";
+import {
+   nextRefreshTimestamp,
+   readSqlSchema,
+   readTableSchemas,
+} from "../../inputs/schema_reader";
 import { errorCodeOf } from "../../../error_code";
 import {
    upstreamTableKey,
@@ -1299,7 +1303,9 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
          ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
-            ? { refreshTimestamp: nextRefreshTimestamp() }
+            ? // Not what forces the refetch: SchemaRefetches drops the entry
+              // first. It decides only where there is no cache to drop from.
+              { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
       };
       pw.worker.postMessage(message);
@@ -2726,20 +2732,6 @@ export class PackageLoadPool {
          });
       }
    }
-}
-
-let lastRefreshTimestamp = 0;
-
-/**
- * A refreshing load's stamp, strictly increasing: a connection refetches an
- * entry only when the stamp is greater than the entry's own. It is not what
- * forces the refetch, since SchemaRefetches drops the entry first; it decides
- * only for a connection with no cache to drop from, where an entry stored
- * under a clock later stepped back could still be judged current.
- */
-function nextRefreshTimestamp(): number {
-   lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
-   return lastRefreshTimestamp;
 }
 
 /** How a load reads again a schema read the database refused at once. */

@@ -49,6 +49,19 @@ export function readSqlSchema(
    return connection.fetchSchemaForSQLStruct(sentence, options);
 }
 
+let lastRefreshTimestamp = 0;
+
+/**
+ * The `refreshTimestamp` that makes a read pass over what its connection
+ * remembers. Malloy reads again only for one that is greater than the
+ * remembered schema's own, so each is greater than the last: also for two in one
+ * millisecond, and when the clock has stepped back.
+ */
+export function nextRefreshTimestamp(): number {
+   lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
+   return lastRefreshTimestamp;
+}
+
 export function describesSql(
    connection: Partial<SqlSchemaReader>,
 ): connection is SqlSchemaReader {

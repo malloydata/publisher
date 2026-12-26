@@ -16,6 +16,11 @@
  * says what is missing. Nothing missing: the capture is whole, and its inputs
  * may be written as the version's contract. Equal tables give equal inputs, so
  * no time is among them.
+ *
+ * A version that already has a contract file of a 0.30.x server is captured
+ * over it: a compile is answered from the file where it holds the read, and
+ * only what it lacks is read. When it lacks nothing, the file is the whole
+ * contract as it is.
  */
 
 import type {
@@ -26,6 +31,7 @@ import type {
 } from "@malloydata/malloy";
 import { redactSecrets } from "../../redaction";
 import { isMaybeHidden } from "../../relation_errors";
+import { canonicalJson } from "../address/digest";
 import { columnNamed } from "../materialization/domain/column_diff";
 import { isFailedRead } from "../materialization/domain/types";
 import {
@@ -34,12 +40,17 @@ import {
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
 import { inputKey, readKey } from "../model/ir/column_reads";
+import { hasCredential, INSTEAD_OF_CREDENTIAL } from "./embedded_credential";
 import {
    asDuckdb1Named,
+   CONTRACT_FORMAT_VERSION,
    type ContractColumn,
    contractColumnOf,
+   type ContractRelease,
    type InputContract,
+   type VersionContract,
 } from "./contract";
+import { heldByContract } from "./contract_config";
 import {
    defShape,
    rawTypeRefusal,
@@ -77,10 +88,13 @@ export interface NativeTypeReader {
 type MissingReason = "table_unreadable" | "sql_refused" | "not_finished";
 
 /** An input that could not be read in full. */
-interface MissingInput {
+export interface MissingInput {
    connectionName: string;
    kind: "table" | "sql";
-   /** The table's path as asked for, or the SQL text. */
+   /**
+    * The table's path as asked for, or the SQL text. Neither goes into an
+    * answer or a log line as it is.
+    */
    asked: string;
    reason: MissingReason;
    /** What the database said, with no credential; it may name what a caller may not see. */
@@ -94,6 +108,31 @@ interface CaptureResult {
    nativeTypes: UpstreamSchemaReadings;
    /** Empty when the capture is whole. */
    missing: MissingInput[];
+   /**
+    * Those of `inputs` whose path or text has a credential written into it:
+    * a new publish is refused for them. A published version is not.
+    */
+   withCredential: MissingInput[];
+   /** Whether the file captured over held all of it: it stays as it is. */
+   fileHeldAll: boolean;
+}
+
+/**
+ * The text of a whole capture's contract, which 0.30.x reads too. Equal
+ * inputs, read by one release, give equal bytes: the time is not in it.
+ */
+export function contractText(
+   { inputs, nativeTypes }: Pick<CaptureResult, "inputs" | "nativeTypes">,
+   capturedBy: ContractRelease,
+): string {
+   const contract: VersionContract = {
+      formatVersion: CONTRACT_FORMAT_VERSION,
+      capturedAt: "",
+      capturedBy,
+      inputs,
+      upstreamSchemas: nativeTypes,
+   };
+   return canonicalJson(contract);
 }
 
 /** One table or SQL text a compile asked for; no answer while it is being read. */
@@ -105,23 +144,43 @@ interface Asked {
    answer?: { schema: TableSourceDef | SQLSourceDef } | { refused: string };
 }
 
+const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${INSTEAD_OF_CREDENTIAL}`;
+
 const AFTER_FINISH =
    "This version's capture is finished, and no compile of it asked for this before.";
 
 export class Capture {
    /** What every compile of the version reads its schemas from. */
    readonly source: SchemaSource;
+   /** What no file held, by `readKey`. */
    readonly #asked = new Map<string, Asked>();
+   readonly #file: VersionContract | undefined;
    #finished = false;
 
-   /** `lookup` finds each connection a compile names, or throws for one it does not know. */
-   constructor(lookup: (name?: string) => Promise<InfoConnection>) {
+   /**
+    * `lookup` finds each connection a compile names, or throws for one it does
+    * not know. `file` is the contract that a 0.30.x server captured for the
+    * same content, with the inputs that decoded.
+    */
+   constructor(
+      lookup: (name?: string) => Promise<InfoConnection>,
+      file?: VersionContract,
+   ) {
+      this.#file = file;
+      const inFile = file && heldByContract(file);
       this.source = new SchemaSource(
          lookup,
-         (on) => ({
-            table: (path) => this.#answer<TableSourceDef>(on, "table", path),
-            sql: (text) => this.#answer<SQLSourceDef>(on, "sql", text),
-         }),
+         (connection) => {
+            const held = inFile?.(connection);
+            return {
+               table: (path) =>
+                  held?.table(path) ??
+                  this.#answer<TableSourceDef>(connection, "table", path),
+               sql: (text) =>
+                  held?.sql(text) ??
+                  this.#answer<SQLSourceDef>(connection, "sql", text),
+            };
+         },
          { capture: (read) => this.#store(read) },
       );
    }
@@ -154,22 +213,57 @@ export class Capture {
          readKey(read.connectionName, read.kind, asked),
       );
       if (!entry || entry.answer || this.#finished) return;
-      entry.answer = read.schema
-         ? storedForm(
-              read.schema,
-              read.kind === "table" ? "table" : "sql_select",
-           )
-         : { refused: read.error ?? "The database gave no schema." };
+      const { schema } = read;
+      if (!schema) {
+         entry.answer = {
+            refused: read.error ?? "The database gave no schema.",
+         };
+      } else if (schema.type === "table") {
+         const same = this.#stored(schema);
+         entry.answer = same
+            ? { schema: { ...same, name: schema.name } }
+            : storedForm(schema, "table");
+      } else entry.answer = storedForm(schema, "sql_select");
+   }
+
+   /**
+    * What is stored of the table that `schema` is of, asked for by another
+    * path: a table has one schema in a contract, by whichever path it is read.
+    */
+   #stored({
+      connection,
+      tablePath,
+      dialect,
+   }: TableSourceDef): TableSourceDef | undefined {
+      const same = (s: TableSourceDef | SQLSourceDef): s is TableSourceDef =>
+         s.type === "table" &&
+         s.connection === connection &&
+         s.tablePath === tablePath &&
+         s.dialect === dialect;
+      const held = this.#file?.inputs.find(
+         ({ kind, schema }) =>
+            kind === "table" && same(schema as TableSourceDef),
+      );
+      if (held) return held.schema as TableSourceDef;
+      for (const { answer } of this.#asked.values()) {
+         if (answer && "schema" in answer && same(answer.schema)) {
+            return answer.schema;
+         }
+      }
+      return undefined;
    }
 
    /**
     * What the version's compiles read, once they have all ended. `models` are
-    * all the models they made, those of access rule probes too. After this no
-    * compile may ask for anything new.
+    * all the models they made, those of access rule probes too. `planTables`
+    * are the tables whose column types the addresses of the version's stored
+    * tables cover: a file can lack those of a table whose schema it holds.
+    * After this no compile may ask for anything new.
     */
    async finish(
       models: readonly ModelDef[],
       types: NativeTypeReader,
+      planTables: readonly UpstreamTable[] = [],
    ): Promise<CaptureResult> {
       this.#finished = true;
       const missing: MissingInput[] = [];
@@ -187,29 +281,100 @@ export class Capture {
                     )
                   : missingInput(from, "sql_refused", answer.refused),
             );
-         } else read.push({ from, schema: answer.schema });
+         } else {
+            read.push({ from, schema: answer.schema });
+         }
       }
-      const tables = read.flatMap(({ schema }) =>
-         schema.type === "table" ? [schema] : [],
+      const paths = new Map<string, string[]>();
+      for (const { from, schema } of read) {
+         if (schema.type !== "table") continue;
+         const key = upstreamTableKey(upstreamTableOf(schema));
+         paths.set(key, [...(paths.get(key) ?? []), from.asked]);
+      }
+      const named = (input: InputContract) =>
+         input.kind === "table"
+            ? askedAs(
+                 input,
+                 paths.get(
+                    upstreamTableKey({
+                       connectionName: input.connectionName,
+                       table: input.handle,
+                    }),
+                 ),
+              )
+            : input;
+      const inFile = new Map(
+         this.#file?.inputs.map((input) => [
+            inputKey(input.connectionName, input.handle),
+            input,
+         ]),
       );
-      const nativeTypes =
-         tables.length > 0
-            ? await types.tables(tables.map(upstreamTableOf))
-            : {};
+      const keyOf = ({ connection, tablePath }: TableSourceDef) =>
+         inputKey(connection, tablePath);
+      // One input for each table, by whichever paths it was asked for.
+      const seen = new Set<string>();
+      const once = read.filter(({ schema }) => {
+         if (schema.type !== "table") return true;
+         const key = keyOf(schema);
+         return !seen.has(key) && seen.add(key);
+      });
+      const tablesOf = (some: typeof read) =>
+         some.flatMap(({ schema }) =>
+            schema.type === "table" ? [schema] : [],
+         );
       const watched = watchedColumns(
-         tables.map((schema) => ({
+         tablesOf(once).map((schema) => ({
             connectionName: schema.connection,
             path: schema.tablePath,
             columns: schema.fields.map((f) => f.name),
          })),
          models,
       );
+      // A file's input is captured again only for a column that it does not
+      // watch, which a source reads by a path that the file lacks.
+      const toStore = once.filter(({ schema }) => {
+         if (schema.type !== "table") return true;
+         const held = inFile.get(keyOf(schema));
+         const names = new Set(held?.columns.map((c) => c.name));
+         const wants =
+            watched.get(keyOf(schema)) ?? schema.fields.map((f) => f.name);
+         return !held || [...wants].some((name) => !names.has(name));
+      });
+      const typesInFile = this.#file?.upstreamSchemas ?? {};
+      const readFor = new Set(
+         tablesOf(toStore).map((s) => upstreamTableKey(upstreamTableOf(s))),
+      );
+      const isTyped = (table: UpstreamTable) =>
+         Object.hasOwn(typesInFile, upstreamTableKey(table));
+      const planOnly = planTables.filter(
+         (table) => !readFor.has(upstreamTableKey(table)) && !isTyped(table),
+      );
+      const toType = [
+         ...tablesOf(toStore)
+            .map(upstreamTableOf)
+            .filter((table) => !isTyped(table)),
+         ...planOnly,
+      ];
+      const nativeTypes = {
+         ...(toType.length > 0 ? await types.tables(toType) : {}),
+         ...typesInFile,
+      };
+      for (const table of planOnly) {
+         const native = tableTypes(nativeTypes, table);
+         if (!("reason" in native)) continue;
+         missing.push({
+            connectionName: table.connectionName,
+            kind: "table",
+            asked: table.table,
+            ...native,
+         });
+      }
       const inputs: InputContract[] = [];
       await Promise.all(
-         read.map(async ({ from, schema }) => {
+         toStore.map(async ({ from, schema }) => {
             const native =
                schema.type === "table"
-                  ? tableTypes(nativeTypes, schema)
+                  ? tableTypes(nativeTypes, upstreamTableOf(schema))
                   : await outputTypes(types, schema);
             if ("reason" in native) {
                missing.push(missingInput(from, native.reason, native.detail));
@@ -219,15 +384,103 @@ export class Capture {
                schema.type === "table"
                   ? watched.get(inputKey(schema.connection, schema.tablePath))
                   : undefined;
-            inputs.push(inputOf(schema, native.columns, watches));
+            const input = inputOf(schema, native.columns, watches);
+            const key = inputKey(from.connectionName, input.handle);
+            const held = inFile.get(key);
+            inFile.delete(key);
+            inputs.push(held ? withColumnsOf(held, input) : input);
          }),
       );
+      const all = [...inFile.values(), ...inputs].map(named).sort(byInput);
       return {
-         inputs: inputs.sort(byInput),
+         inputs: all,
          nativeTypes,
          missing: missing.sort((a, b) => compare(missingKey(a), missingKey(b))),
+         withCredential: all.flatMap(credentialIn),
+         fileHeldAll:
+            this.#file !== undefined &&
+            this.#asked.size === 0 &&
+            planOnly.length === 0,
       };
    }
+}
+
+/** `input`, when a path or the SQL text that it is asked for by has a credential in it. */
+function credentialIn(input: InputContract): MissingInput[] {
+   const { connectionName } = input;
+   const asked = askedFor(input).find(hasCredential);
+   if (asked === undefined) return [];
+   return [
+      input.kind === "table"
+         ? {
+              connectionName,
+              kind: "table",
+              asked,
+              reason: "table_unreadable",
+              detail: HOLDS_CREDENTIAL,
+           }
+         : {
+              connectionName,
+              kind: "sql",
+              asked,
+              reason: "sql_refused",
+              detail: HOLDS_CREDENTIAL,
+           },
+   ];
+}
+
+/** Every path, or the SQL text, that a compile asks for `input` by. */
+function askedFor(input: InputContract): string[] {
+   if (input.kind !== "table") return input.selectStr ? [input.selectStr] : [];
+   const named = (input.schema as TableSourceDef | undefined)?.name;
+   return [
+      input.handle,
+      ...(named ? [named.slice(input.connectionName.length + 1)] : []),
+      ...(input.alsoAskedAs ?? []),
+   ];
+}
+
+/** `held` as it is, with the columns that only `input` watches. */
+function withColumnsOf(
+   held: InputContract,
+   input: InputContract,
+): InputContract {
+   const names = new Set(held.columns.map((c) => c.name));
+   return {
+      ...held,
+      columns: [
+         ...held.columns,
+         ...input.columns.filter((c) => !names.has(c.name)),
+      ],
+   };
+}
+
+/**
+ * `input`, a table, as asked for by `paths` too. Its schema is named for one
+ * path that is not its handle, which is as much as 0.30.x reads.
+ */
+function askedAs(
+   input: InputContract,
+   paths: readonly string[] | undefined,
+): InputContract {
+   if (!paths) return input;
+   const schema = input.schema as TableSourceDef;
+   const prefix = `${input.connectionName}:`;
+   const [name, ...others] = [
+      ...new Set([
+         schema.name.slice(prefix.length),
+         ...(input.alsoAskedAs ?? []),
+         ...paths,
+      ]),
+   ]
+      .filter((path) => path !== input.handle)
+      .sort(compare);
+   if (name === undefined) return input;
+   return {
+      ...input,
+      schema: { ...schema, name: prefix + name },
+      ...(others.length > 0 ? { alsoAskedAs: others } : {}),
+   };
 }
 
 /** `schema` as a contract holds it, or why it cannot. */
@@ -255,9 +508,9 @@ type NativeTypes =
 
 function tableTypes(
    readings: UpstreamSchemaReadings,
-   schema: TableSourceDef,
+   table: UpstreamTable,
 ): NativeTypes {
-   const reading = readings[upstreamTableKey(upstreamTableOf(schema))];
+   const reading = readings[upstreamTableKey(table)];
    if (reading && "columns" in reading) {
       // An earlier reading stands in for one that failed: not what is there now.
       return reading.standIn ? { reason: "not_finished" } : reading;
