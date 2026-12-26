@@ -10,11 +10,12 @@
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
 //   newestMarker, newestMarkerAnywhere, markerAtHead
-//                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...][ plan: p][ design: id,...] -->
-//   formatMarker                           the same, written
+//                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ part: i/n][ checks: a=pass,...][ plan: p][ design: id,...] -->
+//   formatMarker, formatMarkers            the same, written; formatMarkers in parts when a comment cannot hold it
 //   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
-//   newestGroupMarker, formatGroupMarker   <!-- group-checks: pass|fail base: ... prs: ... tree: ... checks: ... -->,
-//                                          the one check run of PRs landed as a group (merge-group.mjs)
+//   newestGroupMarker, formatGroupMarker   <!-- group-checks: pass|fail base: ... prs: ... tree: ...[ part: i/n] checks: ... -->,
+//                                          the one check run of PRs landed as a group (merge-group.mjs);
+//                                          formatGroupMarkers writes it in parts, as formatMarkers does
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
 //   designStatement, designApprovalLinks   Maintainer design approval (YYYY-MM-DD): <what changes>, and a PR's
 //                                          "Design approved: <comment link>" lines
@@ -95,12 +96,68 @@ export const PLAN_RECORDS_ONLY = "records-only";
 /** The gate marker kinds. */
 export const MARKER_KINDS = ["review", "security-review"];
 
-/** A gate marker, written: `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ checks: a=pass,...][ plan: <p>][ design: <id>,...] -->`. */
-export function formatMarker({ kind, verdict = "pass", sha, tier, checks, plan, design }) {
+/** A gate marker, written: `<!-- <kind>: <verdict> @<full sha>[ tier: <t>][ part: <i>/<n>][ checks: a=pass,...][ plan: <p>][ design: <id>,...] -->`. */
+export function formatMarker({ kind, verdict = "pass", sha, tier, part, checks, plan, design }) {
   const list = checks?.length
     ? ` checks: ${checks.map((c) => (c.includes("=") ? c : `${c}=pass`)).join(",")}`
     : "";
-  return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list}${plan ? ` plan: ${plan}` : ""}${design?.length ? ` design: ${design.join(",")}` : ""} -->`;
+  return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${part ? ` part: ${part}` : ""}${list}${plan ? ` plan: ${plan}` : ""}${design?.length ? ` design: ${design.join(",")}` : ""} -->`;
+}
+
+/** The longest marker written whole. GitHub's comment holds 65,536 characters; the rest is for the reviewer's words. */
+export const MARKER_LIMIT = 60_000;
+
+/** `write(checks, part)` once, whole, or, when that is past MARKER_LIMIT, once per part, in the order to post them. */
+function inParts(checks, write) {
+  const whole = write(checks);
+  if (whole.length <= MARKER_LIMIT) return [whole];
+  const room = MARKER_LIMIT - write([], "999/999").length - " checks: ".length;
+  const lists = [[]];
+  let used = 0;
+  for (const c of checks) {
+    if (used && used + c.length + 1 > room) {
+      lists.push([]);
+      used = 0;
+    }
+    lists.at(-1).push(c);
+    used += c.length + 1;
+  }
+  return lists.map((list, i) => write(list, `${i + 1}/${lists.length}`));
+}
+
+/** formatMarker's text, or, when one comment cannot hold it, its parts: one comment each, posted in this order. */
+export const formatMarkers = (marker) =>
+  inParts((marker.checks ?? []).map((c) => (c.includes("=") ? c : `${c}=pass`)), (checks, part) => formatMarker({ ...marker, checks, part }));
+
+/** Why a marker that lists one check two times does not count. */
+const TWICE = "marker names a check twice";
+
+/**
+ * Reads markers posted in parts, oldest first: `{ results, why? }` of the
+ * marker as far as it is posted, `why` when it does not count. Part 1 opens a
+ * marker, and each next part must come straight after the one before it with
+ * the same `same` (author, head, verdict and every other field) and the same
+ * n. Until the last part it does not count, and no older marker does either.
+ * `null` is any marker without a part: it ends the one that was open.
+ */
+function partReader() {
+  let open = null;
+  return (part, same, results) => {
+    const before = open;
+    open = null;
+    if (!part) return { results };
+    const [i, n] = part.split("/").map(Number);
+    const key = JSON.stringify([n, same]);
+    if (i !== 1 && (before?.key !== key || before.next !== i)) {
+      return { results, why: `marker part ${part} does not follow part ${i - 1}/${n} of the same marker; post all its parts again, in order` };
+    }
+    const earlier = i === 1 ? {} : before.results;
+    if (Object.keys(results).some((c) => Object.hasOwn(earlier, c))) return { results, why: TWICE };
+    const all = { ...earlier, ...results };
+    if (i === n) return { results: all };
+    open = { key, next: i + 1, results: all };
+    return { results: all, why: `marker has only ${i} of its ${n} parts` };
+  };
 }
 
 /** The comments a gate reads: not hidden, by a trusted author (markerAuthorTrusted), and with the Apps on, never edited. */
@@ -135,7 +192,8 @@ function checkResults(list) {
  * never leaves an earlier pass standing. That covers a check named twice, and a near miss of the form
  * too: a space before the colon, no `@`, no closing `-->`, a verdict like
  * `pass-ish`, and a sha of 7 to 39 characters that begins the head, which
- * reads as a fail with `why` SHORT_SHA. With the agent Apps on, an edited
+ * reads as a fail with `why` SHORT_SHA. A marker in parts is one marker, at its
+ * last part, and a fail with `why` until then (partReader). With the agent Apps on, an edited
  * comment counts for nothing: the identity GitHub shows is the comment's
  * first author, not its editor.
  */
@@ -170,9 +228,10 @@ function readMarkers({
   );
   const item = "[^\\s,=]+=[a-z]+";
   const checksRe = new RegExp(
-    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?(?:plan:\\s*([a-z-]+)\\s*)?(?:design:\\s*(\\d+(?:,\\d+)*)\\s*)?$`,
+    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:part:\\s*([1-9]\\d*/[1-9]\\d*)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?(?:plan:\\s*([a-z-]+)\\s*)?(?:design:\\s*(\\d+(?:,\\d+)*)\\s*)?$`,
   );
   let found = null;
+  const readPart = partReader();
   for (const c of gateComments({ comments, canWrite, env })) {
     for (const near of String(c.body ?? "").matchAll(loose)) {
       const named = near[2].toLowerCase();
@@ -180,22 +239,25 @@ function readMarkers({
         // Only to say why it does not count: a prefix never passes.
         if (named.length < 40 && head?.startsWith(named)) {
           found = { verdict: "fail", checks: [], results: {}, why: SHORT_SHA };
+          readPart(null);
         }
         continue;
       }
       const m = near[0].match(strict);
       const rest = m?.[3].match(checksRe);
-      const results = checkResults(rest?.[2] ?? "");
-      const verdict = m && rest && results ? "pass" : "fail";
+      const [, tier, part, list, plan, design] = rest ?? [];
+      const own = checkResults(list ?? "");
+      const ok = m && rest && own;
+      const { results, why } = readPart(ok ? part : null, [login(c.author?.login), named, tier, plan, design], own ?? {});
       found = {
-        verdict,
+        verdict: ok && !why ? "pass" : "fail",
         ...(head === null ? { head: named } : {}),
-        ...(rest?.[1] ? { tier: rest[1] } : {}),
-        ...(rest?.[3] ? { plan: rest[3] } : {}),
-        ...(rest?.[4] ? { design: rest[4].split(",") } : {}),
-        checks: Object.keys(results ?? {}),
-        results: results ?? {},
-        ...(results ? {} : { why: "marker names a check twice" }),
+        ...(tier ? { tier } : {}),
+        ...(plan ? { plan } : {}),
+        ...(design ? { design: design.split(",") } : {}),
+        checks: Object.keys(results),
+        results,
+        ...(why || !own ? { why: why ?? TWICE } : {}),
       };
     }
   }
@@ -291,28 +353,39 @@ export function newestBatchRecord({ comments, canWrite = () => true, env = proce
 // and makes the combined version again before it takes the marker's word.
 const GROUP_NEAR = /<!--\s*group-checks[\s\S]*?(?:-->|$)/gi;
 const GROUP_MARKER =
-  /^<!-- group-checks: (pass|fail) base: (release\/[\d.]+)@([0-9a-f]{40}) prs: (#[1-9]\d*@[0-9a-f]{40}(?:,#[1-9]\d*@[0-9a-f]{40})*) tree: ([0-9a-f]{40}) checks: ([^\s,=]+=[a-z]+(?:,[^\s,=]+=[a-z]+)*) -->$/;
+  /^<!-- group-checks: (pass|fail) base: (release\/[\d.]+)@([0-9a-f]{40}) prs: (#[1-9]\d*@[0-9a-f]{40}(?:,#[1-9]\d*@[0-9a-f]{40})*) tree: ([0-9a-f]{40})(?: part: ([1-9]\d*\/[1-9]\d*))? checks: ([^\s,=]+=[a-z]+(?:,[^\s,=]+=[a-z]+)*) -->$/;
 
 /** A group's marker, written: `{ verdict, branch, base, prs: [{ pr, head }], tree, results }`. */
-export function formatGroupMarker({ verdict, branch, base, prs, tree, results }) {
-  const checks = Object.entries(results).map(([c, r]) => `${c}=${r}`);
-  return `<!-- group-checks: ${verdict} base: ${branch}@${base} prs: ${prs.map((p) => `#${p.pr}@${p.head}`).join(",")} tree: ${tree} checks: ${checks.join(",")} -->`;
+export const formatGroupMarker = (marker) => groupText(marker, listed(marker.results));
+
+/** formatGroupMarker's text, or its parts, as formatMarkers. */
+export const formatGroupMarkers = (marker) => inParts(listed(marker.results), (checks, part) => groupText(marker, checks, part));
+
+const listed = (results) => Object.entries(results).map(([c, r]) => `${c}=${r}`);
+
+function groupText({ verdict, branch, base, prs, tree }, checks, part) {
+  return `<!-- group-checks: ${verdict} base: ${branch}@${base} prs: ${prs.map((p) => `#${p.pr}@${p.head}`).join(",")} tree: ${tree}${part ? ` part: ${part}` : ""} checks: ${checks.join(",")} -->`;
 }
 
 /**
  * The group markers among a PR's comments, oldest first, each as
- * formatGroupMarker takes it, or `{ why }` when it does not count. It counts only from an author maintainerMarker takes, in an unedited
+ * formatGroupMarker takes it, or `{ why }` when it does not count, as one in
+ * parts does not before its last (partReader). It counts only from an author maintainerMarker takes, in an unedited
  * comment.
  */
 export function groupMarkers({ comments, canWrite = () => true, env = process.env }) {
   const all = [];
+  const readPart = partReader();
   for (const c of gateComments({ comments, canWrite, env })) {
     for (const [near] of String(c.body ?? "").matchAll(GROUP_NEAR)) {
       const m = near.match(GROUP_MARKER);
-      const results = m && checkResults(m[6]);
+      const own = m && checkResults(m[7]);
+      const counts = own && ours(c, env) && !edited(c);
+      const { results, why } = readPart(counts ? m[6] : null, [login(c.author?.login), ...(m ?? []).slice(1, 6)], own ?? {});
       if (!ours(c, env)) all.push({ why: "the newest one is not from the maintainer's account or the reviewer App" });
       else if (edited(c)) all.push({ why: "the newest one is in an edited comment" });
-      else if (!results) all.push({ why: "the newest one is not in the exact form, or names a check twice" });
+      else if (!own) all.push({ why: "the newest one is not in the exact form, or names a check twice" });
+      else if (why) all.push({ why });
       else {
         all.push({
           verdict: m[1], branch: m[2], base: m[3],

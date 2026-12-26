@@ -70,7 +70,7 @@ import {
   patternToRegex,
 } from "./merge-when-green.mjs";
 import { goldenSpecs } from "./golden-specs.mjs";
-import { formatMarker } from "./markers.mjs";
+import { formatMarkers } from "./markers.mjs";
 import { readSpecs } from "./read-specs.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
@@ -486,16 +486,19 @@ export function noTestLine(results) {
 export const acceptable = (check, result) =>
   result === "pass" || ranNoTest(check, result);
 
-/** The result block: the marker the reviewer posts. */
+/** Between the parts of a marker too long for one comment. */
+export const NEXT_PART = "\n\nthe next part, in a comment of its own, after the one above:\n\n";
+
+/** The result block: the marker for the review's summary, in parts when one comment cannot hold it. */
 export function resultBlock({ sha, tier, results }) {
   const pass = results.every((r) => acceptable(r.check, r.result));
-  return formatMarker({
+  return formatMarkers({
     kind: "review",
     verdict: pass ? "pass" : "fail",
     sha,
     tier,
     checks: results.map((r) => `${r.check}=${r.result}`),
-  });
+  }).join(NEXT_PART);
 }
 
 /**
