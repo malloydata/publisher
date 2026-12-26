@@ -1,0 +1,210 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Every source that what a query reads is built on: for a table that must not
+ * be answered live, whether a query reads the source it stores.
+ *
+ * A compiled query names the sources it reads, never all that they refine:
+ * Malloy records no base for an extension of a table-backed source, and gives a
+ * source written in place (`join_one: s is orders extend { … }`) no
+ * `sourceID`. What the compiled model shows of either comes from the source
+ * map, and the rest from the declaration's own text, as the served copy reads
+ * it (kept_ancestors.ts).
+ *
+ * Pure.
+ */
+
+import {
+   type DeclarationLookup,
+   declaredBaseID,
+   declaredStageBase,
+   keptAncestorChainOrDeclared,
+} from "./kept_ancestors";
+import { namesWritten, writtenBaseName } from "./declaration_text";
+import { detachedNode, type SourceMap } from "./source_map";
+
+/** Where a model's declarations and their text are read. */
+interface DeclarationTexts {
+   map: SourceMap;
+   fileText(url: string): string | undefined;
+   /** A declaration `map` does not hold. */
+   elsewhere?: DeclarationLookup;
+}
+
+/** A compiled source, as {@link sourcesBuiltOn} reads one. */
+interface CompiledSource {
+   sourceID?: unknown;
+   as?: unknown;
+   name?: unknown;
+   fields?: unknown;
+   location?: {
+      url?: unknown;
+      range?: Parameters<typeof writtenBaseName>[1];
+   };
+}
+
+/** What a compiled query reads, and where the sources it names were declared. */
+export interface QueryReads {
+   /** The `sourceID`s it names. */
+   ids: Iterable<string>;
+   /** The compiled sources it reads. */
+   sources: readonly unknown[];
+   /** The query's own text. */
+   text?: string;
+   /**
+    * Whether it was compiled over the served copy, whose places are not the
+    * author's: a source written in place is then found by its name in the
+    * author's declaration.
+    */
+   ofCopy?: boolean;
+   /** Whether a stored table answers for `sourceID`: what it is built on is not read. */
+   answered?(sourceID: string): boolean;
+}
+
+/**
+ * The `sourceID`s that what a query reads is built on, those it names
+ * included. A base that nothing shows is left out.
+ */
+export function sourcesBuiltOn(
+   reads: QueryReads,
+   texts: DeclarationTexts,
+): Set<string> {
+   const { map, fileText, elsewhere } = texts;
+   const out = new Set<string>();
+   const next = [
+      ...reads.ids,
+      ...writtenInPlace(reads, texts),
+      ...namedByCaller(reads, texts),
+   ];
+   for (let id = next.pop(); id !== undefined; id = next.pop()) {
+      if (out.has(id)) continue;
+      out.add(id);
+      if (reads.answered?.(id)) continue;
+      const def = nodeOf(id, texts)?.def;
+      const url = (def as CompiledSource | undefined)?.location?.url;
+      if (!def || typeof url !== "string") continue;
+      const kept = keptAncestorChainOrDeclared(
+         map,
+         id,
+         url,
+         fileText,
+         elsewhere,
+      );
+      // One that its text alone shows, whatever follows the name (`include { … }`).
+      const written = baseWritten(def as CompiledSource, texts);
+      const stage = declaredStageBase(map, def, url, fileText, elsewhere);
+      // Each nearest first, and none past the first whose table answers.
+      const chains = [map.chainOf(def), kept.map((a) => a.sourceID)].map(
+         (chain) => {
+            const at = chain.findIndex((up) => reads.answered?.(up));
+            return at < 0 ? chain : chain.slice(0, at + 1);
+         },
+      );
+      next.push(...chains.flat());
+      const cut = chains.flat().some((up) => reads.answered?.(up));
+      if (!cut) {
+         next.push(...[written, stage].filter((up) => up !== undefined));
+      }
+   }
+   return out;
+}
+
+function nodeOf(sourceID: string, { map, elsewhere }: DeclarationTexts) {
+   return map.node(sourceID) ?? detachedNode(elsewhere?.(sourceID));
+}
+
+/** What the sources a query reads that no file declares under a name are built on. */
+function writtenInPlace(reads: QueryReads, texts: DeclarationTexts): string[] {
+   const out: string[] = [];
+   const seen = new Set<unknown>();
+   const visit = (read: CompiledSource, inFile: CompiledSource | undefined) => {
+      if (seen.has(read)) return;
+      seen.add(read);
+      const declared =
+         typeof read.sourceID === "string"
+            ? nodeOf(read.sourceID, texts)?.def
+            : undefined;
+      // As the model's author wrote it.
+      const own = reads.ofCopy ? inFile : read;
+      const base = declared || !own ? undefined : baseWritten(own, texts);
+      if (base !== undefined) out.push(base);
+      const written = (declared ?? own) as CompiledSource | undefined;
+      for (const join of joinsOf(read)) {
+         visit(
+            join,
+            joinsOf(written).find((j) => nameOf(j) === nameOf(join)),
+         );
+      }
+   };
+   for (const read of reads.sources as readonly CompiledSource[]) {
+      // Of the copy, under a name: one inside another is visited there.
+      if (typeof read.sourceID === "string" || !reads.ofCopy) {
+         visit(read, undefined);
+      }
+   }
+   return out;
+}
+
+/**
+ * Every source of the model that the query's own text names, when the query
+ * writes a source it reads (`source: mine is orders extend { … }`, a join over an
+ * extension). The compiled query does not say what such a source is built on, and
+ * a query reaches a source of the model only by its name. So nothing is missed,
+ * and too much can be named: a source the text declares and does not read, or a
+ * field or an alias that has a source's name.
+ */
+function namedByCaller(reads: QueryReads, { map }: DeclarationTexts): string[] {
+   const { sources, text } = reads;
+   if (text === undefined || !sources.some(isCallers)) return [];
+   const names = namesWritten(text);
+   // Not to be read: any of them.
+   if (!names) return map.nodes().map((n) => n.sourceID);
+   return names
+      .map((name) => map.sourceIDOf(name))
+      .filter((id) => id !== undefined);
+}
+
+/** Whether the text of a query writes `source`, and no file of the package. */
+function isCallers(source: unknown): boolean {
+   const url = (source as CompiledSource).location?.url;
+   return typeof url === "string" && url.startsWith("internal://query/");
+}
+
+const nameOf = (field: CompiledSource) => field.as ?? field.name;
+
+function joinsOf(source: CompiledSource | undefined): CompiledSource[] {
+   return Array.isArray(source?.fields)
+      ? source.fields.filter((f) => typeof f?.join === "string")
+      : [];
+}
+
+/**
+ * What a source is built on by its own place: the declaration it was compiled
+ * from, whose place it keeps when a query extends one, else the base that the
+ * text of its file names there.
+ */
+function baseWritten(
+   source: CompiledSource,
+   { map, fileText, elsewhere }: DeclarationTexts,
+): string | undefined {
+   const { url, range } = source.location ?? {};
+   if (typeof url !== "string" || !range) return undefined;
+   const same = map.nodes().find((n) => {
+      const at = (n.def as CompiledSource).location;
+      return (
+         n.sourceID !== source.sourceID &&
+         at?.url === url &&
+         at.range?.start.line === range.start.line &&
+         at.range.start.character === range.start.character
+      );
+   });
+   if (same) return same.sourceID;
+   const text = fileText(url);
+   const name = text === undefined ? undefined : writtenBaseName(text, range);
+   return text === undefined || name === undefined
+      ? undefined
+      : declaredBaseID(name, url, text, fileText, (id) =>
+           nodeOf(id, { map, fileText, elsewhere }),
+        );
+}

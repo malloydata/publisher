@@ -203,6 +203,7 @@ import {
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
+   unaddressedHandle,
 } from "../domain/binding";
 import {
    isDeclineOf,
@@ -1501,7 +1502,8 @@ export class RollupVariantServe {
       const plannedId =
          sourceEntityId ??
          (sourceID !== undefined
-            ? this.host.catalog()?.planned.get(sourceID)?.sourceEntityId
+            ? (this.host.catalog()?.planned.get(sourceID)?.sourceEntityId ??
+              unaddressedHandle(sourceID))
             : undefined);
       const expiredId = staleDatabase
          ? sourceEntityId
@@ -1519,6 +1521,7 @@ export class RollupVariantServe {
          : new LegDecline("rollup_not_built", "the rollup has no fresh table", {
               // Its planned table: a `refuse` fallback refuses the query it
               // covers rather than let the base answer live (model_serving.ts).
+              // One with no address is held under a handle of its own.
               ...(plannedId !== undefined ? { tableIds: [plannedId] } : {}),
            });
    }

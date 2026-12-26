@@ -76,6 +76,8 @@ import {
    makeSnapshot,
    pin,
    type Snapshot,
+   type UnplannedReason,
+   unaddressedHandle,
    underCompilerKeys,
    withExtracts,
    withoutStoredTables,
@@ -1144,6 +1146,7 @@ export class BindingLifecycle implements BoundTables {
             sourceIDs: string[];
             built: boolean;
             withdrawn?: boolean;
+            unplanned?: UnplannedReason;
          }
       >();
       // What the bound manifest names, before the bind left anything out:
@@ -1190,6 +1193,7 @@ export class BindingLifecycle implements BoundTables {
             sourceName: refused.name,
             sourceIDs: [sourceID],
             built: false,
+            unplanned: refused.reason as UnplannedReason,
          });
       }
       return out;
@@ -2912,11 +2916,3 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       onDryRunFallback: logDryRunFallback,
       host: HOST_COLLATIONS,
    });
-
-/**
- * The handle a refused `refuse` source with no address is held under: no
- * stored address takes this form (an address is a hex digest).
- */
-export function unaddressedHandle(sourceID: string): string {
-   return `unaddressed:${sourceID}`;
-}

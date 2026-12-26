@@ -30,6 +30,7 @@ import {
    refusalFindingFor,
    refusalOf,
    sourceIDsReached,
+   sourcesReached,
    type InputVerdict,
 } from "../inputs/refusal";
 import { recordSourceRefused } from "../inputs/inputs_metrics";
@@ -135,7 +136,10 @@ import {
    type ResultRows as Float4ResultRows,
    roundFloat4AsLive,
 } from "./live_float4";
-import type { Binding } from "../materialization/domain/binding";
+import type {
+   Binding,
+   UnplannedReason,
+} from "../materialization/domain/binding";
 import {
    readPreparedQuery,
    resolveStructRef,
@@ -144,6 +148,7 @@ import {
 import { refusesPastBound } from "../materialization/domain/freshness";
 import {
    tableExpiredFinding,
+   unplannedTableWhy,
    type UnservedTableCode,
 } from "../inputs/binding_check";
 import type { ServedCopyServe } from "../materialization/serve/served_copy_serve";
@@ -409,6 +414,10 @@ export interface ModelServingHost {
    onWarehouseRejection?(): void;
    /** The `sourceID`s `struct` derives from, itself first (materialization's source map). */
    sourceChainOf?(struct: unknown, modelDef: unknown): readonly string[];
+   /** Every source that what a query reads is built on, whatever file declares it. */
+   sourcesBuiltOn?(
+      reads: Parameters<ServedCopyServe["sourcesBuiltOn"]>[0],
+   ): ReadonlySet<string>;
    /**
     * The package's extract targets, as a query's checks read them
     * (extracts/extract_query_checks.ts); empty, or absent, with none.
@@ -998,10 +1007,10 @@ export class ModelServing {
       try {
          const compiled = await compiledQueryOf(runnable);
          const modelDef = compiled.modelDef ?? this.host.modelDef();
-         const ids = sourceIDsReached(
-            compiled.query,
-            modelDef?.contents as Record<string, unknown> | undefined,
-         );
+         const contents = modelDef?.contents as
+            | Record<string, unknown>
+            | undefined;
+         const ids = sourceIDsReached(compiled.query, contents);
          // The queried source's refinement chain, through the model's
          // registry, so a base refined in another file is reached too.
          const ref = (compiled.query as { structRef?: unknown } | undefined)
@@ -1012,7 +1021,24 @@ export class ModelServing {
          ) ?? []) {
             ids.add(up);
          }
-         reached = ids;
+         // And what those are built on that the compiled query does not show.
+         // A rollup's, a view's or a named query's table stands for all of it.
+         reached =
+            answer.leg === "live" || answer.leg === "served"
+               ? (this.host.sourcesBuiltOn?.({
+                    ids,
+                    sources: sourcesReached(compiled.query, contents),
+                    text: ctx.request.query,
+                    ...(answer.leg === "served" && {
+                       ofCopy: true,
+                       answered: (id: string) =>
+                          pinned.snapshot.bindings.some(
+                             (b) =>
+                                b.sourceIDs?.includes(id) && pinned.serves(b),
+                          ),
+                    }),
+                 }) ?? ids)
+               : ids;
       } catch {
          // What the query reaches is not known: fail closed, since a table
          // that refuses live has no stored answer here.
@@ -1104,10 +1130,21 @@ export class ModelServing {
     */
    private throwUnserved(
       ctx: QueryContext,
-      table: { sourceName: string; code: UnservedTableCode },
+      table: {
+         sourceName: string;
+         code: UnservedTableCode;
+         unplanned?: UnplannedReason;
+      },
       asOf: Date,
    ): never {
-      this.throwExpired(ctx, table.sourceName, asOf, table.code);
+      const { sourceName, code, unplanned } = table;
+      this.throwExpired(
+         ctx,
+         sourceName,
+         asOf,
+         code,
+         unplanned && unplannedTableWhy(unplanned),
+      );
    }
 
    /** 409 `SOURCE_REFUSED` with `load-table-expired` (or `code`) for `sourceName`. */
@@ -1116,20 +1153,23 @@ export class ModelServing {
       sourceName: string,
       asOf: Date,
       code: UnservedTableCode = "load-table-expired",
+      /** In place of what the code says of itself. */
+      why?: string,
    ): never {
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
+      const finding = tableExpiredFinding(
+         sourceName,
+         {
+            environment: ctx.request.queryMetadataInput?.environment ?? "",
+            package: this.host.packageName,
+         },
+         asOf,
+         undefined,
+         code,
+      );
       throw new SourceRefusedError(
          sourceName,
-         tableExpiredFinding(
-            sourceName,
-            {
-               environment: ctx.request.queryMetadataInput?.environment ?? "",
-               package: this.host.packageName,
-            },
-            asOf,
-            undefined,
-            code,
-         ),
+         why === undefined ? finding : { ...finding, why },
       );
    }
 
@@ -2576,7 +2616,13 @@ const COVERING_DECLINES = new Set([
 function refusingCoveringTable(
    answer: Answer,
    store: Pinned["store"],
-): { sourceName: string; code: UnservedTableCode } | undefined {
+):
+   | {
+        sourceName: string;
+        code: UnservedTableCode;
+        unplanned?: UnplannedReason;
+     }
+   | undefined {
    for (const c of answer.considered) {
       const declines = [
          ...(c.code !== undefined
@@ -2594,8 +2640,8 @@ function refusingCoveringTable(
             const refusal = store.refusalAt(id);
             if (refusal) {
                return {
+                  ...refusal,
                   sourceName: refusal.sourceName ?? ("name" in d ? d.name : id),
-                  code: refusal.code,
                };
             }
          }

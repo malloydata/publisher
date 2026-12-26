@@ -147,6 +147,48 @@ source: s is lake.table('t') -> { group_by: k }
       expect(await answers("refuse")).toBe("live");
    });
 
+   it("is the fallback's answer for a rollup, a view and a query whose address cannot be computed", async () => {
+      const answers = async (fallback: string) => {
+         const keys = `freshness.window="1h" freshness.fallback="${fallback}"`;
+         // No query reads the join, whose table has no address.
+         const pkg = await load({
+            "m.malloy": `##! experimental { persistence composite_sources virtual_source }
+type: ext__t is { k :: string }
+source: ext is lake.virtual('nowhere')::ext__t extend { primary_key: k }
+source: x is lake.table('t') extend {
+  join_one: ext on k = ext.k
+  #(rollup) grain=[k] ${keys}
+  measure: n is count()
+  #(materialize) ${keys}
+  view: v is { group_by: k; aggregate: longest is max(length(k)) }
+}
+source: joined is lake.table('t') extend { join_one: ext on k = ext.k }
+#(materialize) ${keys}
+query: q is joined -> { group_by: k; aggregate: shortest is min(length(k)) }
+`,
+         });
+         expect(refusals(pkg)).toEqual(
+            Array(3).fill(["address_unresolved", fallback === "refuse"]),
+         );
+         expect(planned(pkg)).toEqual([]);
+         return Promise.all(
+            [
+               "run: x -> { group_by: k; aggregate: n }",
+               "run: x -> v",
+               "run: q",
+               // Covered by none of the three.
+               "run: x -> { aggregate: m is min(k) }",
+            ].map((query) => answerOf(pkg, "m.malloy", query)),
+         );
+      };
+      const refused = await answers("refuse");
+      expect(refused.map((a) => a[1])).toEqual([
+         ...Array(3).fill("load-table-unbuilt"),
+         "i",
+      ]);
+      expect(await answers("live")).toEqual(Array(4).fill("live"));
+   });
+
    it("is its stored base's answer for a rollup the plan does not hold", async () => {
       const answers = async (fallback: string) => {
          const pkg = await load({

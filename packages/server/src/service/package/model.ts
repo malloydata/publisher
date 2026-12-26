@@ -4114,6 +4114,8 @@ export class Model {
          inputVerdicts: () => this.inputRefusals?.(),
          onWarehouseRejection: () => this.inputRecheck?.(),
          sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
+         sourcesBuiltOn: (reads) =>
+            this.servedCopy.sourcesBuiltOn(reads, this.modelDef),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

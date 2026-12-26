@@ -4,6 +4,7 @@
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
 import * as path from "path";
 import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
@@ -14,6 +15,7 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../governance/access_record";
+import { SourceRefusedError } from "../../../errors";
 import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../core/identity";
 import { QueryPrivileges } from "../../query/model_query_request";
@@ -62,8 +64,11 @@ source: ev_all is ev extend {
 
 const QUERY = "run: ev_all -> { group_by: region; aggregate: total, n }";
 
-/** The catalog read of `ev` fails while `failing.on`; nothing else does. */
-const failing = { on: false };
+/**
+ * The catalog read of `ev` fails while `failing.on`, and leaves the column
+ * `amt` out while `failing.hidesColumn`; nothing else does.
+ */
+const failing = { on: false, hidesColumn: false };
 
 describe("an upstream table whose catalog read fails", () => {
    let root: string;
@@ -72,6 +77,8 @@ describe("an upstream table whose catalog read fails", () => {
    let repo: ResourceRepository;
    let env: Environment;
    let service: MaterializationService;
+   /** The package {@link pkg} reads. */
+   let name = PKG;
    let restoreSettings: () => void;
    let describeSpy: { mockRestore(): void };
 
@@ -87,8 +94,16 @@ describe("an upstream table whose catalog read fails", () => {
          this: MalloyDuckDB,
          ...args: Parameters<typeof runSQL>
       ) {
-         if (failing.on && args[0] === "DESCRIBE SELECT * FROM ev") {
-            return Promise.reject(new Error("catalog unavailable"));
+         if (args[0] === "DESCRIBE SELECT * FROM ev") {
+            if (failing.on) {
+               return Promise.reject(new Error("catalog unavailable"));
+            }
+            if (failing.hidesColumn) {
+               return runSQL.apply(this, args).then((read) => ({
+                  ...read,
+                  rows: read.rows.filter((r) => r.column_name !== "amt"),
+               }));
+            }
          }
          return runSQL.apply(this, args);
       });
@@ -105,6 +120,8 @@ describe("an upstream table whose catalog read fails", () => {
 
    afterEach(async () => {
       failing.on = false;
+      failing.hidesColumn = false;
+      name = PKG;
       describeSpy.mockRestore();
       await env?.closeAllConnections().catch(() => undefined);
       await disposeTempStorage({ db, root });
@@ -127,7 +144,7 @@ describe("an upstream table whose catalog read fails", () => {
    }
 
    const pkg = (reload = false): Promise<Package> =>
-      env.getPackage(parsePackageName(PKG), reload);
+      env.getPackage(parsePackageName(name), reload);
 
    async function addressOf(): Promise<string | undefined> {
       return Object.values((await pkg()).getBuildPlan()?.sources ?? {}).find(
@@ -256,4 +273,169 @@ describe("an upstream table whose catalog read fails", () => {
       expect(still.kind).toBe("materialized");
       expect(still.served).toBe(still.live);
    }, 120_000);
+
+   describe("under a rollup, a stored view and a stored query", () => {
+      const model = (fallback: string) => {
+         const keys = `freshness.window="1h" freshness.fallback="${fallback}"`;
+         return `source: ev is warehouse.table('ev')
+source: sales is ev extend {
+  #(rollup) grain=["region"] ${keys}
+  measure: total is amt.sum()
+  #(materialize) ${keys}
+  view: by_region is { group_by: region; aggregate: most is amt.max() }
+}
+#(materialize) ${keys}
+query: lowest is ev -> { group_by: region; aggregate: low is amt.min() }
+`;
+      };
+      const QUERIES = {
+         rollup: "run: sales -> { group_by: region; aggregate: total }",
+         view: "run: sales -> by_region",
+         query: "run: lowest",
+      };
+
+      /** Each query's answer: what served it, or its refusal. */
+      async function answers(queries: Record<string, string> = QUERIES) {
+         const served = (await pkg()).getModel("model.malloy")!;
+         const out: Record<string, string> = {};
+         for (const [form, query] of Object.entries(queries)) {
+            try {
+               const { path: by } = await served.runQuery(unrecordedAudit(), {
+                  query,
+               });
+               out[form] = (by?.servedBy as { kind?: string })?.kind ?? "live";
+            } catch (error) {
+               if (!(error instanceof SourceRefusedError)) throw error;
+               expect(error.finding.code).toBe("load-table-unbuilt");
+               out[form] = error.message;
+            }
+         }
+         return out;
+      }
+      const all = (matching: string) => ({
+         rollup: expect.stringContaining(matching),
+         view: expect.stringContaining(matching),
+         query: expect.stringContaining(matching),
+      });
+      const reasons = async () =>
+         Object.values((await pkg()).getBuildPlan()?.refusedSources ?? {}).map(
+            (r) => r.reason,
+         );
+
+      async function loadUnread(fallback: string): Promise<void> {
+         writePackageFiles(
+            path.join(envPath, PKG),
+            { "model.malloy": model(fallback) },
+            { manifest: { name: PKG, description: "fixture" } },
+         );
+         failing.on = true;
+         await freshProcess();
+         expect(await reasons()).toEqual(Array(3).fill("upstream_unread"));
+      }
+
+      it("refuses each declared `refuse` until a reload reads the catalog again and a build follows, as it says", async () => {
+         await loadUnread("refuse");
+         const unread = all("This does not clear by itself");
+         expect(await answers()).toEqual(unread);
+
+         // The catalog answers again: neither a query nor a build reads it.
+         failing.on = false;
+         expect(await answers()).toEqual(unread);
+         await build();
+         expect(await answers()).toEqual(unread);
+
+         await pkg(true);
+         expect(await reasons()).toEqual([]);
+         const planned = await answers();
+         expect(planned).toEqual(all("is refused"));
+         expect(Object.values(planned).join()).not.toContain("by itself");
+
+         expect((await build()).status).toBe("MANIFEST_FILE_READY");
+         expect(await answers()).toEqual({
+            rollup: "rollup",
+            view: "view",
+            query: "query",
+         });
+      }, 120_000);
+
+      it("refuses a published version's until its reload reads the catalog again", async () => {
+         const files = path.join(root, "to-publish");
+         writePackageFiles(
+            files,
+            { "model.malloy": model("refuse") },
+            {
+               manifest: {
+                  name: "pv",
+                  description: "fixture",
+                  version: "1.0.0",
+               },
+            },
+         );
+         env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
+         const download = async (to: string) => {
+            await fs.promises.cp(files, to, { recursive: true });
+         };
+         env.bindVersions(repo, ENV_ID, { downloaderFor: () => download });
+         failing.on = true;
+         await env.getVersionService()!.publish("pv", download, {
+            sourceLocation: files,
+            promotion: "on-publish",
+         });
+         name = "pv";
+         const unread = all("This does not clear by itself");
+         expect(await answers()).toEqual(unread);
+         failing.on = false;
+         expect(await answers()).toEqual(unread);
+
+         await env.recheckVersion("pv", "1.0.0", "reload");
+         expect(await reasons()).toEqual([]);
+         expect(Object.values(await answers()).join()).not.toContain(
+            "by itself",
+         );
+      }, 120_000);
+
+      it("refuses each that reads a column with no type, and its source, only under `refuse`", async () => {
+         const answered = async (fallback: string) => {
+            writePackageFiles(
+               path.join(envPath, PKG),
+               {
+                  "model.malloy": `${model(fallback)}
+#(materialize) freshness.window="1h" freshness.fallback="${fallback}"
+source: stored is ev -> { group_by: region; aggregate: total is amt.sum() }
+`,
+               },
+               { manifest: { name: PKG, description: "fixture" } },
+            );
+            failing.hidesColumn = true;
+            await freshProcess();
+            expect(await reasons()).toEqual(
+               Array(4).fill("address_unresolved"),
+            );
+            return answers({
+               ...QUERIES,
+               source: "run: stored -> { group_by: region, total }",
+            });
+         };
+         const refused = "its table has no address";
+         expect(await answered("refuse")).toEqual({
+            ...all(refused),
+            source: expect.stringContaining(refused),
+         });
+         expect(await answered("live")).toEqual({
+            rollup: "live",
+            view: "live",
+            query: "live",
+            source: "live",
+         });
+      }, 120_000);
+
+      it("answers each declared `live` live", async () => {
+         await loadUnread("live");
+         expect(await answers()).toEqual({
+            rollup: "live",
+            view: "live",
+            query: "live",
+         });
+      }, 120_000);
+   });
 });
