@@ -76,6 +76,7 @@ import {
 } from "../../path_safety";
 import {
    type EnvironmentRecord as DbEnvironment,
+   type PackageListRecord,
    type ResourceRepository,
 } from "../../storage/DatabaseInterface";
 import {
@@ -122,10 +123,6 @@ import {
    type PackageListingOptions,
    type EnvironmentUpdate,
 } from "../environment/environment";
-import {
-   type PackageListEntry,
-   packageListEntryOf,
-} from "../environment/package_list";
 import {
    builtinDirectoryOwner,
    builtinNameTakenWarning,
@@ -3963,16 +3960,13 @@ export class EnvironmentStore
       });
    }
 
-   /** The packages the catalog holds for an environment that is not loaded, as its list answers them: none for a new name. */
+   /** The packages the catalog holds for an environment that is not loaded: none for a new name. */
    private async storedPackages(
       environmentName: string,
-   ): Promise<PackageListEntry[]> {
+   ): Promise<PackageListRecord[]> {
       const repository = this.storageManager.getRepository();
       const row = await repository.getEnvironmentByName(environmentName);
-      if (!row) return [];
-      return (await repository.listPackageEntries(row.id)).map((record) =>
-         packageListEntryOf(environmentName, record, false),
-      );
+      return row ? repository.listPackageEntries(row.id) : [];
    }
 
    /** The packages a create installs, checked: the body's, or its name's in the config; undefined when it installs none and writes the readme instead. */

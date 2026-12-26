@@ -37,6 +37,7 @@ import {
 import type {
    CapturedVersionContract,
    LastCompile,
+   PackageListRecord,
    ReadOutcome,
    ResourceRepository,
    StoredVersionContract,
@@ -1949,7 +1950,7 @@ export class Environment {
       connections: ApiConnection[],
       storageDestinations: ApiConnection[],
       refuseChange: (change: EnvironmentUpdate) => Promise<void>,
-      packages: PackageListEntry[],
+      packages: PackageListRecord[],
       readme?: string,
    ): Promise<ApiEnvironment> {
       const checked = Environment.refuseCreate(
@@ -1970,7 +1971,9 @@ export class Environment {
          },
          checked.assembled.apiConnections,
          checked.destinations,
-         packages,
+         packages.map((record) =>
+            packageListEntryOf(environmentName, record, false),
+         ),
       );
    }
 
