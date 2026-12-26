@@ -58,6 +58,8 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `rollup_stale`, `served_copy_stale`, `view_stale`, `query_stale`: the
  *   table the leg would read is past its freshness bound, so the query's pin
  *   leaves it out (within the bound it is read, marked stale).
+ * - `rollup_not_served`, `view_not_served`: the model over the table was saved,
+ *   and its save could not be read. The next query reads it again.
  * - `served_copy_time_zone`: the query sets a timezone over a stored computed
  *   dimension; `served_copy_not_served`: the copy (or the queried source
  *   in it) carries a `served-copy-not-served` warning; `served_copy_opt_out`:
@@ -102,12 +104,14 @@ const DECLINES = {
    rollup_time_zone: { reason: "TIME_ZONE" },
    rollup_not_built: { reason: "NOT_BUILT" },
    rollup_stale: { reason: "STALE" },
+   rollup_not_served: { reason: "NOT_SERVED", code: "served_copy" },
    rollup_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_missing_field: { reason: "MISSING_FIELD" },
    view_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    view_not_built: { reason: "NOT_BUILT" },
    view_stale: { reason: "STALE" },
+   view_not_served: { reason: "NOT_SERVED", code: "served_copy" },
    query_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    query_missing_field: { reason: "MISSING_FIELD" },
    query_shape_mismatch: { reason: "SHAPE_MISMATCH" },
@@ -169,6 +173,9 @@ export type ServedCopyDeclineCode = Extract<
 
 /** The leg a code belongs to, by its prefix. */
 type DecliningLeg = "rollup" | "view" | "query" | "served_copy";
+
+/** Why a leg declines, in the caller's terms, for a table that is lost (`Snapshot.lost`). */
+export const LOST_DETAIL = "the table is not where its connection points";
 
 /**
  * A leg that did not answer one query: expected, so logged quietly. Its

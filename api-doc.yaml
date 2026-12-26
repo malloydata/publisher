@@ -8273,7 +8273,10 @@ components:
             at plan (`RefusedSource.reason` `upstream_unread`) and answered
             live. Each names the generation it judged in
             `table`, so a consumer drops a verdict about a table it has since
-            replaced. An open set.
+            replaced. An `awaiting_build` verdict carries `manifest_unread`,
+            from 0.31.0, where this server could not read the manifest that names
+            the version's tables: the table may be built, and is served once the
+            manifest is read. An open set.
         table:
           type: object
           required: [physicalTableName]
@@ -13256,8 +13259,9 @@ components:
             name (a `private` or `internal` grain dimension is left out), so
             two rollups of one source can be told apart ("the rollup of
             `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
-            rollup of a source with a row-level gate or one read past an entry
-            point's gate, used or skipped (a gate's fields are grain
+            rollup of a source with a row-level gate or one read past the gate
+            of an entry point or of a source that the query joins, used or
+            skipped (a gate's fields are grain
             dimensions, and the report never names what a gate reads), and for
             any other kind of table.
           items:
@@ -13311,6 +13315,33 @@ components:
             router before any leg tried it).
         comparison:
           $ref: "#/components/schemas/QueryPathComparison"
+        queryKind:
+          type: string
+          enum:
+            [through_join, extension, query_measure, named_views, no_view]
+          description: >-
+            For a rollup, used or skipped: what kind of query met it. The first
+            that fits, in this order: `through_join`, the rollup is of a source
+            the query joins, or of one that such a source is built on, and the
+            queried source is not itself built on it;
+            `extension`, the query runs on a source that is built on the
+            rollup's: it extends that source, here or in the query's own text,
+            or is a query over it (another name with nothing added does not
+            count); `query_measure`, the query defines a measure of its own;
+            `named_views`, it reads named views; `no_view`, none of these. Never
+            a name or a text of the query. A rollup is listed for the usual ways
+            to reach its source, not for every one, so counts of these are
+            estimates. Absent for any other kind of table.
+        viewCount:
+          type: integer
+          minimum: 0
+          description: >-
+            For a rollup, whatever its `queryKind`: how many of the queried
+            source's named views the query reads, each once, nested ones
+            included. A view that another is written over (`view: a is b + {
+            … }`) is not counted, nor is one that a named query runs, nor one run
+            on a source extended after `run:` (`run: s extend {} -> v`). Absent for
+            any other kind of table.
 
     QueryPathComparison:
       type: object
@@ -15097,6 +15128,27 @@ components:
             known to be unbuilt; retry shortly. The refusal is the
             destination's, not this pod's.
 
+            INPUT_CHECK_PENDING, on a 503 with `Retry-After: 5`, means the
+            query reads a table or a `.sql()` source that no check has
+            judged since the version was loaded or its connection was edited,
+            and the check it waited for did not finish. Nothing is known to be
+            wrong; retry shortly.
+
+            STORED_TABLE_UNAVAILABLE, on a 503 with `Retry-After: 60`, means the
+            query reads a stored table that is past its freshness bound, or no
+            longer where its connection points, and one of its sources must
+            not be answered live (`freshness.fallback="refuse"`). The
+            message names the source whose table must be rebuilt; retry after
+            that. An extract does not cause it: the query reads the extract
+            from its own copy, and the rest live.
+
+            PACKAGE_MANIFEST_UNAVAILABLE, on a 503 with `Retry-After: 60`, means
+            this server cannot read the manifest that names the version's stored
+            tables, and has no record of what it named, and one of the query's
+            sources must not be answered live. `retry` is `other_replica`:
+            another server may have the tables. This one reads the manifest again
+            every minute, and answers every other query meanwhile.
+
             EXTRACT_DECLARATIONS_UNREADABLE, on a 503 with no `Retry-After`,
             means a package-scoped route on a managed connection (its
             connection, schema, table and SQL routes) was refused because the
@@ -15552,7 +15604,8 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_SECRET_UNREADABLE, CONNECTION_NOT_FOUND,
             CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
-            EXTRACT_DECLARATIONS_UNREADABLE,
+            EXTRACT_DECLARATIONS_UNREADABLE, INPUT_CHECK_PENDING,
+            STORED_TABLE_UNAVAILABLE, PACKAGE_MANIFEST_UNAVAILABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
@@ -16894,9 +16947,11 @@ components:
             be computed: a build Malloy could not key, a connection whose
             identity did not resolve, a definition whose text was not read, a
             `virtual()` read, a `.sql()` read whose output is not recorded,
-            or an input that is not among its ancestors; `message` names
-            which. It alone is not built, and the rest of the package is; it
-            is answered live, or refused with `load-table-unbuilt` when its
+            an input that is not among its ancestors, or, where its
+            `freshness.fallback` is `refuse`, an address it shares with a
+            source on another connection; `message` names which. It alone is
+            not built, and the rest of the package is; it is answered live,
+            or refused with `load-table-unbuilt` when its
             `freshness.fallback` is `refuse`); a row-level gate the
             table could not keep, named by the gate's kind, `access_filter`
             for a row filter (`#(access_filter)`, any of the gates that

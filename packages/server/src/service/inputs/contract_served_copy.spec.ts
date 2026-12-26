@@ -25,7 +25,8 @@ import type { Binding } from "../materialization/domain/binding";
 import { unrecordedAudit } from "../governance/access_record";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import type { Model } from "../package/model";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import type { VersionContract } from "./contract";
 
 usePackageLoadPool();
@@ -67,7 +68,11 @@ function connect(): void {
 }
 
 async function load(): Promise<Model> {
-   const pkg = await Package.create("env", "shop", temp.dir, config, false, {
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: config,
       versionId: "1.0.0",
       ...(contract ? { inputs: { contract, refuseFailedModels: true } } : {}),
    });

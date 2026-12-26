@@ -30,6 +30,7 @@ import {
    type VersionRef,
 } from "../service/core/identity";
 import { statementTimeoutFor } from "../settings/registry/timeouts";
+import { packageToAnswer, withModel } from "../service/package/load_package";
 
 /**
  * The environment a query names, admitted for query traffic: shed load (503)
@@ -73,9 +74,9 @@ export async function resolveQueryModel(
       environmentStore,
       parseEnvironmentName(names.environmentName),
    );
-   const pkg = await environment.getPackage(
+   const pkg = await packageToAnswer(
+      environment,
       parsePackageName(names.packageName),
-      false,
       { versionId: names.version },
    );
    const modelPath = tryParseModelPath(names.modelPath);
@@ -152,7 +153,11 @@ export async function runModelQuery(
    assertResultTagCopies(outcome.result);
    const renderLogs = filterPublisherOwnedRenderLogs(
       validateRenderTags(outcome.result),
-      pkg.getModel(modelPath)?.carriesReportTag() ?? false,
+      await withModel(
+         pkg,
+         modelPath,
+         (model) => model?.carriesReportTag() ?? false,
+      ),
    );
    return { ...outcome, renderLogs };
 }

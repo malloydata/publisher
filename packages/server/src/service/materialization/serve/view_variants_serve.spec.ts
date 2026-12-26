@@ -222,6 +222,7 @@ describe("PersistedViewServe (database)", () => {
       const bare = new PersistedViewServe({
          modelPath: () => "m.malloy",
          modelDef: () => f.modelDef,
+         facts: () => undefined,
          modelMaterializer: () => f.materializer,
          catalog: () => f.catalog,
          planModelPersistedViews: (m) =>

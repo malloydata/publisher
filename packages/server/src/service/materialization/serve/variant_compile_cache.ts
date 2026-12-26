@@ -11,14 +11,32 @@
  * ({@link over}), and each clear starts a new {@link generation}, which the
  * legs put in their graft cache scopes.
  *
- * Bounded: a key can carry what varies per query (the rollup leg's views),
+ * Bounded: a key can carry what varies per query (the source it names),
  * so past `limit` entries the least recently used is dropped.
  */
 
+import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
+import type { GraftRuntime } from "../../governance/gate_classification";
 import type { Binding, Pinned } from "../domain/binding";
 
 /** The most compiled variants one leg keeps. */
 const DEFAULT_LIMIT = 500;
+
+/** A stored view's or a stored query's. */
+export interface CompiledVariant {
+   materializer?: ModelMaterializer;
+   /** This compile's own graft cache scope (`VariantCompileCache`). */
+   cacheScope?: string;
+   modelDef?: ModelDef;
+   runtime?: GraftRuntime;
+   error?: string;
+   /** Why the stored rows cannot answer the view with live's columns, by design. */
+   refusal?: string;
+   /** Of one that was saved: the key Malloy substitutes its database table under. */
+   compilerKey?: string;
+   /** Its save could not be read: `error` says why. */
+   unread?: true;
+}
 
 export class VariantCompileCache<V> {
    private generationNo = 0;

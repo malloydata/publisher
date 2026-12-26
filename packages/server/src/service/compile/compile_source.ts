@@ -26,6 +26,7 @@ import {
 import type {
    GivenValue,
    LogMessage,
+   MalloyConfig,
    Model as MalloyModel,
    ModelDef,
 } from "@malloydata/malloy";
@@ -105,6 +106,7 @@ import { VersionRef } from "../core/identity";
 import { Model, RENDER_TAG_CODE } from "../package/model";
 import { extractCheckedModel } from "../model/model_load_checks";
 import { ModelPolicy } from "../model/model_policy";
+import { SchemaSource } from "../inputs/schema_source";
 import {
    notebookLintProblems,
    reportedByDashboardLint,
@@ -138,6 +140,7 @@ import {
    undescribableParameterDefaults,
 } from "../model/model_info";
 import { overlayKey } from "../core/overlay_key";
+import { withModel } from "../package/load_package";
 import { withPackageSandboxUse } from "../duckdb/package_sandbox_use";
 import {
    overlayByUrl,
@@ -152,7 +155,8 @@ import {
 
 /**
  * The warning a `/compile` with `includeSql` carries when it withholds the
- * SQL: no model in the package to govern the query with (rule K-1).
+ * SQL: no model in the package to govern the query with (rule K-1), or an
+ * input the query reads is refused or not checked yet.
  */
 const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
 
@@ -306,6 +310,13 @@ interface CompileContext extends CompileRequest {
       PackageMaterialization["binding"]["getBuildManifestEntries"]
    >;
    runtime: Runtime;
+   /**
+    * What append-scope text extends in a published version: the version's own
+    * model. Its files never change, so nothing is compiled again. Undefined for
+    * a package edited in place, whose files may be newer than what is loaded,
+    * and for a file that did not compile.
+    */
+   versionModel: ModelDef | undefined;
    /** The text the compile reads at `url`, or undefined when it cannot. */
    readText: (url: string) => Promise<string | undefined>;
    /** Append-scope text that may be a document, gated cell by cell. */
@@ -723,9 +734,15 @@ async function openCompileContext(
    const freshManifestEntries = pkg
       .materialization()
       .binding.getFreshCompilerManifest();
+   const versionModel =
+      scope === "append"
+         ? versioned?.getModel(modelName)?.getModelDef()
+         : undefined;
    const runtime = new Runtime({
       urlReader: interceptingReader,
-      config: pkg.getMalloyConfig(),
+      ...(versionModel
+         ? { connections: schemasOfNoDatabase(pkg.getMalloyConfig()) }
+         : { config: pkg.getMalloyConfig() }),
       buildManifest: freshManifestEntries
          ? { entries: freshManifestEntries, strict: false }
          : undefined,
@@ -783,6 +800,7 @@ async function openCompileContext(
       }),
       boundManifestEntries,
       runtime,
+      versionModel,
       readText: async (url: string) => {
          try {
             const raw = await interceptingReader.readURL(new URL(url));
@@ -1188,13 +1206,31 @@ async function compileAppend(
 }
 
 /**
+ * The connections of `config` for text that extends a compiled model and may
+ * not read a table: a schema it asks for is an error, and nothing runs SQL.
+ */
+function schemasOfNoDatabase(
+   config: MalloyConfig,
+): SchemaSource["connections"] {
+   return new SchemaSource(
+      (name) => config.connections.lookupConnection(name),
+      () => ({ table: () => undefined, sql: () => undefined }),
+      "error",
+   ).connections;
+}
+
+/**
  * The model the append-scope fragment is judged against, loaded once for
  * the gate and for a document.
  */
 async function loadAppendBase(
    ctx: CompileContext,
 ): Promise<{ appendBase: ModelMaterializer; baseModel: MalloyModel }> {
-   const { runtime, modelPath, modelName, environmentName } = ctx;
+   const { runtime, modelPath, modelName, environmentName, versionModel } = ctx;
+   if (versionModel) {
+      const appendBase = runtime._loadModelFromModelDef(versionModel);
+      return { appendBase, baseModel: await appendBase.getModel() };
+   }
    // The model as saved, WITHOUT the caller's text, so the caller cannot
    // widen the namespace it is judged against.
    //
@@ -1575,24 +1611,26 @@ async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
    if (ctx.source === undefined) return;
    const text =
       ctx.scope === "append" ? ctx.source : lastRunStatementText(ctx.source);
-   const served = ctx.pkg.getModel(ctx.modelName);
-   if (text === undefined || !served?.getModelDef()) return;
-   const rerooted = served.rerootExtractViewCall({ query: text });
-   const run =
-      rerooted?.request.query !== undefined
-         ? lastRunStatementText(rerooted.request.query)
-         : undefined;
-   const query = run === undefined ? undefined : served.loadServedQuery(run);
-   if (!rerooted || !query) return;
-   try {
-      await query.getPreparedQuery();
-   } catch (error) {
-      if (error instanceof MalloyError) {
-         throw refinementRefused(rerooted.target, error);
+   if (text === undefined) return;
+   await withModel(ctx.pkg, ctx.modelName, async (served) => {
+      if (!served?.getModelDef()) return;
+      const rerooted = served.rerootExtractViewCall({ query: text });
+      const run =
+         rerooted?.request.query !== undefined
+            ? lastRunStatementText(rerooted.request.query)
+            : undefined;
+      const query = run === undefined ? undefined : served.loadServedQuery(run);
+      if (!rerooted || !query) return;
+      try {
+         await query.getPreparedQuery();
+      } catch (error) {
+         if (error instanceof MalloyError) {
+            throw refinementRefused(rerooted.target, error);
+         }
+         throw error;
       }
-      throw error;
-   }
-   await assertExtractReads(ctx, query);
+      await assertExtractReads(ctx, query);
+   });
 }
 
 /**
@@ -1631,21 +1669,23 @@ async function servedSql(
 ): Promise<string | undefined> {
    if (ctx.scope !== "append" || rerootedViewCall) return undefined;
    if (ctx.source === undefined || !plansAnyTable(ctx.pkg)) return undefined;
-   const served = ctx.pkg.getModel(ctx.modelName);
-   if (!served?.getModelDef()) return undefined;
-   try {
-      return await served.routedSql(ctx.source, ctx.givens);
-   } catch (error) {
-      // A bad given is the caller's error, as in the compile's own SQL.
-      if (isRuntimeGivenError(error)) throw error;
-      // Only a preview: one the served model cannot route keeps the
-      // compile's own SQL rather than failing a compile that succeeded.
-      logger.debug("compile.served_sql.fell_back_to_live", {
-         modelPath: ctx.modelName,
-         error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-   }
+   const { source } = ctx;
+   return withModel(ctx.pkg, ctx.modelName, async (served) => {
+      if (!served?.getModelDef()) return undefined;
+      try {
+         return await served.routedSql(source, ctx.givens);
+      } catch (error) {
+         // A bad given is the caller's error, as in the compile's own SQL.
+         if (isRuntimeGivenError(error)) throw error;
+         // Only a preview: one the served model cannot route keeps the
+         // compile's own SQL rather than failing a compile that succeeded.
+         logger.debug("compile.served_sql.fell_back_to_live", {
+            modelPath: ctx.modelName,
+            error: error instanceof Error ? error.message : String(error),
+         });
+         return undefined;
+      }
+   });
 }
 
 async function compileVirtualFile(
@@ -1774,8 +1814,30 @@ async function compileVirtualFile(
          try {
             if (governed) {
                // Compiled first, so a bad given is refused as before.
-               sql = await compiledSQL(governed, { givens });
-               sql = (await servedSql(ctx, rerooted !== undefined)) ?? sql;
+               const live = await compiledSQL(governed, { givens });
+               const served = await servedSql(ctx, rerooted !== undefined);
+               const refusal =
+                  served === undefined && gateModel && queryMaterializer
+                     ? await gateModel.liveSqlRefusal(
+                          queryMaterializer,
+                          ctx.source,
+                       )
+                     : undefined;
+               // Set only now: when the permit cannot be asked, no SQL is shown.
+               sql = refusal ? undefined : (served ?? live);
+               if (refusal) {
+                  // In a whole file the source may be the edit's alone, of
+                  // which the served package has nothing to say.
+                  const why =
+                     scope === "append"
+                        ? refusal.message
+                        : "what the query reads is refused, or has not been checked yet.";
+                  sqlWithheld.push({
+                     severity: "warn",
+                     code: COMPILE_SQL_WITHHELD_CODE,
+                     message: `sql is withheld: ${why}`,
+                  } as LogMessage);
+               }
             } else if (queryMaterializer) {
                // The SQL is withheld, but its givens are still bound, as
                // the SQL's compile would bind them: a given with no value

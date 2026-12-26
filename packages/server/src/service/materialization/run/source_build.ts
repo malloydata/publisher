@@ -15,6 +15,7 @@
 import { parseSourceID } from "../../core/source_identity";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../model/ir/compiled_model";
+import { versionFact } from "../../model/version_facts";
 import type {
    Connection as MalloyConnection,
    Manifest,
@@ -71,6 +72,9 @@ import {
 import { compiledTextReader } from "../../../utils";
 import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
 
+type LiftContext = ReturnType<typeof authorModelLiftContext>;
+const LIFT_CONTEXT = versionFact<LiftContext>("lift context");
+
 /**
  * The persisted sources `persistSource` reads, from the author's model
  * (`reachPersisted`), with the lift context the walk used: `reached`, the
@@ -80,18 +84,24 @@ import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
  */
 export function persistedReach(
    persistSource: PersistSource,
-   environment: Pick<BuildEnvironment, "getPackagePath">,
+   environment: Pick<BuildEnvironment, "getPackagePath" | "modelFacts">,
    planFacts: Pick<ChainedPlanFacts, "persistSourceIds" | "originalsSourceIds">,
 ): {
-   lift: ReturnType<typeof authorModelLiftContext>;
+   lift: LiftContext;
    reached: ReturnType<typeof reachPersisted>;
    reachedIds: ReadonlySet<string>;
 } {
    const plannedDef = plannedModelDefOf(persistSource);
-   const lift = authorModelLiftContext(
-      plannedDef,
-      compiledTextReader(plannedDef, environment.getPackagePath?.()),
-   );
+   const build = () =>
+      authorModelLiftContext(
+         plannedDef,
+         compiledTextReader(plannedDef, environment.getPackagePath?.()),
+      );
+   // Once for the run, so each author file is read once.
+   const facts = plannedDef
+      ? environment.modelFacts?.of(plannedDef)
+      : undefined;
+   const lift = facts ? facts.getOrMake(LIFT_CONTEXT, build) : build();
    // Which stored tables this source reads, and whether the substituted
    // manifest holds each, decided once. It drives the refusal of a missing
    // upstream and the entry's `upstreamReuse`.

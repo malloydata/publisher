@@ -16,7 +16,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../../service/package/load/package_load_pool";
 import type { EnvironmentStore } from "../../service/server_root/environment_store";
-import { Package } from "../../service/package/package";
+import { packageFromFolder } from "../../service/package/load_package";
 import type {
    QueryPrivileges,
    QueryRequest,
@@ -625,7 +625,12 @@ export { customers }`,
          () =>
             new FixedConnectionMap(new Map([["duckdb", connection]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig,
+      });
       store = {
          getEnvironment: async () =>
             ({

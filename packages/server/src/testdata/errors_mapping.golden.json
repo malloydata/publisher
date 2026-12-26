@@ -4401,6 +4401,132 @@
       ]
     }
   },
+  "InputCheckPendingError": {
+    "class": "InputCheckPendingError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+        "reason": "INPUT_CHECK_PENDING",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+      "suggestions": [
+        "Retry the same query in a few seconds: a check of what the source reads is under way, and nothing is known to be wrong with the source.",
+        "If it repeats, the check cannot reach the source's database: ask the operator to look at its connection."
+      ],
+      "reason": "INPUT_CHECK_PENDING",
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "StoredTableUnavailableError": {
+    "class": "StoredTableUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.",
+        "reason": "STORED_TABLE_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "headers": {
+        "Retry-After": "60"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.",
+      "suggestions": [
+        "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
+        "Retry the same query after the rebuild."
+      ],
+      "reason": "STORED_TABLE_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The stored table of source orders must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "PackageManifestUnavailableError": {
+    "class": "PackageManifestUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Source orders cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.",
+        "reason": "PACKAGE_MANIFEST_UNAVAILABLE",
+        "retry": "other_replica",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "60"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.",
+      "suggestions": [
+        "The query is fine, and changing it does not help: this server cannot read the list of the package's stored tables now.",
+        "Retry the same query in a minute. If it repeats, ask the operator to look at the package's manifest location."
+      ],
+      "reason": "PACKAGE_MANIFEST_UNAVAILABLE",
+      "retry": "other_replica",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Source orders cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ExtractCatalogUnreadableError": {
     "class": "ExtractCatalogUnreadableError",
     "http": {

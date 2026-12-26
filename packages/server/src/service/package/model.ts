@@ -229,6 +229,8 @@ import {
    type OffSurfaceContext,
    type QueryBoundaryPolicy,
 } from "../model/model_policy";
+import { definitionIdentityAt } from "../model/published_surface";
+import type { ModelFacts } from "../model/version_facts";
 import {
    QueryPrivileges,
    type QueryRequest,
@@ -489,7 +491,7 @@ export class Model {
     */
    private stringCapabilityReader:
       | ((
-           runtime: object,
+           kept: ModelFacts,
            args: {
               modelDef: ModelDef;
               load: (query: string) => QueryMaterializer;
@@ -514,7 +516,7 @@ export class Model {
     */
    private scopeFactsRecorder:
       | ((
-           runtime: object,
+           kept: ModelFacts,
            args: {
               modelDef: ModelDef;
               snapshot: Snapshot;
@@ -564,6 +566,7 @@ export class Model {
    private persistedViews = new PersistedViewServe({
       modelPath: () => this.modelPath,
       modelDef: () => this.modelDef,
+      facts: () => this.versionFacts(),
       modelMaterializer: () => this.modelMaterializer,
       catalog: () => this.policy.materializedTables(),
       planModelPersistedViews,
@@ -577,6 +580,7 @@ export class Model {
       {
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
+         facts: () => this.versionFacts(),
          modelMaterializer: () => this.modelMaterializer,
          planModelPersistedViews,
          planModelPersistedQueries,
@@ -599,6 +603,7 @@ export class Model {
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
       modelDef: () => this.modelDef,
+      facts: () => this.versionFacts(),
       catalog: () => this.policy.materializedTables(),
       planSourceRollups,
       rollupGateEnforcedAtRead,
@@ -1975,7 +1980,7 @@ export class Model {
       const url = location?.url;
       if (!url) return undefined;
       const start = location?.range?.start;
-      return `${url}#${start?.line ?? -1}:${start?.character ?? -1}`;
+      return definitionIdentityAt(url, start);
    }
 
    /**
@@ -3374,6 +3379,7 @@ export class Model {
          modelDef: () => this.modelDef,
          packageName: this.packageName,
          versionId: () => this.policy.versionId?.(),
+         facts: () => this.versionFacts(),
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
          // Off this thread when a load worker is free; inline otherwise.
@@ -3553,19 +3559,29 @@ export class Model {
       await this.recordScopeFactsOver(snapshot);
    }
 
-   /**
-    * The runtime this model's string capabilities are kept with
-    * (`serve/source_capability.ts`), or undefined with no compile.
-    */
-   public stringCapabilityRuntime(): object | undefined {
+   /** What this model's version knows of it, or undefined with no compile. */
+   public versionFacts(): ModelFacts | undefined {
+      return this.modelDef && this.policy.versionFacts.of(this.modelDef);
+   }
+
+   /** The runtime this model's queries compile with, or undefined with no compile. */
+   private servingRuntime(): object | undefined {
       return (
          this.modelMaterializer as unknown as { runtime?: object } | undefined
       )?.runtime;
    }
 
+   /** {@link versionFacts}, for a query compiled with this model's own runtime. */
+   private factsFor(runnable: QueryMaterializer): ModelFacts | undefined {
+      const runtime = (runnable as unknown as { runtime?: object }).runtime;
+      return runtime !== undefined && runtime === this.servingRuntime()
+         ? this.versionFacts()
+         : undefined;
+   }
+
    /**
     * Read how each of this model's sources compares its strings live, and
-    * keep it with the model's runtime, for read admission's lookups
+    * keep it in {@link versionFacts}, for read admission's lookups
     * (`serve/source_capability.ts`). Every bind commit calls it, so a
     * collation altered in the warehouse is seen at the next bind. Never
     * throws; a model with no compile reads nothing. `round` shares the
@@ -3581,16 +3597,17 @@ export class Model {
             ? (query: string) => materializer.loadQuery(query)
             : undefined;
       const modelDef = this.modelDef;
-      const runtime = this.stringCapabilityRuntime() as
+      const kept = this.versionFacts();
+      const runtime = this.servingRuntime() as
          | {
               connections: {
                  lookupConnection(name?: string): Promise<Connection>;
               };
            }
          | undefined;
-      if (!refresh || !load || !modelDef || !runtime) return;
+      if (!refresh || !load || !modelDef || !runtime || !kept) return;
       try {
-         await refresh(runtime, {
+         await refresh(kept, {
             modelDef,
             load,
             connection: (name) => runtime.connections.lookupConnection(name),
@@ -3621,16 +3638,20 @@ export class Model {
       const lane = this.servedCopyEnabled()
          ? this.servedCopy.scopeLane()
          : undefined;
-      const runtime = (
-         this.modelMaterializer as unknown as { runtime?: object } | undefined
-      )?.runtime;
+      const kept = this.versionFacts();
       const modelDef = this.modelDef;
       const record = this.scopeFactsRecorder;
-      if (!record || !runtime || !modelDef || this.modelType !== "model") {
+      if (
+         !record ||
+         !this.modelMaterializer ||
+         !kept ||
+         !modelDef ||
+         this.modelType !== "model"
+      ) {
          return;
       }
       try {
-         const out = await record(runtime, {
+         const out = await record(kept, {
             modelDef,
             snapshot,
             ...(lane ? { lane } : {}),
@@ -3819,6 +3840,7 @@ export class Model {
       const copy = new ServedCopyServe({
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
+         facts: () => this.versionFacts(),
          pinned: () => pinned,
       });
       copy.setContext(...this.servedCopyContext);
@@ -3890,6 +3912,14 @@ export class Model {
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          ),
       );
+   }
+
+   /** Why the SQL of `runnable`, live and past every gate, may not be shown (ModelServing.permitRefusal). */
+   public liveSqlRefusal(
+      runnable: QueryMaterializer,
+      query: string | undefined,
+   ): ReturnType<ModelServing["permitRefusal"]> {
+      return this.serving.permitRefusal(runnable, { query }, { runs: false });
    }
 
    /**
@@ -4109,6 +4139,7 @@ export class Model {
          sources: () => this.sources,
          givens: () => this.givens,
          snapshot: () => this.servingSnapshot(),
+         factsFor: (runnable) => this.factsFor(runnable),
          reportIncompatible: (handles) =>
             this.policy.reportIncompatible?.(handles),
          servedCopy: () => this.servedCopy,

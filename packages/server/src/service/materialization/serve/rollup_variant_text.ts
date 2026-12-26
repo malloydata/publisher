@@ -331,7 +331,11 @@ export function flagLine(modelDef: unknown): string {
  * re-pointed at a joined source's rollup (`join`).
  */
 export type VariantUse =
-   | ({ kind: "base" } & VariantTarget)
+   | ({
+        kind: "base";
+        /** The model's other names for the source, which then read the rollup too. */
+        otherNames?: ReadonlySet<string>;
+     } & VariantTarget)
    | {
         kind: "join";
         localName: string;
@@ -374,10 +378,7 @@ export interface VariantTarget {
    /** The run target's `sourceID`: the variant redeclares it in its declaring file. */
    sourceID: string;
    struct: object;
-   views: readonly string[];
    dimensions: readonly ExtensionDimension[];
-   /** The derived measures the query reads, each after those it reads. */
-   measures: readonly DerivedMeasure[];
 }
 
 /** A held rollup's stored columns, as {@link storedTypedSource} reads them. */

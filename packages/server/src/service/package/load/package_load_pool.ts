@@ -393,8 +393,15 @@ type QueuedJob = { compileReason: CountedCompileReason } & (
         enqueuedAt?: number;
         resolve: (answer: unknown) => void;
         reject: (err: Error) => void;
+        /** See {@link MakeSavesJob.signal}. */
+        signal?: AbortSignal;
+        /** These two as for a load. */
+        onDispatched?: () => number | undefined;
+        jobId?: string;
      }
 );
+
+type CancellableJob = QueuedJob & { kind: "load" | "saves" };
 
 type JobResult = LoadPackageResult | CompileServedCopyResult | MakeSavesResult;
 
@@ -523,14 +530,17 @@ export interface LoadPackageJob {
 }
 
 /** Saves to make on a worker: a job of the maker (compile/saves/make_saves.ts). */
-interface MakeSavesJob {
+export interface MakeSavesJob {
    /** The package's folder. */
    packagePath: string;
+   packageName: string;
    job: unknown;
    /** Reads the inputs the job lacks, here, where the connections are. */
    read(missing: unknown): Promise<unknown>;
    /** Nobody waits for it: a load that somebody waits for goes first. */
    background?: boolean;
+   /** Cancels the job, as {@link LoadPackageJob.signal} does a load. */
+   signal?: AbortSignal;
 }
 
 /** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
@@ -696,7 +706,8 @@ export class PackageLoadPool {
    private readonly workers: PoolWorker[] = [];
    private readonly queue: QueuedJob[] = [];
    private readonly jobs = new Map<string, JobContext>();
-   private readonly maxWorkers: number;
+   /** How many jobs run at once, each on a worker of its own. */
+   private maxWorkers: number;
    private nextWorkerId = 0;
    private nextJobId = 0;
    private shuttingDown = false;
@@ -850,7 +861,7 @@ export class PackageLoadPool {
                ...(dispatched ? { onDispatched: dispatched } : {}),
             };
             if (signal) {
-               onAbort = () => this.cancelLoad(queued, signal.reason);
+               onAbort = () => this.cancelJob(queued, signal.reason);
                signal.addEventListener("abort", onAbort, { once: true });
             }
             this.queue.push(queued);
@@ -884,7 +895,9 @@ export class PackageLoadPool {
    compileServedCopy(
       request: CompileServedCopyJob,
    ): Promise<CompileServedCopyResult> | undefined {
-      if (this.shuttingDown || this.queue.length > 0) return undefined;
+      if (this.shuttingDown || this.queue.length > 0 || this.saturated) {
+         return undefined;
+      }
       const idle = this.workers.find(
          (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
       );
@@ -922,23 +935,33 @@ export class PackageLoadPool {
     * from the files on disk, the schemas in the job and those `read` answers. The
     * worker does nothing else meanwhile. Rejects when the whole
     * job failed; one file that gives no save says so in the answer, which
-    * `savesAnswerOf` (compile/saves/whole_saves.ts) reads.
+    * `savesAnswerOf` (compile/saves/whole_saves.ts) reads. Inside a package load
+    * the job has that load's signal and deadline.
     */
    makeSaves(request: MakeSavesJob): Promise<unknown> {
       if (this.shuttingDown) {
          return Promise.reject(new Error("PackageLoadPool is shutting down"));
       }
+      const signal = request.signal ?? packageLoadSignal();
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      loadPhaseSetter()?.("waiting for a package-load worker");
+      let onAbort = () => {};
       return new Promise((resolve, reject) => {
-         this.queue.push({
+         const queued: CancellableJob = {
             kind: "saves",
             request,
             compileReason: currentCompileReason(),
             enqueuedAt: Date.now(),
             resolve,
             reject,
-         });
+            signal,
+            onDispatched: loadDispatchHandle(),
+         };
+         onAbort = () => this.cancelJob(queued, signal!.reason);
+         signal?.addEventListener("abort", onAbort, { once: true });
+         this.queue.push(queued);
          this.tryDispatch();
-      });
+      }).finally(() => signal?.removeEventListener("abort", onAbort));
    }
 
    /**
@@ -957,15 +980,7 @@ export class PackageLoadPool {
          (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
       );
       if (idle.length === 0) return 0;
-      const exits = idle.map((pw) => {
-         pw.retiring = true;
-         pw.stopped = true;
-         const exited = new Promise<void>((resolve) =>
-            pw.worker.once("exit", () => resolve()),
-         );
-         void pw.worker.terminate();
-         return exited;
-      });
+      const exits = idle.map((pw) => this.stopIdle(pw));
       this.stoppedForMemory = true;
       logger.info(
          `PackageLoadPool: stopped ${idle.length} idle package-load worker(s) to give back memory; the next load starts one again`,
@@ -983,6 +998,44 @@ export class PackageLoadPool {
          setTimeout(resolve, STOPPED_WORKER_SETTLE_MS),
       );
       return idle.length;
+   }
+
+   /**
+    * From now on one job runs at a time, for the server is ready and the other
+    * cores are for queries. Jobs that run go on to their end, and the next one
+    * waits for all of them. Every worker but one stops once it has no job.
+    */
+   oneJobAtATime(): void {
+      this.maxWorkers = 1;
+      this.stopSurplusWorkers();
+   }
+
+   /** Whether as many jobs run as may. */
+   private get saturated(): boolean {
+      const busy = this.workers.filter((w) => !w.exited && w.inFlight.size > 0);
+      return busy.length >= this.maxWorkers;
+   }
+
+   private stopSurplusWorkers(): void {
+      if (this.shuttingDown) return;
+      const staying = this.workers.filter((w) => !w.exited && !w.retiring);
+      const surplus = staying.length - this.maxWorkers;
+      if (surplus <= 0) return;
+      staying
+         .filter((w) => w.isReady && w.inFlight.size === 0)
+         .slice(0, surplus)
+         .forEach((w) => void this.stopIdle(w));
+   }
+
+   /** Stops a worker that has no job. Resolves once it has exited. */
+   private stopIdle(pw: PoolWorker): Promise<void> {
+      pw.retiring = true;
+      pw.stopped = true;
+      const exited = new Promise<void>((resolve) =>
+         pw.worker.once("exit", () => resolve()),
+      );
+      void pw.worker.terminate();
+      return exited;
    }
 
    /**
@@ -1022,15 +1075,12 @@ export class PackageLoadPool {
    }
 
    /**
-    * A load's signal aborted: a job still queued leaves the queue, and one
+    * A job's signal aborted: a job still queued leaves the queue, and one
     * running has its worker terminated as a timed-out job's is, so no
-    * compile keeps burning CPU for a load nobody waits on. Either way the
-    * load rejects with `reason`.
+    * compile keeps burning CPU for work nobody waits on. Either way the
+    * job rejects with `reason`.
     */
-   private cancelLoad(
-      queued: QueuedJob & { kind: "load" },
-      reason: unknown,
-   ): void {
+   private cancelJob(queued: CancellableJob, reason: unknown): void {
       const error =
          reason instanceof Error ? reason : new Error(String(reason));
       const index = this.queue.indexOf(queued);
@@ -1057,6 +1107,7 @@ export class PackageLoadPool {
    /** Drain the queue while there is both a queued job and an available worker. */
    private tryDispatch(): void {
       if (this.shuttingDown) return;
+      this.stopSurplusWorkers();
       while (this.queue.length > 0) {
          const worker = this.findIdleOrSpawnable();
          if (!worker) return; // saturated; wait for a job to finish
@@ -1069,6 +1120,7 @@ export class PackageLoadPool {
    /** An idle worker, a newly spawned one below `maxWorkers`, or null when saturated. */
    private findIdleOrSpawnable(): PoolWorker | null {
       const alive = this.workers.filter((w) => !w.exited);
+      if (this.saturated) return null;
       const idle = alive.find((w) => !w.retiring && w.inFlight.size === 0);
       if (idle) return idle;
       if (alive.length < this.maxWorkers) {
@@ -1090,7 +1142,7 @@ export class PackageLoadPool {
       this.nextJobId += 1;
       const jobId = `job-${this.nextJobId}`;
       pw.inFlight.add(jobId);
-      if (qj.kind === "load") qj.jobId = jobId;
+      if (qj.kind !== "served-copy") qj.jobId = jobId;
       try {
          await pw.ready;
       } catch (err) {
@@ -1101,14 +1153,15 @@ export class PackageLoadPool {
          this.tryDispatch();
          return;
       }
-      if (qj.kind === "load" && qj.signal?.aborted) {
+      if (qj.kind !== "served-copy" && qj.signal?.aborted) {
          // Cancelled while its worker started: it was rejected then.
          pw.inFlight.delete(jobId);
          this.tryDispatch();
          return;
       }
-      const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
-      if (qj.kind === "load" && qj.signal?.aborted) {
+      const deadlineAt =
+         qj.kind !== "served-copy" ? qj.onDispatched?.() : undefined;
+      if (qj.kind !== "served-copy" && qj.signal?.aborted) {
          // Its load's deadline passed while it waited for this worker: it
          // was rejected as it expired, and the worker takes the next job.
          pw.inFlight.delete(jobId);
@@ -1136,7 +1189,7 @@ export class PackageLoadPool {
       // cancelled on the database, whichever bound stopped it.
       const cancel = new AbortController();
       const signal =
-         qj.kind === "load" && qj.signal
+         qj.kind !== "served-copy" && qj.signal
             ? AbortSignal.any([qj.signal, cancel.signal])
             : cancel.signal;
 
@@ -1346,14 +1399,15 @@ export class PackageLoadPool {
    /**
     * Why a job past its limit failed. A load's is a 504 naming the setting
     * that ran out: its load's deadline when that came first (the load's
-    * signal says so too), else twice the compile budget. A served copy's
+    * signal says so too), else twice the compile budget. So is a job's that
+    * makes saves, of which those already written stay. A served copy's
     * pass is compiled again inline, so its failure stays a plain error.
     */
    private timeoutError(
       qj: QueuedJob,
       setting: PackageLoadTimeoutSetting,
    ): Error {
-      if (qj.kind !== "load") {
+      if (qj.kind === "served-copy") {
          return new Error(
             `Package-load worker timed out after ${this.jobLimitMs}ms (package=${qj.request.packagePath})`,
          );
@@ -1361,19 +1415,17 @@ export class PackageLoadPool {
       if (qj.signal?.aborted && qj.signal.reason instanceof Error) {
          return qj.signal.reason;
       }
-      return setting === "packageLoad.timeoutMs"
-         ? new PackageLoadTimeoutError(
-              qj.request.packageName,
-              "compiling",
-              "packageLoad.timeoutMs",
-              settings.get("packageLoad.timeoutMs"),
-           )
-         : new PackageLoadTimeoutError(
-              qj.request.packageName,
-              "compiling",
-              "packageLoad.jobTimeoutMs",
-              this.jobLimitMs,
-           );
+      return new PackageLoadTimeoutError(
+         qj.request.packageName,
+         "compiling",
+         setting,
+         setting === "packageLoad.timeoutMs"
+            ? settings.get("packageLoad.timeoutMs")
+            : this.jobLimitMs,
+         qj.kind === "saves"
+            ? "the compiled models saved before that stay"
+            : undefined,
+      );
    }
 
    /**
@@ -1478,6 +1530,7 @@ export class PackageLoadPool {
       void ready.then(
          () => {
             pw.isReady = true;
+            this.stopSurplusWorkers();
          },
          () => {},
       );

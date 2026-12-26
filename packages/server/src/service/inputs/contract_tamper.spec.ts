@@ -10,7 +10,8 @@ import { MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -43,14 +44,14 @@ const loaded: Package[] = [];
 let contract: VersionContract;
 
 async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      temp.dir,
-      new MalloyConfig({ connections: {} }),
-      false,
-      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: new MalloyConfig({ connections: {} }),
+      versionId: "1.0.0",
+      ...(inputs ? { inputs } : {}),
+   });
    loaded.push(pkg);
    return pkg;
 }

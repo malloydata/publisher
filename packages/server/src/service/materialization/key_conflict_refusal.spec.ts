@@ -274,6 +274,7 @@ describe("a build's route over stored tables files a key in conflict in plan ord
    it("reads its upstream's table through the shared key, and names it among its reads", async () => {
       const found: unknown[] = [];
       const runnable = {
+         getPreparedQuery: async () => ({}),
          getPreparedResult: async (opts: { buildManifest: BuildManifest }) => {
             found.push(opts.buildManifest.entries.K);
             return {
@@ -297,6 +298,7 @@ describe("a build's route over stored tables files a key in conflict in plan ord
          }),
       };
       const host = {
+         factsFor: () => undefined,
          packageName: "p",
          modelPath: "m.malloy",
          compilationError: () => undefined,

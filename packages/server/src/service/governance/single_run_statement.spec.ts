@@ -20,7 +20,8 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { BadRequestError, InvalidArgumentError } from "../../errors";
-import { Model } from "../package/model";
+import type { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 const TEST_DIR = mkdtempSync(path.join(os.tmpdir(), "single-run-statement-"));
 const TEST_DB_DIR = path.join(TEST_DIR, "db");
@@ -90,12 +91,12 @@ function getConnections(): Map<string, Connection> {
 type Row = Record<string, unknown>;
 
 async function makeModel(): Promise<Model> {
-   return Model.create(
-      "test-pkg",
-      TEST_PKG_DIR,
-      "catalog.malloy",
-      getConnections(),
-   );
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: TEST_PKG_DIR,
+      modelPath: "catalog.malloy",
+      connections: getConnections(),
+   });
 }
 
 async function runAdHoc(model: Model, query: string): Promise<Row[]> {

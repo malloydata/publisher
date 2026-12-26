@@ -19,6 +19,10 @@ export {
    BUILD_PLAN_REFRESH_WAIT_MS,
    reportRefusedLoadPlan,
 } from "./plan_lifecycle";
+export type { BindFrom, BoundVersion } from "./bind_version";
+export { bindVersion, warehouseColumns } from "./binding_lifecycle";
+export { containersToRead, containerWarnings } from "./plan/container_warnings";
+export { type WrittenModel, writtenModelsOf } from "./written_models";
 export { withNameProblems } from "./plan/load_gate_text";
 export { plansAnyTable } from "./domain/one_plan";
 export { sourceChain } from "./text/source_map";

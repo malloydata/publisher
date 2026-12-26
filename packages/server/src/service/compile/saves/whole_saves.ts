@@ -40,6 +40,11 @@ import {
 import { SaveStore } from "./save_store";
 import type { SavedModel } from "./saved_model";
 import type { VersionFile, VersionFiles } from "./version_file";
+import {
+   makeWrittenSaves,
+   type WrittenJob,
+   type WrittenSave,
+} from "./written_saves";
 
 export type { MissingInput as WantedInput };
 export type { SavesJob };
@@ -57,7 +62,7 @@ export interface ReadInputs {
 }
 
 /** Reads inputs. What it does not answer counts as refused. */
-type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
+export type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
 
 export type WholeSaves = {
    made: MadeSave[];
@@ -154,15 +159,20 @@ export async function makeWholeSaves(
 export async function runSavesJob(
    message: unknown,
    read: Read<unknown>,
-): Promise<WholeSaves> {
+): Promise<WholeSaves | WrittenSave[]> {
+   const written = (message as Partial<WrittenJob> | null)?.written;
    const job = (message ?? {}) as Partial<Record<keyof SavesJob, unknown>>;
    const wrong = [
       ...(["folder", "directory"] as const).filter(
          (field) => typeof job[field] !== "string",
       ),
-      ...(["paths", "inputs", "connections"] as const).filter(
+      ...(["inputs", "connections"] as const).filter(
          (field) => !Array.isArray(job[field]),
       ),
+      ...(Array.isArray(written ?? job.paths) ? [] : ["paths"]),
+      ...(each(written ?? [], ["key", "modelPath", "baseKey", "kind"])
+         ? []
+         : ["written"]),
       ...(holdsExtracts(job.extracts) ? [] : ["extracts"]),
       ...(each(job.trial ?? [], ["path", "text"]) ? [] : ["trial"]),
       ...(typeof job.queriesLimited === "boolean" ? [] : ["queriesLimited"]),
@@ -173,6 +183,7 @@ export async function runSavesJob(
          `A job that makes saves has no valid ${wrong.join(", ")}.`,
       );
    }
+   if (written) return await makeWrittenSaves(message as WrittenJob);
    return await makeWholeSaves(job as SavesJob, async (missing) => {
       const found = await read(missing);
       if (!holdsInputs(found)) {
@@ -198,6 +209,14 @@ export function savesAnswerOf(message: unknown): WholeSaves {
       throw new Error("The job that makes saves gave no valid answer.");
    }
    return message as WholeSaves;
+}
+
+/** {@link savesAnswerOf} for a job that names what to write. */
+export function writtenAnswerOf(message: unknown): WrittenSave[] {
+   if (!each(message, ["key", "state"])) {
+      throw new Error("The job that writes models gave no valid answer.");
+   }
+   return message as WrittenSave[];
 }
 
 /** The compiled models of `made`, a notebook's one for each cell, with one save in memory at a time. */

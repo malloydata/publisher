@@ -44,13 +44,16 @@ export const MODULE_PUBLIC = {
    "service/package": [
       "package",
       "model",
+      "load_package",
       "load/package_load_pool",
       "load/package_load_worker",
       "stored_address_files",
    ],
    "service/compile": [
       "compile_source",
+      "saves/models_in_memory",
       "saves/version_capture",
+      "saves/version_file",
       "saves/whole_saves",
    ],
    "service/query": [
@@ -69,6 +72,9 @@ export const MODULE_PUBLIC = {
       "check_state",
       "duckdb_contract_types",
       "duckdb_release_reads",
+      "embedded_texts",
+      "permit",
+      "permit_proof",
       "read_inputs",
       "release",
       "schema_reader",

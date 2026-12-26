@@ -29,7 +29,11 @@
 
 import { parseSourceID } from "../../core/source_identity";
 import { modelDefOf } from "../../model/ir/compiled_model";
-import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
+import {
+   MalloyError,
+   type ModelDef,
+   type ModelMaterializer,
+} from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import type { GraftRuntime } from "../../governance/gate_classification";
@@ -41,7 +45,6 @@ import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
 import { servedPackageFiles } from "../text/package_files";
-import { compiledTextsOf } from "../../../utils";
 import { authorNameImports, relativeImport } from "./author_imports";
 import { compileFile } from "../../core/compile_root";
 
@@ -52,6 +55,11 @@ interface CompiledDeclaringFileVariant {
    /** The runtime the variant compiled in, which a graft on it reloads through. */
    runtime?: GraftRuntime;
    error?: string;
+   /**
+    * For an error of the compile: the lines of the leg's declaration it is
+    * at, from 0. Absent when it is not in the declaration alone.
+    */
+   errorLines?: number[];
 }
 
 /** What the leg's declaration callback is handed. */
@@ -97,6 +105,8 @@ export async function compileDeclaringFileVariant(args: {
    /** The connections the variant compiles with (a destination's included). */
    config: ModelConnectionInput;
    modelDef: ModelDef;
+   /** The texts `modelDef` compiled from, when the version kept them. */
+   compiledTexts: ReadonlyMap<string, string> | undefined;
    /**
     * The redeclared source's `sourceID` (the author's). Absent for a variant
     * that redeclares only `alsoRedeclared` names, in `declaringURL`.
@@ -110,6 +120,11 @@ export async function compileDeclaringFileVariant(args: {
     * the query model imports them from the copy.
     */
    alsoRedeclared?: readonly string[];
+   /**
+    * The author's model's other names for the source that `sourceID` names, in any
+    * file, which then read what is redeclared too.
+    */
+   otherNames?: ReadonlySet<string>;
    /**
     * Names the declaration adds to the overlay that the query model must see
     * as well (a generated source a redeclared query names).
@@ -146,7 +161,7 @@ export async function compileDeclaringFileVariant(args: {
       packagePath,
       modelPath,
       packageConfig,
-      compiledTextsOf(modelDef),
+      args.compiledTexts,
    );
    // The author's files with source-level `#@` lines blanked, the declaring
    // file's under the copy.
@@ -207,10 +222,7 @@ export async function compileDeclaringFileVariant(args: {
    });
    if (typeof declaration !== "string") return declaration;
    const others = copyNames.names.filter((n) => !redeclared.has(n));
-   const importOthers =
-      others.length > 0
-         ? `import { ${others.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(copyName)}\n`
-         : "";
+   const importOthers = importLine(others, copyName);
    // Exported again, so a file that imports the declaring file whole (an
    // `index.malloy` re-exporting its sources) still sees every source and
    // query the author's file declares, not only the redeclared one.
@@ -222,22 +234,75 @@ export async function compileDeclaringFileVariant(args: {
       reexported.length > 0
          ? `export { ${[...redeclared, ...reexported].map((n) => identifier(n)).join(", ")} }\n`
          : "";
+   const before = `${args.flags}
+${importOthers}
+`;
    overlay.set(
       declaringURL.href,
-      `${args.flags}
-${importOthers}
-${declaration}
+      `${before}${declaration}
 ${exportAll}`,
    );
-   // The query model: the author's model's names, each from the file that
-   // declares it (the redeclared source from its declaring file's overlay).
+   overlay.set(
+      args.queryModelURL.href,
+      queryModelText(args, { declaringURL, copyURL, source, redeclared }),
+   );
+   let compiled;
+   try {
+      compiled = await servedPackageFiles(
+         packagePath,
+         modelPath,
+         args.config,
+         args.compiledTexts,
+         written,
+      ).compile(args.queryModelURL, overlay);
+   } catch (error) {
+      if (!(error instanceof MalloyError)) throw error;
+      const errorLines = linesWithin(declaration, error.problems, {
+         url: declaringURL,
+         firstLine: lineBreaksIn(before),
+      });
+      return { error: error.message, ...(errorLines ? { errorLines } : {}) };
+   }
+   const { runtime, materializer, model } = compiled;
+   return {
+      materializer,
+      modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
+      runtime: runtime as unknown as GraftRuntime,
+   };
+}
+
+/**
+ * The query model: the author's model's names, each from the file that declares it
+ * (the redeclared source from its declaring file's overlay).
+ */
+function queryModelText(
+   args: Parameters<typeof compileDeclaringFileVariant>[0],
+   {
+      declaringURL,
+      copyURL,
+      source,
+      redeclared,
+   }: {
+      declaringURL: URL;
+      copyURL: URL;
+      source: string;
+      redeclared: ReadonlySet<string>;
+   },
+): string {
    const imports = authorNameImports(
-      modelDef,
+      args.modelDef,
       args.queryModelURL,
-      pathToFileURL(modelFile).href,
+      pathToFileURL(compileFile(args.modelPath)).href,
       {
          // Seen from the overlay instead (see alsoExported).
          skip: new Set(args.alsoExported ?? []),
+         ...(args.otherNames && {
+            otherNames: {
+               names: args.otherNames,
+               url: declaringURL.href,
+               source,
+            },
+         }),
          redirect: {
             from: overlayKey(declaringURL),
             to: copyURL.href,
@@ -245,27 +310,42 @@ ${exportAll}`,
          },
       },
    );
-   const extra = (args.alsoExported ?? []).length
-      ? `import { ${(args.alsoExported ?? []).map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(relativeImport(args.queryModelURL, declaringURL.href) ?? "")}\n`
-      : "";
-   overlay.set(
-      args.queryModelURL.href,
-      `${args.flags}
-${imports}
-${extra}`,
+   const extra = importLine(
+      args.alsoExported ?? [],
+      relativeImport(args.queryModelURL, declaringURL.href) ?? "",
    );
-   const { runtime, materializer, model } = await servedPackageFiles(
-      packagePath,
-      modelPath,
-      args.config,
-      compiledTextsOf(modelDef),
-      written,
-   ).compile(args.queryModelURL, overlay);
-   return {
-      materializer,
-      modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
-      runtime: runtime as unknown as GraftRuntime,
-   };
+   return `${args.flags}
+${imports}
+${extra}`;
+}
+
+function importLine(names: readonly string[], file: string): string {
+   return names.length > 0
+      ? `import { ${names.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(file)}\n`
+      : "";
+}
+
+export function lineBreaksIn(text: string): number {
+   return text.split("\n").length - 1;
+}
+
+/** The lines of `text` the errors are at, or undefined when one is elsewhere. */
+function linesWithin(
+   text: string,
+   problems: MalloyError["problems"],
+   at: { url: URL; firstLine: number },
+): number[] | undefined {
+   const lines: number[] = [];
+   for (const { severity, at: place } of problems) {
+      if (severity !== "error") continue;
+      if (!place || overlayKey(place.url) !== overlayKey(at.url)) {
+         return undefined;
+      }
+      const line = place.range.start.line - at.firstLine;
+      if (line < 0 || line > lineBreaksIn(text)) return undefined;
+      lines.push(line);
+   }
+   return lines.length > 0 ? lines : undefined;
 }
 
 /**

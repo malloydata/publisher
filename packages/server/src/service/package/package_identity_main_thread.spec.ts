@@ -40,7 +40,8 @@ import {
    writeCapPackage,
    type Shape,
 } from "../../../tests/perf/skills_cap_package";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
+import type { Package } from "./package";
 import {
    SKILL_SET_ASSETS_MAX_FILES,
    SKILL_SET_INLINE_MAX_FILES,
@@ -93,7 +94,12 @@ describe("loading and reloading a cap-size package", () => {
          path.join(dir, "publisher.json"),
          JSON.stringify({ name: "pkg", version: "1", ...declared }),
       );
-      await Package.create("env", "pkg", dir, malloyConfig);
+      await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: dir,
+         connections: malloyConfig,
+      });
 
       let quietest = await probeOneLoad();
       for (
@@ -126,7 +132,12 @@ describe("loading and reloading a cap-size package", () => {
       try {
          await Bun.sleep(20);
          last = performance.now();
-         pkg = await Package.create("env", "pkg", dir, malloyConfig);
+         pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: dir,
+            connections: malloyConfig,
+         });
          await pkg.reloadAllModels({});
          // A last tick, so a block at the very end is measured too.
          await Bun.sleep(20);

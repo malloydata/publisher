@@ -18,7 +18,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 
 const FIXTURE_DIR = path.resolve(
    __dirname,
@@ -48,12 +48,12 @@ describe("a .malloynb cell with no hydrated query", () => {
       fs.cpSync(FIXTURE_DIR, dir, { recursive: true });
       if (!withSurface) fs.unlinkSync(path.join(dir, "index.malloy"));
       const { MalloyConfig } = await import("@malloydata/malloy");
-      const pkg = await Package.create(
-         "env",
-         "notebooks-malloyyo-surface",
-         dir,
-         new MalloyConfig({ connections: {} }),
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "notebooks-malloyyo-surface",
+         packagePath: dir,
+         connections: new MalloyConfig({ connections: {} }),
+      });
       const model = pkg.getModel(notebook);
       if (!model) throw new Error(`${notebook} is not in the package`);
       const cells = (

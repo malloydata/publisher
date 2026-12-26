@@ -10,7 +10,9 @@ source: orders__rollup__region__409e9efb__served is orders__rollup__region__409e
     #(rollup) grain=["region"]
     total is total__partial.sum()
 }
-source: orders is orders__rollup__region__409e9efb__served include { internal: total__partial public: * }
+source: orders is orders__rollup__region__409e9efb__served include { internal: total__partial public: * } extend {
+  view: by_region is { group_by: region; aggregate: total }
+}
 export { orders, lines }
 
 // ==== <pkg>/m.malloy (text 2 of 3)
@@ -23,22 +25,22 @@ source: orders__rollup__m_region__75e7c0f9__served is orders__rollup__m_region__
     #(rollup) grain=["region", "m"]
     n is n__partial.sum()
 }
-source: orders is orders__rollup__m_region__75e7c0f9__served include { internal: n__partial public: * }
+source: orders is orders__rollup__m_region__75e7c0f9__served include { internal: n__partial public: * } extend {
+  view: by_region is { group_by: region; aggregate: total }
+}
 export { orders, lines }
 
 // ==== <pkg>/m.malloy (text 3 of 3)
 ##! experimental { access_modifiers persistence virtual_source }
 import { lines } from "m.malloy.rollup-author.malloy"
 
-import { orders__rollup__region__409e9efb__built is orders__rollup__region__409e9efb } from "m.malloy.preaggregate.malloy"
-source: orders__rollup__region__409e9efb__served is orders__rollup__region__409e9efb__built extend {
+import { orders__rollup__m_region__75e7c0f9__built is orders__rollup__m_region__75e7c0f9 } from "m.malloy.preaggregate.malloy"
+source: orders__rollup__m_region__75e7c0f9__served is orders__rollup__m_region__75e7c0f9__built extend {
   measure:
-    #(rollup) grain=["region"]
-    total is total__partial.sum()
+    #(rollup) grain=["region", "m"]
+    n is n__partial.sum()
 }
-source: orders is orders__rollup__region__409e9efb__served include { internal: total__partial public: * } extend {
-  view: by_region is { group_by: region; aggregate: total }
-}
+source: orders is orders__rollup__m_region__75e7c0f9__served include { internal: n__partial public: * }
 export { orders, lines }
 
 // ==== <pkg>/m.malloy.preaggregate.malloy (text 1 of 2)

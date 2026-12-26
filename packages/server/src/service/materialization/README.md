@@ -38,8 +38,9 @@ declaration reader, `plan/declaration.ts` (R10 admits only these names:
 `readRoute`, `declares` and `storageOf`). Through `index.ts` it would be an
 import cycle: `index.ts` loads modules that load `service/extracts`, which
 would read `index.ts` before it initializes. Second, `service/compile/saves`
-imports `plan/stored_tables.ts`, which plans a version's stored tables for its file:
-it runs in the load worker, and `index.ts` loads a database driver there.
+imports `plan/stored_tables.ts`, which plans a version's stored tables for its file,
+and `written_compile.ts`, which compiles the models over them: both run in the load
+worker, and `index.ts` loads a database driver there.
 
 - **`index.ts`** re-exports the package facade (`PackageMaterialization`
   from `package_materialization.ts`), the run service, the plan and serve
@@ -248,6 +249,10 @@ setting (H6): the shell reads each once and passes it down.
 | `plan_lifecycle.ts`          | The facade's build plan over its life: load, stale, re-derive, wait until current; and the package's extracts beside it, joined into the one plan a host reads                                                      | the facade; its callers, as `plan`                                                                             |
 | `extract_plan_state.ts`      | The package's extract plan as its loads make it, each planning bounded so a slow origin leaves the plan pending, never empty                                                                                        | `plan_lifecycle.ts`                                                                                            |
 | `binding_lifecycle.ts`       | The facade's binding over its life: bind, commit, the lapse at a freshness edge, the unread retries, the rebind after a failed stored read, the carried-table hold, contract verdicts                               | the facade; its callers, as `binding`                                                                          |
+| `plan_snapshot.ts`           | The tables that serve, from a plan and the entries bound to it: admission, key checks, contracts and freshness, as pure functions                                                                                   |
+| `bind_version.ts`            | The bind of a version from its file: the plan at the settings of this moment, the tables a manifest, its row or a run names, and what serves of them. No model, no compile                                          |
+| `written_models.ts`          | Which models answer from the tables bound to a version, each with its key; it reads no model                                                                                                                        |
+| `written_compile.ts`         | Compiles one of them on the load worker, from its file's saved model: a served copy, or a rollup's, a stored view's or a stored query's                                                                             |
 | `serve_verdicts.ts`          | The facade's serve verdicts, the preview, and the path report's catalog                                                                                                                                             | the facade                                                                                                     |
 | `freshness_status.ts`        | Each stored table's freshness as status reports it: window and origin, state, next due, last skip reason                                                                                                            | the facade                                                                                                     |
 | `package_warnings.ts`        | The package warnings and publish rejections materialization raises, as pure functions                                                                                                                               | the facade, `binding_lifecycle.ts`, `index.ts`                                                                 |

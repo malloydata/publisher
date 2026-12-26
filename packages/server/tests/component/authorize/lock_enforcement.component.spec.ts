@@ -39,7 +39,8 @@ import {
    ModelCompilationError,
 } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { Model, ModelPolicy } from "../../../src/service/package/model";
+import { type Model, ModelPolicy } from "../../../src/service/package/model";
+import { modelFromFile } from "../../../src/test_helpers/model_from_file";
 import {
    installSettings,
    withSettings,
@@ -74,7 +75,12 @@ function getConnections(): Map<string, Connection> {
 }
 
 function loadModel(file: string): Promise<Model> {
-   return Model.create("test-pkg", TEST_PKG_DIR, file, getConnections());
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: TEST_PKG_DIR,
+      modelPath: file,
+      connections: getConnections(),
+   });
 }
 
 async function writeModel(filename: string, content: string): Promise<void> {
@@ -2171,17 +2177,15 @@ source: plain is duckdb.table('customers') extend {
             ),
          ),
       );
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         entry,
-         getConnections(),
-         {
-            policy: ModelPolicy.fixed({
-               siblingModelDefResolver: (url) => byUrl.get(url),
-            }),
-         },
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: entry,
+         connections: getConnections(),
+         policy: ModelPolicy.fixed({
+            siblingModelDefResolver: (url) => byUrl.get(url),
+         }),
+      });
       return model.runQuery(
          unrecordedAudit(),
          { query, givens, responseShape: "full" },

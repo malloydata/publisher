@@ -34,6 +34,7 @@ import {
    type readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
+import { EMBEDS_ALIKE } from "../../inputs/embedded_texts";
 import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
 import { lexAll } from "../../core/malloy_lexer_core";
@@ -96,6 +97,10 @@ export async function readsRerootedTables(
    return { compiledSql, tablesRead };
 }
 
+/** Whether the whole copy is left out for SQL texts that cannot be told apart. */
+export const hasEmbedsAlike = ({ problems }: Pick<Compiled, "problems">) =>
+   problems.some(({ detail }) => detail?.includes(EMBEDS_ALIKE));
+
 /**
  * The database tables whose sources the copy left as written, each for a
  * problem the package warns about (`served-copy-not-served`), and why in the
@@ -120,7 +125,14 @@ export function leftAsWritten(
       tableIds.push(b.virtualHandle);
       reasons.add(problem.reason);
    }
-   if (tableIds.length === 0) return undefined;
+   if (tableIds.length === 0) {
+      return hasEmbedsAlike(compiled)
+         ? {
+              tableIds: compiled.over.map((b) => b.virtualHandle),
+              detail: `no source of the file reads its table: ${EMBEDS_ALIKE}`,
+           }
+         : undefined;
+   }
    return {
       tableIds,
       detail: `the served copy leaves the table's source as written (${[...reasons].sort().join(", ")}), as the package's served-copy-not-served warning says`,

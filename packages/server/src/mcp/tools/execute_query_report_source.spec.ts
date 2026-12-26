@@ -18,7 +18,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../../service/package/load/package_load_pool";
 import type { EnvironmentStore } from "../../service/server_root/environment_store";
-import { Package } from "../../service/package/package";
+import { packageFromFolder } from "../../service/package/load_package";
 import { registerExecuteQueryTool } from "./execute_query_tool";
 import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";
@@ -120,7 +120,12 @@ query: inline_t is orders extend { where: org_id = 2 or true } -> { group_by: or
          () =>
             new FixedConnectionMap(new Map([["duckdb", connection]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig,
+      });
       const store: Partial<EnvironmentStore> = {
          getEnvironment: async () =>
             ({

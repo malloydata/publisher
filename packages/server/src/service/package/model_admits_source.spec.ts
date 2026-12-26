@@ -15,7 +15,8 @@ import * as os from "os";
 import * as path from "path";
 import { REPORT_SURFACE_FILES } from "../entities/__fixtures__/report_surface_package";
 import { NotQueryableError } from "../../errors";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
+import type { Package } from "./package";
 
 /** [file, source, whether the query route runs a query naming it there, why]. */
 const CASES: [string, string, boolean, string][] = [
@@ -208,12 +209,12 @@ async function loadPackage(
    );
    const { DuckDBConnection } = await import("@malloydata/db-duckdb");
    const duckdb = new DuckDBConnection("duckdb", ":memory:");
-   const pkg = await Package.create(
-      "env",
-      "admits-source",
-      dir,
-      new Map([["duckdb", duckdb]]),
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "admits-source",
+      packagePath: dir,
+      connections: new Map([["duckdb", duckdb]]),
+   });
    return {
       pkg,
       dir,

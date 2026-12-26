@@ -67,7 +67,8 @@ naming is called from `service/extracts/extract_binding.ts`
   own part in those keys: the digest of `compiler_output.json`, which names the
   versions, the patches and the changes that shape a compiled model.
   `VERSION_OUTPUT` is the release's part in a version's key: that, and what the
-  same file says of the plan of stored tables.
+  same file says of the plan of stored tables. `WRITTEN_OUTPUT` is its part in the
+  key of a model that Publisher writes over stored tables.
 - [`address_spelling.ts`](./address_spelling.ts): `addressSpelling`, the one
   speller of a native type in every persisted hash.
 
@@ -134,7 +135,8 @@ The directory has no entry in `MODULE_PUBLIC`
      The file states one release, not one machine: an npm install of the server
      can bring a newer `luxon` or `lodash`, which Malloy asks for by range, and
      the digest stays. `compile/saves/stored_tables.spec.ts` fails while it differs
-     from what is planned of a few fixed packages. A change of the plan that this
+     from what is planned of a few fixed packages, and `written_saves.spec.ts` beside
+     it from what is written over their stored tables. A change of the plan that this
      does not show needs a sentence in `planChanges`, or versions already planned
      keep the old plan.
    - `scripts/address_golden_rule.ts` (with `address_golden_rule.spec.ts`)

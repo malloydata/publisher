@@ -24,7 +24,9 @@ import { Environment } from "./environment";
 // across files) and none of its effects on the served model.
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parsePackageName } from "../core/identity";
+import type { Permit } from "../inputs/permit_proof";
 import type { Package } from "../package/package";
+import type { ModelServingHost } from "../query/model_serving";
 
 /** The names of the grid reports a package lists. */
 const gridReportNames = (pkg: Package) =>
@@ -85,6 +87,52 @@ describe("compile scopes (compileSource)", () => {
       expect(problems.some((p) => p.code === "compile-sql-withheld")).toBe(
          false,
       );
+   });
+
+   it("withholds the SQL of a query that has no permit, and compiles it all the same", async () => {
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      const { host } = (
+         pkg.getModel("tracks.malloy") as unknown as {
+            serving: { host: ModelServingHost };
+         }
+      ).serving;
+      const run = "run: tracks -> v";
+      const withheld = async (source: string, scope: "append" | "file") => {
+         const { sql, problems } = await compile(
+            "tracks.malloy",
+            source,
+            scope,
+            true,
+         );
+         expect(problems.filter((p) => p.severity === "error")).toEqual([]);
+         return [
+            sql,
+            problems.find((p) => p.code === "compile-sql-withheld")?.message,
+         ];
+      };
+      host.askPermit = async () => ({ waiting: true });
+      expect(await withheld(run, "append")).toEqual([
+         undefined,
+         expect.stringContaining("Source tracks cannot answer yet"),
+      ]);
+      expect(await withheld(`${TRACKS_MODEL}\n${run}`, "file")).toEqual([
+         undefined,
+         "sql is withheld: what the query reads is refused, or has not been checked yet.",
+      ]);
+      host.askPermit = async () => {
+         throw new Error("not to be had");
+      };
+      expect((await withheld(run, "append"))[0]).toBeUndefined();
+      const runs: boolean[] = [];
+      host.askPermit = async (_compiled, how) => {
+         runs.push(how.runs);
+         return { permit: {} as Permit };
+      };
+      expect(await withheld(run, "append")).toEqual([
+         expect.stringContaining("SELECT"),
+         undefined,
+      ]);
+      expect(runs).toEqual([false]);
    });
 
    it("file: withholds the SQL, and says so, in a package that serves no model", async () => {

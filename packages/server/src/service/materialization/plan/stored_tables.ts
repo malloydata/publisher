@@ -35,7 +35,11 @@ import type { PackageAnnotationFinding } from "../../core/annotations/annotation
 import { compileURL } from "../../core/compile_root";
 import { collectEntryPointGates } from "../../governance/gate_classification";
 import { modelDefOfModel, sourceDefOf } from "../../model/ir/compiled_model";
-import { sourceRunOver, structsReachedFrom } from "../../model/ir/source_graph";
+import {
+   sourceRenamed,
+   sourceRunOver,
+   structsReachedFrom,
+} from "../../model/ir/source_graph";
 import { namesExtractAddress } from "../domain/extract_generation";
 import type { IndexFreshnessFact } from "../domain/freshness_facts";
 import type {
@@ -89,6 +93,11 @@ import { collectPlanDiagnostics } from "./plan_diagnostics";
 import { storedTableFactsOf } from "./text_addresses";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
 
+export {
+   type RefusingDeclaration,
+   refusingDeclarations,
+} from "./refusing_declarations";
+
 type FilePlanArgs = Omit<Parameters<typeof modelPlanArgs>[0], "malloyModel">;
 type PackageWarning = components["schemas"]["PackageWarning"];
 
@@ -110,6 +119,8 @@ type NotSaved =
  * never built.
  */
 export interface StoredTables {
+   /** Of each stored table that the models declare, also of one that the plan refuses. */
+   connections: string[];
    /** Each `sourceEntityId` in it is a handle, never an address. */
    plan: Omit<PackagePlan<PackageAnnotationFinding>, NotSaved>;
    /** By handle, before a refusal that follows from settings. */
@@ -125,6 +136,11 @@ export interface StoredTables {
    /** The `#(index)` fields, as the freshness checks read them. */
    indexFreshness: IndexFreshnessFact[];
    entryPoints: EntryPoint[];
+   /**
+    * By the path of a model file, what all its sources and queries read, as an
+    * entry point's `reads` says it. A file that reads none is not in it.
+    */
+   reached: Record<string, string[]>;
    readers: TableReader[];
    /**
     * The primary key of each source in the model files that declares one, by
@@ -164,8 +180,10 @@ interface EntryPoint {
 
 /**
  * A name in a model file, exported or not, imported or declared there, of a
- * source that has rollups or stored views, or of a stored query. An extension of
- * such a source and a source that joins it are not named.
+ * source that has rollups or stored views, or of a stored query. So is another
+ * name for a source with rollups (`source: b is a`). An extension of such a source
+ * and a source that joins it are not named, nor is a stored query that a file imports
+ * under another name, which is answered live.
  */
 interface TableReader {
    modelPath: string;
@@ -346,6 +364,7 @@ export class StoredTablesPlanner {
             table.rollup ? [[id, table.rollup.baseSourceID] as const] : [],
          );
          return {
+            connections: names.sort(),
             plan,
             eligibility: { eligible: [...eligibleEntityIds].sort(), refused },
             tables: Object.fromEntries(
@@ -397,7 +416,7 @@ export class StoredTablesPlanner {
                plan.plan,
                plan.freshnessFacts,
             ),
-            entryPoints: entryPointsOf(files, {
+            ...readsOf(files, {
                modelDefOf,
                declaredSource,
                known: new Set([
@@ -442,8 +461,13 @@ function readersOf(
 ): TableReader[] {
    if (Object.keys(tables).length === 0) return [];
    const rollups = Object.entries(tables).flatMap(([id, { rollup }]) =>
-      rollup ? [{ base: rollup.baseSourceID, id }] : [],
+      rollup?.baseSourceID ? [{ base: rollup.baseSourceID, id }] : [],
    );
+   const rollupsOf = (source: SourceDef, modelDef: ModelDef) => {
+      if (rollups.length === 0) return [];
+      const names = [source.sourceID, sourceRenamed(source, modelDef)];
+      return rollups.filter(({ base }) => names.includes(base));
+   };
    return [...modelDefs].flatMap(([modelPath, modelDef]) => {
       const views = planModelPersistedViews(modelDef).plans;
       const queries = planModelPersistedQueries(modelDef).plans;
@@ -457,9 +481,9 @@ function readersOf(
                : sourceID === undefined
                  ? []
                  : [
-                      ...rollups
-                         .filter(({ base }) => base === sourceID)
-                         .map(({ id }) => id),
+                      ...rollupsOf(entry as SourceDef, modelDef).map(
+                         ({ id }) => id,
+                      ),
                       ...views
                          .filter((v) => v.sourceID === sourceID)
                          .map((v) => v.buildSourceID),
@@ -477,7 +501,7 @@ function readersOf(
    });
 }
 
-function entryPointsOf(
+function readsOf(
    files: readonly PlannedFile[],
    {
       modelDefOf,
@@ -490,8 +514,8 @@ function entryPointsOf(
       ): { struct: object; modelDef: ModelDef } | undefined;
       known: ReadonlySet<string>;
    },
-): EntryPoint[] {
-   if (known.size === 0) return [];
+): Pick<StoredTables, "entryPoints" | "reached"> {
+   if (known.size === 0) return { entryPoints: [], reached: {} };
    const reachOf = (struct: object, modelDef: ModelDef) =>
       reachableSourceIDs(
          isSourceDef(struct as SourceDef)
@@ -516,18 +540,33 @@ function entryPointsOf(
       }
       return [...reached].filter((id) => known.has(id)).sort();
    };
-   return files.flatMap(({ modelPath, exports }) => {
+   /** By name, what each source and query of the file reads, and what a query runs over. */
+   const namesOf = (modelPath: string) => {
       const modelDef = modelDefOf(modelPath)!;
+      return new Map(
+         Object.entries(modelDef.contents).map(([name, entry]) => {
+            const source = sourceRunOver(entry, modelDef);
+            const reads = new Set(readBy(entry, modelDef));
+            if (source)
+               for (const id of readBy(source, modelDef)) reads.add(id);
+            return [name, { source, reads: [...reads].sort() }] as const;
+         }),
+      );
+   };
+   const reached: Record<string, string[]> = {};
+   const entryPoints = files.flatMap(({ modelPath, exports }) => {
+      const modelDef = modelDefOf(modelPath)!;
+      const names = namesOf(modelPath);
+      const all = new Set([...names.values()].flatMap(({ reads }) => reads));
+      if (all.size > 0) reached[modelPath] = [...all].sort();
       return exports.flatMap((name) => {
-         const entry = modelDef.contents[name];
-         if (!entry) return [];
-         const source = sourceRunOver(entry, modelDef);
-         const reads = new Set(readBy(entry, modelDef));
-         if (source) for (const id of readBy(source, modelDef)) reads.add(id);
+         const one = names.get(name);
+         if (!one) return [];
+         const { source, reads } = one;
          return {
             modelPath,
             name,
-            reads: [...reads].sort(),
+            reads,
             // As a query's own entry point is judged.
             gated:
                source !== undefined &&
@@ -536,4 +575,5 @@ function entryPointsOf(
          };
       });
    });
+   return { entryPoints, reached };
 }

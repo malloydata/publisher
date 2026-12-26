@@ -22,7 +22,8 @@ import type { Connection } from "@malloydata/malloy";
 import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { withAccessRecord, type AccessRecord } from "./access_record";
-import { Model, ModelPolicy } from "../package/model";
+import { type Model, ModelPolicy } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import {
    seededDuckdb,
    writeTempPackage,
@@ -75,22 +76,20 @@ describe("a linear report's query cell under a #(carries) ceiling", () => {
       });
       removeDir = written.cleanup;
       duckdb = await seededDuckdb(SEED_SQL);
-      model = await Model.create(
-         "cells-pkg",
-         written.dir,
-         "report.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-         {
-            policy: ModelPolicy.fixed({
-               queryBoundary: {
-                  mode: "all",
-                  exploresDeclared: false,
-                  isQueryEntryPoint: true,
-                  layout: "linear",
-               },
-            }),
-         },
-      );
+      model = await modelFromFile({
+         packageName: "cells-pkg",
+         packagePath: written.dir,
+         modelPath: "report.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         policy: ModelPolicy.fixed({
+            queryBoundary: {
+               mode: "all",
+               exploresDeclared: false,
+               isQueryEntryPoint: true,
+               layout: "linear",
+            },
+         }),
+      });
       expect(
          model.attachServedNotebookCells(model.getCompiledSourceText()!),
       ).toBe("ok");

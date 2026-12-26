@@ -19,7 +19,8 @@ import {
    writePackageFiles,
 } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../governance/access_record";
-import { Package } from "../../package/package";
+import { packageFromFolder } from "../../package/load_package";
+import type { Package } from "../../package/package";
 import { heldRefused } from "../domain/never_live";
 
 type Reason = components["schemas"]["RefusedSource"]["reason"];
@@ -87,14 +88,13 @@ describe("what a query on a refused source gets", () => {
                "lake",
             ).lookupConnection(name),
       }));
-      const pkg = await Package.create(
-         "env",
-         "shop",
-         dir,
-         config,
-         false,
-         versionId ? { versionId } : {},
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "shop",
+         packagePath: dir,
+         connections: config,
+         ...(versionId ? { versionId } : {}),
+      });
       cleanups.push(async () => {
          await pkg.releaseConnections();
          await lake.close();

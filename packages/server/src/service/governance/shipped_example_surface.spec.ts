@@ -30,7 +30,8 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { NotQueryableError } from "../../errors";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 
 /** The tracked example package, not the gitignored `publisher_data/` copy. */
 const GOVERNED_ANALYTICS = path.resolve(
@@ -57,12 +58,12 @@ async function loadExample(): Promise<{
    );
    const malloyConfig = new MalloyConfig({ connections: {} });
    malloyConfig.wrapConnections(() => connections);
-   const pkg = await Package.create(
-      "examples",
-      "governed-analytics",
-      GOVERNED_ANALYTICS,
-      malloyConfig,
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "examples",
+      packageName: "governed-analytics",
+      packagePath: GOVERNED_ANALYTICS,
+      connections: malloyConfig,
+   });
    return { pkg, close: () => duckdb.close() };
 }
 

@@ -1,0 +1,167 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Makes the saves of versions and the file of each, several at once: as many as
+ * the load workers' pool runs, `packageLoad.workers` before the server is ready
+ * and one from then on. A start asks for what its disk lacks, and a publish for
+ * its own version. One instance serves the whole server.
+ *
+ * A start asks for its versions in the `background`. Those of one package are made
+ * one after the other: they share most of their files, so the later one finds the
+ * saves of the earlier one, and no two workers compile the same text. More
+ * workers do not help a package with many versions. A version that somebody waits
+ * for has no such turn, and waits for a worker only. At worst a text is
+ * compiled twice, before the server is ready; after it one job runs at a time.
+ */
+
+import type {
+   MakeSavesJob,
+   PackageLoadPool,
+} from "../../package/load/package_load_pool";
+import type { SavesJob } from "./make_saves";
+import type { MissingInput } from "./model_keys";
+import { SaveStore } from "./save_store";
+import { type VersionFile, VersionFiles } from "./version_file";
+import type { WrittenModel } from "../../materialization";
+import type { WrittenJob, WrittenSave } from "./written_saves";
+import {
+   savesAnswerOf,
+   writeVersionFile,
+   writtenAnswerOf,
+   type Read,
+   type ReadInputs,
+   type WholeSaves,
+} from "./whole_saves";
+
+/** A version to make: its job, and what its file says beside the saves. */
+export interface VersionToMake
+   extends Pick<VersionFile, "contentHash" | "warnings">,
+      Pick<MakeSavesJob, "packageName" | "background" | "signal"> {
+   environmentName: string;
+   job: SavesJob;
+   /** Reads the inputs that the job lacks. Absent: they are refused. */
+   read?: Read<ReadInputs>;
+}
+
+/** What came of a version. */
+type MadeVersion =
+   /** `key`: of its file. `inputsHash`: for its row, where a start finds it again. */
+   | { key: string; inputsHash: string; saves: WholeSaves }
+   /**
+    * It has no file, so the next start makes it again, from the saves that are
+    * there. `why` has the system's `code` when the disk refused, and names the
+    * setting when the job took too long. It is the signal's reason when that
+    * aborted. It can name a path of the server, so it is for the log, never for
+    * a caller. `saves`: what was made all the same.
+    */
+   | { key: undefined; why: Error; saves?: WholeSaves };
+
+export class VersionMaker {
+   /** The last background version of each package, until it is made. */
+   private readonly last = new Map<string, Promise<MadeVersion>>();
+
+   constructor(private readonly pool: Pick<PackageLoadPool, "makeSaves">) {}
+
+   /** Never rejects, so whoever asks for many hears of each. */
+   make(version: VersionToMake): Promise<MadeVersion> {
+      if (!version.background) return this.makeNow(version);
+      const { environmentName, packageName } = version;
+      const name = JSON.stringify([environmentName, packageName]);
+      const before = this.last.get(name);
+      const made = (async () => {
+         await before;
+         return await this.makeNow(version);
+      })();
+      this.last.set(name, made);
+      void made.then(() => {
+         if (this.last.get(name) === made) this.last.delete(name);
+      });
+      return made;
+   }
+
+   /**
+    * Makes, in one job, those of `written` that have no save, once the version has
+    * its own. Answers what could not be made. `rest` is asked only when one is
+    * missing.
+    */
+   async write(
+      {
+         packageName,
+         directory,
+         background,
+         signal,
+      }: Pick<VersionToMake, "packageName" | "background" | "signal"> &
+         Pick<WrittenJob, "directory">,
+      written: readonly WrittenModel[],
+      rest: () => Promise<Omit<WrittenJob, "directory" | "written">>,
+   ): Promise<Extract<WrittenSave, { state: "unsaved" }>[]> {
+      const store = new SaveStore(directory);
+      const missing: WrittenModel[] = [];
+      for (const one of written) {
+         if (!(await store.has(one.key))) missing.push(one);
+      }
+      if (missing.length === 0) return [];
+      const job: WrittenJob = {
+         ...(await rest()),
+         directory,
+         written: missing,
+      };
+      const made = writtenAnswerOf(
+         await this.pool.makeSaves({
+            packageName,
+            packagePath: job.folder,
+            job,
+            read: async () => ({ inputs: [], connections: [] }),
+            background,
+            signal,
+         }),
+      );
+      return made.filter((one) => one.state === "unsaved");
+   }
+
+   private async makeNow({
+      packageName,
+      background,
+      signal,
+      job,
+      read = async () => ({ inputs: [], connections: [] }),
+      contentHash,
+      warnings,
+   }: VersionToMake): Promise<MadeVersion> {
+      let saves: WholeSaves | undefined;
+      try {
+         saves = savesAnswerOf(
+            await this.pool.makeSaves({
+               packageName,
+               packagePath: job.folder,
+               job,
+               read: (missing) => read(missing as MissingInput[]),
+               background,
+               signal,
+            }),
+         );
+         const written = await writeVersionFile(
+            new VersionFiles(job.directory),
+            {
+               ...saves,
+               contentHash,
+               warnings,
+            },
+         );
+         return written === undefined
+            ? { key: undefined, why: new Error(whyUnsaved(saves)), saves }
+            : { ...written, saves };
+      } catch (error) {
+         const why = error instanceof Error ? error : new Error(String(error));
+         return { key: undefined, why, ...(saves && { saves }) };
+      }
+   }
+}
+
+function whyUnsaved({ made }: WholeSaves): string {
+   const files = made.flatMap((file) =>
+      file.state === "unsaved" ? [`${file.path}: ${file.reason}`] : [],
+   );
+   return `Some files have no save. ${files.join(" ")}`;
+}

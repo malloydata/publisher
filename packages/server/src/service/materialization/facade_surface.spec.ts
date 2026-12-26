@@ -219,6 +219,10 @@ function entryExportsOf(code: string): string[] {
  * module, so it is a reviewed change, as for the facade's surface.
  */
 const ENTRY_EXPORTS = [
+   "./bind_version:BindFrom",
+   "./bind_version:BoundVersion",
+   "./binding_lifecycle:bindVersion",
+   "./binding_lifecycle:warehouseColumns",
    "./domain/binding:addressMoved",
    "./domain/collation:unfinalizedPostgresSQL",
    "./domain/types:FetchedManifest",
@@ -234,6 +238,8 @@ const ENTRY_EXPORTS = [
    "./package_warnings:loadVerdictOfPlan",
    "./plan/addressing:withheldKeysOf",
    "./plan/addressing:withoutWithheldKeys",
+   "./plan/container_warnings:containerWarnings",
+   "./plan/container_warnings:containersToRead",
    "./plan/freshness_checks:resolveIndexFreshness",
    "./plan/load_gate_text:withNameProblems",
    "./domain/one_plan:plansAnyTable",
@@ -293,6 +299,8 @@ const ENTRY_EXPORTS = [
    "./simulation_facts:simulationNoteMessage",
    "./subselect:fromSubselect",
    "./text/generated_files:SynthesizedRuntimeFactory",
+   "./written_models:WrittenModel",
+   "./written_models:writtenModelsOf",
 ];
 
 describe("the module's public entry", () => {
