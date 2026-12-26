@@ -83,6 +83,12 @@ export interface ContractColumn {
    numberKind?: NumberKind;
    /** The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when it was read. */
    nativeType?: string;
+   /**
+    * The warehouse's own type where its text does not read as a type name:
+    * compared as text only. The compiler is given only types that Publisher can
+    * name.
+    */
+   nativeText?: string;
 }
 
 /** One input's contract. */
@@ -184,12 +190,24 @@ export function contractColumnOf(
  * `nativeType` as DuckDB 1.x named it, which is how the captured schema has
  * it, so an earlier release reads the contract too.
  */
-function asDuckdb1Named(
+export function asDuckdb1Named(
    nativeType: string | undefined,
    handle: string,
 ): string | undefined {
    return nativeType && renamedTypes(nativeType, duckdb1Names({ handle }));
 }
+
+/**
+ * Whether `name` is a column that Malloy adds to a BigQuery table of its own
+ * accord, for a wildcard table or one partitioned by ingestion time. A query
+ * may name it, and the table's own list of columns may lack it.
+ */
+export const isPseudoColumn = (
+   dialect: string | undefined,
+   name: string,
+): boolean =>
+   dialect === "standardsql" &&
+   ["_TABLE_SUFFIX", "_PARTITIONTIME", "_PARTITIONDATE"].includes(name);
 
 /** What a capture read, for {@link buildContract}. */
 export interface CapturedSchemas {

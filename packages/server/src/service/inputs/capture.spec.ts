@@ -1,0 +1,479 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   type Connection,
+   type InfoConnection,
+   Runtime,
+   type TableSourceDef,
+} from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { describeOutputTypes } from "../extracts/describe_extract";
+import { upstreamTableKey } from "../materialization/domain/upstream_schemas";
+import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
+import { Capture, type NativeTypeReader } from "./capture";
+import {
+   CONTRACT_FORMAT_VERSION,
+   decodeContract,
+   type VersionContract,
+} from "./contract";
+import { heldByContract } from "./contract_config";
+import { SchemaSource } from "./schema_source";
+
+let connection: DuckDBConnection;
+beforeAll(async () => {
+   connection = new DuckDBConnection("duckdb", ":memory:");
+   await connection.runSQL(
+      "CREATE TABLE t (id INT, amount DECIMAL(12,2), tags VARCHAR[], secret VARCHAR)",
+   );
+});
+afterAll(() => connection.close());
+
+const typesOf = (on: Connection): NativeTypeReader => ({
+   tables: (tables) =>
+      readUpstreamSchemas({
+         tables,
+         connection: async () => on,
+         refresh: true,
+         keepLastOnFailure: false,
+      }),
+   output: (_name, sql) => describeOutputTypes(on, sql),
+});
+
+const modelOver = (source: SchemaSource, malloy: string) =>
+   new Runtime({
+      urlReader: { readURL: async () => "" },
+      connections: source.connections,
+   }).loadModel(malloy);
+
+/** One capture of `malloy`, a compile that fails included. */
+async function capture(malloy: string, on: Connection = connection) {
+   const captured = new Capture(async () => on);
+   let failed: unknown;
+   const model = await modelOver(captured.source, malloy)
+      .getModel()
+      .catch((error) => void (failed = error));
+   const finish = (types: Partial<NativeTypeReader> = {}) =>
+      captured.finish(model ? [model._modelDef] : [], {
+         ...typesOf(on),
+         ...types,
+      });
+   return { captured, model, failed, finish };
+}
+
+/** The test's connection, with `changed` in place of its own schema reads. */
+const withSchemas = (changed: Partial<InfoConnection>): Connection =>
+   new Proxy(connection as Connection, {
+      get: (target, key) => {
+         const own = (changed as Record<PropertyKey, unknown>)[key];
+         if (own !== undefined) return own;
+         const value = Reflect.get(target, key);
+         return typeof value === "function" ? value.bind(target) : value;
+      },
+   });
+
+/** The test's connection, each table's schema changed by `change`, given how many reads came before. */
+const withTables = (change: (schema: TableSourceDef, nth: number) => void) => {
+   let reads = 0;
+   const on = withSchemas({
+      fetchSchemaForTables: async (tables, options) => {
+         const nth = reads++;
+         const read = structuredClone(
+            await connection.fetchSchemaForTables(tables, options),
+         );
+         for (const s of Object.values(read.schemas)) change(s, nth);
+         return read;
+      },
+   });
+   return { on, reads: () => reads };
+};
+
+const contractOf = (inputs: VersionContract["inputs"]): VersionContract =>
+   decodeContract({
+      formatVersion: CONTRACT_FORMAT_VERSION,
+      capturedAt: "",
+      inputs,
+   });
+
+const SOURCE = "source: s is duckdb.table('t') extend { except: secret }\n";
+
+describe("Capture", () => {
+   it("answers every compile, the first too, from the stored schema", async () => {
+      // What a contract does not hold reaches no compile.
+      const { on, reads } = withTables((s) =>
+         Object.assign(s, { notStored: true }),
+      );
+      const captured = new Capture(async () => on);
+      const seen = async () => {
+         const model = await modelOver(captured.source, SOURCE).getModel();
+         // The compile's own name for the text is new each time.
+         return JSON.stringify(model._modelDef.contents.s).replace(
+            /loadModel\/[0-9a-f-]+/g,
+            "",
+         );
+      };
+      const first = await seen();
+      expect(first).not.toContain("notStored");
+      expect(await seen()).toBe(first);
+      expect(reads()).toBe(1);
+   });
+
+   it("gives compiles that ask at once the same answer", async () => {
+      const { on, reads } = withTables((s, nth) => {
+         s.fields = [{ type: "string", name: `read_${nth}` }];
+      });
+      const { source } = new Capture(async () => on);
+      const handed = await source.connections.lookupConnection("duckdb");
+      const [a, b] = await Promise.all(
+         [1, 2].map(() => handed.fetchSchemaForTables({ k: "t" }, {})),
+      );
+      expect(reads()).toBe(2);
+      expect(a.schemas.k.fields).toEqual(b.schemas.k.fields);
+   });
+
+   it("captures tables and SQL outputs with the database's types", async () => {
+      const { finish } = await capture(
+         `${SOURCE}source: q is duckdb.sql("SELECT 1::DECIMAL(9,3) AS price")`,
+      );
+      const { inputs, missing } = await finish();
+      expect(missing).toEqual([]);
+      expect(
+         inputs.map((i) => [
+            i.kind,
+            i.columns.map((c) => [c.name, c.nativeType]),
+         ]),
+      ).toEqual([
+         ["sql", [["price", "DECIMAL(9,3)"]]],
+         [
+            "table",
+            [
+               ["id", "INTEGER"],
+               ["amount", "DECIMAL(12,2)"],
+               ["tags", "VARCHAR[]"],
+            ],
+         ],
+      ]);
+   });
+
+   it("gives a contract from which the same compile makes the same SQL", async () => {
+      const malloy = `${SOURCE}
+         source: q is duckdb.sql("SELECT 1 AS one")
+         query: a is s -> { group_by: tags.each; aggregate: x is amount.sum() }
+         query: b is q -> { select: one }`;
+      const { captured, finish } = await capture(malloy);
+      const { inputs } = await finish();
+      const fromContract = new SchemaSource(
+         async () => connection,
+         heldByContract(contractOf(inputs)),
+         "error",
+      );
+      for (const query of ["a", "b"]) {
+         const sql = (source: SchemaSource) =>
+            modelOver(source, malloy).loadQueryByName(query).getSQL();
+         expect(await sql(fromContract)).toBe(await sql(captured.source));
+      }
+   });
+
+   it("gives equal bytes for equal tables, in whatever order they are asked for", async () => {
+      const parts = [
+         SOURCE,
+         'source: q is duckdb.sql("SELECT 1 AS one")\n',
+         'source: p is duckdb.sql("SELECT 2 AS two")\n',
+      ];
+      const bytes = async (malloy: string) =>
+         JSON.stringify((await (await capture(malloy)).finish()).inputs);
+      expect(await bytes(parts.join(""))).toBe(
+         await bytes([...parts].reverse().join("")),
+      );
+   });
+
+   it("answers nothing new once it is finished", async () => {
+      const { captured, finish } = await capture(SOURCE);
+      await finish();
+      await modelOver(captured.source, SOURCE).getModel();
+      const more = 'source: q is duckdb.sql("SELECT 1 AS one")';
+      await expect(modelOver(captured.source, more).getModel()).rejects.toThrow(
+         "capture is finished",
+      );
+   });
+});
+
+describe("a type that Publisher cannot name", () => {
+   const TEXT = "3 weird types";
+
+   it("is compared as text only", async () => {
+      const { on } = withTables((s) => {
+         s.fields[0] = { type: "sql native", name: "id", rawType: TEXT };
+      });
+      const malloy = `${SOURCE}
+         query: q is s -> { group_by: id; aggregate: n is count()
+            nest: inside is { select: id, amount } }
+         query: raw is s -> { select: * }`;
+      const { captured, model, failed, finish } = await capture(malloy, on);
+      expect(failed).toBeUndefined();
+      expect(JSON.stringify(model?._modelDef)).not.toContain("weird");
+      for (const query of ["q", "raw"]) {
+         const sql = await modelOver(captured.source, malloy)
+            .loadQueryByName(query)
+            .getSQL();
+         expect(sql).toContain("id");
+      }
+      const { inputs, missing } = await finish({
+         tables: async (tables) => {
+            const read = await typesOf(connection).tables(tables);
+            for (const reading of Object.values(read)) {
+               if ("columns" in reading) reading.columns[0].nativeType = TEXT;
+            }
+            return read;
+         },
+      });
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns[0]).toEqual({
+         name: "id",
+         type: "sql native",
+         nativeText: TEXT,
+      });
+      // It is no hole: the contract holds the table.
+      expect(contractOf(inputs).inputs).toHaveLength(1);
+   });
+
+   it("is taken out of a list and a record too", async () => {
+      const on = withSchemas({
+         fetchSchemaForSQLStruct: async (sentence, options) => {
+            const read = await connection.fetchSchemaForSQLStruct(
+               sentence,
+               options,
+            );
+            return JSON.parse(
+               JSON.stringify(read).replaceAll(
+                  '"type":"string"',
+                  `"type":"sql native","rawType":${JSON.stringify(TEXT)}`,
+               ),
+            );
+         },
+      });
+      const { model, failed, finish } = await capture(
+         `source: q is duckdb.sql("SELECT ['a'] AS l, {'m': 'a'} AS r")`,
+         on,
+      );
+      expect(failed).toBeUndefined();
+      expect(JSON.stringify(model?._modelDef)).not.toContain("weird");
+      // With no describe, the text that the schema had is what is watched.
+      const { inputs } = await finish({
+         output: async () => ({ unsupported: true }),
+      });
+      expect(inputs[0].columns.map((c) => c.name)).toEqual(["l", "r"]);
+      for (const column of inputs[0].columns) {
+         expect(column.nativeText).toContain(TEXT);
+      }
+   });
+});
+
+describe("a capture that is not whole", () => {
+   it("names a table and a SQL text that the database refuses", async () => {
+      const gone = await capture("source: g is duckdb.table('gone')");
+      const { inputs, missing } = await gone.finish();
+      expect(inputs).toEqual([]);
+      expect(missing).toMatchObject([
+         { kind: "table", asked: "gone", reason: "table_unreadable" },
+      ]);
+      const bad = await capture('source: g is duckdb.sql("SELECT nope")');
+      expect((await bad.finish()).missing).toMatchObject([
+         { kind: "sql", asked: "SELECT nope", reason: "sql_refused" },
+      ]);
+   });
+
+   it("names a table whose read threw", async () => {
+      const on = withSchemas({
+         fetchSchemaForTables: async () => {
+            throw new Error("no session free");
+         },
+      });
+      const { finish } = await capture(SOURCE, on);
+      expect((await finish()).missing).toMatchObject([
+         { reason: "table_unreadable", detail: "no session free" },
+      ]);
+   });
+
+   it("names a table whose column types cannot be listed, or not now", async () => {
+      const { finish } = await capture(SOURCE);
+      const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
+      const reasons = async (
+         readings: Awaited<ReturnType<NativeTypeReader["tables"]>>,
+      ) =>
+         (await finish({ tables: async () => readings })).missing.map(
+            (m) => m.reason,
+         );
+      const notListable = ["columns_not_listable" as const];
+      expect(await reasons({ [key]: { unread: "not_found" } })).toEqual(
+         notListable,
+      );
+      const some = { columns: [{ name: "id", nativeType: "INTEGER" }] };
+      expect(await reasons({ [key]: some })).toEqual(notListable);
+      expect(await reasons({ [key]: { unread: "timed_out" } })).toEqual([
+         "not_finished",
+      ]);
+      expect(await reasons({})).toEqual(["not_finished"]);
+   });
+
+   it("needs no type of a column that nothing watches", async () => {
+      const { finish } = await capture(SOURCE);
+      const { inputs, missing } = await finish({
+         tables: async (tables) => {
+            const read = await typesOf(connection).tables(tables);
+            for (const reading of Object.values(read)) {
+               if (!("columns" in reading)) continue;
+               reading.columns = reading.columns.filter(
+                  (c) => c.name !== "secret",
+               );
+            }
+            return read;
+         },
+      });
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns.map((c) => c.name)).not.toContain("secret");
+   });
+
+   it("keeps Malloy's type of a column that Malloy adds to a BigQuery table", async () => {
+      const added = [
+         { type: "string", name: "_TABLE_SUFFIX" },
+         { type: "timestamp", name: "_PARTITIONTIME" },
+         { type: "date", name: "_PARTITIONDATE" },
+      ] as const;
+      const on = (dialect: string) =>
+         withTables((s) => {
+            s.dialect = dialect;
+            s.fields.push(...added);
+         }).on;
+      const all = "source: s is duckdb.table('t')";
+      const { inputs, missing } = await (
+         await capture(all, on("standardsql"))
+      ).finish(typesOf(connection));
+      expect(missing).toEqual([]);
+      expect(inputs[0].columns.slice(-3)).toEqual(
+         added.map(({ name, type }) => ({ name, type })),
+      );
+      const other = await capture(all, on("duckdb"));
+      expect((await other.finish(typesOf(connection))).missing).toMatchObject([
+         { reason: "columns_not_listable" },
+      ]);
+   });
+
+   it("writes no weaker contract when a describe fails for now", async () => {
+      const { finish } = await capture(
+         'source: q is duckdb.sql("SELECT 1 AS one")',
+      );
+      const failed = await finish({
+         output: async () => ({ failed: "timed out" }),
+      });
+      expect(failed.missing).toMatchObject([
+         { reason: "not_finished", detail: "timed out" },
+      ]);
+      const none = await finish({
+         output: async () => ({ unsupported: true }),
+      });
+      expect(none.missing).toEqual([]);
+      expect(none.inputs[0].columns).toEqual([
+         { name: "one", type: "number", numberKind: "integer" },
+      ]);
+   });
+
+   it("counts a table that is still being read", async () => {
+      const on = withSchemas({
+         fetchSchemaForTables: () => new Promise(() => {}),
+      });
+      const captured = new Capture(async () => on);
+      const handed =
+         await captured.source.connections.lookupConnection("duckdb");
+      void handed.fetchSchemaForTables({ k: "t" }, {});
+      const { missing } = await captured.finish([], typesOf(connection));
+      expect(missing).toMatchObject([{ asked: "t", reason: "not_finished" }]);
+   });
+});
+
+/**
+ * The proof of the watched columns: dropping a column that is not watched
+ * changes the answer of no query. Run again at each Malloy update.
+ */
+describe("dropping an unwatched column", () => {
+   const MODEL = `##! experimental { sql_functions composite_sources }
+      source: slim is duckdb.table('w') extend {
+         except: free_a, free_b
+         rename: total is amount
+         dimension: twice is total * 2
+         measure: n is count()
+         measure: s is total.sum()
+         view: v is { group_by: twice; aggregate: n, s; nest: rows_of is { select: * } } }
+      source: joined is duckdb.table('v') extend {
+         accept: id, label
+         join_many: slim on slim.id = id
+         measure: across is slim.total.sum() }
+      source: staged is slim -> { group_by: id; aggregate: s } extend { measure: m is s.max() }
+      source: both is compose(slim, duckdb.table('v') extend { accept: id, label })
+      source: raw is duckdb.table('x') extend { except: hidden; dimension: h is sql_number("hidden") }
+      query: q1 is slim -> v
+      query: q2 is joined -> { group_by: label; aggregate: across }
+      query: q3 is staged -> { aggregate: m }
+      query: q4 is both -> { group_by: label }
+      query: q5 is slim -> { select: * }
+      query: q6 is raw -> { select: h }
+      query: q7 is slim -> { index: * }`;
+   const QUERIES = ["q1", "q2", "q3", "q4", "q5", "q6", "q7"];
+   const TABLES: Record<string, string> = {
+      w: "SELECT 1 AS id, 2.5 AS amount, 'a' AS free_a, [1] AS free_b",
+      v: "SELECT 1 AS id, 'x' AS label, 7 AS unused",
+      x: "SELECT 1 AS id, 9 AS hidden, 3 AS seen",
+   };
+
+   it("changes nothing that a query answers", async () => {
+      const db = new DuckDBConnection("duckdb", ":memory:");
+      try {
+         const make = (table: string) =>
+            db.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${TABLES[table]}`);
+         for (const table of Object.keys(TABLES)) await make(table);
+         const { finish } = await capture(MODEL, db);
+         const { inputs, missing } = await finish();
+         expect(missing).toEqual([]);
+         const saved = modelOver(
+            new SchemaSource(
+               async () => db,
+               heldByContract(contractOf(inputs)),
+               "error",
+            ),
+            MODEL,
+         );
+         const answers = async () => {
+            const out: unknown[] = [];
+            for (const query of QUERIES) {
+               const sql = await saved.loadQueryByName(query).getSQL();
+               const { rows } = await db.runSQL(sql);
+               // An index query orders its rows by weight alone.
+               out.push([
+                  query,
+                  sql,
+                  rows.map((r) => JSON.stringify(r)).sort(),
+               ]);
+            }
+            return out;
+         };
+         const before = await answers();
+         const dropped: string[] = [];
+         for (const input of inputs) {
+            const watched = new Set(input.columns.map((c) => c.name));
+            const { fields } = input.schema as { fields: { name: string }[] };
+            for (const { name } of fields) {
+               if (watched.has(name)) continue;
+               await db.runSQL(`ALTER TABLE ${input.handle} DROP ${name}`);
+               expect(await answers()).toEqual(before);
+               await make(input.handle);
+               dropped.push(`${input.handle}.${name}`);
+            }
+         }
+         // `x.hidden` is watched: a raw SQL expression names it.
+         expect(dropped.sort()).toEqual(["v.unused", "w.free_a", "w.free_b"]);
+      } finally {
+         await db.close();
+      }
+   });
+});

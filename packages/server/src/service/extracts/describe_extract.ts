@@ -26,6 +26,7 @@
 
 import { inMetadataLane } from "../sessions/scope";
 import type { Connection } from "@malloydata/malloy";
+import type { OutputTypes } from "../inputs/capture";
 import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import { connectionTypeOf } from "../connections/connection_type";
 import { sessionBrokerRefusal } from "../../errors";
@@ -156,6 +157,43 @@ export function describerRelayTable(): RelayTable {
    };
 }
 
+/**
+ * The columns of `sql` as `connection`'s database types them, in its own
+ * words, by the describe its extracts use, which runs nothing. `unsupported`:
+ * the database has none, or it is behind a proxy, which describes only an
+ * extract. `failed`: it did not answer this time.
+ */
+export async function describeOutputTypes(
+   connection: Connection,
+   sql: string,
+   timeoutMs = DEFAULT_DESCRIBE_TIMEOUT_MS,
+): Promise<OutputTypes> {
+   const dialect = connection.dialectName;
+   if (
+      proxyConfigOf(connection) ||
+      !Object.hasOwn(ORIGIN_DESCRIBERS, dialect)
+   ) {
+      return { unsupported: true };
+   }
+   try {
+      const columns = await describeAtOrigin(
+         ORIGIN_DESCRIBERS[dialect],
+         connection,
+         sql,
+         new Map(),
+         new DescribeDeadline(timeoutMs),
+      );
+      return {
+         columns: columns.map(({ name, type }) => ({
+            name,
+            nativeType: type.origin,
+         })),
+      };
+   } catch (err) {
+      return { failed: err instanceof Error ? err.message : String(err) };
+   }
+}
+
 /** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
 const MOTHERDUCK_UNSUPPORTED =
    "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
@@ -266,46 +304,62 @@ export async function describeExtractColumns(
       );
    }
    let described: OriginColumn[];
-   // A describe this server's session broker turned away says nothing of
-   // the origin: it is sent again until the load's deadline (less one
-   // describe's bound), else its own bound, and only then reported.
-   const bound = options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS;
-   const until = Math.max(
-      Date.now() + bound,
-      (packageLoadDeadlineEpochMs() ?? 0) - bound,
-   );
-   for (let attempt = deadline; ; ) {
-      try {
-         // A catalog read of the origin: on its catalog connection, never
-         // a query or build session (docs/database-sessions.md §4).
-         described = await inMetadataLane("describe", () =>
-            describer.describe(
-               connection,
-               query.sql,
-               new Map(query.columns.map((c) => [c.name, c])),
-               attempt,
-            ),
-         );
-         break;
-      } catch (err) {
-         const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
-         const refused = sessionBrokerRefusal(err) !== undefined;
-         if (!refused || left <= 0) {
-            const answer = unreachable(err);
-            if (refused) for (const f of answer.findings) markTurnedAway(f);
-            return answer;
-         }
-         await new Promise((resolve) =>
-            setTimeout(resolve, BROKER_RETRY_DELAY_MS),
-         );
-         attempt = new DescribeDeadline(Math.min(bound, left));
+   try {
+      described = await describeAtOrigin(
+         describer,
+         connection,
+         query.sql,
+         new Map(query.columns.map((c) => [c.name, c])),
+         deadline,
+      );
+   } catch (err) {
+      const answer = unreachable(err);
+      if (sessionBrokerRefusal(err) !== undefined) {
+         for (const f of answer.findings) markTurnedAway(f);
       }
+      return answer;
    }
    return judgeExtractColumns(described, ctx);
 }
 
 /** The pause between describes the session broker turned away. */
 const BROKER_RETRY_DELAY_MS = 1_000;
+
+/**
+ * `describer`'s answer for `sql`, within `first`. A describe this server's
+ * session broker turned away says nothing of the origin: it is sent again
+ * until the load's deadline (less one describe's bound), else its own bound,
+ * and only then thrown.
+ */
+async function describeAtOrigin(
+   describer: OriginDescriber,
+   connection: Connection,
+   sql: string,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+   first: DescribeDeadline,
+): Promise<OriginColumn[]> {
+   const bound = first.ms;
+   const until = Math.max(
+      Date.now() + bound,
+      (packageLoadDeadlineEpochMs() ?? 0) - bound,
+   );
+   for (let attempt = first; ; ) {
+      try {
+         // A catalog read of the origin: on its catalog connection, never
+         // a query or build session (docs/database-sessions.md §4).
+         return await inMetadataLane("describe", () =>
+            describer.describe(connection, sql, shapes, attempt),
+         );
+      } catch (err) {
+         const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+         if (sessionBrokerRefusal(err) === undefined || left <= 0) throw err;
+         await new Promise((resolve) =>
+            setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+         );
+         attempt = new DescribeDeadline(Math.min(bound, left));
+      }
+   }
+}
 
 /** A description that refuses the whole extract query with one finding, which no edit fixes. */
 function refusal(

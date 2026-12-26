@@ -53,6 +53,7 @@ export const MODULE_PUBLIC = {
       "contract",
       "contract_config",
       "binding_check",
+      "capture",
       "check_file",
       "check_state",
       "duckdb_contract_types",

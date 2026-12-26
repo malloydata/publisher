@@ -130,7 +130,8 @@ watching too much.
 - **A raw SQL expression,** such as `sql_number`, or a `%{}` embed, widens each table it can reach to the whole table as
   captured, with the columns that `accept:` or `except:` took out.
 - **A hidden column is watched too,** used or not, while a compiled model holds it.
-- **A caller's query** extends a saved model, so it can name nothing that is not watched.
+- **A caller's query** extends a saved model, so it can name nothing that is not watched, with one exception in the
+  [limits](#13-limits).
 
 **To free a column,** remove it where the table is first named:
 
@@ -145,13 +146,13 @@ source: slim is base extend { except: ssn }
 
 ### Which changes break
 
-| Change in the table                                   | Verdict               |
-| ----------------------------------------------------- | --------------------- |
-| a watched column is gone, or has another type         | broken                |
-| the table is gone, or the login may no longer read it | broken                |
-| a watched column has a wider type that loses nothing  | bound, with a warning |
-| a column was added                                    | bound                 |
-| any change to a column that is not watched            | bound                 |
+| Change in the table                                                | Verdict               |
+| ------------------------------------------------------------------ | --------------------- |
+| a watched column is gone, or has another type                      | broken                |
+| the table is gone, or the database no longer shows it to the login | broken                |
+| a watched column has a wider type that loses nothing               | bound, with a warning |
+| a column was added                                                 | bound                 |
+| any change to a column that is not watched                         | bound                 |
 
 Types are compared as the database writes them, so a `DECIMAL(18,2)` that becomes a `DOUBLE` is a break. This holds for
 the output of a `.sql()` source too ([#3244](https://github.com/malloydata/publisher/issues/3244)). A type that
@@ -208,15 +209,15 @@ Versions published since 0.25.0 already have a contract file. In 0.31.0:
 
 A query that a stored table answers reads no input, so it never waits, and it goes on answering when an input breaks.
 
-| Event                                                                                                    | State after                                                                        |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| A check finishes, and the watched columns match                                                          | bound                                                                              |
-| A check finishes, and they do not match, or the table is gone or may not be read                         | broken                                                                             |
-| A check does not finish: the database is out of reach or asleep, the credentials have expired, a timeout | unchanged                                                                          |
-| The connection now points somewhere else: another host, database, account, user, role or dialect         | waiting                                                                            |
-| Only a secret of the connection was changed                                                              | unchanged, where the settings still show where the connection points. Else waiting |
-| The connection or the storage destination is removed                                                     | broken                                                                             |
-| The reader version goes up                                                                               | waiting                                                                            |
+| Event                                                                                                                                      | State after                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| A check finishes, and the watched columns match                                                                                            | bound                                                                              |
+| A check finishes, and they do not match, or the table is gone, or no longer shown to the login                                             | broken                                                                             |
+| A check does not finish: the database is out of reach or asleep, the credentials have expired, the login may not read the table, a timeout | unchanged                                                                          |
+| The connection now points somewhere else: another host, database, account, user, role or dialect                                           | waiting                                                                            |
+| Only a secret of the connection was changed                                                                                                | unchanged, where the settings still show where the connection points. Else waiting |
+| The connection or the storage destination is removed                                                                                       | broken                                                                             |
+| The reader version goes up                                                                                                                 | waiting                                                                            |
 
 **An edit of a connection needs no event of its own.** An observation is stored with the identity of the connection it
 was read under, without any secret, and the judge compares that with where the connection points now. So an edit in the
@@ -238,8 +239,8 @@ tables of that connection that were read since the last check, and the broken on
 allows. It compares what it read with the contracts, and compiles nothing. If the connection was edited while the check
 ran, its result is dropped.
 
-**A table that seems to be missing is read again after 3 seconds.** If it is still missing, or may not be read, the
-input is broken.
+**A table that seems to be missing is read again after 3 seconds.** If it is still missing, the input is broken.
+Where the login is refused the table, the check did not finish.
 
 ### When one starts
 
@@ -432,15 +433,15 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
 
 ## 12. What must be proved while building
 
-| Condition                                                                             | If it fails                                        |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Dropping any unwatched column changes nothing on any route that makes SQL             | the scan must widen that table                     |
-| Every schema request of every compile is in the capture                               | that compile moves inside it                       |
-| Malloy accepts a column whose type it cannot name, and the type's text reaches no SQL | such a table cannot be part of a whole contract    |
-| With Malloy's translator made to throw, every check still gives the same findings     | a check compiles somewhere, and must not           |
-| Two servers that capture equal tables write the same bytes                            | the host's hash check cannot work until they do    |
-| Every type name that an earlier reader version wrote maps to one of today's           | the release that changes the reader does not merge |
-| A schema read is cheap on each database, and wakes no compute                         | checks by age are off there                        |
+| Condition                                                                                                                     | If it fails                                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Dropping any unwatched column changes nothing on any route that makes SQL, but for the raw SQL limit in [part 13](#13-limits) | the scan must widen that table                     |
+| Every schema request of every compile is in the capture                                                                       | that compile moves inside it                       |
+| Malloy accepts a column whose type it cannot name, and the type's text reaches no SQL                                         | such a table cannot be part of a whole contract    |
+| With Malloy's translator made to throw, every check still gives the same findings                                             | a check compiles somewhere, and must not           |
+| Two servers that capture equal tables write the same bytes                                                                    | the host's hash check cannot work until they do    |
+| Every type name that an earlier reader version wrote maps to one of today's                                                   | the release that changes the reader does not merge |
+| A schema read is cheap on each database, and wakes no compute                                                                 | checks by age are off there                        |
 
 ## 13. Limits
 
@@ -453,6 +454,9 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
   text. If such a column is dropped, the describe fails and the source is refused.
 - **A `.sql()` source on a database with no describe** that runs nothing is not checked again after the publish.
   `…/inputs` shows it as not rechecked, and a change shows as the database's own error.
+- **A raw SQL expression that names a column its own source does not have** works only in a caller's query that joins a
+  source that has it. If that source takes the column out with `accept:` or `except:`, the column is not watched. When it
+  is dropped, the caller gets the database's own error. When its type changes, the query can answer other rows with no message.
 - **A change before the first capture is not seen.** For a version that has no contract yet, the tables as they are at
   its capture become the contract.
 - **A login that may query a table but not list its columns** cannot give a whole contract. A new publish with it is

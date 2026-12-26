@@ -35,10 +35,7 @@ export interface HeldSchemas {
    ): { schema: SQLSourceDef } | { refused: string } | undefined;
 }
 
-/**
- * One read a capture made: what was asked, and what the database answered.
- * The schema is a copy, since a compile adds to the one it is answered.
- */
+/** One read a capture made: what was asked, and what the database answered. */
 export type CapturedRead = { connectionName: string } & (
    | { kind: "table"; path: string; schema?: TableSourceDef; error?: string }
    | { kind: "sql"; selectStr: string; schema?: SQLSourceDef; error?: string }
@@ -55,7 +52,12 @@ export const READ_LIVE_UNRECORDED: unique symbol = Symbol(
    "read live, unrecorded",
 );
 
-/** What a read that is not held gets: an error, or a read of the database that is recorded. */
+/**
+ * What a read that is not held gets: an error, or a read of the database that
+ * is recorded. `capture` stores the read, and the compile is then answered
+ * from what is held, never with what the database said: so the record and the
+ * answer cannot differ.
+ */
 export type OnMiss =
    | "error"
    | { capture: (read: CapturedRead) => void }
@@ -109,7 +111,7 @@ export function schemaAnswers(
    held: HeldSchemas,
    onMiss: OnMiss,
 ): SchemaAnswers {
-   const missed = missedReads(connection, onMiss);
+   const missed = missedReads(connection, held, onMiss);
    return {
       tables: async (tables, options) => {
          const schemas: Record<string, TableSourceDef> = {};
@@ -140,6 +142,7 @@ export function schemaAnswers(
 
 function missedReads(
    connection: InfoConnection,
+   held: HeldSchemas,
    onMiss: OnMiss,
 ): SchemaAnswers {
    if (onMiss === "error") {
@@ -165,19 +168,20 @@ function missedReads(
    };
    if (onMiss === READ_LIVE_UNRECORDED) return live;
    const connectionName = connection.name;
+   const recorded = <A>(answer: A | undefined): A => {
+      if (answer) return answer;
+      throw new Error("A capture does not hold a read it was given.");
+   };
    return {
       tables: async (tables, options) => {
-         const read = await live.tables(tables, options).catch((error) => {
-            for (const path of Object.values(tables)) {
-               onMiss.capture({
-                  connectionName,
-                  kind: "table",
-                  path,
-                  error: messageOf(error),
-               });
-            }
-            throw error;
-         });
+         const read = await live.tables(tables, options).catch((error) => ({
+            schemas: {} as Record<string, TableSourceDef>,
+            errors: Object.fromEntries(
+               Object.keys(tables).map((key) => [key, messageOf(error)]),
+            ) as Record<string, string>,
+         }));
+         const schemas: Record<string, TableSourceDef> = {};
+         const errors: Record<string, string> = {};
          for (const [key, path] of Object.entries(tables)) {
             const schema = read.schemas[key];
             onMiss.capture({
@@ -185,11 +189,14 @@ function missedReads(
                kind: "table",
                path,
                ...(schema
-                  ? { schema: structuredClone(schema) }
+                  ? { schema }
                   : { error: read.errors[key] ?? "no schema" }),
             });
+            const answer = recorded(held.table(path));
+            if ("refused" in answer) errors[key] = answer.refused;
+            else schemas[key] = answer.schema;
          }
-         return read;
+         return { schemas, errors };
       },
       sql: async (sentence, options) => {
          const asked = {
@@ -197,16 +204,19 @@ function missedReads(
             kind: "sql" as const,
             selectStr: sentence.selectStr,
          };
-         const read = await live.sql(sentence, options).catch((error) => {
-            onMiss.capture({ ...asked, error: messageOf(error) });
-            throw error;
-         });
+         const read = await live.sql(sentence, options).catch((error) => ({
+            error: messageOf(error),
+            structDef: undefined,
+         }));
          onMiss.capture(
             read.structDef
-               ? { ...asked, schema: structuredClone(read.structDef) }
+               ? { ...asked, schema: read.structDef }
                : { ...asked, error: read.error },
          );
-         return read;
+         const answer = recorded(held.sql(sentence.selectStr));
+         return "refused" in answer
+            ? { error: answer.refused }
+            : { structDef: answer.schema };
       },
    };
 }
