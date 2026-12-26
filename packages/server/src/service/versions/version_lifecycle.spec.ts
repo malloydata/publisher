@@ -648,17 +648,20 @@ describe("delete", () => {
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
       // The delete waits, holding the version's lock, before its row goes.
+      let reached!: () => void;
+      const holdsLock = new Promise<void>((resolve) => (reached = resolve));
       const deleteRow = repo.deleteVersion.bind(repo);
       const spy = spyOn(repo, "deleteVersion").mockImplementation(
          async (...args: Parameters<typeof repo.deleteVersion>) => {
+            reached();
             await held;
             return deleteRow(...args);
          },
       );
       const deleting = svc.deleteVersion(PKG, "1.0.0");
-      // Give the delete time to take the version's lock.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await holdsLock;
       const republishing = publish(svc, "1.0.0", "on-publish", "// new");
+      // Time in which a publish that did not wait would go ahead.
       await new Promise((resolve) => setTimeout(resolve, 20));
       release();
       await deleting;
@@ -903,8 +906,9 @@ describe("lifecycle races and failures", () => {
       );
       try {
          const releaseLoad = holdLoad("1.0.0");
+         const started = loadStarts("1.0.0");
          const loading = svc.getLoaded(PKG, "1.0.0");
-         await tick();
+         await started;
          armed = true;
          releaseLoad();
          await loading;
@@ -1066,8 +1070,9 @@ describe("lifecycle races and failures", () => {
       await publish(service(), "2.0.0");
       const svc = service();
       const release = holdLoad("1.0.0");
+      const started = loadStarts("1.0.0");
       const move = svc.setLatest(PKG, "1.0.0");
-      await tick();
+      await started;
       await svc.setArchived(PKG, "1.0.0", true);
       release();
       await expectReason(move, "VERSION_ARCHIVED");

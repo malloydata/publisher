@@ -408,8 +408,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth and the ninth, and
-checked the seventh and the eighth only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth and the
+tenth, and checked the seventh and the eighth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -425,10 +425,12 @@ checked the seventh and the eighth only by reading the code.
 - **A stored table whose column is altered outside Publisher keeps answering** until the version loads again,
   also after a new manifest is bound. Reload the version, then build the table again.
   ([#3208](https://github.com/malloydata/publisher/issues/3208))
-- **A build can read a table that changed since the version was published.** Live queries on that source are
-  refused, but a build still reads the changed table, and the new stored table then answers. Results can be
-  wrong when a column's meaning changed, such as a date that became a timestamp. After such a change, publish
-  a new version before the next build. ([#3217](https://github.com/malloydata/publisher/issues/3217))
+- **In 0.30.0, a build can read a table that changed since the version was published.** Live queries on that source
+  are refused, but a build still reads the changed table, and the new stored table then answers. Results can be
+  wrong when a column's meaning changed, such as a date that became a timestamp. From 0.30.1 such a build fails and
+  the table built before stays. On 0.30.0, publish a new version before the next build. For a table
+  that no catalog lists, such as a BigQuery wildcard, that is not enough: see #3267 below.
+  ([#3217](https://github.com/malloydata/publisher/issues/3217))
 - **An `#(extract)` can keep a copy with the wrong rows until it is built again.** This can happen when an earlier
   release built the copy, and the extract reads two stored tables together, as in a join: a stored source, and a stored
   query or source that reads that one, directly or through others, with an argument other than its default, such as
@@ -463,3 +465,11 @@ checked the seventh and the eighth only by reading the code.
   `total = 0.3` turns false. Read the table with `conn.table()` where you can: it is then refused with a 409. Casting
   the column to its decimal type in the SQL text should work too, but we have not run that.
   ([#3244](https://github.com/malloydata/publisher/issues/3244))
+- **A stored table over a table that no catalog lists is kept after a column's type changes.** A BigQuery wildcard
+  such as `events_*` is one. Nothing is reported. A new version can answer a computed column or a total from the old
+  table, and an incremental table can mix rows made from the old type and the new one. For example, `qty > min_qty`
+  changes from number to text: a new row with 10 and 9 says false, and the old one still says true. After such a
+  change, publish the package again, then rebuild once in full: `--force-refresh` for an ordinary table, `--reseed`
+  for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
+  `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
+  BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))

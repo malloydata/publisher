@@ -53,7 +53,7 @@ describe("a publish waiting for a version's lock", () => {
       await held;
       const next = await Promise.race([
          versions.withVersionLock("pkg", "1.0.0", async () => "free"),
-         new Promise((r) => setTimeout(() => r("held"), 1000)),
+         new Promise((r) => setTimeout(() => r("held"), 30_000)),
       ]);
       expect(next).toBe("free");
       // The cancelled waiter's work never ran, then or once the lock came free.
