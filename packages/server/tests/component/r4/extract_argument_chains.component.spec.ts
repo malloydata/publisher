@@ -195,10 +195,17 @@ describe("an extract over a chain of definitions on a stored source", () => {
                   ),
                ),
             });
+            // One for each file: a new one for each query compiles the file again.
+            const models = new Map(
+               Object.keys(model).map((file) => [
+                  file,
+                  runtime.loadModel(new URL(testFileURL(file))),
+               ]),
+            );
             return async (file: string, name: string) => {
                try {
-                  const result = await runtime
-                     .loadModel(new URL(testFileURL(file)))
+                  const result = await models
+                     .get(file)!
                      .loadQueryByName(name)
                      .run();
                   return result.data.value
