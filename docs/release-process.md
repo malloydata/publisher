@@ -577,7 +577,8 @@ exactly the version that was tested
 - **Each security review saw only its own head.** So when more than one PR of the group changes a security path, the same or
   not, the group also needs one security review of the combined version: `<!-- security-review: pass @<tree> -->` on its last PR,
   naming the combined version's full tree sha. Making the combined version says so, and the tool refuses the group without it.
-  The landing report shows a gap for a group that landed without it.
+  The landing report shows a gap for a group that landed without it. If the group stopped, a security review of the next
+  group's tree, which holds what landed, counts there too.
 - **If it stops in the middle,** what landed is the first PRs of the tested version, in order, and it says which. Run
   the same command again: it checks those against their tested trees and goes on. If the rest can no longer land as tested, they
   are a new group on the new tip, with a new check run. The landing report then takes the new group for the landed ones

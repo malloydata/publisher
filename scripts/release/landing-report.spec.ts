@@ -1610,6 +1610,40 @@ describe("landing-report", () => {
       expect(report(other("docs/a.md")).err).not.toContain("each changes a security path");
     });
 
+    it("that stopped on a failed security review takes one of the next group's tree, which holds what landed", () => {
+      const [c1, c2, c3] = ["1", "2", "3"].map((n) => `c${n}`.padEnd(40, "0"));
+      const prs = [{ pr: 201, head: sha("1") }, { pr: 102, head: sha("2") }, { pr: 103, head: sha("4") }];
+      const review = (c: string) => by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
+      const look = (verdict: string, tree: string) => by(`<!-- security-review: ${verdict} @${sha(tree)} -->`);
+      const said = (...looks: unknown[]) => report(world({}, {
+        commits: [
+          { ...squash(103, "c3"), sha: c3, parents: [c2] },
+          { ...squash(102, "c2"), sha: c2, parents: [c1] },
+          { ...squash(101, "c1"), sha: c1, subject: "fix: other (#201)", parents: [sha("0")] },
+        ],
+        prs: [201, 102, 103], heads: { 102: sha("2"), 103: sha("3") }, mergeCommits: { 102: c2, 103: c3 }, trees: { [c3]: sha("b") },
+        extraPrs: {
+          201: {
+            number: 201, title: "fix: other", url: "https://github.com/owner/repo/pull/201", state: "MERGED", labels: [],
+            headRefOid: sha("1"), mergeCommit: { oid: c1 }, files: [{ path: "packages/server/src/config.ts" }],
+          },
+        },
+        comments: {
+          201: [review("1")], 102: [review("2")],
+          103: [
+            review("3"), by(formatGroupMarker({ ...GROUP, prs, tree: sha("a") })),
+            by(formatGroupMarker({ ...GROUP, base: c2, prs: [{ pr: 103, head: sha("3") }], tree: sha("b") })), ...looks,
+          ],
+        },
+      })).err;
+      const gap = `#102, #201: each changes a security path, and #103 has no passing security-review marker of their combined version (<!-- security-review: pass @${sha("b")} -->)`;
+      expect(said()).toContain(gap);
+      expect(said(look("pass", "a"), look("fail", "a"))).toContain(gap);
+      expect(said(look("pass", "a"), look("fail", "b"))).toContain(gap);
+      expect(said(look("pass", "a"))).not.toContain("each changes a security path");
+      expect(said(look("fail", "a"), look("pass", "b"))).not.toContain("each changes a security path");
+    });
+
     it("that is not of what landed leaves a gap for a PR with no checks of its own", () => {
       const all: [string, World][] = [
         ["it is for release/0.29", world({ branch: "release/0.29" })],

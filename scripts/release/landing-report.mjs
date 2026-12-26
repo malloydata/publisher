@@ -541,16 +541,21 @@ function groupLanding({ marker, branch, prs, firstParent, io }) {
  * `groupProblem`, why the marker naming it is not of what landed. A group that
  * landed whole counts by the newest marker on its last PR. One that stopped
  * covers the first PRs it landed when a covered group starts straight after
- * them, since that one's tested tree holds them.
+ * them, since that one's tested tree holds them. `trees` lists the tested trees
+ * that hold a PR, each with the PR its markers are on: its own group's, then
+ * those of the groups that followed; the last one landed.
  */
 function coverGroups({ prs, canWrite, env, ...on }) {
   const stopped = [];
   const starts = new Map();
   const cover = ({ marker, last, landed }, next = null) => {
+    const trees = [{ on: last, tree: marker.tree }, ...(next ?? [])];
     for (const pr of landed) {
-      pr.group ??= { on: last, prs: marker.prs.map((p) => p.pr), tree: marker.tree, checks: markerChecks(marker), next };
+      pr.group ??= {
+        on: last, prs: marker.prs.map((p) => p.pr), tree: marker.tree, checks: markerChecks(marker), next: next?.[0].on ?? null, trees,
+      };
     }
-    starts.set(marker.base, last);
+    starts.set(marker.base, trees);
   };
   for (const { number: last, comments } of prs) {
     const markers = groupMarkers({ comments, canWrite, env });
@@ -1242,15 +1247,19 @@ export function assess(data) {
     );
   }
   // More than one PR of a group on a security path: merge-group.mjs needs one security review of the tree tested.
+  // After a stop, one of a later tree that holds them counts too, and the latest tree reviewed decides.
   const secure = new Map();
   for (const pr of prs.filter((p) => p.group && p.securityFiles.length)) {
     secure.set(pr.group.tree, [...(secure.get(pr.group.tree) ?? []), pr]);
   }
-  for (const [tree, [first, ...rest]] of secure) {
-    const { comments } = prs.find((p) => p.number === first.group.on);
-    if (!rest.length || marker("security-review", { head: tree, comments })?.verdict === "pass") continue;
+  for (const [first, ...rest] of secure.values()) {
+    const { trees } = first.group;
+    const verdicts = trees.map((t) =>
+      marker("security-review", { head: t.tree, comments: prs.find((p) => p.number === t.on).comments })?.verdict);
+    if (!rest.length || verdicts.findLast(Boolean) === "pass") continue;
+    const { on, tree } = trees.at(-1);
     gaps.push(
-      `${[first, ...rest].map((p) => `#${p.number}`).join(", ")}: each changes a security path, and #${first.group.on} has no passing security-review marker of their combined version (${formatMarker({ kind: "security-review", sha: tree })})`,
+      `${[first, ...rest].map((p) => `#${p.number}`).join(", ")}: each changes a security path, and #${on} has no passing security-review marker of their combined version (${formatMarker({ kind: "security-review", sha: tree })})`,
     );
   }
   // A clean sync needs no review; a conflicted one needs a review of its
