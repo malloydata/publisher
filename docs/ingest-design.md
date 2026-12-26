@@ -9,7 +9,8 @@ SPDX-License-Identifier: MIT
 > contract, `docs/dlt-child-protocol.yaml`; its scripts go once Publisher pulls by itself ([Appendix
 > B](#appendix-b-retiring-the-skills-loader)). The admin fixes it needs (#2459, 0.25.0) and the `role` setting (#2583,
 > 0.26.3) ship. The environment's `syncs` field, shipped in 0.27.3 (#2687), goes ([Appendix
-> M](#appendix-m-removing-syncs)). dlt ingest itself is planned for 0.30.0 and is proposed here: routes, fields and
+> M](#appendix-m-removing-syncs)). Publisher's side of the child ships too, and no run uses it: the `dlt.*` settings,
+> the transport, the relay and the `-dlt` image. dlt ingest itself is planned for 0.30.0 and is proposed here: routes, fields and
 > codes of the proposed part are sketches until they are built, and a name in [Names](#names) is unconfirmed. This page
 > owns what an ingest adds: the `#(pipeline) dlt=` declaration, its sources and credentials, who owns a landing schema,
 > a stream's table and its commit, progress, the stop signal, what is dlt's own in the child, and what the `dlt-sync`
@@ -284,7 +285,9 @@ is a new address too, and the version waits for its own pull. A takeover with th
 keeps it. Main's bind check, `addressMoved`, then declines an entry filed under another address.
 
 **Never a partial range.** The first failed range ends its stream; a merge commits the checked ranges before it; a
-replace and a `reseed` commit whole or not at all. A cancel commits nothing further. Every load refusal maps to a code
+replace and a `reseed` commit whole or not at all. The same holds for a lost child (`ingest-child-lost`): the ranges the
+host was handed before are valid, so a merge may commit them as a partial, and a replace or a `reseed` commits only if its
+stream completed every range it planned. A cancel commits nothing further. Every load refusal maps to a code
 (Appendix G).
 The manifest entry's `dataAsOf` reports the data's as-of as a build fact: `asOf`, the run's start, when the entry fully
 committed, even when a sibling stream failed ([freshness](freshness.md#5-open-decisions), Decision 10), and its last
@@ -381,8 +384,9 @@ the child.
 
 **Publisher runs `dlt.command` as a [pipeline child](external-pipelines.md#2-the-child-contract),** one per group of a
 run's plan entries with equal source, settings and credential; two entries that ask for one stream are two groups.
-Unset, or naming nothing that runs, ingests fail `ingest-child-unavailable`, `retryable: false`. The settings are
-`dlt.command`, `dlt.workDir` (where a run's staging lives) and `dlt.stagingMaxBytes`, launch-only: an environment
+Unset, or naming no program, ingests fail `ingest-child-unavailable`, `retryable: false`; a child that could not start
+for any other reason, or that ends with no line, is `ingest-child-lost`, retryable. The settings are
+`dlt.command`, `dlt.workDir` (where a run's staging lives) and `dlt.stagingMaxBytes` (which arrives with the builder that enforces it), launch-only: an environment
 variable (`PUBLISHER_DLT_*`) or a flag (`--dlt-*`), never config, REST or a push. Behind a host, a build runner is that
 Publisher, started with `role: build` (`serve | build | admin`), shipped in 0.26.3 (#2583; D1).
 
@@ -437,7 +441,7 @@ The socket guard is not that check: it sees an address and a port, not a host (A
 
 **Behind a host,** the child's isolation is the build runner's
 ([build runner Decision 4](build-runner.md#9-open-decisions)). The hosted realization, a relay and a supervisor,
-is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-runs).
+is built and no run uses it yet ([external pipelines §5](external-pipelines.md#5-where-a-child-runs)).
 
 ## 8. API and status
 
@@ -452,11 +456,11 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 | Step | A user can | Proved by |
 |---|---|---|
-| The child | nothing yet: the child reads `url` and `rest_api`, with a credential and in preview, and nothing starts it | the child's suite (Appendix I) |
+| The child | nothing yet: the child reads `url` and `rest_api`, with a credential and in preview, and Publisher's transport can start it, but no run does | the child's suite and the transport's (Appendix I) |
 | The declaration and the skill | paste `dlt preview`'s output into a model; publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a 0.28 start against the migrated store |
 | The builder | have Publisher build it, test the model, and look a failure up; the skill's `run` goes, and the child moves to `packages/server/dlt/` | Appendix H; unit, load and Postgres integration tiers; before any host runs it, a commit from a `role: build` process on a local stack, with a login of the destination's own, then an admin compaction of that table and another commit |
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
-| The relay, the supervisor and the host's expiry list | run the child in its own container behind a host; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
+| The host's expiry list | run the child in its own container behind a host, by the relay and the supervisor, both built; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
 
 ### What a host does
 
@@ -729,8 +733,22 @@ child ends it, `type-mismatch`, before any source call, and a host sent such a p
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
 framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only what
 is dlt's own, protocol 3, whose contract, codes included, is [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml). The
-skill's `dlt_sync.py sync` speaks it, and nothing starts that child yet (§9). `dlt.command` set on Windows refuses
-startup; one child runs at a time per Publisher process.
+skill's `dlt_sync.py sync` speaks it, and no run starts that child yet (§9). `dlt.command` set on Windows refuses
+startup.
+
+**One child runs at a time per Publisher process,** by a gate in `runChild`. The host finishes with each event, a staged
+object's claim included, and empties the run's staging before the next child starts, so no child reaches another run's
+staged objects. The cost: a source that never returns holds the gate until its run is cancelled, since a run has no time
+limit.
+
+**The work directory** holds `staging/`, which the child writes, and `host/`, which it cannot reach. No child runs until
+the startup sweep, which waits for the server to hold its store. It empties both of what a dead process left (an entry in
+`host/` that no run made is logged and left), and leaves a live one's by the pid in its directory's name, so servers that
+share a work directory must share a PID namespace. A cleanup that fails is tried again before the next child starts, and
+while it still fails that run is refused, `ingest-staging-unreadable`, which is retryable. One way there is a child stopped for breaking the
+protocol, whose directories the supervisor has not opened yet: runs already queued can be refused, and one that starts after
+the supervisor has opened them clears it. A directory the child's own user
+left that Publisher cannot remove needs a new pod ([deployment](deployment.md#the-dlt-child-image)).
 
 | Request field | Meaning |
 |---|---|
@@ -748,7 +766,7 @@ startup; one child runs at a time per Publisher process.
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
-| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
+| `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it, with no line at all included, or whose completed ranges are not the ones it planned, is `ingest-child-lost` |
 
 **Rules.**
 - Stateless and pure: nothing is held between runs, and a rerun of one request plans the same ranges.
@@ -773,14 +791,17 @@ startup; one child runs at a time per Publisher process.
   link-local and cloud metadata addresses. A refusal ends the stream `source-address-refused`: the author reads that the
   source's address is not public, and only the operator's `detail` names the host. It covers Python sockets, not a
   native driver's own.
-- The host moves each completed object out of `staging.dir` into a directory the child cannot reach, by a rename, and
+- The host collects only from `staging.dir/out`, which it made before the child started, and follows no symlink below
+  the staging root, so a child that swaps a directory for a link has its range refused. It moves each completed object
+  into a directory the child cannot reach, by a rename, and
   both the type check and the commit read only the moved file. It then refuses an object that is not a regular file or
   has other links (`st_nlink != 1`), failing its range `ingest-path-outside-staging`, so a child cannot hard-link a
   Publisher-owned file into staging. An object whose owner is not Publisher's user is copied instead and the original
   removed, since that child can keep a writable descriptor to a renamed file. The copy counts against
   `dlt.stagingMaxBytes`, so the peak is the budget plus one object in flight. A standalone child run as Publisher's own
   user is confined by nothing ([external pipelines §2](external-pipelines.md#2-the-child-contract), Identity), so the
-  copy is no guarantee there. An object outside `staging.dir` fails its range, `ingest-path-outside-staging`.
+  copy is no guarantee there. An object outside `staging.dir/out` fails its range, `ingest-path-outside-staging`, and one
+  that is missing or cannot be taken `ingest-staging-unreadable`.
 
 ## Appendix G. Failure edges
 
@@ -793,10 +814,10 @@ startup; one child runs at a time per Publisher process.
 | a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
-| a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
+| a staged object is missing or cannot be taken (a full disk included), or is malformed at the load (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value; or what an earlier child left in staging cannot be removed yet, so no child starts; or the server does not hold its store yet | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
-| a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
+| a multi-range plan or a cursor stream with no key, or a plan whose ranges leave a gap or do not end at `asOf` (cut to whole seconds), or a merge whose first range starts after the table's boundary (or has a start when there is no boundary), or a replace that has a start, or a second plan for a stream; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the source, or a setting it needs, is not in this server's manifest | `ingest-source-unavailable` | false |
 | at run start, the credential is missing or no longer allows the tag's address, method or secret; a request to a host outside its `hosts`, or off `rest_api`'s `base_url` | `ingest-credential-unusable`; `ingest-credential-host-refused` | false |
 | a row the source sent holds the credential's secret (proposed, §7) | `ingest-secret-in-rows` | false |
@@ -806,15 +827,15 @@ startup; one child runs at a time per Publisher process.
 | standalone, the run's version is not the package's latest (§3) | `ingest-version-not-latest` | false |
 | the host has not created the schema an instructed run builds into | `ingest-landing-missing` | false |
 | staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
-| `dlt.command` unset, naming nothing that runs, or naming a program whose first line is not `started` | `ingest-child-unavailable` | false |
-| the child exits without `finished` | `ingest-child-lost` | true |
+| `dlt.command` unset, naming no program, or naming one whose first line is not `started`; or a work directory that cannot be made, or whose owner or mode is unsafe | `ingest-child-unavailable` | false |
+| the child exits without `finished`, with no line at all included (a relay that finds no supervisor yet), or cannot start for lack of descriptors, processes or memory, or the server shuts down while the run waits; or the child completes ranges that are not the ones it planned, or reports `done` with some left | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |
 | any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field; any other failed answer from the token endpoint, or one over 1 MiB decoded | `ingest-source-error` | true |
 | a short `offset` page followed by more rows, or a paginator that stops while the source says there is more (Appendix L): a run can't tell a wrong setting from rows that changed mid-pull | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |
 | another write holds the table's lock or the load slot (`LOAD_BUSY`), or left a connection this login cannot end (Appendix D) | `ingest-table-busy` | true |
-| a cancel | the run settles cancelled and commits nothing further | n/a |
+| a cancel, one that comes before the child starts included | the run settles cancelled and commits nothing further | n/a |
 
 The builder sets no `maxReplacedRows` and no scope, so `LOAD_REPLACE_LIMIT_EXCEEDED` and the scope violations cannot
 occur.

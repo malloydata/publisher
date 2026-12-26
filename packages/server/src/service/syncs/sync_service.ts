@@ -80,11 +80,11 @@ function assertSyncName(name: unknown): string {
    return name;
 }
 
-/** A built-in: a source the dlt child ships. A file source (`<name>.py:<function>`) arrives with the hosted child, and is refused until then. */
+/** The shape alone: whether the runner provides the source is for the run to find, on the server that runs it. */
 function assertSyncSource(source: string, name: string) {
    if (SYNC_SOURCE_BUILTIN.test(source)) return;
    throw new BadRequestError(
-      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` (${SYNC_SOURCE_BUILTIN.source}). A file source arrives with the hosted dlt child.`,
+      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` (${SYNC_SOURCE_BUILTIN.source}).`,
    );
 }
 

@@ -24,6 +24,7 @@ const result = await build({
       "./src/boot/server.ts",
       "./src/boot/instrumentation.ts",
       "./src/service/package/load/package_load_worker.ts",
+      "./src/service/ingest/dlt_relay.ts",
    ],
    outdir: "./dist",
    // Each entry lands at the top of dist/ whatever directory its source is
@@ -107,6 +108,9 @@ for (const out of [
    if (fs.readFileSync(`./dist/${out}`, "utf8").includes('__require("../'))
       throw new Error(`dist/${out} loads an asset from outside dist/`);
 }
+
+// A path contract: a host's build runner sets dlt.command to bun /publisher/packages/server/dist/dlt_relay.mjs, so move it only with them.
+fs.renameSync("./dist/dlt_relay.js", "./dist/dlt_relay.mjs");
 
 // Add shebang to server.mjs for npx/bunx compatibility
 const serverJsPath = "./dist/server.mjs";

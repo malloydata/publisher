@@ -140,6 +140,7 @@ jobs:
             Typecheck
             Lint and check formatting
             dlt child contract
+            dlt image
             Docker smoke test
             npx test
             bun-direct test
@@ -364,7 +365,8 @@ jobs:
           bun run test:skills-python
   # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
   # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, the built-in sources
-  # (skills/dlt-sync/scripts/sources) against mocks of their upstreams, and `check` end to end.
+  # (skills/dlt-sync/scripts/sources) against mocks of their upstreams, `check` end to end, and the host's
+  # transport against the real child (child_dlt.spec.ts).
   # All need dlt, pyarrow and the built-ins' own pins, which `uv run` installs; the same
   # tests skip in `test:skills-python`, which has none.
   skills_dlt:
@@ -372,7 +374,7 @@ jobs:
     needs: test_gate
     if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -433,6 +435,22 @@ jobs:
           echo "${#failed[@]} of ${#modules[@]} modules failed: ${failed[*]:-none}"
           [ "${#failed[@]}" -eq 0 ]
         shell: bash
+      # The other side of that wire: the host's transport against the real child, which no other job runs.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: |
+          scripts/ci-install-with-retry.sh bun install --frozen-lockfile --no-summary
+          bun run generate-api-types:server
+      - name: Run the host transport against the dlt child
+        working-directory: packages/server
+        # Fails, not skips, when uv cannot start the child.
+        env:
+          DLT_CONTRACT_REQUIRED: "1"
+          NODE_ENV: test
+        run: bun test --timeout 100000 ./src/service/ingest/child_dlt.spec.ts
       # A source's settings lean on the defaults they leave out, so none may change under them, and a setting or source may not go.
       - name: No setting's default changed, and no setting or source is gone
         if: github.event_name == 'pull_request'
@@ -445,6 +463,34 @@ jobs:
           if git cat-file -e "$base:$manifest" 2>/dev/null; then
             git show "$base:$manifest" | python3 -c 'import json, sys, dlt_sync_support; changed = dlt_sync_support.changed_defaults(json.load(sys.stdin), json.load(open("sources/manifest.json"))); sys.exit(f"settings or their defaults changed: {changed}" if changed else 0)'
           fi
+  # The -dlt image (Dockerfile target `dlt`) against its contract: the entrypoint, the
+  # read-only hashed venv, and the supervisor and its child over a socket. No release publishes it.
+  dlt_image:
+    name: dlt image
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && !github.event.pull_request.draft }}
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Build the dlt and dlt-venv targets
+        run: |
+          docker build --target dlt -t publisher-dlt:ci .
+          docker build --target dlt-venv -t publisher-dlt-venv:ci .
+      # The relay is built from this tree and run by the smoke as the pod runs it: against the supervisor, from a container on its network namespace.
+      - name: Build the relay
+        run: bun build packages/server/src/service/ingest/dlt_relay.ts --target node --format esm --outfile "$RUNNER_TEMP/dlt_relay.mjs"
+      - name: Run the image tests
+        env:
+          DLT_IMAGE: publisher-dlt:ci
+          DLT_VENV_IMAGE: publisher-dlt-venv:ci
+          DLT_RELAY: ${{ runner.temp }}/dlt_relay.mjs
+          DLT_RELAY_IMAGE: oven/bun:${{ env.BUN_VERSION }}-slim
+        run: python3 scripts/docker_dlt_smoke.py
   # Smoke-tests the built server under two invocation scenarios.
   #
   # Note on scope: the published `bin` entry uses `#!/usr/bin/env node`, so the
@@ -1099,6 +1145,8 @@ jobs:
         run: scripts/docker-smoke-query.sh malloy-publisher:smoke-test
       - name: Assert every external imports from the pruned image
         run: scripts/docker-smoke-externals.sh malloy-publisher:smoke-test
+      - name: Assert the dlt relay is at its contracted path and relays over a socket
+        run: scripts/docker-smoke-relay.sh malloy-publisher:smoke-test
       - name: Container logs (always)
         if: always()
         run: docker logs malloy-publisher-smoke || true

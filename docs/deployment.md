@@ -537,6 +537,99 @@ Permissions section shows how to verify one. The old `*-dev` tags (e.g. `:0.0.19
 0.0.198-dev6 (May 2026); they still resolve, so an existing deployment pinned to one keeps working,
 but don't use them for new deployments.
 
+### The dlt child image
+
+The Dockerfile's `dlt` target builds the `-dlt` image. CI builds, scans and smoke-tests it from source on a change, and scans it weekly. No
+release publishes it, since no run of a sync starts a child through it yet; to try it, build it (`docker build --target dlt .`). It is not Publisher: the plain image stays the parent, and the `-dlt`
+image is the child an [ingest](ingest-design.md) runs in. It holds Python, the pinned `dlt` and `pyarrow` and the
+dependencies of the [`dlt-sync` skill](../skills/dlt-sync/SKILL.md)'s `dlt_sync.py` (a hashed lock in a read-only virtual
+environment, so nothing installs at run time), and that script with its built-in sources (`sources/`, `dlt_sync_support.py`, `dlt_sync_credentials.py`)
+and the lock at `/opt/dlt/requirements.lock.txt`. The build runs `dlt_sync.py manifest`, so a built-in that does not load
+fails the build. The image sets no `ENV`.
+
+Its `CMD` is `/usr/local/bin/publisher-dlt-supervisor`, which listens on the abstract socket `@publisher-dlt-child` and runs
+one child per connection for a relay in another container (`dist/dlt_relay.mjs` in the plain image, set as `dlt.command`).
+The relay sends the secrets' variables and the request; the supervisor starts the child with them, answers with the child's
+stdout, and closes the socket only after it has killed and reaped everything it started. It serves one connection at a time, and
+one child runs at a time per Publisher process (a gate in `runChild`, which holds until the child's last event is handled and its staging
+is emptied), so a relay is never queued behind a running child and no child reaches another sync's staged objects. The relay's exit code
+is for operators (0 when the supervisor closed after taking the request, 1 otherwise); Publisher reads the run's last `finished`
+event, and a child that ends without one fails its own run as `ingest-child-lost`, which is retryable: a relay that finds no
+supervisor ends so.
+
+**What the pod template gives the child container.**
+- The `-dlt` container starts before the `publisher` container: a native sidecar (an init container with `restartPolicy: Always`)
+  with a startup probe that passes once the supervisor listens, so the first run finds it. Init containers run in the order
+  listed, so list the one that prepares the work directory (below) before it.
+- A shared network namespace (one pod), which is all the socket needs.
+- Two variables, `DLT_SOCKET_NAME` (`@publisher-dlt-child`) and `DLT_PARENT_UID` (1000, the `publisher` container's). The
+  supervisor exits at start if either is missing or malformed, and keeps both out of the child's environment.
+- A read-only root filesystem and an emptyDir at `/tmp`. Nothing writes into the image at run time.
+- `/dev/termination-log` is a channel the child can write and the pod's status shows. The supervisor truncates it at start and after every run, so it carries nothing from one run to the next, and never writes content there.
+- `seccompProfile: RuntimeDefault`: unconfined, a uid's kernel keyring would outlive a run, and a child could add a key to it.
+- `dlt.workDir`'s `staging`, mounted at the same path as in the `publisher` container. The template prepares it: Publisher
+  refuses a `staging` that its group cannot write, that others can, or that is not sticky, and an `emptyDir` is made 0777 (2777
+  with an `fsGroup`), so an init container running as root makes it `chown 1000:2000` and `chmod 3770`. The same container
+  prepares the work directory itself (owned by uid 1000, mode 755: Publisher refuses one its group or others can write) and
+  `host/` (owned by uid 1000, mode 700). The child writes
+  `staging.dir` there, with its own files in `dlt/` and its staged objects in `out/`, which Publisher makes; Publisher copies each staged file from `out/` into `host/` on its own mount, because the child's files belong to another uid. `host/` and the rest of the
+  work directory belong to the parent alone and are not mounted in the child container. The child's group is 2000, and
+  the `publisher` container's user must also be in group 2000, so it can read and remove what the child stages.
+- `PUBLISHER_DLT_WORK_DIR` set outside `publisher_data`, where it is by default: `staging` is
+  mounted into the child container, so it must not sit in Publisher's own data volume, where `--init` also fails with `EBUSY`
+  on the mount as it deletes `publisher_data`; and what a dead supervisor leaves in it goes only with a volume that is removed
+  with the pod (below).
+- The image carries `iptables` for the pod's init container, which runs it from this image to limit egress per user.
+- No proxy or CA settings: the relay forwards only the secrets' variables, and the supervisor gives the child a fixed
+  `PATH` and `LANG`, so `HTTPS_PROXY`, `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` set on either container does not reach it. The
+  child needs a direct route to its source. (A child `dlt.command` starts without the relay does get Publisher's.)
+
+**What the supervisor does.** It binds the name before any child exists and exits if it cannot, and serves only a peer whose
+`SO_PEERCRED` uid is `DLT_PARENT_UID`. The child runs as the supervisor's own uid, so it cannot take the name or be served,
+and the supervisor makes itself undumpable, which keeps the child out of its memory and its descriptors. Each child gets
+`no_new_privs`, runs the venv's interpreter directly with `-I`, and has a fresh directory under `/tmp` as its `HOME` and working directory.
+If anything this uid owns survives a wipe (a tree of any depth is removed, but an entry that cannot be unlinked stays), the supervisor logs
+a code and refuses to start another child until a retry clears it. Separation across runs comes from time: before a child starts, the supervisor removes what its uid owns, and any name inside a directory it owns, in that child's own
+staging directory, and leaves another sync's alone; after every run it has killed and reaped everything in the container
+(including a `kubectl exec` shell run as the same uid, so debug as another uid), then empties `/tmp`, removes this uid's
+`/dev/shm` and `/dev/mqueue` entries and its SysV shared memory, semaphores and message queues, and leaves other uids' entries,
+which the parent shares. On a pod stop it kills and reaps the same way and exits 143. It exits 70, which ends the container, if a run lowered any of its resource limits or `accept` keeps failing.
+
+**When PID 1 dies with the child.** An abrupt end of the supervisor (an OOM kill under cgroup v2 kills the container's
+whole group) skips its after-run step, so a directory the child made 0700 under its staging `dlt/` or `out/` stays, and
+nothing the supervisor does at its restart reaches it. Publisher cannot remove that directory: its cleanup of the run fails,
+the killed run keeps its own outcome, and every later run of that Publisher tries the cleanup again first and fails
+`ingest-staging-unreadable` while it still cannot (the log says the staging could not be emptied). A restart of Publisher does not help. The recovery is a new pod, so put staging on a volume that is
+removed with the pod (an `emptyDir`):
+
+- A deployment that runs one Publisher per run, in a pod that is never restarted in place (a Kubernetes Job with
+  `restartPolicy: Never`, say), loses only the run in flight; the next run's pod starts with an empty staging.
+- A deployment that keeps a Publisher across runs replaces the pod after a supervisor death. Delete the pod: restarting
+  its containers keeps an `emptyDir`.
+- Staging on a volume that outlives the pod needs a hand step: open what the child's uid owns in staging from the
+  `-dlt` container, which runs as that uid; the next run's cleanup then empties it. Name the work
+  directory by its absolute path, and keep `\;`, which opens each directory before `find` reads it:
+  `kubectl exec <pod> -c <dlt container> -- find /abs/workdir/staging -mindepth 1 -user 10003 -type d -exec chmod 2770 {} \;`.
+
+**When the child breaks the protocol.** Publisher kills the relay and empties the run's staging at once, while the
+supervisor is still clearing `/tmp`, before it opens the run's directories. If the child also left a 0700 directory in
+staging, and enough files in `/tmp` to make that take a while, Publisher's clean-up fails, with the same log
+line. A child that outlives a cancel's grace can end the same way. The dlt child avoids 0700 directories, so this takes a
+source that makes its own. It needs no hand step: each run tries the clean-up again before it starts a child. A run that was
+already queued can come too early and is refused, `ingest-staging-unreadable`, which is retryable; one that starts after the supervisor
+has opened the directories clears it.
+
+**When `dlt.command` starts the child as Publisher's own user.** No supervisor opens what the child leaves. A directory in
+staging that this user cannot list or empty (mode 000 or 0300, or 0555 with something in it) refuses every later run,
+`ingest-staging-unreadable`, until someone gives it back its mode with `chmod u+rwx`.
+
+The supervisor must be PID 1, which it needs in order to reap and signal every process in the container, and
+refuses to serve otherwise. Do not run the pod with `shareProcessNamespace: true`, and do not add `--init`: either puts
+another process at PID 1 and the supervisor exits at start. Outside a container, `dlt.command` runs the child directly: a virtual
+environment's `python <skill>/scripts/dlt_sync.py sync`, built once with `uv venv` and `uv pip install --require-hashes --no-deps -r requirements.lock.txt`,
+where the lock is `skills/dlt-sync/requirements.lock.txt` in this repository: the served skill leaves it out (`.skillignore`), so take it from a
+checkout, or use the `-dlt` image's `/opt/dlt/venv`, which is that install (not `uv run`, whose `uv` stays the child's parent and outlives Publisher).
+
 ### Docker Compose
 
 A ready-to-use Compose file lives at

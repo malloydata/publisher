@@ -2,7 +2,7 @@
 """`dlt_sync.py check` end to end, as a user runs it: the example source, a type mismatch reported as `sync` reports it, and no write
 anywhere but its own temporary directory. Needs dlt and pyarrow at their pins; without them every test skips.
 
-    uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_check_test
+    uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_check_test
 """
 import hashlib
 import json

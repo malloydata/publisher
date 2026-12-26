@@ -20,6 +20,7 @@
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { assertAttachableCatalogName } from "../../core/reserved_catalog_names";
+import { ownerAlive } from "../../core/pid_owner";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type QueryRecord, type RunSQLOptions } from "@malloydata/malloy";
 import {
@@ -212,16 +213,6 @@ export function passthroughSourceType(
 
 const BUILD_DIR_PREFIX = "malloy-build-";
 
-/** Whether a process with `pid` exists; EPERM is one this process may not signal. */
-function processAlive(pid: number): boolean {
-   try {
-      process.kill(pid, 0);
-      return true;
-   } catch (err) {
-      return (err as NodeJS.ErrnoException).code === "EPERM";
-   }
-}
-
 /**
  * Removes the working directories of sessions an earlier process never
  * disposed: an OOM kill restarts the container with its emptyDir, so their
@@ -251,9 +242,7 @@ export function removeStaleBuildDirs(
          const pid = Number(owner);
          try {
             if (
-               pid !== ownPid
-                  ? processAlive(pid)
-                  : statSync(dir).mtimeMs >= startedAtMs
+               ownerAlive(pid, () => statSync(dir).mtimeMs, startedAtMs, ownPid)
             ) {
                continue;
             }

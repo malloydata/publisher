@@ -3,14 +3,14 @@ info:
   title: Publisher's dlt child protocol
   version: "3"
   description: |
-    Status: the contract between Publisher and the hosted dlt child, which a later release adds; `dlt_sync.py sync` in
-    the `dlt-sync` skill is that child.
+    Status: the contract between Publisher and its dlt child. `dlt_sync.py sync` in the `dlt-sync` skill is that child,
+    and Publisher's transport to it is built; no run starts one yet.
 
     Internal. The contract between Publisher (the host) and the dlt child that pulls a run's streams and stages
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `3`: a
     child and a host of different versions fail the handshake.
 
-    **Transport.** `dlt.command` (planned) will start the child as a process. The host writes one `RunInput` as one JSON line to
+    **Transport.** Publisher starts the child as the process `dlt.command` names. The host writes one `RunInput` as one JSON line to
     its stdin and closes it; the child writes `RunEvent`s to stdout as NDJSON (one JSON object per line, each at most
     1 MiB). Nothing else is a channel. Every line ends with `\n`; a final line without one is dropped. A child's stderr
     is discarded and its exit code ignored: only a `finished` line ends a run. End of input is not a cancel: the
@@ -21,14 +21,26 @@ info:
     **Framing.** Every line is one JSON object with a `type`. `started`, `progress`, `node` and `finished` are the
     lifecycle every pipeline child shares (docs/external-pipelines.md §2); `planned`, `range_complete` and
     `stream_failed` are this child's own. This child sends no `progress` or `node`, and the host reads nothing from
-    them. A line that is not one JSON object with a known `type` will fail the run `pipeline-protocol-error` (planned), or, before
+    them. A line that is not one JSON object with a known `type` fails the run `pipeline-protocol-error`, or, before
     the first `started`, `ingest-child-unavailable`. The version check on `started` is the dlt child's own: a shared
-    child has none. A `started` that names another version than the host's will fail the run
-    `ingest-child-protocol-mismatch` (planned), retryable (the two images come from different releases; fixing that is no event a stop rule sees).
+    child has none. A `started` that names another version than the host's fails the run
+    `ingest-child-protocol-mismatch`, retryable (the two images come from different releases; fixing that is no event a stop rule sees).
+
+    Any other line that breaks the protocol, one over 1 MiB or a field with a value this contract refuses, loses the run (a `planned`'s field: below), and the host reads nothing after it.
 
     **Order.** The child's first line is `started`; the host ends a child whose first line is anything else, or
-    another version. A stream's ranges run in index order and its first failure ends the stream. The last line is
+    another version. A child that ends before any line is lost, or cancelled if the host had cancelled it. A stream's ranges run in index order and its first failure ends the stream. The last line is
     `finished`, with an `outcome` of `done`, `failed` (with a `code`) or `cancelled`; a child that exits without one is lost.
+
+    **What `done` means.** Every stream of the request either failed or completed exactly the ranges it planned: one `planned`
+    for a stream, its ranges numbered from 0, each starting where the one before it ends, none ending before it starts,
+    the last ending at `asOf` cut to whole seconds, then one `range_complete` for each, in order, with the plan's own
+    `from` and `to`. A merge's first range starts at or before the stream's `boundary`, and has a null `from` when the
+    boundary is null; a replace's `from` is always null, whatever the boundary. Rows a plan leaves out are rows no later
+    run asks for. A preview is not held to a start: its one range is the 7 days up to `asOf`. A plan may be empty when
+    there is nothing to pull. A plan that breaks this, or a second one for a stream, fails the run `ingest-plan-rejected`, as the
+    same source would repeat it. A `range_complete` that is not the next planned one, or a `done` with ranges left, loses
+    the run: a range skipped is rows no later run asks for. The host acts on no event that breaks this; the ranges before it stand.
 
     **Rules.**
     - Both sides ignore unknown fields. The host refuses a line with no known `type`, malformed JSON, a `code` outside
@@ -40,10 +52,10 @@ info:
       request's host name may ride in `detail` (at most 1024 characters), which is for operators: the host redacts it,
       writes it only to its debug log, and never puts it in an event it forwards. `stream_failed.code` and
       `finished.code` are an open set; the host maps each code `ChildCode` lists to its `ingest-*` build-failure code and
-      any other to `ingest-source-error`. The host's own verdicts (`ingest-sources-too-large`,
-      `ingest-path-outside-staging`) are never read from a child.
+      any other to `ingest-source-error`. The host's own verdicts (`ingest-plan-rejected`,
+      `ingest-path-outside-staging`, `ingest-staging-unreadable`) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
-      a secret value it set in the child's environment (at any length: a secret is at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
+      a secret value it set in the child's environment (at any length: a secret is at least 8 characters; a `clientId`, and a `username` beside a `password`, are names and not secrets) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
       across overlaps. The host keeps none of the child's stderr. That catches a secret printed as it is, not one the
       package encodes first.
     - A range bound is validated by its stream's `cursorType`, so it holds no text: an integer for `number`, an RFC 3339
@@ -72,7 +84,7 @@ info:
       `staging.dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines, `TMPDIR`) and `staging.dir/out` (the staged
       objects), and between two child calls of one process it empties `staging.dir` and makes them again. The child
       points `HOME`, dlt's project directory and its working directory at one fresh temporary directory of its own (never staging, never inherited), so no `.dlt/secrets.toml` or `config.toml` of an operator's is read, and removes it on exit.
-    - Keep the staging tree under 32 directory levels: the host removes no deeper.
+    - Keep the staging tree under 32 directory levels, and its names in UTF-8: the host does not measure a tree that breaks either, and refuses it.
     - A source's own temporary directories (under `TMPDIR`, which the child points into `staging.dir/dlt`) must be
       group-writable, or the host cannot remove them after a kill and a killed run can leave them behind; a temporary
       file made with `tempfile.mkstemp` directly in `TMPDIR` is fine, since the directory is group-writable.
@@ -84,6 +96,7 @@ info:
       fails the range `ingest-path-outside-staging`; it is not refused when the line is read. The host moves each
       object out of `staging.dir` into a directory the child cannot reach (a copy, when another user owns it), and checks it there, before reading it:
       a symbolic link, or a file replaced by one, fails the range, and so does a file with other links (`st_nlink != 1`).
+      One that is missing, or that the host cannot take, fails it `ingest-staging-unreadable`, retryable.
     - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
 paths: {}
 components:
@@ -392,8 +405,9 @@ components:
         `stream-too-large` (the stream's data, or the memory to read it, is past what one run takes) and
         `type-mismatch`. Retryable: `source-error` (anything else about the source or the request: a setting the manifest
         refuses, and a 401 on an issued access token once a request with that token got a 2xx in the same pull,
-        since the next pull asks for a new token) and `staging-full`. Any other code is `ingest-source-error`. Codes the
-        host decides itself (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
+        since the next pull asks for a new token) and `staging-full`. Any other code is `ingest-source-error`. Codes
+        the host decides itself (ingest-plan-rejected, ingest-path-outside-staging, ingest-staging-unreadable) are never
+        read from a child.
       type: string
       pattern: "^[a-z][a-z0-9-]{0,63}$"
     RunEvent:

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The -dlt image's entrypoint: the command is the container's argv, run as PID 1.
+umask 002
+if [ "$#" -eq 0 ]; then
+  echo "usage: publisher-dlt-entrypoint <command> [args...]" >&2
+  exit 64
+fi
+exec "$@"

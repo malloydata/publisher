@@ -1,6 +1,8 @@
 # External pipelines: the child contract
 
-> **Status: proposed. A design; nothing in it ships.** This page is the shared base for the
+> **Status: partly built, and no run uses it yet.** For dlt, the transport (`dlt.command`), the relay
+> (`dlt_relay.mjs`) and the supervisor in the `-dlt` image are built and tested; nothing starts a run of a sync through
+> them. dbt, and the rest of this page, is a design that does not ship. This page is the shared base for the
 > pipelines Publisher runs out of process: dlt ingestion ([ingest](ingest-design.md)) and dbt
 > ([dbt](dbt.md)). It holds what both kinds share: how Publisher starts a pipeline child, how the
 > two talk, how a child receives secrets, how it is cancelled, and where it runs. Each kind's page
@@ -44,11 +46,14 @@ events add fields, never a second channel.
 | --- | --- |
 | **Transport** | Publisher writes one JSON request to the child's stdin and closes it. The child writes its events to stdout. Nothing else is a channel: no socket, no file the two both poll, no callback URL |
 | **Framing** | stdout is NDJSON: one JSON object per line, each with a `type` (`started`, `progress`, `node`, `finished` and the kind's own). A line that is not one JSON object with a known `type` fails the run, `pipeline-protocol-error`. The kind's wrapper keeps the tool's own logs off stdout (dbt's, for example, go to stderr: [dbt §2](dbt.md#2-the-dbt-child)). stderr is diagnostic only: Publisher never parses it. The dlt child's is discarded; a kind whose stderr Publisher keeps (a bounded tail, for operators) has every secret value Publisher set in the child's environment redacted from it first |
-| **Secrets by environment-variable name** | The request names each secret by the environment variable that holds it, never by value. Publisher sets those variables in the child's environment from its own connection configuration. Publisher itself never puts a secret value on stdin, in a manifest or in a log it writes. It cannot stop the code a child runs from putting one in an event (below), so before it keeps or forwards an event, in every mode, it redacts from each field every secret value it set in the child's environment, as it does for stderr. That catches a secret printed as is, not one the package encodes first: the guarantee is exact-value redaction, not that no secret can leave the child. A file a tool needs (dbt's `profiles.yml`) is written from those variables inside the child's private temporary filesystem, and only there ([dbt](dbt.md#2-the-dbt-child)). That protects the secret at rest, not from the code the child runs: a dlt source (Publisher's own) or the package's dbt macro runs in the same process and can read its environment, and print it. Where a tool offers secret variables it scrubs from its logs (dbt's `DBT_ENV_SECRET_*`), the kind uses them, and Publisher's own redaction of stderr is the second line |
+| **Secrets by environment-variable name** | The request names each secret by the environment variable that holds it, never by value. Publisher sets those variables in the child's environment from its own connection configuration. Publisher itself never puts a secret value on stdin, in a manifest or in a log it writes. It cannot stop the code a child runs from putting one in an event (below), so before it keeps or forwards an event, in every mode, it redacts from each field every secret value it set in the child's environment, as it does for stderr. (The dlt child is the exception: the host refuses an event whose field holds one, which loses the run, and discards its stderr. An OAuth2 `clientId`, and a `username` beside a `password`, are names there and not secrets, since paths and rows may hold them.) That catches a secret printed as is, not one the package encodes first: the guarantee is exact-value redaction, not that no secret can leave the child. A file a tool needs (dbt's `profiles.yml`) is written from those variables inside the child's private temporary filesystem, and only there ([dbt](dbt.md#2-the-dbt-child)). That protects the secret at rest, not from the code the child runs: a dlt source (Publisher's own) or the package's dbt macro runs in the same process and can read its environment, and print it. Where a tool offers secret variables it scrubs from its logs (dbt's `DBT_ENV_SECRET_*`), the kind uses them, and Publisher's own redaction of stderr is the second line |
 | **Identity** | Where Publisher can switch users (a container, a build runner, or a Publisher started with the privilege to), the child runs under its own unprivileged user ID, not Publisher's. A standalone Publisher started with `npx` as an ordinary user cannot, and runs the child as itself; the other rules still hold. Either way the child has a working directory of its own and is given the package version to read. Only under its own user ID (or in a container or runner) is it kept to writing its own scratch space and the destinations its credential allows, and kept from reading Publisher's files, and only where this is true: `publisher.config.json` and every other file holding a connection credential are not readable by the child's user ID, through their file mode and owner or a container or runner mount that hides them. A mode that promises confinement checks this before it starts a child. Run as Publisher's own user, standalone, nothing enforces either: package code can read and write whatever that user can, `publisher.config.json` and any literal password in it included, which is Publisher's posture for package content generally ([security posture](security-posture.md)) |
 | **Cancel** | Cancelling a run signals the child; the child stops at its tool's next safe point, reports `cancelled`, and exits. A child that does not exit within a grace period is killed. What a killed child leaves is the kind's to clean up ([§7](#7-open-decisions)) |
 | **No free text** | Everything the child reports is structured: a code, a subject (a node, a stream, a table) and fields. A tool's own message may ride along in `detail`, which is operator-only, as the [check format](check-format.md#a-problem) defines it. No free text from a child reaches a reader, an agent or `get_context`, and none is parsed for meaning |
-| **Exit** | The exit code says only whether the child exited cleanly. The run's outcome is its last `finished` event. A run Publisher cancelled settles as cancelled, the same state every cancelled run settles in ([build a materialization](materialization.md#build-a-materialization)), whether the child reported `cancelled` or was killed after the grace period. Any other exit without a `finished` event has failed |
+| **Exit** | The run's outcome is the child's last `finished` event, never its exit code: Publisher reads no exit code, and logs a non-zero one by its code for operators. A run Publisher cancelled settles as cancelled, the same state every cancelled run settles in ([build a materialization](materialization.md#build-a-materialization)), whether the child reported `cancelled` or was killed after the grace period. A child that ends without a `finished` event, or could not start for lack of resources, ends its own run's remaining pipeline nodes with `ingest-child-lost`, retryable: run-scoped, and the same for every kind and for a relay as for a direct child |
+
+A hosted dlt child sits behind a relay that reaches the supervisor over an abstract socket serving only Publisher's
+uid ([§5](#5-where-a-child-runs)); "no socket" still describes the channel between Publisher and what it starts.
 
 **Why these rules.** A child runs code Publisher does not load (a dlt source Publisher ships,
 never the package's; the package's dbt models and macros),
@@ -101,20 +106,86 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
   checks, staging and result-download endpoints). Each kind's page says which hosts those are. The runner's
   isolation is the [build runner's Decision 4](build-runner.md#9-open-decisions).
 
-  *Proposed (by the [ingest](ingest-design.md) design's authors), a hosted realization:* a host that runs the child
+  *A hosted realization (built for dlt, from the [ingest](ingest-design.md) design; no run uses it yet):* a host that runs the child
   in its own container, rather than switching users, keeps [§2](#2-the-child-contract) by a relay.
   - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `dlt.command`. Publisher writes the
     request to its stdin, closes it, reads its stdout, and sets each secret in its environment.
-  - **The supervisor:** `publisher-dlt-supervisor`, the `-dlt` image's `CMD`. The relay reaches it over
-    `/run/dlt/child.sock`, a socket the two containers share, sending the named secrets in one frame ahead of the request. The supervisor accepts only the names the
-    request lists, and starts the child with those secrets in its environment and the request on its stdin.
+  - **The supervisor:** `publisher-dlt-supervisor`, the `-dlt` image's `CMD`. The relay reaches it over an abstract
+    Unix socket in the network namespace the two containers share, named by `DLT_SOCKET_NAME` (`@publisher-dlt-child`
+    today), sending the named secrets in one frame ahead of the request. It serves only a peer whose `SO_PEERCRED` uid
+    is `DLT_PARENT_UID` (Publisher's, 1000 today). Both variables come from the pod template, and the image sets
+    neither. It accepts only the names the request lists, and starts the child with those secrets in its environment
+    and the request on its stdin.
+  - **What keeps a same-uid child from reaching another run:** the supervisor
+    1. sets `PR_SET_DUMPABLE` to 0 before any child starts and never re-execs itself;
+    2. binds before any child starts and holds one `SOCK_CLOEXEC` listener for its whole life, never rebinding;
+    3. checks the peer's uid before it reads a byte;
+    4. on every exit path of its own runs `kill(-1, SIGKILL)` and reaps until `ECHILD`, before the listener closes;
+    5. after every run, and at start, removes what its uid owns in `/tmp`, in the pod-shared IPC and in the termination
+       log, and before each child removes what its uid owns in that child's own staging directory. If anything owned
+       survives, it refuses to start another child until a retry clears it. After every run it also makes the
+       directories its uid owns under that staging directory group-writable (2770), deleting nothing, so that
+       Publisher, in the group, can remove a run directory the child left even where the child made a subdirectory 0700.
+
+    Three things are load-bearing and stated here so no change loses them. A connection queued behind a run dies with
+    the listener, and no impostor outlives the namespace's teardown when PID 1 goes: the kernel kills every process of
+    the namespace when its init exits, so an abrupt death of PID 1 leaves no process behind, and obligation 4 covers the
+    supervisor's own exits. It can leave files: obligation 5's after-run step does not run, so a directory the child
+    made 0700 in its staging stays until the pod is replaced ([deployment.md](deployment.md#the-dlt-child-image)). The step can
+    also come too late: when Publisher kills the relay (the child broke the protocol, or outlived a cancel's grace), it
+    empties the staging at once, while the supervisor may still be clearing `/tmp`. If the child left a 0700 directory, that
+    clean-up fails, and the next run tries it again before it starts a child, refused, `ingest-staging-unreadable` (retryable), while it still fails. One child runs at a time per Publisher process, by the gate in `runChild`, so no relay is queued while a child runs.
+    Its claims of staged objects finish before the gate is released, and its run's staging is emptied before then too; a
+    run directory made early is emptied of the child uid's entries at its own start (the supervisor's start wipe, which
+    takes only the request's own staging directory and what a child made directly in the staging root, never the run
+    directory, its `dlt/` or its `out/`, which Publisher made).
+    So no child reaches another sync's unclaimed objects, across runs and packages alike. And a child can
+    lower PID 1's resource limits (`prlimit`), so the supervisor records every resource limit at start, sets each child's back to that snapshot (a child
+    does not start if it cannot), and exits, which ends the container, if any is lower after a run; it exits too if `accept` keeps failing.
   - **Cancel:** the relay passes the signal on as a versioned cancel frame, after which the supervisor signals the
-    child and its `finished` with `outcome: "cancelled"` comes back. EOF from the relay means only that the relay is
-    gone: the supervisor kills and reaps every process in the container before it closes the socket, and Publisher
-    takes the relay's exit as the child's end only on exit 0.
+    child and its `finished` with `outcome: "cancelled"` comes back. When the cancel lands before the child starts, or
+    the child ignores the signal and is killed, the supervisor closes with no `finished`, and Publisher settles the run
+    as cancelled from its own signal. EOF from the relay means only that the relay is gone: the supervisor kills and
+    reaps every process in the container before it closes the socket. Publisher reads no exit code: a run's outcome is
+    its last `finished` event, and a child that ends without one, a relay that found no supervisor included, is `ingest-child-lost` (§2). The relay's exit code is
+    for operators: 0 when the supervisor closed after taking the whole request, 1 for anything else.
 
   §2's "no socket" then covers the channel between Publisher and what it starts, and the socket is between two host
-  processes. Publisher ships both halves: the relay in its image, the supervisor in the kind's variant.
+  processes. Both halves are built: the relay in Publisher's image, the supervisor in the dlt variant; no run uses them yet.
+
+  Isolation between a build's syncs is by time, inside one pod; between builds it is the pod. Revisit when Kubernetes 1.36
+  (pod user namespaces, stable) is the default on every cluster a host runs builds on: a per-run uid could then replace the
+  time-based separation.
+
+  **Threat model.** The pod is the isolation boundary between builds, and so between tenants, when the host runs each
+  build in its own pod (`build-runner.md` Decision 4); a `-dlt` pod shared by builds has no boundary between them. Within a build, isolation
+  between syncs is best-effort defense in depth against a compromised source library, since a run uses only
+  Publisher's own sources. The full fix is per-run namespaces, at the user-namespaces revisit trigger above,
+  or one pod per sync; it is not more supervisor code.
+
+  **The relay's wire, version 1.** The relay is `bun /publisher/packages/server/dist/dlt_relay.mjs <socket>`, where a
+  leading `@` in `<socket>` names an abstract socket (the supervisor's `DLT_SOCKET_NAME`, `@publisher-dlt-child` today,
+  is `\0publisher-dlt-child` on the wire) and anything else is a filesystem path. It takes
+  the request line from its stdin and each secret from the environment Publisher set, and writes to the supervisor
+  newline-terminated lines, each written whole. What the supervisor sends back is copied to its stdout unchanged.
+
+  ```text
+  {"type":"env","v":1,"env":{"DLT_SECRET_0":"<value>"}}
+  <the RunInput line, as Publisher wrote it>
+  {"type":"cancel","v":1}
+  ```
+
+  - **Order.** The `env` frame is first and the request is second. A `cancel` frame follows the request, at any later
+    time; a cancel that arrives before the request is complete is held until the request is sent. It is sent at most
+    once.
+  - **The `env` frame** names only the variables the request's `secrets` lists that match `^DLT_SECRET_[0-9]+$` and
+    are set; an unlisted variable never crosses. The supervisor checks the names again against the request line.
+  - **No half-close.** The relay never ends its side of the socket, so the end of the request is the end of its line.
+    EOF from the relay means it is gone. A request that ends without a newline is sent with one.
+  - **Back-pressure.** The relay stops reading the socket while its stdout reader is behind, so what waits is in the
+    kernel and not in the relay.
+  - **Versions.** A supervisor refuses a frame whose `v` it does not know, and the relay's `v` rises only for a change
+    an older supervisor would misread.
 
 ## 6. The kinds
 

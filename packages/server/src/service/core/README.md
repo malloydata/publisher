@@ -88,6 +88,12 @@ The main entry points, by group:
    - [`deadline.ts`](./deadline.ts): `within`, the one timer race.
    - [`durable_file.ts`](./durable_file.ts): `writeFileDurably`,
      `syncDirectory`, `flushDirectory`, `flushTree`, `makeDirectoryDurably`.
+   - [`bounded_file_copy.ts`](./bounded_file_copy.ts): `copyBoundedFile`, a
+     copy that stops at the size measured and at the file measured. Used by
+     `versions/` and `ingest/`.
+   - [`pid_owner.ts`](./pid_owner.ts): `ownerAlive`, whether a directory
+     named for a pid is still that process's. Used by `materialization/run/`
+     and `ingest/`.
    - [`last_compile.ts`](./last_compile.ts): what an error says of the
      package that failed to compile (`compileFailureOf`), and `lastCompile` and
      `lastReadFailure` as a package list answers them.
