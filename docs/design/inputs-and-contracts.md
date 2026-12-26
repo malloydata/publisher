@@ -107,16 +107,19 @@ For each input the file holds its connection, its name, its dialect, its schema 
 also holds the column types that the build plan uses, and the **reader version:** a number that goes up when Publisher
 or DuckDB reads types differently.
 
-| Read as                                  | In the contract                                           | Watched                                            |
-| ---------------------------------------- | --------------------------------------------------------- | -------------------------------------------------- |
-| `conn.table('t')`                        | the table                                                 | the columns that a compiled model holds            |
-| `conn.table('t')::T`                     | the same. Malloy checks `T` at the capture                | the same                                           |
-| `conn.sql("""…""")`                      | the output columns of the text, with their database types | every output column                                |
-| the query of an `#(extract)`             | the tables it reads                                       | the same as for any table                          |
-| a data file in the package               | the file as a DuckDB table                                | nothing: a published version's files do not change |
-| `conn.virtual('h')` written by an author | nothing: a new publish refuses it ([limits](#13-limits))  |                                                    |
+| Read as                                          | In the contract                                           | Watched                                            |
+| ------------------------------------------------ | --------------------------------------------------------- | -------------------------------------------------- |
+| `conn.table('t')`                                | the table                                                 | the columns that a compiled model holds            |
+| `conn.table('t')::T`                             | the same. Malloy checks `T` at the capture                | the same                                           |
+| `conn.sql("""…""")`                              | the output columns of the text, with their database types | every output column                                |
+| the query of an `#(extract)`                     | the tables it reads                                       | the same as for any table                          |
+| a data file in the package                       | the file as a DuckDB table                                | nothing: a published version's files do not change |
+| `conn.virtual('h')` written by an author         | nothing: a new publish refuses it ([limits](#13-limits))  |                                                    |
+| the same, under a sound `#(pipeline)` (proposed) | nothing: it reads a stored table ([limits](#13-limits))   |                                                    |
 
-A stored table that a source reads is not an input. The version's binding describes it. Browsing a connection, and SQL
+A stored table that a source reads is not an input. The version's binding describes it. **Proposed:** a pipeline's table
+read by its path is refused in the package that declares the pipeline, on a connection that Publisher manages, and is an
+ordinary table in any other package. Browsing a connection, and SQL
 that a client sends straight to a connection, are outside this design.
 
 ### Which columns are watched
@@ -495,7 +498,11 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
 - **An authored virtual source is refused at a new publish,** until Malloy can declare the missing number types
   ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
   [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). Versions that have one still load. Its
-  query gets an explanation.
+  query gets an explanation. **Proposed, not decided:** a source with a sound `#(pipeline)` declaration
+  ([ingest](../ingest-design.md#2-declaring-a-stream)) is not refused. It is rooted at a virtual source but reads a stored
+  table, which is not an input ([part 4](#4-the-contract)). The missing number types do not matter there: Publisher
+  creates the table from the declared types, and refuses a pulled value that does not fit them. Any other authored
+  virtual source stays refused.
 - **The target of an extract** still compiles from a predicted schema, not from the contract.
 - **Servers share no observations.** One can have seen a break that another has not.
 
