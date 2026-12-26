@@ -106,7 +106,14 @@ export async function extractCheckedModel(
    compiled: MalloyModel,
    onFilterParseError?: (sourceName: string, err: unknown) => void,
    /** `false` for a check that loads nothing (a compile), so the load's gate metrics count loads only. */
-   { recordMetrics = true }: { recordMetrics?: boolean } = {},
+   {
+      recordMetrics = true,
+      throwWhenRanOut = false,
+   }: {
+      recordMetrics?: boolean;
+      /** See {@link validateAuthorizeProbes} and {@link parseFilterNotes}. */
+      throwWhenRanOut?: boolean;
+   } = {},
 ): Promise<CheckedModel> {
    const rejected = recordMetrics ? recordRowLevelGateRejected : () => {};
    const admitAll = recordMetrics ? recordAuthorizeAdmitAllGate : () => {};
@@ -128,6 +135,7 @@ export async function extractCheckedModel(
       givens,
       onFilterParseError,
       modelNotes,
+      throwWhenRanOut,
    );
    const { sources, authorizeMap, authorizeOwnNotes } = extracted;
    // Now that each source's EFFECTIVE gate is known, say which givens each
@@ -181,6 +189,7 @@ export async function extractCheckedModel(
       authorizeMap,
       authorizeOwnNotes: extracted.attributedAuthorizeOwnNotes,
       onRowLevelGateRejected: rejected,
+      throwWhenRanOut,
       onRowLevelGateUnexpressible: (sourceName, detail) => {
          warnings.push({
             sourceName,

@@ -1,0 +1,175 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The file of one version: which save each of its model files has, and what is
+ * read of the version without reading a save.
+ *
+ * Its key is `compiledVersionKey` (service/address/), made of the version's files,
+ * its inputs and the compiler's output. So it holds what follows from those
+ * alone: never a setting, a policy, an address of a stored table or an answer of
+ * a database. It is written after the saves it lists. A version of which a save
+ * could not be made for another reason has no file, and is made again at the next
+ * start.
+ */
+
+import type { DocumentLocation } from "@malloydata/malloy";
+import * as path from "path";
+import {
+   type AuthorSqlFact,
+   type AuthorSqlText,
+} from "../../model/author_sql_facts";
+import type { components } from "../../../api";
+import { logger } from "../../../logger";
+import { settings } from "../../../settings";
+import type { MissingInput } from "./model_keys";
+import type { SavedFailure, SavedModel, SavedReport } from "./saved_model";
+import { SaveStore, type SaveRead } from "./save_store";
+import type { PlannedTables } from "./stored_tables_job";
+
+export interface VersionFile {
+   /** The version's files and `VERSION_OUTPUT`, as its key holds them. */
+   contentHash: string;
+   compilerOutput: string;
+   /** Every model file, the notebooks among them, in the order of their paths. */
+   files: VersionModelFile[];
+   /** What the package's own warnings say that follows from its files and inputs alone. */
+   warnings: PackageWarning[];
+   /** Absent: they were not planned. */
+   storedTables?: PlannedTables;
+}
+
+type PackageWarning = NonNullable<
+   components["schemas"]["Package"]["warnings"]
+>[number];
+
+/** A name a file exports, and where what it names is declared. */
+interface ExportedName {
+   name: string;
+   /** In the package's file at `path`. Absent: Malloy gives no place. */
+   declaredAt?: { path: string; line: number; character: number };
+}
+
+type VersionModelFile = {
+   /** Its path in the package. */
+   path: string;
+   /** Of its save: a notebook's cells, and a report's tiles, are in their file's one save. */
+   key: string;
+} & FileOutcome<AuthorSqlFact>;
+
+/** What came of a model file, and what is read of it without its save. */
+export type FileOutcome<SqlText> = {
+   /** Of a `.malloy` file served as a report, one that does not compile among them. */
+   report?: Pick<SavedReport, "layout">;
+} & (
+   | {
+        state: "saved";
+        /** The names its export closure lists: what it publishes when the package lists it. */
+        exports: { sources: ExportedName[]; queries: ExportedName[] };
+        /** Every SQL text and path that its authors wrote on a DuckDB connection. */
+        authorSql: SqlText[];
+     }
+   /** The text is at fault. The save holds the same. */
+   | ({ state: "failed" } & SavedFailure)
+   /**
+    * It has no save, for it reads `inputs`, which could not be read. The key
+    * changes once they can. Why they could not is no fact of the version: it is
+    * with the last try to read them.
+    */
+   | { state: "refused"; inputs: MissingInput[] }
+);
+
+/** What is read of `save` without it. `pathOf`: the package's path of a file's URL. */
+export function outcomeOf(
+   save: SavedModel | SavedFailure,
+   pathOf: (url: URL) => string | undefined,
+): FileOutcome<AuthorSqlText> {
+   if ("failed" in save) return { state: "failed", failed: save.failed };
+   const { model, sources, queries, report } = save;
+   const exported = new Set(model.exports);
+   const named = (items: readonly { name?: string }[]): ExportedName[] =>
+      items.flatMap(({ name }) => {
+         if (name === undefined || !exported.has(name)) return [];
+         const { location } = model.contents[name] as {
+            location?: DocumentLocation;
+         };
+         const path = location && pathOf(new URL(location.url));
+         if (path === undefined) return [{ name }];
+         const { line, character } = location!.range.start;
+         return [{ name, declaredAt: { path, line, character } }];
+      });
+   return {
+      state: "saved",
+      exports: { sources: named(sources), queries: named(queries) },
+      ...(report && { report: { layout: report.layout } }),
+      // Many places of a model can hold one text.
+      authorSql: [
+         ...new Map(
+            save.authorSql.byConnection.map((text) => [
+               JSON.stringify([text.connection, text.what, text.sql]),
+               { ...text, definitions: text.definitions ?? [] },
+            ]),
+         ).values(),
+      ],
+   };
+}
+
+/** `gone`: the paths of the files whose saves are to be made again. */
+type VersionRead =
+   | { found: true; version: VersionFile; gone: string[] }
+   | Extract<SaveRead, { found: false }>;
+
+/**
+ * At the start, before anything reads or writes there: empties the folder of
+ * saves when `packageLoad.rebuildCompiledModels` asks for it. The version files
+ * go first, so a start that is stopped halfway leaves none without its saves.
+ */
+export async function emptySavesIfAsked(directory: string): Promise<void> {
+   if (!settings.get("packageLoad.rebuildCompiledModels")) return;
+   let deleted = 0;
+   for (const store of [
+      new VersionFiles(directory).store,
+      new SaveStore(directory),
+   ]) {
+      for (const key of (await store.list()).keys()) {
+         await store.delete(key);
+         deleted++;
+      }
+   }
+   logger.info("Deleted the compiled models kept on disk, to make them again", {
+      deleted,
+   });
+}
+
+export class VersionFiles {
+   private readonly saves: SaveStore;
+   /** The version files alone, by their keys. */
+   readonly store: SaveStore;
+
+   /** `directory`: the folder of the saves. */
+   constructor(directory: string) {
+      this.saves = new SaveStore(directory);
+      this.store = new SaveStore(path.join(directory, "versions"));
+   }
+
+   async put(key: string, version: VersionFile): Promise<void> {
+      await this.store.put(key, version);
+   }
+
+   /**
+    * The file of `key`. It looks whether each save is there and reads none.
+    * Throws when the disk does not say.
+    */
+   async get(key: string): Promise<VersionRead> {
+      const read = await this.store.get(key);
+      if (!read.found) return read;
+      const version = read.value as VersionFile;
+      const gone: string[] = [];
+      for (const file of version.files) {
+         const there =
+            file.state !== "saved" || (await this.saves.has(file.key));
+         if (!there) gone.push(file.path);
+      }
+      return { found: true, version, gone };
+   }
+}

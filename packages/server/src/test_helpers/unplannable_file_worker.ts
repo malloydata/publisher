@@ -33,4 +33,4 @@ export function collectAccessReads(contents: object, out: Set<string>): void {
    },
 });
 
-await import("../service/package/load/package_load_worker");
+await import("../boot/package_load_worker");

@@ -1,0 +1,288 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+   Runtime,
+   type Connection,
+   type InfoConnection,
+   type SQLSourceDef,
+   type TableSourceDef,
+} from "@malloydata/malloy";
+import { expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import { NOTEBOOK_FILE_SUFFIX } from "../../constants";
+import {
+   withoutFolder,
+   withSteadyNames,
+} from "../../test_helpers/steady_names";
+import {
+   notebookOf,
+   savedFailureOf,
+   savedModelOf,
+} from "../compile/saves/saved_model";
+import { acceptBundledExperimentalDialects } from "../model/experimental_dialects";
+import { COMPILER_OUTPUT } from "./compiler_output";
+import stated from "./compiler_output.json";
+import { digest, sha256Hex } from "./digest";
+
+const REPOSITORY = path.resolve(import.meta.dir, "../../../../..");
+const MODULES = path.join(REPOSITORY, "node_modules");
+const WHAT_TO_DO =
+   "This change can give compiled models another content, so servers must compile theirs again. " +
+   "Write the received values into packages/server/src/service/address/compiler_output.json. " +
+   'For a change of Publisher\'s own that no value here shows, add a sentence to its "changes", ' +
+   'or, where it changes only the plan of stored tables, to its "planChanges".';
+
+/** The compiler's own packages: they and what they need are in the file. */
+const COMPILER = [
+   "@malloydata/malloy",
+   "@malloydata/malloy-filter",
+   "@malloydata/malloy-interfaces",
+   "@malloydata/malloy-sql",
+   "@malloydata/malloy-tag",
+];
+/** What else shapes a save: the reader of an author's SQL, and the chart tag checker. */
+const BESIDE = [
+   "@duckdb/node-api",
+   "@malloydata/render",
+   "@malloydata/render-validator",
+];
+
+const manifest = (name: string, from?: string) => {
+   const own = path.join(MODULES, from ?? "", "node_modules", name);
+   const dir = from && fs.existsSync(own) ? own : path.join(MODULES, name);
+   return JSON.parse(
+      fs.readFileSync(path.join(dir, "package.json"), "utf8"),
+   ) as { version: string; dependencies?: Record<string, string> };
+};
+
+function installedVersions(): Record<string, string> {
+   const versions = new Map(
+      [...COMPILER, ...BESIDE].map((name) => [name, manifest(name).version]),
+   );
+   for (const from of COMPILER) {
+      for (const name of Object.keys(manifest(from).dependencies ?? {})) {
+         versions.set(name, manifest(name, from).version);
+      }
+   }
+   return Object.fromEntries(
+      [...versions].sort(([a], [b]) => (a < b ? -1 : 1)),
+   );
+}
+
+function patchHashes(): Record<string, string> {
+   const dir = path.join(REPOSITORY, "patches");
+   return Object.fromEntries(
+      fs
+         .readdirSync(dir)
+         .sort()
+         .map((name) => [
+            name,
+            // A checkout on Windows may have other line ends.
+            sha256Hex(
+               fs
+                  .readFileSync(path.join(dir, name), "utf8")
+                  .replaceAll("\r\n", "\n"),
+            ),
+         ]),
+   );
+}
+
+/** The dialects of the connections we have, as Malloy names them. */
+const DIALECTS = [
+   "databricks",
+   "duckdb",
+   "mysql",
+   "postgres",
+   "snowflake",
+   "sqlserver",
+   "standardsql",
+   "trino",
+];
+const COLUMNS = [
+   { type: "number", name: "id", numberType: "integer" },
+   { type: "string", name: "state" },
+   { type: "number", name: "amount", numberType: "float" },
+   { type: "timestamp", name: "sold_at" },
+];
+// SQL Server has no nested queries, nor a total beside its parts.
+const WHOLE = (dialect: string) =>
+   dialect === "sqlserver" ? "10" : "all(total)";
+const NEST = (dialect: string) =>
+   dialect === "sqlserver"
+      ? ""
+      : "nest: top_states is { group_by: state; aggregate: total; limit: 3 }";
+const ORDERS = (dialect: string) => `##! experimental.givens
+given:
+  region :: string is "CA"
+#(secure)
+given:
+  TEAMS :: string[]
+
+#(doc) Every order.
+source: orders is ${dialect}.table('shop.orders') extend {
+  primary_key: id
+  # currency
+  measure: total is amount.sum()
+  dimension: sold_on is sold_at.day
+  where: state = $region
+  # line_chart { colour="red" }
+  view: by_month is {
+    group_by: sold_month is sold_at.month
+    aggregate: total
+    where: sold_at > @2024-02-29 and state ? 'CA' | 'NY'
+    ${NEST(dialect)}
+  }
+}
+
+#(authorize) 'sales' in $TEAMS
+source: sales_orders is orders extend { measure: order_count is count() }
+
+#(access_filter) state in $TEAMS
+source: team_orders is orders extend { measure: order_count is count() }`;
+const REPORTS = (
+   dialect: string,
+) => `## artifact { layout=linear tiles=["orders -> by_month", "by_state"] }
+import "orders.malloy"
+
+source: states is ${dialect}.sql("""
+  SELECT state, count(*) AS id FROM (%{ orders -> { group_by: state; aggregate: total } }) GROUP BY 1
+""")
+source: joined is orders extend {
+  join_one: same is states on state = same.state
+  join_many: others is orders on id = others.id
+  measure: share is total / ${WHOLE(dialect)}
+}
+source: team_joined is team_orders extend { join_one: same is states on state = same.state }
+query: by_state is joined -> { group_by: same.state; aggregate: share } -> { select: * }
+`;
+
+const NOTEBOOK = `>>>markdown
+# Orders
+>>>malloy
+import "orders.malloy"
+>>>malloy
+run: orders -> by_month
+`;
+
+/** Texts that each load check refuses: a check made looser changes one of them. */
+const REFUSED = [
+   "source: a is missing",
+   "source: a is nowhere.table('shop.orders')",
+   'import "none.malloy"',
+   "#(authorize)\nsource: a is duckdb.table('shop.orders')",
+   "#(authorize) \"state = 'CA'\"\nsource: a is duckdb.table('shop.orders')",
+   "#(authorize) nothing = 1\nsource: a is duckdb.table('shop.orders')",
+   "#(partition) state = 'CA'\nsource: a is duckdb.table('shop.orders')",
+   "source: a is duckdb.table('shop.orders')\n#(authorize) true\nquery: q is a -> { select: * }",
+   `#(access_filter) state = 'CA'
+source: a is duckdb.table('shop.orders')
+source: b is duckdb.sql("SELECT * FROM (%{ a -> { select: * } })")`,
+];
+
+const FOLDER = path.resolve("/package");
+
+/** What is saved of the fixed texts over fixed schemas, by dialect, with nothing read. */
+async function fixedSaves(): Promise<string> {
+   const saves: unknown[] = [];
+   for (const dialect of DIALECTS) {
+      const given: InfoConnection = {
+         name: dialect,
+         dialectName: dialect,
+         getDigest: () => dialect,
+         fetchSchemaForTables: async (tables) => ({
+            schemas: Object.fromEntries(
+               Object.entries(tables).map(([key, tablePath]) => [
+                  key,
+                  {
+                     type: "table",
+                     name: key,
+                     tablePath,
+                     connection: dialect,
+                     dialect,
+                     fields: structuredClone(COLUMNS),
+                  } as TableSourceDef,
+               ]),
+            ),
+            errors: {},
+         }),
+         fetchSchemaForSQLStruct: async ({ selectStr }) => ({
+            structDef: {
+               type: "sql_select",
+               name: sha256Hex(selectStr),
+               selectStr,
+               connection: dialect,
+               dialect,
+               fields: structuredClone(COLUMNS),
+            } as SQLSourceDef,
+         }),
+      };
+      const texts = new Map([
+         [path.join(FOLDER, "orders.malloy"), ORDERS(dialect)],
+         [path.join(FOLDER, "reports.malloy"), REPORTS(dialect)],
+         [path.join(FOLDER, "notebook.malloynb"), NOTEBOOK],
+      ]);
+      if (dialect === "duckdb") {
+         REFUSED.forEach((text, i) =>
+            texts.set(path.join(FOLDER, `refused ${i}.malloy`), text),
+         );
+      }
+      const connections = {
+         lookupConnection: async (name?: string) => {
+            if (name === dialect) return given as Connection;
+            throw new Error(`No connection found with name ${name}.`);
+         },
+      };
+      const textOf = async (url: string) => texts.get(fileURLToPath(url));
+      const urlReader = {
+         readURL: async (url: URL) => {
+            const text = await textOf(url.href);
+            if (text === undefined) throw new Error("There is no such file.");
+            return text;
+         },
+      };
+      const runtime = new Runtime({ urlReader, connections });
+      for (const [file, text] of texts) {
+         const url = pathToFileURL(file);
+         const { materializer, cells } = file.endsWith(NOTEBOOK_FILE_SUFFIX)
+            ? await notebookOf(runtime, new URL(".", url), file, text)
+            : { materializer: runtime.loadModel(url) };
+         const saved = await savedModelOf(
+            materializer,
+            {
+               path: path.basename(file),
+               compiledAt: { file, folder: FOLDER },
+               text,
+               styles: {},
+               texts,
+               connections,
+               queriesLimited: false,
+            },
+            cells,
+         ).catch((error: unknown) =>
+            savedFailureOf(error, { texts, textOf, connections }),
+         );
+         const refused = path.basename(file).startsWith("refused");
+         expect([text, "failed" in saved]).toEqual([text, refused]);
+         saves.push(withSteadyNames(saved));
+      }
+   }
+   return digest(["saved", withoutFolder(saves, FOLDER)]);
+}
+
+acceptBundledExperimentalDialects();
+
+it("names what is installed, our patches, and what the fixed models are", async () => {
+   expect(COMPILER_OUTPUT).toHaveLength(64);
+   const { versions, patches, models } = stated;
+   expect(
+      {
+         versions: installedVersions(),
+         patches: patchHashes(),
+         models: await fixedSaves(),
+      },
+      WHAT_TO_DO,
+   ).toEqual({ versions, patches, models });
+});

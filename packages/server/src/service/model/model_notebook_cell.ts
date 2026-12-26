@@ -68,7 +68,7 @@ export interface RunnableNotebookCell {
 }
 
 /** One `.malloynb` statement, compiled on top of the cells before it. */
-type CompiledNotebookCell =
+export type CompiledNotebookCell =
    | { type: "markdown"; text: string }
    | {
         type: "code";
@@ -98,6 +98,8 @@ export async function compileNotebookCells(
       text: string;
       range?: { start: { line: number } };
    }[],
+   /** Told of a cell's query that cannot be prepared; may throw. */
+   onError?: (error: unknown) => void,
 ): Promise<{
    /** The last Malloy cell's materializer: the whole notebook's model. */
    materializer: ModelMaterializer | undefined;
@@ -147,7 +149,8 @@ export async function compileNotebookCells(
                location: last.location,
             } as Malloy.QueryInfo;
          }
-      } catch {
+      } catch (error) {
+         onError?.(error);
          // A cell that only declares has no final query.
       }
       cells.push({

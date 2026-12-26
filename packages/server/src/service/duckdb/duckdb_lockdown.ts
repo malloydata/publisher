@@ -87,9 +87,9 @@ import type { BoundCatalogScope } from "../connections/connection_type";
 import {
    boundCatalogReads,
    extractReadOutOfScopeMessage,
-   modelTextOutOfScope,
    managedCatalogMessage,
-   managedCatalogRefusal,
+   managedTextFact,
+   managedTextRefusal,
 } from "../connections/managed_catalog_scope";
 import {
    assertSingleSelect,
@@ -2106,25 +2106,15 @@ export async function authorSqlRefusals(
          }
          const schemas = managed.get(connection);
          if (!schemas) continue;
-         const publisher =
-            (await options.publisherSchemas?.(connection)) ?? new Set();
-         const outOfScope = await modelTextOutOfScope(
-            sql,
-            connection,
-            publisher,
+         const refusal = managedTextRefusal(
+            await managedTextFact(connection, what, sql),
+            {
+               schemas,
+               publisherSchemas:
+                  (await options.publisherSchemas?.(connection)) ?? new Set(),
+            },
          );
-         if (outOfScope) {
-            refusals.push(
-               `${modelPath}: ${extractReadOutOfScopeMessage(what, connection, outOfScope)}`,
-            );
-            continue;
-         }
-         const refused = await managedCatalogRefusal(sql, connection, schemas);
-         if (refused) {
-            refusals.push(
-               `${modelPath}: ${managedCatalogMessage(what, connection, refused)}`,
-            );
-         }
+         if (refusal) refusals.push(`${modelPath}: ${refusal}`);
       }
    }
    const refuse = (what: string, sql: string, fix = "") => {

@@ -2058,6 +2058,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS"),
       },
    ],
+   "packageLoad.rebuildCompiledModels": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS",
+         env: { PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS: "true" },
+         expect: value(true),
+      },
+      {
+         name: "no boolean",
+         env: { PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS: "again" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS"),
+      },
+   ],
    "packageLoad.schemaCacheBytes": [
       { name: "unset", expect: value(16 * 1024 * 1024) },
       {

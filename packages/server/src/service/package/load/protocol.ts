@@ -22,9 +22,9 @@
  * is no in-process fallback).
  *
  *   main  ──▶ worker:  LoadPackageRequest, CompileServedCopyRequest,
- *                      ShutdownRequest, *Response (correlated by requestId)
+ *                      MakeSavesRequest, ShutdownRequest, *Response (correlated by requestId)
  *   worker ──▶ main:   LoadPackageResult | LoadPackageError,
- *                      CompileServedCopyResult, ReadyMessage,
+ *                      CompileServedCopyResult, MakeSavesResult, ReadyMessage,
  *                      WorkerLogMessage, and the proxy requests
  *                      (connection metadata, schema fetches, non-file URLs)
  *
@@ -152,8 +152,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  *
  * 25: the worker sends a {@link WorkerModelCompiledMessage} for each model it
  * compiles.
+ *
+ * 26: {@link MakeSavesRequest} and {@link ReadInputsRequest}.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 25;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 26;
 
 /**
  * What a load does about a published version's input contracts
@@ -970,15 +972,54 @@ interface ReadyMessage {
 // Union types for routing
 // ──────────────────────────────────────────────────────────────────────
 
+/**
+ * The saves a package's model files need: compiled, encoded and written on the
+ * worker, which asks for the inputs that the job lacks ({@link ReadInputsRequest}).
+ * What the job, its answer and those inputs hold is between the maker and its
+ * caller (compile/saves/), and each checks what it gets. Answered by a
+ * {@link MakeSavesResult}, or by a {@link LoadPackageError} when the job failed.
+ */
+export interface MakeSavesRequest {
+   type: "make-saves";
+   requestId: string;
+   packagePath: string;
+   job: unknown;
+}
+
+/** Read the inputs that a {@link MakeSavesRequest} lacks: a worker runs no SQL. */
+export interface ReadInputsRequest {
+   type: "read-inputs";
+   requestId: string;
+   jobId: string;
+   missing: unknown;
+}
+
+export interface ReadInputsResponse {
+   type: "read-inputs-response";
+   requestId: string;
+   ok: true;
+   found: unknown;
+}
+
+export interface MakeSavesResult {
+   type: "make-saves-result";
+   requestId: string;
+   /** The sender's {@link PACKAGE_LOAD_PROTOCOL_VERSION}. */
+   protocolVersion: number;
+   answer: unknown;
+}
+
 export type MainToWorkerMessage =
    | LoadPackageRequest
    | CompileServedCopyRequest
+   | MakeSavesRequest
    | ConnectionMetadataResponse
    | SchemaForTablesResponse
    | SchemaForSqlResponse
    | UpstreamSchemasResponse
    | TargetContainersResponse
    | ReadUrlResponse
+   | ReadInputsResponse
    | RpcErrorResponse
    | ShutdownRequest
    | ForgetSchemasMessage;
@@ -986,6 +1027,7 @@ export type MainToWorkerMessage =
 export type WorkerToMainMessage =
    | LoadPackageResult
    | CompileServedCopyResult
+   | MakeSavesResult
    | LoadPackageError
    | ConnectionMetadataRequest
    | SchemaForTablesRequest
@@ -993,6 +1035,7 @@ export type WorkerToMainMessage =
    | UpstreamSchemasRequest
    | TargetContainersRequest
    | ReadUrlRequest
+   | ReadInputsRequest
    | WorkerLogMessage
    | WorkerPlanFindingsMessage
    | WorkerModelCompiledMessage

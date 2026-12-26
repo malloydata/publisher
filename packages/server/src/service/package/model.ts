@@ -107,7 +107,7 @@ import {
    buildReportManifest,
    compileTileGivens,
    factsReportTag,
-   readReportModelFacts,
+   reportFactsOf,
    type ServedReportManifest,
    type ReportModelFacts,
 } from "../reports/report_manifest";
@@ -1665,29 +1665,10 @@ export class Model {
       // `this.givens` is the model's surfaced given list — the same surface
       // `filterGivensToModelSurface` enforces at query time, so a control the
       // manifest advertises is one a query will accept.
-      return readReportModelFacts(
-         this.modelPath,
-         this.modelDef,
-         (this.givens ?? [])
-            .map((given) => given.name)
-            .filter((name): name is string => name !== undefined),
-         // The EFFECTIVE gates per source on both routes, inheritance already
-         // resolved by the extraction, so a suggest over a gated source learns
-         // which givens its gates read. See `gateGivenSource`.
-         new Map(
-            (this.sources ?? []).flatMap((source) =>
-               source.name
-                  ? [
-                       [
-                          source.name,
-                          gateGivenSource(this.sources ?? [], source.name) ??
-                             [],
-                       ] as const,
-                    ]
-                  : [],
-            ),
-         ),
-      );
+      return reportFactsOf(this.modelPath, this.modelDef, {
+         givens: this.givens,
+         sources: this.sources,
+      });
    }
 
    /**

@@ -9,10 +9,10 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { compileURL, diskFile } from "../../core/compile_root";
+import { importReadOrder } from "../../model/import_order";
 import {
    compileOrder,
    dataStylesForModel,
-   importReadOrder,
    jobFiles,
    ModelCacheView,
    modelFileTexts,

@@ -39,6 +39,12 @@
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
 import { judgeSQL } from "../duckdb/single_select";
 import { quoteIdentifier } from "../core/quoting";
+import type { SqlReference } from "../model/author_sql_facts";
+
+type TableReference = Exclude<SqlReference, { neverManaged: string }>;
+
+/** What a refusal says of text DuckDB's parser does not read as SELECT statements. */
+const NO_SELECT = "SQL it cannot read as a SELECT";
 
 /**
  * The prefixes every relation in DuckDB's `system` catalog (its `main` and
@@ -102,60 +108,26 @@ function unqualified(fn: Record<string, unknown>): boolean {
 }
 
 /**
- * The first reference in DuckDB's serialized parse (`json_serialize_sql`) that
- * a managed connection named `alias` may not make, described for the author
- * as they wrote it; undefined when every reference is in one of `schemas`
- * ({@link managedSchemas}).
+ * What one node of DuckDB's serialized parse names, before any scope is
+ * asked: a table as written, or what no managed connection may name;
+ * undefined for a node that names neither.
  */
-export function managedCatalogRefusalInParse(
-   statements: unknown,
-   alias: string,
-   schemas: ReadonlySet<string> = MAIN_ONLY,
-): string | undefined {
-   const catalog = alias.toLowerCase();
-   let refused: string | undefined;
-   const walk = (node: unknown): void => {
-      if (refused || node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-         node.forEach(walk);
-         return;
-      }
-      const record = node as Record<string, unknown>;
-      refused = refusalOfNode(record, catalog, schemas);
-      if (refused) return;
-      Object.values(record).forEach(walk);
-   };
-   walk(statements);
-   return refused;
-}
-
-function refusalOfNode(
+function referenceOfNode(
    record: Record<string, unknown>,
-   catalog: string,
-   schemas: ReadonlySet<string>,
-): string | undefined {
+): SqlReference | undefined {
    switch (record.type) {
       case "SHOW_REF":
-         return "a DESCRIBE, SHOW or SUMMARIZE";
+         return { neverManaged: "a DESCRIBE, SHOW or SUMMARIZE" };
       case "DELIM_GET":
       case "BOUND_TABLE_REF":
-         return "a table reference it cannot place";
-      case "BASE_TABLE": {
-         const [c, s, t] = [
-            str(record.catalog_name),
-            str(record.schema_name),
-            str(record.table_name),
-         ];
-         const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
-         // However it is qualified, a name the catalog lacks falls through
-         // the search path (to `system.main`, `system.pg_catalog` or a
-         // replacement scan), so the name itself must be one only a table of
-         // the catalog can answer to.
-         if (!isPlainTableName(t)) return shown;
-         if (c) return c === catalog && schemas.has(s) ? undefined : shown;
-         if (s) return schemas.has(s) || s === catalog ? undefined : shown;
-         return undefined;
-      }
+         return { neverManaged: "a table reference it cannot place" };
+      case "BASE_TABLE":
+         return {
+            catalog: str(record.catalog_name),
+            schema: str(record.schema_name),
+            table: str(record.table_name),
+            ...(record.at_clause ? { atVersion: true as const } : {}),
+         };
       case "TABLE_FUNCTION": {
          const fn = record.function as Record<string, unknown> | undefined;
          const name = str(fn?.function_name);
@@ -163,7 +135,7 @@ function refusalOfNode(
             // Its arguments are expressions: walked by the caller.
             return undefined;
          }
-         return `the table function '${name || "?"}'`;
+         return { neverManaged: `the table function '${name || "?"}'` };
       }
    }
    if (
@@ -174,8 +146,74 @@ function refusalOfNode(
       // DuckDB's parser itself writes some built-ins as `main.<name>`
       // (`list_value` for a list literal): the system catalog's own schema.
       if (!unqualified(record) || isCatalogFunction(name)) {
-         return `the function '${name}'`;
+         return { neverManaged: `the function '${name}'` };
       }
+   }
+   return undefined;
+}
+
+/** What DuckDB's serialized parse (`json_serialize_sql`) names, in the order met: all that a verdict on a managed connection's schemas needs of it. */
+export function sqlReferencesInParse(statements: unknown): SqlReference[] {
+   const found: SqlReference[] = [];
+   const walk = (node: unknown): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      const reference = referenceOfNode(node as Record<string, unknown>);
+      if (reference) found.push(reference);
+      Object.values(node).forEach(walk);
+   };
+   walk(statements);
+   return found;
+}
+
+/** {@link sqlReferencesInParse} of `sql`; null when DuckDB's parser does not serialize it as SELECT statements. */
+async function sqlReferences(sql: string): Promise<SqlReference[] | null> {
+   const parsed = await judgeSQL(sql);
+   if (parsed.error || !Array.isArray(parsed.statements)) return null;
+   return sqlReferencesInParse(parsed.statements);
+}
+
+/** A table reference as its author wrote it, lower case. */
+function shownTable({ catalog, schema, table }: TableReference): string {
+   return `'${[catalog, schema, table].filter(Boolean).join(".")}'`;
+}
+
+/**
+ * Why `reference` may not be made on a managed connection named `catalog`
+ * (lower case), described as its author wrote it; undefined when it is in one
+ * of `schemas` ({@link managedSchemas}).
+ */
+function managedReferenceRefusal(
+   reference: SqlReference,
+   catalog: string,
+   schemas: ReadonlySet<string>,
+): string | undefined {
+   if ("neverManaged" in reference) return reference.neverManaged;
+   const { catalog: c, schema: s, table: t } = reference;
+   const shown = shownTable(reference);
+   // However it is qualified, a name the catalog lacks falls through
+   // the search path (to `system.main`, `system.pg_catalog` or a
+   // replacement scan), so the name itself must be one only a table of
+   // the catalog can answer to.
+   if (!isPlainTableName(t)) return shown;
+   if (c) return c === catalog && schemas.has(s) ? undefined : shown;
+   if (s) return schemas.has(s) || s === catalog ? undefined : shown;
+   return undefined;
+}
+
+/** The first of `references` a managed connection named `alias` may not make ({@link managedReferenceRefusal}). */
+function managedRefusalOf(
+   references: readonly SqlReference[],
+   alias: string,
+   schemas: ReadonlySet<string>,
+): string | undefined {
+   const catalog = alias.toLowerCase();
+   for (const reference of references) {
+      const refused = managedReferenceRefusal(reference, catalog, schemas);
+      if (refused) return refused;
    }
    return undefined;
 }
@@ -380,7 +418,10 @@ export function boundCatalogReadsInParse(
       ) {
          refused = `'${str(record.column_names[0])}'`;
       } else {
-         refused = refusalOfNode(record, scope.catalog, scope.schemas);
+         const reference = referenceOfNode(record);
+         refused =
+            reference &&
+            managedReferenceRefusal(reference, scope.catalog, scope.schemas);
       }
       return refused !== undefined;
    });
@@ -391,52 +432,86 @@ export function boundCatalogReadsInParse(
         : { refused };
 }
 
-/**
- * The first table model text on the managed connection `alias` names past
- * what it may read beyond {@link managedCatalogRefusalInParse}'s scope: a
- * table of one of `publisherSchemas` (the schemas storage destinations over
- * its catalog write into, which only an extract-bound connection's checked
- * statements read), or any table at a version (`AT (...)`), since model text
- * binds no version of a managed connection's tables. Described as written;
- * undefined when it names neither. Raw SQL routes are not held to this.
- */
-export function modelTextOutOfScopeInParse(
-   statements: unknown,
-   alias: string,
-   publisherSchemas: ReadonlySet<string>,
-): string | undefined {
-   const catalog = alias.toLowerCase();
-   let refused: string | undefined;
-   walkScoped(statements, (record) => {
-      if (record.type !== "BASE_TABLE") return false;
-      const [c, s, t] = [
-         str(record.catalog_name),
-         str(record.schema_name),
-         str(record.table_name),
-      ];
-      const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
-      if (record.at_clause) refused = `${shown} at another version`;
-      else if (s && publisherSchemas.has(s) && (!c || c === catalog)) {
-         refused = shown;
-      }
-      return refused !== undefined;
-   });
-   return refused;
-}
-
-/** {@link modelTextOutOfScopeInParse} of `sql`; SQL that does not parse is left to the scope check, which refuses it. */
+/** {@link textOutOfScope} of `sql`; SQL that does not parse is left to the scope check, which refuses it. */
 export async function modelTextOutOfScope(
    sql: string,
    alias: string,
    publisherSchemas: ReadonlySet<string>,
 ): Promise<string | undefined> {
-   const parsed = await judgeSQL(sql);
-   if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
-   return modelTextOutOfScopeInParse(
-      parsed.statements,
+   return textOutOfScope(
+      (await sqlReferences(sql)) ?? [],
       alias,
       publisherSchemas,
    );
+}
+
+/** What model text on a managed connection may name, by its settings at one moment. */
+interface ManagedTextScope {
+   /** The schemas it reads ({@link managedSchemas}). */
+   schemas: ReadonlySet<string>;
+   /** The schemas storage destinations over its catalog write into (`publisherSchemasOf`). */
+   publisherSchemas: ReadonlySet<string>;
+}
+
+/**
+ * The first of `references` that model text on the managed connection
+ * `alias` makes past its own schemas: a table of one of `publisherSchemas`,
+ * which only an extract-bound connection's checked statements read, or any
+ * table at a version (`AT (...)`), since model text binds no version of a
+ * managed connection's tables. Raw SQL routes are not held to this.
+ */
+function textOutOfScope(
+   references: readonly SqlReference[],
+   alias: string,
+   publisherSchemas: ReadonlySet<string>,
+): string | undefined {
+   const catalog = alias.toLowerCase();
+   for (const reference of references) {
+      if ("neverManaged" in reference) continue;
+      const { catalog: c, schema: s, atVersion } = reference;
+      if (atVersion) return `${shownTable(reference)} at another version`;
+      if (s && publisherSchemas.has(s) && (!c || c === catalog)) {
+         return shownTable(reference);
+      }
+   }
+   return undefined;
+}
+
+/**
+ * Why model text on a managed connection may not run under `scope`, as its
+ * author reads it; undefined when it may. The one rule for it: the load asks
+ * it of the text it parsed ({@link managedTextFact}), and a query of what was
+ * kept of that text.
+ */
+export function managedTextRefusal(
+   { connection, what, reads }: ManagedText,
+   { schemas, publisherSchemas }: ManagedTextScope,
+): string | undefined {
+   if (reads === null)
+      return managedCatalogMessage(what, connection, NO_SELECT);
+   const outOfScope = textOutOfScope(reads, connection, publisherSchemas);
+   if (outOfScope) {
+      return extractReadOutOfScopeMessage(what, connection, outOfScope);
+   }
+   const refused = managedRefusalOf(reads, connection, schemas);
+   return refused && managedCatalogMessage(what, connection, refused);
+}
+
+/** One SQL text on a managed connection, and what it names (null: no SELECT statements). */
+interface ManagedText {
+   connection: string;
+   /** What the author wrote it as (`AuthorSqlFact.what`), opening its refusal. */
+   what: string;
+   reads: SqlReference[] | null;
+}
+
+/** What {@link managedTextRefusal} judges of `sql`, parsed now. */
+export async function managedTextFact(
+   connection: string,
+   what: string,
+   sql: string,
+): Promise<ManagedText> {
+   return { connection, what, reads: await sqlReferences(sql) };
 }
 
 /**
@@ -449,7 +524,7 @@ export async function boundCatalogReads(
 ): Promise<{ refused: string; outOfScope?: true } | { reads: BoundReads }> {
    const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
-      return { refused: "SQL it cannot read as a SELECT" };
+      return { refused: NO_SELECT };
    }
    // One SELECT: a second statement is never run beside the one checked.
    if (parsed.statements.length !== 1) {
@@ -500,7 +575,7 @@ export async function moveTableReferences(
 ): Promise<{ sql: string } | { refused: string }> {
    const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
-      return { refused: "SQL it cannot read as a SELECT" };
+      return { refused: NO_SELECT };
    }
    if (parsed.statements.length !== 1) {
       return {
@@ -588,7 +663,7 @@ function pathEnd(
 /**
  * Why `sql` may not run on the managed connection `alias`, or undefined when
  * every reference it makes is in one of `schemas`
- * ({@link managedCatalogRefusalInParse}). SQL DuckDB's parser does not
+ * ({@link managedReferenceRefusal}). SQL DuckDB's parser does not
  * serialize as SELECT statements is refused.
  */
 export async function managedCatalogRefusal(
@@ -596,11 +671,10 @@ export async function managedCatalogRefusal(
    alias: string,
    schemas: ReadonlySet<string> = MAIN_ONLY,
 ): Promise<string | undefined> {
-   const parsed = await judgeSQL(sql);
-   if (parsed.error || !Array.isArray(parsed.statements)) {
-      return "SQL it cannot read as a SELECT";
-   }
-   return managedCatalogRefusalInParse(parsed.statements, alias, schemas);
+   const references = await sqlReferences(sql);
+   return references === null
+      ? NO_SELECT
+      : managedRefusalOf(references, alias, schemas);
 }
 
 /** {@link managedCatalogRefusal} of a `.table()` path, read as Malloy places it, after FROM. */
