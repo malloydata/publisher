@@ -566,8 +566,9 @@ exactly the version that was tested
    command a single merge uses, and the branch must hold that step's tree before the next one merges.
 
 - **Each PR keeps its own gates** at its own head: its review marker with the tier, the security review, the maintainer's
-  approval, `DCO`, a branch that is not red. Only the checks move: a group's PR may leave `checks:` out of its marker. A draft or
-  any failed check on one PR holds the whole group before anything lands. A sync merge is never in a group.
+  approval, `DCO`, a branch that is not red. Only the checks move: a group's PR may leave `checks:` out of its marker. A
+  marker that names any check must name all the PR derives, as for a single merge. A draft or any failed check on one PR holds
+  the whole group before anything lands. A sync merge is never in a group.
 - **PRs of one group may share files,** lockfiles and [security paths](#security-paths) included, since the combined version
   was tested. A PR that lacks an older commit of the branch is refused as it is alone.
 - **Each security review saw only its own head.** So when two PRs of the group change the same entry of the security paths, the

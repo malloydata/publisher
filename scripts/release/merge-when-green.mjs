@@ -1092,8 +1092,8 @@ function defaultBranchState(gh) {
  *
  * In a `group` one thing differs: the derived checks ran once, on the combined
  * version, and merge-group.mjs holds them to its marker. So the PR's own marker
- * may leave them out, though one it records as failed still refuses, and what
- * the head lacks is read against the commit the group was tested on, not the
+ * may name no checks; one that names any is held to all of them, as outside a
+ * group. And what the head lacks is read against the commit the group was tested on, not the
  * branch, which by then holds the group's earlier PRs.
  */
 function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map(), group = null }) {
@@ -1162,7 +1162,7 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
       ...(f.patch == null && f.status !== "removed" ? { noPatch: true } : {}),
     }));
     tier = computeTier(parsed);
-    wanted = group ? [] : deriveChecks(parsed, repoAt(pinned));
+    wanted = deriveChecks(parsed, repoAt(pinned));
     derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
@@ -1177,7 +1177,8 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
       ? `"<!-- review: pass @${pinned} tier: ${tier.tier} -->"`
       : `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
         ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
-  const diffs = group ? { missing: [], extra: [], failed: checksDiff(review).failed } : checksDiff(review, wanted);
+  const unnamed = group && !Object.keys(review?.results ?? {}).length;
+  const diffs = checksDiff(review, unnamed ? [] : wanted);
   if (review?.verdict !== "pass") {
     missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {

@@ -375,6 +375,7 @@ describe("landing a group", () => {
     await held(review(`<!-- review: pass @${p.head} -->`), "a tier in the review marker");
     await held(review(`<!-- review: fail @${p.head} tier: low -->`), "needs the marker");
     await held(review(`<!-- review: pass @${p.head} tier: low checks: drift=pass,lint=fail -->`), "records lint as not passed");
+    await held(review(`<!-- review: pass @${p.head} tier: low checks: lint=pass -->`), "the marker lacks drift");
     await held(review(`<!-- review: pass @${w.pulls.get(1)!.head} tier: low -->`), "needs the marker");
     await held({ checks: [{ name: "DCO", bucket: "fail" }] }, "required check failed: DCO");
     await held({ checks: [{ name: "DCO", bucket: "pass" }, { name: "Release", bucket: "fail" }] }, "has a failed check: Release");
@@ -468,6 +469,14 @@ describe("a group that stops in the middle", () => {
     w.tested([1, 2, 3]);
     w.hooks.beforeMerge = (n) => { if (n === 1) w.pulls.get(2)!.comments.push(by(`<!-- review: fail @${w.pulls.get(2)!.head} -->`)); };
     expect(await w.merge([1, 2, 3])).toMatchObject({ landed: [1], left: [2, 3] });
+  });
+  it("takes a PR's own marker that names every check the PR derives, as a single merge does", async () => {
+    const w = three();
+    const p = w.pulls.get(3)!;
+    const own = groupChecks(w.steps([3]), w.localGit).map((c: string) => `${c}=pass`).join(",");
+    p.comments = [by(`<!-- review: pass @${p.head} tier: low checks: ${own} -->`)];
+    w.tested([1, 2, 3]);
+    expect(await w.merge([1, 2, 3])).toMatchObject({ landed: [1, 2, 3] });
   });
   it("stops when the group's marker or its security review is voided", async () => {
     for (const verdict of ["group", "security-review"]) {
