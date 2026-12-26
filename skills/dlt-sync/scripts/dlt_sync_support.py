@@ -1,4 +1,4 @@
-"""What the skill's own sources share with the runner: what a source's `plan` returns and its `pull` is given, the refusal a value that breaks its type raises, the staging check, the number rule, the manifest's rules, the forms a secret takes, the code of an HTTP answer and the JSON helpers for nested columns.
+"""What the skill's own sources share with the runner: what a source's `plan` returns and its `pull` is given, the refusal a value that breaks its type raises, the staging check, the rule that types a value as declared, the manifest's rules, the forms a secret takes, the code of an HTTP answer and the JSON helpers for nested columns.
 
 Internal to the skill. `dlt_sync.py` runs as `__main__`, so a source cannot import it: it loads this file by path and registers it in
 `sys.modules`, and the skill's sources `import dlt_sync_support`. Nothing here imports `dlt_sync`, and dlt and pyarrow load inside the functions that need them.
@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Callable
 from urllib.parse import quote, quote_plus
@@ -170,6 +170,93 @@ def exact_float(text: str) -> float | str:
         return number_of_text(text)
     except Exception:  # noqa: BLE001 - the child's refusal: a double would round or overflow
         return text
+
+
+def number_of_decimal(value: Decimal) -> float:
+    if not value.is_finite():
+        raise mismatch("a decimal that is not finite is not a number")
+    if value.adjusted() > 15:  # 1e16 and up is past 2**53, and int() of a huge exponent would be a huge number
+        raise mismatch("an integer past 2**53 has no exact double")
+    if value == value.to_integral_value():
+        return exact_integer(int(value))
+    return exact_fraction(float(value), value)
+
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Past six places of a second a datetime cuts, so only zeros may follow.
+_ISO_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6}0*)?)?(Z|[+-]\d{2}(:?\d{2})?)?")
+
+
+def iso_value(text: str, kind: str) -> date | datetime | str:
+    """ISO 8601 text as the date or time it names, under a type that takes one; any other text as it is."""
+    try:
+        if kind == "date" and _ISO_DATE.fullmatch(text):
+            return date.fromisoformat(text)
+        if _ISO_INSTANT.fullmatch(text):
+            return datetime.fromisoformat(text)
+    except ValueError:
+        pass  # the shape of one, and no such day
+    return text
+
+
+def check_zone(zoned: bool, kind: str, name: str) -> None:
+    """A built-in's time has an offset under `timestamptz` and none under `timestamp`, so no zone is guessed or dropped."""
+    if zoned != (kind == "timestamptz"):
+        said, declare = ("an", "timestamptz") if zoned else ("no", "timestamp")
+        raise mismatch(f"{name} holds a time with {said} offset, which is not a {kind}: declare it `{declare}`")
+
+
+def convert_value(value: Any, kind: str, builtin: bool = False, name: str = "a value") -> Any:
+    """One value as its declared Malloy type, or a type mismatch: the single rule for dict items and Arrow columns.
+
+    Narrower than dlt's own coercion, which turns 5 into True, a timestamp into a date and 2**53+1 into a rounded double.
+    With `builtin`, ISO 8601 text is read under a date or time type and a time keeps to its type's zone; an author's source is converted to UTC."""
+    if value is None:
+        return None
+    if builtin and isinstance(value, str) and kind in ("date", "timestamp", "timestamptz"):
+        value = iso_value(value, kind)
+    if kind == "string":
+        return text_of(value)
+    if kind == "number":
+        if isinstance(value, bool):
+            raise mismatch("a boolean is not a number")
+        if isinstance(value, int):
+            return exact_integer(value)
+        if isinstance(value, float):
+            return value
+        if isinstance(value, Decimal):
+            return number_of_decimal(value)
+        if isinstance(value, str):
+            return number_of_text(value)
+        raise mismatch(f"a {type(value).__name__} is not a number")
+    if kind == "boolean":
+        if isinstance(value, bool):
+            return value
+        raise mismatch(f"a {type(value).__name__} is not a boolean")
+    if isinstance(value, datetime):
+        if value != value:  # pandas' NaT
+            raise mismatch(f"a NaT is not a {kind}")
+        aware = value.tzinfo is not None and value.utcoffset() is not None
+        if builtin and kind != "date":
+            check_zone(aware, kind, name)
+        if kind == "timestamptz":
+            return value.astimezone(UTC) if aware else value.replace(tzinfo=UTC)
+        utc_wall = value.astimezone(UTC).replace(tzinfo=None) if aware else value
+        if kind == "timestamp":
+            return utc_wall
+        if kind == "date" and utc_wall.time() == datetime.min.time():
+            return utc_wall.date()
+        raise mismatch("a timestamp with a time of day is not a date")
+    if kind == "date" and isinstance(value, date):
+        return value
+    raise mismatch(f"a {type(value).__name__} is not a {kind}")
+
+
+def as_instant(value: Any) -> Any:
+    """A cursor value or window end in one comparable form: a date or time as an aware UTC datetime, a number as it is."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return datetime(value.year, value.month, value.day, tzinfo=UTC) if isinstance(value, date) else value
 
 
 def dense_type(kind: Any) -> Any:

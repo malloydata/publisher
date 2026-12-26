@@ -19,10 +19,12 @@
                                 and a `*_body_path` is keys joined by dots
     secrets:  the fields of a bearer, api_key, http_basic or oauth2_client_credentials credential; only the session reads them
 
-A start is sent one unit of `cursor_format` early, since an API may give only what comes after it. The bounds may also
-stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and `{incremental.end_value}`. The
-module fills them in and gives dlt no `incremental`, whose comparison of a row's value as text drops rows; the child
-drops the rows outside a range itself. Every other brace is sent as written.
+A start is sent one unit of `cursor_format` early, since an API may give only what comes after it. Under `date`, and for
+a `date` or `timestamp` cursor in any format, both bounds are sent a day wider too, since an API may read a day, or show
+a day or a time with no offset, in its own zone. The bounds may also stand in a string of `params`, `headers` or `json`
+as `{incremental.start_value}` and `{incremental.end_value}`. The module fills them in and gives dlt no `incremental`,
+whose comparison of a row's value as text drops rows; the child drops the rows outside a range itself. Every other brace
+is sent as written.
 
 A pull lands every row the API gives for the range or fails: each row is an object that holds a declared column, and a
 paginator that would loop, or read more than EMPTY_PAGES_MAX pages in a row with no rows, fails it. However it stops, a
@@ -31,21 +33,27 @@ one below the rows read fails it. `total_path` counts rows under `offset` and pa
 number or its digits; leave it out if the API counts one page too many. `maximum_page` and `maximum_offset` truncate: a
 pull that reaches one passes, with the rows after it left out, so neither goes with a `cursor`.
 `references/builtin-sources.md` lists what an API can leave out or get wrong and not be caught.
-An `offset` of 1 means that the API counts from 1; a larger one skips rows.
+An `offset` of 1 means that the API counts from 1; a larger one skips rows, as a `page` above `base_page` does, so
+neither goes with a `cursor`.
 `offset` and `page_number` count from the front, so a row that moves to a page already read is missed: a `total_path`
 that falls fails the pull, and nothing else shows it.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: a page under
 `limit`, before any full one, fails if either says there is more, or if the next page with rows is under it too. Else
 nothing shows the rows it lacks.
+`keyset` pages a list sorted by the `cursor`, from the last row read. Every request it makes sends a start, 1970-01-01
+with no boundary. Set its `limit` to the API's maximum too: a last page that the API caps below `limit` can hide rows.
 """
 
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import math
 import re
 from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime, time, timedelta
+from fractions import Fraction
 from typing import Any
 
 import dlt_sync_credentials
@@ -78,8 +86,9 @@ _STRAY = ("{incremental.", "{resources.")
 PAGE_MAX_BYTES = 128 << 20
 # The most pages in a row that may hold no rows: a source that always says there are more would else not end.
 EMPTY_PAGES_MAX = 1000
-# A bound written inside a request cannot be left out, so a pull with no boundary starts here.
+# Where a pull with no boundary starts if its request must hold one: a placeholder cannot be left out, and an API may answer `keyset` with only its newest rows.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+MICROSECOND = timedelta(microseconds=1)
 UNITS = {"rfc3339": timedelta(seconds=1), "date": timedelta(days=1), "unix": timedelta(seconds=1), "unix_ms": timedelta(milliseconds=1)}
 
 
@@ -120,8 +129,8 @@ def _default(value: Any, *paginators: str, unless: str | None = None) -> dict[st
     return {"value": value, "when": {"type": list(paginators), **({unless: None} if unless else {})}}
 
 
-def _required(paginator: str) -> dict[str, Any]:
-    return {"required": True, "when": {"type": [paginator]}}
+def _required(*paginators: str) -> dict[str, Any]:
+    return {"required": True, "when": {"type": list(paginators)}}
 
 
 def _option(kind: str, *defaults: Mapping[str, Any], **rule: Any) -> dict[str, Any]:
@@ -129,10 +138,121 @@ def _option(kind: str, *defaults: Mapping[str, Any], **rule: Any) -> dict[str, A
     return {"type": kind, **rule, "defaults": list(defaults)}
 
 
+class KeysetPaginator(BasePaginator):
+    """Pages a list that the API sorts by the cursor and bounds by an inclusive start: each page starts at the last row of the one before, rounded down to a unit of `cursor_format`.
+
+    It fails a list it cannot tell is whole. An instant is a whole number of microseconds since the epoch."""
+
+    def __init__(self, limit: int, limit_param: str | None = None, limit_body_path: str | None = None) -> None:
+        super().__init__()
+        if limit_param and limit_body_path:
+            raise ValueError("either 'limit_param' or 'limit_body_path' must be provided, not both")  # as dlt's own paginators refuse it
+        self.limit, self.limit_param, self.limit_body_path = limit, limit_param, limit_body_path
+        self._last: set[tuple[int, str]] | None = None  # the rows of the last page
+        self._size = self._largest = 0  # the rows in the last page, and in the largest
+        self._capped = False  # new rows followed a page under `limit`, so the API's own cap is lower
+        self._probes = 0  # the requests sent past the last page, to prove it whole
+        self._stop = 0  # the start of that last page
+
+    def bind(self, request: dlt_sync_support.PullRequest, paths: Mapping[str, Any]) -> None:
+        """Gives it the range and how to read a row and write a start, as functions, which dlt's deep copy of a paginator leaves as they are."""
+        self._cursor = cursor = request.settings["cursor"]
+        kind, cursor_format = request.columns[cursor], _cursor_format(request)
+        self._unit, self._end = UNITS["date" if kind == "date" else cursor_format] // MICROSECOND, _micros(request.window[1])
+        # An API that takes milliseconds may still compare or show whole seconds.
+        self._whole = max(self._unit, UNITS["unix"] // MICROSECOND)
+        self._finer = "" if kind == "date" or cursor_format == "unix_ms" else "use a finer cursor_format if the API accepts one, "
+        # An API may start a day in another time zone, or filter on milliseconds and show whole seconds.
+        self._slack = self._unit if cursor_format in ("date", "unix_ms") else 0
+        read = dict.fromkeys([cursor, *request.settings["primary_key"]], "")
+
+        def row_of(row: Any) -> tuple[int, str]:
+            cut = _columns(row, read, paths, False, set())
+            value = dlt_sync_support.convert_value(cut.get(cursor), kind, True, cursor)
+            if value is None:
+                raise Refusal(f"a row has no value for the cursor {cursor}, so its place in the list is not known", "use a cursor that every row has, or another paginator", "type-mismatch")
+            return _micros(value), json.dumps([cut.get(column) for column in read], sort_keys=True, default=str)
+
+        self._row_of = row_of
+        self._parts = lambda start: _request_parts(request, EPOCH + start * MICROSECOND)
+        self._text = lambda start: _bound(EPOCH + start * MICROSECOND, cursor_format, kind)
+        start = _bounds(request, {})[1][START]
+        sent = start * (UNITS[cursor_format] // MICROSECOND) if isinstance(start, int) else _micros(datetime.fromisoformat(start))
+        self._sent = sent // self._unit * self._unit  # the start of the page asked for
+
+    def init_request(self, request: Any) -> None:
+        if self.limit_body_path:
+            RangePaginator._update_request_with_body_path(request, self.limit_body_path, self.limit)
+        else:
+            RangePaginator._update_request_with_param_name(request, self.limit_param, self.limit)
+
+    def update_request(self, request: Any) -> None:
+        parts = self._parts(self._sent)
+        request.params = {**(request.params or {}), **parts["params"]}
+        if "headers" in parts:
+            request.headers = {**(request.headers or {}), **parts["headers"]}
+        if "json" in parts:
+            request.json = parts["json"]
+        self.init_request(request)
+
+    def update_state(self, response: Any, data: list[Any] | None = None) -> None:
+        rows = [self._row_of(row) for row in data or ()]
+        if any(later < earlier for (earlier, _), (later, _) in itertools.pairwise(rows)):
+            raise Refusal(f"the list is not sorted by {self._cursor}, oldest first, as the keyset paginator needs", "ask the API to sort by it, ascending, or use another paginator")
+        if rows and rows[0][0] < self._sent - self._slack:
+            raise Refusal(f"the API ignores the start of the range: a page asked for from {self._text(self._sent)} holds older rows", "check where the start goes and cursor_format against what the API takes, or use another paginator")
+        new = set(rows) - (self._last or set())
+        if self._probes:
+            if any(at < self._end for at, _ in new):
+                raise self._full(self._stop, self._unit if self._probes == 1 else self._whole)
+            if data:
+                data.clear()  # dlt hands this list on, and the page was asked for only to prove the last one whole
+            # Rows already read may fill the page, and prove nothing of a later second or day: ask once more, from past theirs.
+            later = -(-self._sent // self._whole) * self._whole
+            self._has_next_page = bool(self._probes == 1 and rows and not new and later < self._end)
+            self._probes, self._sent = 2, (self._sent // self._whole + 1) * self._whole
+            return
+        overlaps = self._last is None or len(new) < len(set(rows))
+        if data and self._last:
+            data[:] = [row for row, key in zip(data, rows) if key in new]  # dlt hands this list on, and the page before held the rest
+        self._capped = self._capped or bool(self._last is not None and self._size < self.limit and new)
+        self._last, self._size, self._largest = set(rows), len(rows), max(self._largest, len(rows))
+        start = rows[-1][0] // self._unit * self._unit if rows else self._sent
+        full = start <= self._sent and self._size >= (self._largest if self._capped else self.limit)
+        if not overlaps:
+            if full:  # an API with no stable order inside a unit gives other rows of it each time
+                raise self._full(self._sent, self._unit)
+            raise Refusal(
+                "a page holds no row of the page before, though it starts at that page's last row: the row changed between the two requests, or the API leaves out the rows at the start",
+                "run again; if it repeats, the API's start is exclusive, so use another paginator",
+            )
+        if not rows or rows[-1][0] >= self._end:
+            self._has_next_page = False
+            return
+        if start > self._sent:
+            self._sent = start
+            return
+        # The same start again would bring the same page, so either it is all there is or its unit holds more than a page.
+        if full:
+            raise self._full(self._sent, self._unit)
+        self._stop = self._sent
+        self._sent += self._unit
+        self._has_next_page = self._sent < self._end
+        self._probes = 1
+
+    def _full(self, start: int, unit: int) -> Exception:
+        name = next(name for name, width in (("day", "date"), ("second", "unix"), ("millisecond", "unix_ms")) if UNITS[width] // MICROSECOND == unit)
+        return Refusal(
+            f"the {name} from {self._text(start // unit * unit)} holds at least {self._size} rows, a full page, so rows may be missing",
+            f"raise paginator.limit to the API's maximum, {self._finer}run again if rows arrived during the pull, or use another paginator",
+        )
+
+
 PAGINATORS: dict[str, type[BasePaginator]] = {
     "single_page": SinglePagePaginator,
     "page_number": PageNumberPaginator,
     "offset": OffsetPaginator,
+    "keyset": KeysetPaginator,
     "cursor": JSONResponseCursorPaginator,
     "header_cursor": HeaderCursorPaginator,
     "header_link": HeaderLinkPaginator,
@@ -182,12 +302,12 @@ MANIFEST: dict[str, Any] = {
                 "page": _option("integer", {"from": "base_page", "when": {"type": ["page_number"]}}, minimum=0),
                 "page_param": _option("string", _default("page", "page_number", unless="page_body_path"), **_PARAM_OPTION),
                 "page_body_path": _option("string", _default(None, "page_number"), **_BODY_OPTION),
-                "limit": _option("integer", _required("offset"), minimum=1),
+                "limit": _option("integer", _required("offset", "keyset"), minimum=1),
                 "offset": _option("integer", _default(0, "offset"), minimum=0),
                 "offset_param": _option("string", _default("offset", "offset", unless="offset_body_path"), **_PARAM_OPTION),
                 "offset_body_path": _option("string", _default(None, "offset"), **_BODY_OPTION),
-                "limit_param": _option("string", _default("limit", "offset", unless="limit_body_path"), **_PARAM_OPTION),
-                "limit_body_path": _option("string", _default(None, "offset"), **_BODY_OPTION),
+                "limit_param": _option("string", _default("limit", "offset", "keyset", unless="limit_body_path"), **_PARAM_OPTION),
+                "limit_body_path": _option("string", _default(None, "offset", "keyset"), **_BODY_OPTION),
                 "total_path": _option("string", _default(None, "page_number", "offset"), **_FIELD_OPTION),
                 "maximum_page": _option("integer", _default(None, "page_number"), minimum=1),
                 "maximum_offset": _option("integer", _default(None, "offset"), minimum=1),
@@ -226,6 +346,15 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
     maximum = next((name for name in ("maximum_page", "maximum_offset") if options.get(name) is not None), None)
     if cursor is not None and maximum:  # the next pull starts from the newest row landed, which may be past the ones left out
         raise Refusal(f"paginator.{maximum} leaves rows out of a pull, and with a cursor later pulls may never read them", "remove it, or leave cursor out")
+    begins = next((name for name, first in (("page", options.get("base_page")), ("offset", 1)) if options.get(name) is not None and options[name] > first), None)
+    if cursor is not None and begins:
+        fix = "set paginator.base_page to the API's first number" if begins == "page" else "remove it"
+        raise Refusal(f"paginator.{begins} starts past the first page, and with a cursor every pull leaves out the rows before it", f"{fix}, or leave cursor out")
+    if "paginator" in settings and settings["paginator"]["type"] == "keyset":
+        if cursor is None:
+            raise Refusal("cursor is needed by the keyset paginator", "set cursor, or use another paginator")
+        if options["limit"] < 2:
+            raise Refusal("paginator.limit is under 2, and the keyset paginator would read every page of one row as full", "set it to the API's maximum")
     used: set[str] = set()
     for side in ("params", "headers", "json"):
         for text, key in _strings(settings.get(side, {})):
@@ -266,24 +395,21 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
         if undeclared is not None:
             raise Refusal(f"columns.{undeclared} is a column the stream's type does not declare", "declare it, or remove the entry", "type-mismatch")
     _refuse_what_the_credential_sends(settings, _paginator_options(paginator), credential.sends)
-    params = dict(settings.get("params", {}))
-    text, typed = _bounds(request, params)
+    paths = {column: _jsonpath(path, f"columns.{column}") for column, path in columns.items()}
+    pager = _paginator(paginator)
+    if isinstance(pager, KeysetPaginator):
+        pager.bind(request, paths)
     selector = _jsonpath(settings.get("data_selector", "$"), "data_selector")
     endpoint = {
         "path": f"{settings['base_url'].rstrip('/')}/{settings['path'].lstrip('/')}",
         "method": settings.get("method", _SETTINGS["method"]["default"]),
-        "params": _fill(params, text),
         "data_selector": settings["data_selector"],
-        "paginator": _Checked(_paginator(paginator)),
+        "paginator": _Checked(pager),
         "response_actions": [_page_check(selector, settings.get("missing_is_empty", False))],
+        **_request_parts(request),
     }
-    if "headers" in settings:
-        endpoint["headers"] = _fill(settings["headers"], text)
-    if "json" in settings:
-        endpoint["json"] = _fill(settings["json"], text, typed)
     session = credential.open(dlt_requests.Client(raise_for_status=False).session, origin=settings["base_url"], page_max=PAGE_MAX_BYTES)
     (resource,) = rest_api_resources({"client": {"base_url": settings["base_url"], "session": session}, "resources": [{"name": "rows", "endpoint": endpoint}]})
-    paths = {column: _jsonpath(path, f"columns.{column}") for column, path in columns.items()}
     for row in resource:
         yield _columns(row, request.columns, paths, request.preview, credential.forms)
 
@@ -291,20 +417,50 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
 # ---------------------------------------------------------------------------- the request
 
 
-def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any]) -> tuple[Mapping[str, str], Mapping[str, Any]]:
-    """What stands for each placeholder, as text and as a json value's whole string; the bounds a parameter takes go in `params`."""
+def _request_parts(request: dlt_sync_support.PullRequest, start: datetime | None = None) -> dict[str, Any]:
+    """The params, headers and json that ask for the range; from `start` where it is given, and then as dlt sends them, not as it reads them."""
+    settings = request.settings
+    params = dict(settings.get("params", {}))
+    text, typed = _bounds(request, params, start)
+    formats = start is None
+    parts = {"params": _fill(params, text, formats=formats)}
+    if "headers" in settings:
+        parts["headers"] = _fill(settings["headers"], text, formats=formats)
+    if "json" in settings:
+        parts["json"] = _fill(settings["json"], text, typed, formats)
+    return parts
+
+
+def _cursor_format(request: dlt_sync_support.PullRequest) -> str:
+    kind = request.columns[request.settings["cursor"]]
+    return request.settings.get("cursor_format") or next(case["value"] for case in _SETTINGS["cursor_format"]["defaults"] if kind in case["when"]["$cursorType"])
+
+
+def _micros(value: Any) -> int:
+    """A cursor value or window end, seconds or a date or a time, as whole microseconds since the epoch, rounded down."""
+    instant = dlt_sync_support.as_instant(value)
+    return (instant - EPOCH) // MICROSECOND if isinstance(instant, datetime) else math.floor(Fraction(instant) * 10**6)
+
+
+def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any], start_at: datetime | None = None) -> tuple[Mapping[str, str], Mapping[str, Any]]:
+    """What stands for each placeholder, as text and as a json value's whole string; the bounds a parameter takes go in `params`. `start_at` is sent as it is."""
     settings = request.settings
     if request.window is None:
         return {}, {}
-    kind = request.columns[settings["cursor"]]
-    cursor_format = settings.get("cursor_format") or next(case["value"] for case in _SETTINGS["cursor_format"]["defaults"] if kind in case["when"]["$cursorType"])
+    kind, cursor_format = request.columns[settings["cursor"]], _cursor_format(request)
     low, high = request.window
-    # An API may read a date in its own zone, so one made from a time is a day wider; the child drops what falls outside.
-    margin = timedelta(days=1 if cursor_format == "date" and kind != "date" else 0)
+    # An API may read a date it is sent, or show a row's date or a time with no offset, in its own zone; the child drops what falls outside.
+    margin = timedelta(days=1 if cursor_format == "date" or kind in ("date", "timestamp") else 0)
     # An API may send only what comes after its start, which would lose the rows on it for good.
-    start = _bound(EPOCH, cursor_format, kind) if low is None else _bound(low, cursor_format, kind, -margin - UNITS[cursor_format])
+    early = -margin - UNITS[cursor_format]
+    if start_at is not None:
+        low, early = start_at, timedelta()
+    keyset = settings["paginator"]["type"] == "keyset"
+    start = _bound(EPOCH, cursor_format, kind) if low is None else _bound(low, cursor_format, kind, early)
+    if keyset and start_at is None:
+        start = start or 1  # an API may read 0 as no start, and answer with its newest rows only
     end = _bound(high, cursor_format, kind, margin, upper=True)
-    if low is not None and "cursor_param" in settings:
+    if "cursor_param" in settings and (low is not None or keyset):
         params[settings["cursor_param"]] = str(start)
     if request.send_end and "cursor_end_param" in settings:
         params[settings["cursor_end_param"]] = str(end)
@@ -343,17 +499,17 @@ def _strings(value: Any, key: bool = False) -> Iterator[tuple[str, bool]]:
         yield value, key
 
 
-def _fill(value: Any, text: Mapping[str, str], typed: Mapping[str, Any] | None = None) -> Any:
-    """`value` with each placeholder replaced and every other brace doubled, which dlt's `str.format` of the request undoes."""
+def _fill(value: Any, text: Mapping[str, str], typed: Mapping[str, Any] | None = None, formats: bool = True) -> Any:
+    """`value` with each placeholder replaced and, where dlt `formats` the request, every other brace doubled, which its `str.format` undoes."""
     if isinstance(value, Mapping):
-        return {_fill(name, text): _fill(item, text, typed) for name, item in value.items()}
+        return {_fill(name, text, formats=formats): _fill(item, text, typed, formats) for name, item in value.items()}
     if isinstance(value, list):
-        return [_fill(item, text, typed) for item in value]
+        return [_fill(item, text, typed, formats) for item in value]
     if not isinstance(value, str):
         return value
     if typed and value in typed:
         return typed[value]
-    return "".join(text[part] if part in text else part.replace("{", "{{").replace("}", "}}") for part in _PLACEHOLDER.split(value))
+    return "".join(text[part] if part in text else part.replace("{", "{{").replace("}", "}}") if formats else part for part in _PLACEHOLDER.split(value))
 
 
 def _query_parameters(settings: Mapping[str, Any], options: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -581,7 +737,7 @@ class _Checked(BasePaginator):
         return "; if the API counts from 1, as SCIM does, set paginator.offset: 1" if zero else ""
 
     def _new_request(self, request: Any) -> bool:
-        return self._new(self._sent, [request.url, request.params or None, request.json])  # a followed link leaves None where the first sent {}
+        return self._new(self._sent, [request.url, request.params or None, request.json, request.headers or None])  # a followed link leaves None where the first sent {}
 
     @staticmethod
     def _new(seen: set[bytes], value: Any) -> bool:

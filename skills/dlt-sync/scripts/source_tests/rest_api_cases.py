@@ -930,15 +930,19 @@ class RestApiTests(Support):
         "cursor_format, column, window, start, end",
         [
             (None, "timestamptz", (LOW, HIGH), "2000-01-01T12:29:59Z", "2000-02-01T06:00:00Z"),
-            (None, "timestamp", (LOW, HIGH), "2000-01-01T12:29:59", "2000-02-01T06:00:00"),
-            (None, "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-31", "2000-02-02"),
+            (None, "timestamp", (LOW, HIGH), "1999-12-31T12:29:59", "2000-02-02T06:00:00"),
+            ("unix", "timestamp", (LOW, HIGH), 946643399, 949471200),
+            ("unix_ms", "timestamp", (LOW, HIGH), 946643399999, 949471200000),
+            (None, "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-30", "2000-02-03"),
             (None, "number", (946729800, 949384800), 946729799, 949384800),
             ("date", "timestamptz", (LOW, HIGH), "1999-12-30", "2000-02-03"),
             ("date", "timestamptz", (LOW, datetime(2000, 2, 1, tzinfo=UTC)), "1999-12-30", "2000-02-02"),
             ("date", "timestamp", (LOW, HIGH), "1999-12-30", "2000-02-03"),
-            ("date", "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-31", "2000-02-02"),
+            ("date", "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-30", "2000-02-03"),
             ("date", "number", (946729800, 949384800), "1999-12-30", "2000-02-03"),
-            ("rfc3339", "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-31T23:59:59Z", "2000-02-02T00:00:00Z"),
+            ("rfc3339", "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-30T23:59:59Z", "2000-02-03T00:00:00Z"),
+            ("unix", "date", (date(2000, 1, 1), date(2000, 2, 2)), 946598399, 949536000),
+            ("unix_ms", "date", (date(2000, 1, 1), date(2000, 2, 2)), 946598399999, 949536000000),
             ("rfc3339", "number", (946729800, 949384800), "2000-01-01T12:29:59Z", "2000-02-01T06:00:00Z"),
             ("unix", "timestamptz", (LOW, HIGH), 946729799, 949384800),
             ("unix_ms", "timestamptz", (LOW, HIGH), 946729799999, 949384800000),
@@ -977,7 +981,7 @@ class RestApiTests(Support):
         mock = self.pages(page([]))
         settings = self.settings(mock, cursor="at", params={"filter": f"{START}Z..{END}Z"})
         self.pull(settings, columns={"at": "timestamp"}, window=(LOW, HIGH))
-        self.assertEqual(query_of(mock.lines[0]), {"filter": "2000-01-01T12:29:59Z..2000-02-01T06:00:00Z"})
+        self.assertEqual(query_of(mock.lines[0]), {"filter": "1999-12-31T12:29:59Z..2000-02-02T06:00:00Z"})
 
     # --- the plan
 
@@ -993,6 +997,15 @@ class RestApiTests(Support):
                     self.open_case(case)
                 self.assertTrue(str(refused.exception).removeprefix("settings.").startswith(case["refused"]), str(refused.exception))
 
+    def test_the_fix_for_a_start_past_the_first_page_names_the_setting_to_change(self):
+        for paginator, fix in (
+            ({"type": "page_number", "base_page": 0, "page": 1}, "set paginator.base_page to the API's first number, or leave cursor out"),
+            ({"type": "offset", "limit": 2, "offset": 2}, "remove it, or leave cursor out"),
+        ):
+            with self.subTest(paginator["type"]), self.assertRaises(dlt_sync.Refusal) as refused:
+                rest_api.plan({"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "paginator": paginator})
+            self.assertEqual(refused.exception.fix, fix)
+
     def open_case(self, case) -> None:
         """A case as the child runs it: the run's input, the source's plan, and the pull up to its first request."""
         auth, credential, secrets = case.get("auth"), {}, {}
@@ -1004,7 +1017,7 @@ class RestApiTests(Support):
         found = dlt_sync.open_source(dlt_sync.parse_run_input(raw, {"DLT_SECRET_0": TOKEN}), dlt_sync.snake_case())["rows"]
         if isinstance(found, BaseException):
             raise found
-        list(found.resource(None))
+        list(found.resource((None, HIGH) if found.spec.cursor else None))
 
     def test_a_cursor_means_merge_and_a_primary_key_alone_keys_the_replace(self):
         base = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}}

@@ -233,7 +233,8 @@
                   "required": true,
                   "when": {
                     "type": [
-                      "offset"
+                      "offset",
+                      "keyset"
                     ]
                   }
                 }
@@ -247,7 +248,8 @@
                   "value": null,
                   "when": {
                     "type": [
-                      "offset"
+                      "offset",
+                      "keyset"
                     ]
                   }
                 }
@@ -262,7 +264,8 @@
                   "when": {
                     "limit_body_path": null,
                     "type": [
-                      "offset"
+                      "offset",
+                      "keyset"
                     ]
                   }
                 }
@@ -457,6 +460,7 @@
                 "single_page",
                 "page_number",
                 "offset",
+                "keyset",
                 "cursor",
                 "header_cursor",
                 "header_link",
