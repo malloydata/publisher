@@ -2246,7 +2246,8 @@ function appendedIndexProblems(
 
 /**
  * The near-miss scan's findings on a compiled file: a misspelled gate as an
- * error, since the load refuses it, and every other near miss as a warning.
+ * error, since the load refuses it, and every other finding with the load's
+ * outcome.
  */
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
@@ -2264,7 +2265,8 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
               } as LogMessage,
            ];
    });
-   // A finding that fails the load (a near miss of a materialization route,
+   // A finding that fails the load (a near miss of a materialization route or
+   // of one that governs access,
    // an invalid `#(column)`, a misplaced or unparseable note on an owned
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.

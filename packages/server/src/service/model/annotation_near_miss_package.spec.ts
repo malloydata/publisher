@@ -306,13 +306,13 @@ source: orders is raw extend {
    );
 
    it(
-      "reads a glued #(secure) as secure on every path, and only warns",
+      "refuses a glued #(secure) in a model and in a report",
       async () => {
          const givens = `##! experimental.givens
 #(secure)x
 given: TENANT :: string
 `;
-         const pkg = await loadPackage({
+         const load = loadPackage({
             "model.malloy": `${givens}${BASE.replace("##! experimental { persistence }\n", "")}`,
             "report.malloy": `##! experimental.givens
 ## artifact { layout="linear" tiles=["by_tenant"] }
@@ -322,21 +322,16 @@ source: r is duckdb.sql("""SELECT 'a' AS t""") extend { where: t = $TENANT }
 query: by_tenant is r -> { aggregate: n is count() }
 `,
          });
-         const report = await pkg.getReport("report.malloy");
-         expect(report?.givens?.find((g) => g.name === "TENANT")?.secure).toBe(
-            true,
+         const message = await load.then(
+            () => "loaded",
+            (e: Error) => e.message,
          );
-         expect(
-            coded(pkg, ANNOTATION_NEAR_MISS_CODE).map((w) => [
-               w.model,
-               w.severity,
-               w.subject,
-            ]),
-         ).toEqual([
-            ["model.malloy", "warn", "TENANT"],
-            ["report.malloy", "warn", "TENANT"],
-         ]);
-         expect(formatPublishRejections(pkg)).toBeFalsy();
+         expect(message).toMatch(
+            /model\.malloy line 2: `#\(secure\)x`.*\[annotation-access-near-miss\]/,
+         );
+         expect(message).toMatch(
+            /report\.malloy line 3: `#\(secure\)x`.*\[annotation-access-near-miss\]/,
+         );
       },
       { timeout: 30000 },
    );

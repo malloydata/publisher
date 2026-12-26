@@ -453,22 +453,6 @@ export const DEPRECATIONS = [
       docs: "docs/givens.md",
    },
    {
-      id: "access-word-near-miss",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm:
-         "an annotation that is no access rule and may be taken for one: a near miss of `#(authorize)`, `#(access_filter)` or `#(secure)`, one of the three where nothing reads it, or a word such as `#(private)`, `#(row_filter)` or `#(mask)`",
-      replacement:
-         "the annotation the warning names, in the place it names; for another tool's annotation, a name with the tool's in it (`#(acme/private)`)",
-      stage: "warns",
-      deprecatedIn: "0.30.0",
-      removeIn: "0.31.0",
-      uses: [],
-      uncountedBecause:
-         "a package warning names each use (`annotation-access-near-miss` in its `codes`, which a near miss about classification has too)",
-      docs: "docs/annotation-rules.md",
-   },
-   {
       id: "markdown-off-model",
       kind: "deprecation",
       surface: "annotation",

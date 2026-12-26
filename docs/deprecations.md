@@ -42,7 +42,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Removed in | Entries |
 |---|---|
-| 0.31.0 | [`stored-entry-without-generation`](#stored-entry-without-generation), [`reseeded-tables-write`](#reseeded-tables-write), [`agent-hidden-annotation`](#agent-hidden-annotation), [`description-forms`](#description-forms), [`access-word-near-miss`](#access-word-near-miss), [`markdown-off-model`](#markdown-off-model), [`address-leftover-sweep`](#address-leftover-sweep) |
+| 0.31.0 | [`stored-entry-without-generation`](#stored-entry-without-generation), [`reseeded-tables-write`](#reseeded-tables-write), [`agent-hidden-annotation`](#agent-hidden-annotation), [`description-forms`](#description-forms), [`markdown-off-model`](#markdown-off-model), [`address-leftover-sweep`](#address-leftover-sweep) |
 | 1.0.0 | [`sessions-per-database`](#sessions-per-database), [`connection-session-limit`](#connection-session-limit), [`filter-annotation`](#filter-annotation), [`package-patch`](#package-patch), [`combined-package-name`](#combined-package-name), [`setting-aliases`](#setting-aliases), [`retired-settings`](#retired-settings), [`explores-keys`](#explores-keys), [`malloynb`](#malloynb), [`agents-and-skills-dir`](#agents-and-skills-dir), [`filters-annotation`](#filters-annotation), [`old-report-forms`](#old-report-forms), [`fail-tombstones`](#fail-tombstones), [`frozen-config-and-environments-block`](#frozen-config-and-environments-block), [`preaggregate-annotation`](#preaggregate-annotation), [`legacy-querydata-route`](#legacy-querydata-route), [`permanent-guards`](#permanent-guards), [`content-manifest-location`](#content-manifest-location), [`duckdb-regex-match-operator`](#duckdb-regex-match-operator), [`duckdb-arrow-lambda`](#duckdb-arrow-lambda), [`duckdb-division-by-zero`](#duckdb-division-by-zero) |
 | v0-retirement | [`projects-routes`](#projects-routes) |
 
@@ -50,7 +50,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Status | Entries | Meaning |
 |---|---|---|
-| due | 3 | due: removed in the release named |
+| due | 2 | due: removed in the release named |
 | waits-on-service | 0 | waits on a host: removed in the release named once the host has moved, or slipped |
 | slipped | 5 | slipped: moved to a later release by a dated slip |
 | kept | 18 | kept until 1.0.0 or the v0 retirement |
@@ -60,7 +60,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Entry | Old form | Replacement | Kind | Today | Deprecated in | Removed in | Waits on | Counted |
 |---|---|---|---|---|---|---|---|---|
-| <a id="access-word-near-miss"></a>`access-word-near-miss` | an annotation that is no access rule and may be taken for one: a near miss of `#(authorize)`, `#(access_filter)` or `#(secure)`, one of the three where nothing reads it, or a word such as `#(private)`, `#(row_filter)` or `#(mask)` | the annotation the warning names, in the place it names; for another tool's annotation, a name with the tool's in it (`#(acme/private)`) ([annotation-rules.md](annotation-rules.md)) | deprecation | warns | 0.30.0 | 0.31.0 | none | not counted: a package warning names each use (`annotation-access-near-miss` in its `codes`, which a near miss about classification has too) |
 | <a id="address-leftover-sweep"></a>`address-leftover-sweep` | a staging or backup copy a 0.27 build left under a stored table's old address, which the 0.28 leftover sweep drops | none: every stored table has its text address from 0.28.0, and a build drops its own copies ([upgrading-to-0.28.md](upgrading-to-0.28.md)) | deprecation | accepted | 0.28.0 | 0.31.0 | publisher: its own removal, which is not built. slipped 0.29.0 → 0.30.0 on 2026-12-22 (the removal is not in 0.29.0; Kyle Nesbit); slipped 0.30.0 → 0.31.0 on 2026-12-23 (the removal is not in 0.30.0: it ships with the end of the reseededTables write; Kyle Nesbit) | not counted: nothing sends it: a crashed 0.27 build left it, and each drop is counted as a reclaim |
 | <a id="agent-hidden-annotation"></a>`agent-hidden-annotation` | `#(agent-hidden)` | `index.malloy` curation ([annotation-reference.md](annotation-reference.md)) | tombstone | ignored | 0.23.0 | 0.31.0 | publisher: the refusal, which is not built: packages that still use the mark are rewritten first. slipped 0.30.0 → 0.31.0 on 2026-12-23 (the refusal is not in 0.30.0; Kyle Nesbit) | not counted: a package warning names each use on the package's `warnings` |
 | <a id="description-forms"></a>`description-forms` | a given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `#(doc)`, the one description of what it sits on, a given's helper text included ([givens.md](givens.md)) | deprecation | warns | 0.30.0 | 0.31.0 | none | not counted: a package warning names each use (`description-deprecated`, counted on `publisher_annotation_findings_total`) |

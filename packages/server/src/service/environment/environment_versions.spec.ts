@@ -233,6 +233,23 @@ describe("Environment loading of published versions", () => {
       }
    });
 
+   it("after a restart, refuses a published version whose model misspells an access rule", async () => {
+      await publish(await newEnvironment(), source("1.0.0", 1));
+      const [model] = fs
+         .readdirSync(envPath, { recursive: true, encoding: "utf8" })
+         .filter((file) => path.basename(file) === "model.malloy");
+      const placed = path.join(envPath, model);
+      // As an earlier release, which only warned about it, left it.
+      fs.writeFileSync(
+         placed,
+         `#(private)\n${fs.readFileSync(placed, "utf8")}`,
+      );
+      const restarted = await newEnvironment();
+      await expect(restarted.getPackage(parsePackageName(PKG))).rejects.toThrow(
+         /model\.malloy line 1: `#\(private\)`.*\[annotation-access-near-miss\]/,
+      );
+   });
+
    it("fetches a missing version folder again from where it was published", async () => {
       await publish(await newEnvironment(), source("1.0.0", 1));
       fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });

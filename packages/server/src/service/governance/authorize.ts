@@ -717,8 +717,9 @@ export function containsAuthorizeAnnotationTag(texts: string[]): boolean {
  *  - `undefined` (malformed prefix) — a near miss if the text was reaching for
  *    the route ({@link malformedAuthorizeAttemptPattern}).
  *  - any other NAME — somebody else's route (`#(authorize-v2)`,
- *    `#(authorized)`), left alone, EXCEPT the case, hyphenation and
- *    word-order variants {@link nearMissRouteNames} lists.
+ *    `#(authorized)`), left alone here, EXCEPT the case, hyphenation and
+ *    word-order variants {@link nearMissRouteNames} lists. The near-miss scan
+ *    refuses `#(authorized)` itself (`annotation-access-near-miss`).
  *
  * `route` is REQUIRED so a caller cannot sweep one spelling believing it swept
  * all; {@link collectAuthorizeNearMissesAllRoutes} sweeps all.
@@ -752,7 +753,7 @@ export function collectAuthorizeNearMisses(
  *
  * Not a misspelling: a word that contains a gate's name (`#(authorized)`,
  * `#(reauthorize)`, `#(access_filters)`), which reads as another app's route, and a name with a
- * `/`, `.` or `:` (a URL or version). The near-miss scan still warns on those.
+ * `/`, `.` or `:` (a URL or version). The near-miss scan reports the first kind.
  */
 export function misspelledGateRoute(text: string): string | undefined {
    const trimmed = text.trimStart();
