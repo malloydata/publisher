@@ -664,9 +664,12 @@ an incremental extract keeps the old rows and adds right ones to them. A host th
 builds. It also changes that user's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
 Postgres connection. Then rebuild in the same way.
 
-**If the log has `postgres_build_time_zone_unread`,** a build could not read the time zone of the named connection's
-sessions, and it ran as in earlier releases. If those sessions are in UTC, the copy is right. If they are not, it can hold
+**If the log has `postgres_build_time_zone_unread`,** the database refused a build's read of the time zone of the named
+connection's sessions, and the build ran as in earlier releases. If those sessions are in UTC, the copy is right. If they are not, it can hold
 the wrong rows listed above. Set the zone with the same `ALTER USER`, then rebuild in full.
+
+**If a build fails with `Could not read the time zone`,** the connection was most likely lost during that read: build
+again. A server whose error messages are translated also fails here, instead of logging the warning, when it refuses the read.
 
 **If a build fails and names a time zone,** its sessions could not be opened in UTC, and the copy built before stays.
 The error says why:
