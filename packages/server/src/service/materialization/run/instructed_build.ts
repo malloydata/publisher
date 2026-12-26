@@ -146,7 +146,6 @@ import {
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
 import { packageOwner, stampSecondsNow } from "./table_mark_sql";
-import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import { atTableSite, type TableSiteContext } from "./table_site";
 import {
    LockOrderError,
@@ -1063,11 +1062,7 @@ export class InstructedBuild {
       if (!gated) return;
       const { instruction, sourceEntityId, target } = gated;
       const { compiled } = run;
-      const refused = run.buildRefusal?.(
-         persistSource.name,
-         sourceDefOf(persistSource),
-         plannedModelDefOf(persistSource),
-      );
+      const refused = run.buildRefusal?.(persistSource);
       if (refused) {
          recordGatedSourceFailure(
             run,

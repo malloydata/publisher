@@ -243,16 +243,16 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // 400: a `contractLocation` a request named (a placement, a manifest
+   // 424: a `contractLocation` a request named (a placement, a manifest
    // bind, a reload) holds no contract, or one that cannot be read: nothing
    // is there, it is a directory or other non-file, it is over the size
    // limit, or it is not a contract. A host starts recovery on it: clear
    // its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
-   // 400: a `contractLocation` a request named is not where this server may
+   // 424: a `contractLocation` a request named is not where this server may
    // read one: outside its package storage and every contractLocationRoots
-   // root, or with a `.`/`..` segment, percent-encoding or a control
-   // character. Not retried: name a location under an allowed root.
+   // root, with a `.`/`..` segment, percent-encoding or a control
+   // character, or an https:// link it does not read. Not retried: name a location under an allowed root.
    | "CONTRACT_LOCATION_NOT_ALLOWED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
@@ -1349,8 +1349,8 @@ export class BuildInstructionsInvalidError extends BadRequestError {
  * A `contractLocation` that holds no contract, or one that cannot be read
  * (docs/inputs.md, §2): nothing is at it, it is a directory or other
  * non-file, it is over the size limit, or what is there is not a contract.
- * 400 with `reason: CONTRACT_UNREADABLE`; the message says which. A
- * malformed location, or one outside the allowed roots, is a plain 400.
+ * 424 with `reason: CONTRACT_UNREADABLE`; the message says which. A
+ * malformed location is a plain 400.
  */
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
@@ -1361,9 +1361,9 @@ export class ContractLocationUnreadableError extends BadRequestError {
 /**
  * A `contractLocation` outside where this server may read one (docs/
  * inputs.md, §2): not under its package storage or a `contractLocationRoots`
- * root, or holding a `.` or `..` segment, percent-encoding or a control
- * character. 400 with `reason: CONTRACT_LOCATION_NOT_ALLOWED`; the message
- * says why. Nothing is read.
+ * root, holding a `.` or `..` segment, percent-encoding or a control
+ * character, or an `https://` link it does not read. 424 with `reason:
+ * CONTRACT_LOCATION_NOT_ALLOWED`; the message says why. Nothing is read.
  */
 export class ContractLocationNotAllowedError extends BadRequestError {
    override get kind(): "contract_location_not_allowed" {
@@ -4962,7 +4962,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    contract_unreadable: {
       retry: "none",
       scope: "all",
-      status: 400,
+      status: 424,
       reason: "CONTRACT_UNREADABLE",
       // Raised by a host's route, never while a model is set up.
       mcpSetup: "resource",
@@ -4977,7 +4977,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    contract_location_not_allowed: {
       retry: "none",
       scope: "all",
-      status: 400,
+      status: 424,
       reason: "CONTRACT_LOCATION_NOT_ALLOWED",
       // Raised by a host's route, never while a model is set up.
       mcpSetup: "resource",
