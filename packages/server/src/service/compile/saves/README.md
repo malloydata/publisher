@@ -16,7 +16,7 @@ Nothing serves from it yet.
 
 ## Interface
 
-**Public files:** `whole_saves.ts`.
+**Public files:** `version_capture.ts` and `whole_saves.ts`.
 
 - [`save_store.ts`](./save_store.ts): `SaveStore(directory)`:
    - `put(key, value)` flushes the file, then renames it into place. It throws
@@ -90,6 +90,16 @@ Nothing serves from it yet.
    the version's row. Whoever writes the row takes the hash from `writeVersionFile`.
    Where a row has none, and it is worked out from what was kept when the version was
    published, that must hold the digests of the written texts (`rewritten`) too.
+
+- [`version_capture.ts`](./version_capture.ts): `captureVersion`, the one compile
+  of a version that may read its databases. The load worker makes the saves, a
+  `Capture` of `service/inputs/` answers it, and the result is the contract's text or
+  what is in its way. Its first job names the tables whose types the plan of the
+  stored tables asks for, and a second one plans them over those types.
+  Reading may take half of the job's time. A new publish that is
+  not whole is refused, and then nothing of it is to be written. `savesOver` is the
+  same with no contract, for edited texts. Nothing calls it yet. It is here, as
+  `service/inputs/` may not import this directory.
 
 - [`version_file.ts`](./version_file.ts): `VersionFiles(directory)`, one file for each
   version: `put(key, version)`, and `get(key)`, which also says whose saves are
@@ -186,6 +196,7 @@ What a caller must know:
 | `saved_model.ts`       | what a save holds: a model and its facts, or why there is none    |
 | `make_saves.ts`        | compiles what has no save, checks it, saves it                    |
 | `whole_saves.ts`       | the worker's job: reads what is missing, until every file is made |
+| `version_capture.ts`   | the saves and the contract of one version, by one capture         |
 | `package_files.ts`     | the package's files, each read once                               |
 | `stored_tables_job.ts` | what the plan of the stored tables is made from                   |
 | `make_once.ts`         | one compile for each key, with everyone else waiting for it       |

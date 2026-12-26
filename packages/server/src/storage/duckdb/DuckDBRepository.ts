@@ -215,6 +215,20 @@ export function createDuckDBRepository(
             contentHash,
             contract,
          ),
+      getCaptureRequests: (environmentId, packageName, versionId) =>
+         contracts.getRequests(environmentId, packageName, versionId),
+      putCaptureRequests: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         requests,
+      ) =>
+         contracts.putRequests(
+            [environmentId, packageName, versionId],
+            contentHash,
+            requests,
+         ),
       listInputObservations: () => observations.listInputObservations(),
       putInputObservations: (rows) => observations.putInputObservations(rows),
       getVersionInputChecks: (environmentId, packageName, versionId) =>

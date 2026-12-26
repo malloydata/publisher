@@ -26,6 +26,7 @@ import {
 } from "../../address/stored_address";
 import {
    describesSql,
+   nextRefreshTimestamp,
    readSqlSchema,
    type SqlSchemaReader,
 } from "../../inputs/schema_reader";
@@ -141,7 +142,7 @@ async function liveSqlOutput(
       }
       // A fetch of its own: a refresh stamp newer than any entry it caches.
       return readSqlSchema(conn, sentence, {
-         refreshTimestamp: Date.now() + 1,
+         refreshTimestamp: nextRefreshTimestamp(),
       });
    });
    const output = answer.structDef

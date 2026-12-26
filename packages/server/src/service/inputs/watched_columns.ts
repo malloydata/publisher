@@ -32,13 +32,13 @@ interface CapturedTable {
 }
 
 /** The watched columns of each of `tables`, by `inputKey`, over every model of one capture. */
-export function watchedColumns(
+export async function watchedColumns(
    tables: readonly CapturedTable[],
-   models: Iterable<ModelDef>,
-): Map<string, Set<string>> {
+   models: Iterable<ModelDef> | AsyncIterable<ModelDef>,
+): Promise<Map<string, Set<string>>> {
    const held = new Map<string, Set<string>>();
    const whole = new Set<string>();
-   for (const model of models) {
+   for await (const model of models) {
       for (const [key, names] of scan(model).tables) {
          const all = held.get(key) ?? new Set();
          for (const name of names) all.add(name);

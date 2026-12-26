@@ -21,7 +21,7 @@ The user-facing description of the scopes is in
 
 ## Interface
 
-**Public files:** `compile_source.ts` and `saves/whole_saves.ts`.
+**Public files:** `compile_source.ts`, `saves/version_capture.ts` and `saves/whole_saves.ts`.
 
 - [`compile_source.ts`](./compile_source.ts): `compileSource(host, …)`,
   `CompileSourceHost`, `CompileSourceResult`, `CompileScope` /

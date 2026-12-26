@@ -187,14 +187,17 @@ const SAVES =
  */
 export const SPEC_ONLY_EXPORTS = {
    // Added before their first caller, the job that compiles a version (0.31.0, row C4).
-   "service/inputs/capture.ts#Capture": SPEC_ONLY,
    // What asks the judge before a query runs calls it, and comes next.
    "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
    "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    // What starts a check calls these, and comes next.
-   "service/inputs/read_inputs.ts#nativeTypes": SPEC_ONLY,
+   "service/inputs/read_inputs.ts#typesBefore031": SPEC_ONLY,
    "service/inputs/read_inputs.ts#readInputs": SPEC_ONLY,
-   "service/inputs/capture.ts#contractText": SPEC_ONLY,
+   // Added before their first caller, the job that compiles a version (0.31.0, row C4).
+   "service/inputs/capture_requests.ts#asPublished": SPEC_ONLY,
+   "service/inputs/capture_requests.ts#completedFileHash": SPEC_ONLY,
+   "service/inputs/capture_requests.ts#REQUESTS_OF_NEW_PUBLISH": SPEC_ONLY,
+   "service/compile/saves/version_capture.ts#captureVersion": SPEC_ONLY,
    "service/inputs/capture_tries.ts#CaptureTries": SPEC_ONLY,
    "service/inputs/explanation.ts#callerFinding": SPEC_ONLY,
    "service/inputs/input_state.ts#inputStateOf": SPEC_ONLY,
@@ -235,7 +238,6 @@ export const SPEC_ONLY_EXPORTS = {
    "service/address/compiled_model_key.ts#servedRevisionKey": SAVES,
    "service/compile/saves/make_once.ts#MakeOnce": SAVES,
    "service/compile/saves/version_file.ts#emptySavesIfAsked": SAVES,
-   "service/compile/saves/whole_saves.ts#savesAnswerOf": SAVES,
    "service/compile/saves/whole_saves.ts#writeVersionFile": SAVES,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_INLINE_PATH":
       SPEC_ONLY,

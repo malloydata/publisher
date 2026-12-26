@@ -89,6 +89,7 @@ import {
    type LookupConnection,
    type MalloyConfig,
    type MalloyQueryData,
+   type ModelDef,
    type ModelMaterializer,
    type PersistSQLResults,
    type PooledConnection,
@@ -263,7 +264,7 @@ import {
    readPreparedQuery,
    viewRunTarget,
 } from "../model/ir/prepared_query";
-import { modelDefOf } from "../model/ir/compiled_model";
+import { modelDefOf, modelDefOfModel } from "../model/ir/compiled_model";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -385,6 +386,13 @@ export interface ExtractEnvironment {
     * says. Absent for a package with no contract.
     */
    answered?(connection: Connection): Connection;
+   /** The capture of what this version reads, while one runs: of its extracts' own queries too. */
+   capture?: {
+      /** `connection`, a bound one too, its schema reads taken into the capture. */
+      answered(connection: Connection): Connection;
+      /** A model that an extract's query was compiled in. */
+      compiled(model: ModelDef): void;
+   };
    describe?(
       origin: Connection,
       query: { sql: string; columns: ReturnType<typeof extractColumnShapes> },
@@ -1925,23 +1933,43 @@ export class ExtractBoundConnection implements Connection {
       options: FetchSchemaOptions,
       fresh = false,
    ): Promise<{ schema: TableSourceDef } | { error: string }> {
+      if (this.args.destination) {
+         const built = await this.generationSchema(
+            target,
+            path,
+            await this.destinationConnection(),
+            options,
+            fresh,
+         );
+         if (built && "schema" in built) return built;
+         if (options.refreshTimestamp !== undefined) {
+            this.predictions.delete(target.address);
+         }
+      }
+      return this.predictedTarget(path, target);
+   }
+
+   /**
+    * The schema that a build of the target `path` names would give now,
+    * whatever is built; undefined when `path` names no target.
+    */
+   async predictedSchema(
+      path: string,
+   ): Promise<{ schema: TableSourceDef } | { error: string } | undefined> {
+      const target = this.targetOf(path);
+      return target && this.predictedTarget(path, target);
+   }
+
+   private async predictedTarget(
+      path: string,
+      target: BoundTarget,
+   ): Promise<{ schema: TableSourceDef } | { error: string }> {
       if (!this.args.destination) {
          return {
             error: `extract-destination-unconfigured: ${destinationUnconfigured(target.declared, this.args.name)}`,
          };
       }
       const destination = await this.destinationConnection();
-      const built = await this.generationSchema(
-         target,
-         path,
-         destination,
-         options,
-         fresh,
-      );
-      if (built && "schema" in built) return built;
-      if (options.refreshTimestamp !== undefined) {
-         this.predictions.delete(target.address);
-      }
       // An extract query that reads its own target, directly or through
       // another extract's, would wait on its own prediction.
       const predicting = predictingNow.getStore() ?? new Set<string>();
@@ -3137,6 +3165,16 @@ export function extractAddressesOf(
 ): ReadonlyMap<string, string> | undefined {
    return connection instanceof ExtractBoundConnection
       ? connection.qualifiedAddresses
+      : undefined;
+}
+
+/** `ExtractBoundConnection.predictedSchema` of `connection`; undefined when it is no bound one. */
+export async function predictedTargetSchema(
+   connection: unknown,
+   path: string,
+): Promise<{ schema: TableSourceDef } | { error: string } | undefined> {
+   return connection instanceof ExtractBoundConnection
+      ? connection.predictedSchema(path)
       : undefined;
 }
 
@@ -5475,17 +5513,25 @@ export class ExtractBinder {
     */
    private compileConnections(scan: ExtractScan): LookupConnection<Connection> {
       return {
-         lookupConnection: async (name?: string) =>
-            (name !== undefined && name !== "duckdb"
-               ? await this.lookup(name, scan)
-               : undefined) ?? this.answeredBase(name),
+         lookupConnection: async (name?: string) => {
+            const bound =
+               name !== undefined && name !== "duckdb"
+                  ? await this.lookup(name, scan)
+                  : undefined;
+            return bound
+               ? (this.env.capture?.answered(bound) ?? bound)
+               : this.answeredBase(name);
+         },
       };
    }
 
    /** Connection `name`, unbound, for a compile of the package's own text. */
    private async answeredBase(name?: string): Promise<Connection> {
       const connection = await this.base(name);
-      return this.env.answered?.(connection) ?? connection;
+      const { capture, answered } = this.env;
+      return capture
+         ? capture.answered(connection)
+         : (answered?.(connection) ?? connection);
    }
 
    /**
@@ -5747,9 +5793,10 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
    ): Promise<CompiledExtractQuery> {
-      const query = this.ownTextModel(d, scan).loadQueryByName(
-         d.compileQueryName,
-      );
+      const model = this.ownTextModel(d, scan);
+      const { capture } = this.env;
+      if (capture) capture.compiled(modelDefOfModel(await model.getModel()));
+      const query = model.loadQueryByName(d.compileQueryName);
       // The extract's build query: an author declaration, no caller.
       const prepared = await buildPrepared(declaredBuild(query));
       const view = await readPreparedQuery(query);
