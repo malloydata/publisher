@@ -51,6 +51,7 @@ import {
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
+   assertNoDryRun,
    assertNoEnvironmentReload,
    limitParam,
    offsetParam,
@@ -271,24 +272,31 @@ function registerEnvironmentRoutes(
 
    app.post(
       `${apiPrefix}/environments`,
-      apiRoute(async (req) => {
-         // Redacted like every body-bearing log line: the body carries
-         // connection and storage-destination configs.
-         logger.info("Adding environment", { body: redactSensitive(req.body) });
-         // Strict here, where the author is waiting (`addEnvironment` is
-         // lenient for boot and restore): a destination this body fails to
-         // describe must not come back as a 200 that quietly omits it.
-         const destinations = processStorageDestinationsOrThrow(
-            req.body?.storageDestinations ?? [],
-         );
-         // Before the store does any disk work for an environment this refuses.
-         refuseListedDestinationSchema(
-            Array.isArray(req.body?.connections) ? req.body.connections : [],
-            destinations,
-         );
-         const environment = await environmentStore.addEnvironment(req.body);
-         return environmentStore.serializeEnvironment(environment);
-      }),
+      apiRoute(
+         async (req) => {
+            const dryRun = booleanParam(req, "dryRun");
+            // Redacted like every body-bearing log line: the body carries
+            // connection and storage-destination configs.
+            logger.info(dryRun ? "Environment dry run" : "Adding environment", {
+               body: redactSensitive(req.body),
+            });
+            // Strict here, where the author is waiting (`addEnvironment` is
+            // lenient for boot and restore): a destination this body fails to
+            // describe must not come back as a 200 that quietly omits it.
+            const destinations = processStorageDestinationsOrThrow(
+               req.body?.storageDestinations ?? [],
+            );
+            // Before the store does any disk work for an environment this refuses.
+            refuseListedDestinationSchema(
+               Array.isArray(req.body?.connections) ? req.body.connections : [],
+               destinations,
+            );
+            if (dryRun) return environmentStore.dryRunAddEnvironment(req.body);
+            const environment = await environmentStore.addEnvironment(req.body);
+            return environmentStore.serializeEnvironment(environment);
+         },
+         { handlesDryRun: true },
+      ),
    );
 
    app.get(
@@ -306,15 +314,25 @@ function registerEnvironmentRoutes(
 
    app.patch(
       env,
-      apiRoute(async (req) => {
-         // The environment the URL names, which a gateway authorizes by;
-         // a body naming another is refused (updateEnvironment).
-         const environment = await environmentStore.updateEnvironment(
-            req.params.environmentName,
-            req.body ?? {},
-         );
-         return environmentStore.serializeEnvironment(environment);
-      }),
+      apiRoute(
+         async (req) => {
+            const dryRun = booleanParam(req, "dryRun");
+            // The environment the URL names, which a gateway authorizes by;
+            // a body naming another is refused (updateEnvironment).
+            if (dryRun) {
+               return environmentStore.dryRunUpdateEnvironment(
+                  req.params.environmentName,
+                  req.body ?? {},
+               );
+            }
+            const environment = await environmentStore.updateEnvironment(
+               req.params.environmentName,
+               req.body ?? {},
+            );
+            return environmentStore.serializeEnvironment(environment);
+         },
+         { handlesDryRun: true },
+      ),
    );
 
    app.delete(
@@ -672,7 +690,7 @@ function registerPackageRoutes(
                ...loadFindingsAnswer(added),
             };
          },
-         { cancelOnDisconnect: true },
+         { cancelOnDisconnect: true, handlesDryRun: true },
       ),
    );
    // A package's published versions, their lifecycle and its `latest`.
@@ -1004,6 +1022,7 @@ function registerQueryRoutes(
       let includeHiddenFilesAndSources: boolean;
       let timeoutMs: number | undefined;
       try {
+         assertNoDryRun(req);
          includeHiddenFilesAndSources = includeHiddenParam(
             req,
             isRestIncludeHiddenFilesAndSources(),

@@ -77,16 +77,49 @@ export async function applyEnvironmentChange(
    });
 }
 
-async function replaceList(
-   tx: CatalogQueries,
-   table: "connections" | "storage_destinations",
-   environmentId: string,
-   next: readonly NamedSettings[],
-   now: string,
-   prune: boolean,
+/**
+ * Refuse what {@link applyEnvironmentChange} would refuse of the lists `change`
+ * carries, and write nothing. `environmentId` is null for an environment with
+ * no row.
+ */
+export async function refuseEnvironmentChange(
+   q: CatalogQueries,
+   environmentId: string | null,
+   change: Pick<EnvironmentChange, "connections" | "storageDestinations">,
 ): Promise<void> {
+   if (change.connections !== undefined) {
+      await planList(q, "connections", environmentId, change.connections);
+   }
+   if (change.storageDestinations !== undefined) {
+      await planList(
+         q,
+         "storage_destinations",
+         environmentId,
+         change.storageDestinations,
+      );
+   }
+}
+
+/** One entry a list write inserts or updates, its `config` as the row will hold it. */
+interface PlannedEntry {
+   item: NamedSettings;
+   id: string;
+   isNew: boolean;
+   config: string;
+}
+
+/** What a list write changes, after every refusal it makes: the stored rows, and the entries to write. Writes nothing. */
+async function planList(
+   q: CatalogQueries,
+   table: "connections" | "storage_destinations",
+   environmentId: string | null,
+   next: readonly NamedSettings[],
+): Promise<{
+   rows: readonly { id: string; name: string }[];
+   entries: PlannedEntry[];
+}> {
    const wantedNames = new Set(next.map((item) => item.name));
-   const rows = await tx.all<{
+   const rows = await q.all<{
       id: string;
       name: string;
       type: string;
@@ -102,49 +135,72 @@ async function replaceList(
    // row that cannot be read (its secret is gone) is left out, so it alone is
    // rewritten, which is how a resend repairs it.
    const kept = await readEntries(
-      tx,
+      q,
       table,
       rows.filter((row) => wantedNames.has(row.name)),
       { skipUnreadable: true },
    );
-   for (const row of prune ? rows : []) {
-      if (!wantedNames.has(row.name)) {
-         await deleteSecret(tx, table, row.id);
-         await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
-      }
-   }
    const byName = new Map(rows.map((row) => [row.name, row]));
+   const entries: PlannedEntry[] = [];
    for (const item of next) {
-      // Sealed for the row it lands in: its own id, which a rename keeps.
-      const configFor = (rowId: string) =>
-         JSON.stringify(sealConfig(item.config, { table, rowId }));
       const row = byName.get(item.name);
-      if (!row) {
-         const id = newId();
-         const config = configFor(id);
-         await tx.run(
-            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [id, environmentId, item.name, item.type, config, now, now],
-         );
-         await writeSettings(tx, table, id, item.config, now);
-      } else if (
-         row.type !== item.type ||
-         !kept.has(row.id) ||
-         !sameEntry(kept.get(row.id)!, joinedOf(item.config))
+      if (
+         row &&
+         row.type === item.type &&
+         kept.has(row.id) &&
+         sameEntry(kept.get(row.id)!, joinedOf(item.config))
       ) {
+         continue;
+      }
+      if (row) {
          // A row that cannot be read may still hold a sealed secret in config.
          refuseLostSecrets(
             item.name,
             kept.get(row.id) ?? storedEntry(row.config) ?? {},
             item.config,
          );
-         const config = configFor(row.id);
+      }
+      const id = row?.id ?? newId();
+      entries.push({
+         item,
+         id,
+         isNew: row === undefined,
+         // Sealed for the row it lands in: its own id, which a rename keeps.
+         config: JSON.stringify(sealConfig(item.config, { table, rowId: id })),
+      });
+   }
+   return { rows, entries };
+}
+
+async function replaceList(
+   tx: CatalogQueries,
+   table: "connections" | "storage_destinations",
+   environmentId: string,
+   next: readonly NamedSettings[],
+   now: string,
+   prune: boolean,
+): Promise<void> {
+   const { rows, entries } = await planList(tx, table, environmentId, next);
+   const wantedNames = new Set(next.map((item) => item.name));
+   for (const row of prune ? rows : []) {
+      if (!wantedNames.has(row.name)) {
+         await deleteSecret(tx, table, row.id);
+         await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
+      }
+   }
+   for (const { item, id, isNew, config } of entries) {
+      if (isNew) {
+         await tx.run(
+            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [id, environmentId, item.name, item.type, config, now, now],
+         );
+      } else {
          await tx.run(
             `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
-            [item.type, config, now, row.id],
+            [item.type, config, now, id],
          );
-         await writeSettings(tx, table, row.id, item.config, now);
       }
+      await writeSettings(tx, table, id, item.config, now);
    }
 }
 

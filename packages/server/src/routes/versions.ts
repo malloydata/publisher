@@ -124,10 +124,10 @@ export function registerVersionRoutes(
    app.use(manifestPath, refuseBadBody);
    app.put(
       manifestPath,
-      apiRoute(async (req) => {
-         try {
+      apiRoute(
+         (req) => {
             assertSafePackageName(req.params.packageName);
-            return await controller.setManifest(
+            return controller.setManifest(
                req.params.environmentName,
                req.params.packageName,
                req.params.version,
@@ -137,18 +137,17 @@ export function registerVersionRoutes(
                   json: Boolean(req.is("application/json")),
                },
             );
-         } catch (error) {
+         },
+         {
             // Only a plain refusal of the request: a subclass (an unreadable
             // contract, an extract declaration refusal) names its own reason.
-            if (
+            refusal: (error) =>
                error instanceof BadRequestError &&
                error.constructor === BadRequestError
-            ) {
-               throw new PackageVersionError("INVALID_REQUEST", error.message);
-            }
-            throw error;
-         }
-      }),
+                  ? new PackageVersionError("INVALID_REQUEST", error.message)
+                  : error,
+         },
+      ),
    );
    app.put(
       `${pkg}/latest`,

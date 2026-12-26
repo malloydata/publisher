@@ -44,6 +44,8 @@ refusal inside the model, a timeout, and a request the client abandoned (`cancel
   another package, as `bad_request` with the package it asked for);
 - `get_context` calls that look up no value, which includes one a package URL refuses before it
   looks anything up;
+- a raw-SQL request (`sqlQuery`, `sqlTemporaryTable`) sent with `?dryRun=true`, which has no dry run
+  and is refused 400 before any SQL runs (a model query sent with it is recorded);
 - a `report_api` `query` missing an argument it needs (`environmentName`, `packageName`, `path`),
   refused 400 before it reaches the query route;
 - a table stats request refused before its read: the concurrency cap, a table outside a managed

@@ -17,6 +17,7 @@ import {
    parseLimitParam,
 } from "../query_param_utils";
 import { VersionRef } from "../service/core/identity";
+import { isLegacyManifestPatch } from "./legacy_package_name";
 import { LATEST_VERSION_ALIAS } from "../service/core/version_id";
 
 /**
@@ -138,6 +139,20 @@ export function assertNoEnvironmentReload(req: Pick<Request, "query">): void {
          "changed files, reload the package: GET " +
          "/api/v0/environments/{environmentName}/packages/{packageName}?reload=true. " +
          "A changed publisher.config.json is read when the server starts.",
+   );
+}
+
+/** Refuse `dryRun` on a write that has no dry run: ignoring it would do the real write. `dryRun=false` asks for nothing and is accepted, and a read ignores it. */
+export function assertNoDryRun(req: Request): void {
+   if (req.method === "GET" || req.method === "HEAD") return;
+   if (req.query.dryRun === undefined || req.query.dryRun === "false") return;
+   // What the caller sent: a combined package name's request was rewritten.
+   const method = isLegacyManifestPatch(req) ? "PATCH" : req.method;
+   throw new BadRequestError(
+      `dryRun is not supported on ${method} ${req.originalUrl.split("?")[0]}: ` +
+         "only POST /api/v0/environments, " +
+         "PATCH /api/v0/environments/{environmentName} and " +
+         "POST /api/v0/environments/{environmentName}/packages take it.",
    );
 }
 

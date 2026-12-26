@@ -5,7 +5,10 @@ import { ResourceRepository } from "../DatabaseInterface";
 import { ConnectionRepository } from "./ConnectionRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
-import { applyEnvironmentChange } from "./environment_change";
+import {
+   applyEnvironmentChange,
+   refuseEnvironmentChange,
+} from "./environment_change";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
@@ -91,6 +94,8 @@ export function createDuckDBRepository(
                ? () => undefined
                : undefined,
          ),
+      refuseEnvironmentChange: (environmentId, change) =>
+         refuseEnvironmentChange(db, environmentId, change),
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
 

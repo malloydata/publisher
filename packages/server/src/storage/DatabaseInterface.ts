@@ -157,6 +157,11 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       environmentId: string,
       change: EnvironmentChange,
    ): Promise<void>;
+   /** Refuse what `applyEnvironmentChange` would refuse of the lists `change` carries, and write nothing. A null `environmentId` is an environment with no row. */
+   refuseEnvironmentChange(
+      environmentId: string | null,
+      change: Pick<EnvironmentChange, "connections" | "storageDestinations">,
+   ): Promise<void>;
    /**
     * A row for the package if it has none, and nothing otherwise: it never
     * writes over a row, a versioned package's included.
