@@ -302,10 +302,23 @@ async function federatePostgres(
          );
          federated = true;
          await capPostgresAttachPool(connection, alias, sessions);
-         return attachedTimeZone(connection, alias);
       };
-      const zone = await attach(attachString);
-      if (!isUtc(zone)) {
+      await attach(attachString);
+      let zone: string | undefined;
+      try {
+         zone = await attachedTimeZone(connection, alias);
+      } catch (error) {
+         // A build that worked before its zone was read goes on as it did.
+         logger.warn(
+            "Could not read the time zone of a build's Postgres sessions; if it is not UTC, the copy can hold other rows than the live query",
+            {
+               code: "postgres_build_time_zone_unread",
+               connection: config.name,
+               error: redactSecrets(errMessage(error), "operator"),
+            },
+         );
+      }
+      if (zone !== undefined && !isUtc(zone)) {
          logger.info(
             "A build reads Postgres in UTC, which is not its sessions' own time zone",
             {
@@ -318,9 +331,10 @@ async function federatePostgres(
             `DETACH DATABASE ${quoteIdentifier(alias, "duckdb")};`,
          );
          federated = false;
-         await attachInUtc(zone, config.name, async () =>
-            attach(withUtcSessions(attachString)),
-         );
+         await attachInUtc(zone, config.name, async () => {
+            await attach(withUtcSessions(attachString));
+            return attachedTimeZone(connection, alias);
+         });
       }
    } catch (e) {
       // Attached but not capped: its catalog is detached before its session
@@ -394,7 +408,7 @@ async function attachInUtc(
    // options and over the role's zone.
    const remedy = externalEnv("PGTZ")
       ? "Unset PGTZ in Publisher's environment, or set it to UTC"
-      : "Set it for the connection's role: ALTER ROLE <role> SET timezone = 'UTC'";
+      : "Set it for the connection's user: ALTER USER <user> SET timezone = 'UTC'";
    const refusal = (why: string, cause?: unknown) =>
       new Error(
          `The sessions of Postgres connection '${name}' are in the time zone ${zone || "(not reported)"}, and a build needs them in UTC, as the live query's are: ${why}. ${remedy}`,

@@ -660,17 +660,21 @@ A row can fall in another day, so counts per day differ, or be missing. Nothing 
 `malloy-pub materialize --environment <env> --package <package> --force-refresh --reseed`. Without `--reseed`,
 an incremental extract keeps the old rows and adds right ones to them. A host that orders the builds itself orders a `full` generation of each such extract.
 
-**Before you upgrade,** `ALTER ROLE <role> SET timezone = 'UTC'` for the connection's role has the same effect on
-builds. It also changes that role's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
+**Before you upgrade,** `ALTER USER <user> SET timezone = 'UTC'` for the connection's user has the same effect on
+builds. It also changes that user's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
 Postgres connection. Then rebuild in the same way.
+
+**If the log has `postgres_build_time_zone_unread`,** a build could not read the time zone of the named connection's
+sessions, and it ran as in earlier releases. If those sessions are in UTC, the copy is right. If they are not, it can hold
+the wrong rows listed above. Set the zone with the same `ALTER USER`, then rebuild in full.
 
 **If a build fails and names a time zone,** its sessions could not be opened in UTC, and the copy built before stays.
 The error says why:
 
-- A connection pooler can refuse the `options` startup parameter. Set the zone with the same `ALTER ROLE`.
+- A connection pooler can refuse the `options` startup parameter. Set the zone with the same `ALTER USER`.
 - `PGTZ` in Publisher's environment names another zone, which Postgres takes over every other setting. Unset it, or set
   it to `UTC`.
-- The connection names a libpq service file, whose own `options` would be lost. Set the zone with the same `ALTER ROLE`.
+- The connection names a libpq service file, whose own `options` would be lost. Set the zone with the same `ALTER USER`.
 
 Then build again.
 
@@ -692,7 +696,7 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - 0.29.x ignores the stored checks, and each load checks before it answers.
 - An earlier 0.30 reads the new contract, warns of nothing, and builds such an extract without the check when its contract lacks the table.
 - An earlier 0.30 builds over a changed input again and replaces the table that was kept.
-- An earlier release builds in the zone of the server, the database or the role again. Set `ALTER ROLE <role> SET timezone = 'UTC'` before you roll back.
+- An earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
 
 ## 4. Check before you upgrade
 

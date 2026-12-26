@@ -372,22 +372,10 @@ function libpqConnectionString(
       return value;
    };
 
-   return withLibpqOptions(connectionString, merged);
-}
-
-/**
- * `conninfo`, in either libpq form, with its `options` (the server settings a
- * session starts with) as `merged` gives them from the ones it has. libpq
- * honors only the last `options`, so that one is replaced.
- */
-function withLibpqOptions(
-   conninfo: string,
-   merged: (existing: string | undefined) => string,
-): string {
-   if (isUriConnectionString(conninfo)) {
+   if (isUriConnectionString(connectionString)) {
       const isOptions = (param: string) =>
          decodeUriComponentOrRaw(param.split("=", 1)[0]) === "options";
-      return mapUriQuery(conninfo, (params) => {
+      return mapUriQuery(connectionString, (params) => {
          const last = params.map(isOptions).lastIndexOf(true);
          if (last === -1) {
             return [
@@ -403,53 +391,48 @@ function withLibpqOptions(
       });
    }
 
-   const existing = conninfoPairs(conninfo)
+   const existing = conninfoPairs(connectionString)
       .filter((pair) => pair.key === "options")
       .pop();
    if (!existing) {
-      return `${conninfo} ${pgConninfoPair("options", merged(undefined))}`;
+      return `${connectionString} ${pgConninfoPair("options", merged(undefined))}`;
    }
    return (
-      conninfo.slice(0, existing.start) +
+      connectionString.slice(0, existing.start) +
       pgConninfoPair("options", merged(existing.value)) +
-      conninfo.slice(existing.end)
+      connectionString.slice(existing.end)
    );
 }
 
 /**
  * `conninfo` whose sessions start in UTC, whatever zone the server, the
  * database or the role sets: Postgres takes a session's `options` over all
- * three, and the last of one setting. Its other options stay, those of
- * `PGOPTIONS` too, which libpq reads only where the string has none. Throws
- * where a libpq service may set options, which the string's would hide.
+ * three, and the last of one setting. The options it has stay, those of
+ * `PGOPTIONS` too, which libpq reads only where nothing else sets any. The
+ * whole goes last, where it wins over the string's own. Throws where a libpq
+ * service may set options, which these would hide.
  */
 export function withUtcSessions(conninfo: string): string {
-   return withLibpqOptions(conninfo, (existing) => {
-      const inherited = existing ?? externalEnv("PGOPTIONS");
-      if (inherited === undefined && namesLibpqService(conninfo)) {
-         throw new Error(
-            "the connection names a libpq service, whose own options would be lost",
-         );
-      }
-      return [inherited, "-c TimeZone=UTC"].filter(Boolean).join(" ");
-   });
-}
-
-/** Whether libpq reads a service file for `conninfo`. */
-function namesLibpqService(conninfo: string): boolean {
-   if (externalEnv("PGSERVICE")) return true;
-   if (!isUriConnectionString(conninfo)) {
-      return conninfoPairs(conninfo).some((pair) => pair.key === "service");
-   }
-   let named = false;
-   mapUriQuery(conninfo, (params) => {
-      named = params.some(
-         (param) =>
-            decodeUriComponentOrRaw(param.split("=", 1)[0]) === "service",
+   const params = pgConninfoParams(conninfo);
+   if (!params) throw new Error("the connection string cannot be read");
+   const own = params.get("options");
+   if (
+      own === undefined &&
+      (params.has("service") || externalEnv("PGSERVICE"))
+   ) {
+      throw new Error(
+         "the connection names a libpq service, whose own options would be lost",
       );
-      return params;
-   });
-   return named;
+   }
+   const options = [own ?? externalEnv("PGOPTIONS"), "-c TimeZone=UTC"]
+      .filter(Boolean)
+      .join(" ");
+   return isUriConnectionString(conninfo)
+      ? mapUriQuery(conninfo, (query) => [
+           ...query,
+           `options=${encodeURIComponent(options)}`,
+        ])
+      : `${conninfo} ${pgConninfoPair("options", options)}`;
 }
 
 /** A raw connectionString with no `application_name`, in either libpq form. */
