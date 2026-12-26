@@ -985,7 +985,9 @@ export function buildCatalog(input: CatalogInput): Catalog {
       const readDefinition = readDefinitionOf(
          model?.modelDef,
          e.name,
-         input.packagePath,
+         input.packagePath === undefined
+            ? undefined
+            : { packagePath: input.packagePath, modelPath: e.modelPath },
       );
       const readGivens = readGivensOf(model?.modelDef, e.name);
       const hasAuthorize =
@@ -1427,12 +1429,12 @@ function withNamedKeys(
 export function readDefinitionOf(
    modelDef: ModelDef | undefined,
    name: string,
-   packagePath?: string,
+   at?: { packagePath: string; modelPath: string },
 ): string | undefined {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
-   const named = packagePath
-      ? packageFolderNamer(packagePath)
+   const named = at
+      ? packageFolderNamer(at.packagePath, at.modelPath)
       : (text: string) => text;
    const text = JSON.stringify(
       [compiled, modelDef?.givens ?? null],

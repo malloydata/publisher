@@ -88,6 +88,16 @@ describe("the compile folder", () => {
       expect(inPackageFolder(id(compileURL("m.malloy").href), folder)).toBe(
          id(href("m.malloy")),
       );
+      // Malloy decodes the URL of an import, so it can hold a space.
+      const decoded = id(decodeURI(compileURL("a é.malloy").href));
+      const named = id(`${href()}/a é.malloy`);
+      expect(inPackageFolder(decoded, folder)).toBe(named);
+      expect(inPackageFolder(JSON.stringify([decoded]), folder)).toBe(
+         JSON.stringify([named]),
+      );
+      // A number before a URL that is not its length stays.
+      const line = `3:${compileURL("m.malloy").href}`;
+      expect(inPackageFolder(line, folder)).toBe(`3:${href("m.malloy")}`);
    });
 
    it("turns back a value's strings and keys, and leaves the value as it is", () => {
