@@ -27,6 +27,7 @@ import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import "../../core/annotations/tag_copies";
 import "../../core/native_type_names";
 import { COMPILER_OUTPUT } from "../../address/compiler_output";
+import { byCodepoint } from "../../core/annotations/annotation_reader";
 import { COMPILE_ROOT, compileFile } from "../../core/compile_root";
 import { errMessage } from "../../../utils";
 import { importReadOrder } from "../../model/import_order";
@@ -50,6 +51,7 @@ import type { AuthorModelInput } from "../../address/compiled_model_key";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import {
+   refusingDeclarations,
    StoredTablesPlanner,
    type AskedTable,
    type PlannedFile,
@@ -432,9 +434,26 @@ class Maker {
             return { askedTables, diagnostics };
          }
          if (ofTheMachine(error)) throw error;
-         // The version's file is the same wherever the version lies.
-         const failed = errMessage(error).replaceAll(this.job.folder, "");
-         return { storedTables: { failed }, askedTables, diagnostics };
+         const refusing = [...this.models].flatMap(([path, { model }]) =>
+            refusingDeclarations(
+               path,
+               model,
+               job.materialization?.freshness?.fallback,
+            ),
+         );
+         return {
+            storedTables: {
+               // The version's file is the same wherever the version lies.
+               failed: errMessage(error).replaceAll(this.job.folder, ""),
+               refusing: [
+                  ...new Map(refusing.map((r) => [JSON.stringify(r), r])),
+               ]
+                  .sort(([a], [b]) => byCodepoint(a, b))
+                  .map(([, r]) => r),
+            },
+            askedTables,
+            diagnostics,
+         };
       }
    }
 

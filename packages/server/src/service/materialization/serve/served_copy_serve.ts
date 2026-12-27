@@ -23,7 +23,7 @@ import {
 import { activeName, fieldNameOf, fieldNames } from "../../model/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
-import { CompiledCopyLanes } from "./served_copy_lanes";
+import { CompiledCopyLanes, type CompileCopy } from "./served_copy_lanes";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
@@ -75,6 +75,10 @@ import { packageFiles } from "../text/package_files";
 import { cutZonesOf, oneZone } from "./cut_zones";
 import { fieldPathsIn } from "../reads/gate_paths";
 import { detachedNode, SourceMap } from "../text/source_map";
+import {
+   type ServedCopyProblemReason,
+   servesInPart,
+} from "../domain/source_decline";
 import type { MaterializePlan } from "../domain/table_plans";
 import { rollingWindowsOf } from "../domain/read_time_terms";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "../stored_column_types";
@@ -87,6 +91,7 @@ import { joinedDefinitionOf, parametersOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
+   type WrittenSaves,
    checkedKeyIs,
    type Pinned,
    pinNothing,
@@ -107,6 +112,7 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
+import { savedCopyOf, servedCopyOf, type SavedServedCopy } from "./saved_copy";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
@@ -122,13 +128,19 @@ import {
    type IrField,
 } from "../../governance/classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
-import { compiledTextReader } from "../../../utils";
-import { type QueryReads, sourcesBuiltOn } from "../text/refined_sources";
+import { EMBEDS_ALIKE } from "../../inputs/embedded_texts";
+import {
+   chooseForQuery,
+   storedTablesReached,
+   type WholeQueryChoice,
+} from "./whole_query";
+import { compiledTextReader, errMessage } from "../../../utils";
 import {
    COMPILED_TEXTS,
    type ModelFacts,
    versionFact,
 } from "../../model/version_facts";
+import { type QueryReads, sourcesBuiltOn } from "../text/refined_sources";
 import type {
    AnswerAttempt,
    Compiled,
@@ -144,6 +156,7 @@ import {
    checkRecordJoins,
    checkSourceZone,
    checkZonedColumns,
+   hasEmbedsAlike,
    inlineBaseZoneOf,
    leftAsWritten,
    optOutDeclineOf,
@@ -437,6 +450,8 @@ export function rerootedOverlay(
 export class ServedCopyServe {
    private packagePath?: string;
    private packageConfig?: ModelConnectionInput;
+   /** The log says it once for the file of a version. */
+   private saidEmbedsAlike = false;
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
@@ -511,7 +526,7 @@ export class ServedCopyServe {
     * reads that one).
     */
    isCurrent(pinned: Pinned = this.current()): boolean {
-      return this.lanes.keepsFor(0, this.freshBindings(pinned));
+      return this.lanes.keepsFor(0, this.copyBindings(pinned));
    }
 
    /**
@@ -524,7 +539,7 @@ export class ServedCopyServe {
     */
    isStale(pinned?: Pinned): boolean {
       if (!this.lanes.mayBeStale(0)) return false;
-      return this.lanes.stale(0, this.freshBindings(pinned ?? this.current()));
+      return this.lanes.stale(0, this.copyBindings(pinned ?? this.current()));
    }
 
    /**
@@ -910,6 +925,7 @@ export class ServedCopyServe {
       await this.checkSourceDeclines(attempt, "chain");
       const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       const reached = await tablesReached(attempt, tablesRead);
+      this.checkFresh([...tablesRead, ...reached], pinned);
       await checkArguments(attempt, reached);
       await checkGateColumnsKept(attempt, reached);
       await this.checkSourceDeclines(attempt, "zone");
@@ -1229,6 +1245,88 @@ export class ServedCopyServe {
       return pinned.fresh.filter((b) => this.usable(b));
    }
 
+   /** The bindings the copy is compiled over for the pin. */
+   private copyBindings(pinned: Pinned): Binding[] {
+      return pinned.snapshot.models
+         ? pinned.snapshot.bindings.filter((b) => this.usable(b))
+         : this.freshBindings(pinned);
+   }
+
+   /** A saved copy reads every table bound: declines a query that reads one which the pin leaves out. */
+   private checkFresh(read: readonly Binding[], pinned: Pinned): void {
+      if (!pinned.snapshot.models) return;
+      const fresh = new Set(pinned.fresh.map((b) => b.virtualHandle));
+      const stale = read.filter((b) => !fresh.has(b.virtualHandle));
+      if (stale.length === 0) return;
+      // Not remembered on the copy: another pin may read them.
+      throw new LegDecline("served_copy_stale", undefined, {
+         message: "the query reads a table that is past its bound, or lost",
+         tableIds: stale.map((b) => b.virtualHandle),
+      });
+   }
+
+   /** What answers the whole of a query that reads these, at the pin. */
+   async choiceFor(
+      pinned: Pinned,
+      {
+         sourceIDs,
+         asked,
+      }: {
+         sourceIDs: ReadonlySet<string>;
+         /** The source that it runs on. */
+         asked: string | undefined;
+      },
+   ): Promise<WholeQueryChoice> {
+      const form = await this.formAt(pinned);
+      const reached = storedTablesReached(pinned, sourceIDs, form.leftOut);
+      return chooseForQuery(reached, form.exists, asked, form.unread);
+   }
+
+   /**
+    * The form that queries at the pin read: whether there is one, and the tables it
+    * was made without, by address, each with why.
+    */
+   private async formAt(pinned: Pinned): Promise<{
+      exists: boolean;
+      /** Reading it failed. */
+      unread: boolean;
+      leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+   }> {
+      const form = await this.ensureCompiled(pinned);
+      const leftOut = new Map<string, ServedCopyProblemReason>();
+      const read = new Set(form.rerooted.map((b) => b.virtualHandle));
+      // One that could not be read says nothing of its sources: the next query tries again.
+      const problems = form.escaped ? [] : form.problems;
+      for (const { sourceID, sourceName, reason } of problems) {
+         if (servesInPart(reason)) continue;
+         for (const b of this.copyBindings(pinned)) {
+            const ids = (b.sourceIDs ?? []).map(
+               (id) => this.materializePlans[id]?.sourceID ?? id,
+            );
+            const isIts = sourceID
+               ? ids.includes(sourceID)
+               : !sourceName || sourceName === b.sourceName;
+            if (!isIts || read.has(b.virtualHandle)) continue;
+            // The first says why; what follows from it comes after.
+            if (!leftOut.has(b.virtualHandle)) {
+               leftOut.set(b.virtualHandle, reason);
+            }
+         }
+      }
+      return { exists: read.size > 0, unread: form.escaped === true, leftOut };
+   }
+
+   /**
+    * The copy for `lane` over `bindings`, to be saved: each one's `tablePath` is
+    * its handle.
+    */
+   async compileOne(
+      bindings: Binding[],
+      lane: number,
+   ): Promise<SavedServedCopy> {
+      return savedCopyOf(await this.compileOver("", 0, bindings, lane, 0));
+   }
+
    /**
     * The compiled copy for `lane` ({@link CompiledCopyLanes.ensure}): every
     * pair table that stores several inlined paths is read for its block of
@@ -1236,11 +1334,51 @@ export class ServedCopyServe {
     * lane 0.
     */
    private ensureCompiled(pinned: Pinned, lane = 0): Promise<Compiled> {
+      const { models } = pinned.snapshot;
       return this.lanes.ensure(
-         this.freshBindings(pinned),
+         this.copyBindings(pinned),
          lane,
          pinned.asOf.getTime(),
+         models && this.savedIn(models),
       );
+   }
+
+   /** Reads a copy from `models` in place of compiling it. */
+   private savedIn(models: WrittenSaves): CompileCopy<Compiled> {
+      return async (key, generation, over, lane) => {
+         const lanes = { key, generation };
+         try {
+            const save = await models.form(this.host.modelPath(), lane);
+            // The file reads no table.
+            if (!save)
+               return { ...lanes, over, lane, rerooted: [], problems: [] };
+            const copy = servedCopyOf(save.value as SavedServedCopy, over, {
+               ...lanes,
+               authorModelDef: this.host.modelDef(),
+               over: {
+                  packagePath: this.packagePath!,
+                  config: servedCopyConfig(this.packageConfig!),
+               },
+            });
+            if (hasEmbedsAlike(copy) && !this.saidEmbedsAlike) {
+               this.saidEmbedsAlike = true;
+               this.logCopyFailed(EMBEDS_ALIKE);
+            }
+            return copy;
+         } catch (error) {
+            // The next query reads again what could not be read.
+            return {
+               ...lanes,
+               over,
+               lane,
+               rerooted: [],
+               escaped: true,
+               problems: [
+                  { reason: "compile_failed", detail: errMessage(error) },
+               ],
+            };
+         }
+      };
    }
 
    /**
@@ -2466,7 +2604,9 @@ export class ServedCopyServe {
                ? { packageName: this.host.packageName }
                : {}),
             ...(versionId ? { versionId } : {}),
-            code: errorCodeOf(error),
+            ...(error === EMBEDS_ALIKE
+               ? { reason: EMBEDS_ALIKE }
+               : { code: errorCodeOf(error) }),
          },
       );
    }

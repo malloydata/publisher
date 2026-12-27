@@ -338,6 +338,7 @@ export class ServeVerdicts {
                   : { rollup: false, table: { tier: "database" } },
             ),
          refusedAtBind: (_sourceID, source) => this.refusedAtBind(source),
+         manifestUnread: pinned.snapshot.manifestUnread === true,
          boundEntityIds: new Set(Object.keys(host.databaseEntries() ?? {})),
          freshEntityIds: new Set(Object.keys(pinned.compilerManifest.entries)),
          contractVerdicts: host.contractVerdicts(),

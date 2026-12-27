@@ -385,9 +385,9 @@ class UnaddressableError extends Error {
  * A source whose connection has no digest (it did not resolve), so it has no
  * content address: it is not built and is answered live.
  */
-class ConnectionUnresolvedError extends Error {
+export class ConnectionUnresolvedError extends Error {
    readonly code = "connection_unresolved";
-   constructor(source: PersistSource) {
+   constructor(source: { name: string; connectionName: string }) {
       super(
          `'${source.name}' has no content address: its connection ` +
             `'${source.connectionName}' did not resolve, so it is not built ` +
@@ -424,7 +424,7 @@ class UntextableError extends Error {
  */
 class AddressSharedAcrossConnectionsError extends Error {
    readonly code = ADDRESS_SHARED_ACROSS_CONNECTIONS;
-   constructor(source: PersistSource, connections: readonly string[]) {
+   constructor(source: { name: string }, connections: readonly string[]) {
       super(
          `'${source.name}' has no content address: a source on another ` +
             `connection (${connections.map((c) => `'${c}'`).join(", ")}) ` +
@@ -528,7 +528,7 @@ export type PlanAddresses = Readonly<
 >;
 
 /** Why a planned source has no address ({@link PlanAddresses}). */
-interface UnaddressableSource {
+export interface UnaddressableSource {
    unaddressable: string;
    /** Why, as a code a log may carry (`errorCodeOf`). */
    code?: string;
@@ -556,9 +556,6 @@ export function planAddresses(plan: {
    }[];
 }): PlanAddresses {
    const addresses: Record<string, string | UnaddressableSource> = {};
-   // Each key (an address, a compiler key) with the connections whose
-   // sources it keys.
-   const keyed = new Map<string, Set<string>>();
    const keysOf: Record<string, string[]> = {};
    for (const [sourceID, { source, target }] of Object.entries(plan.tables)) {
       try {
@@ -572,11 +569,6 @@ export function planAddresses(plan: {
             // No compiler key: Malloy files no table for it.
          }
          keysOf[sourceID] = keys;
-         for (const key of keys) {
-            const connections = keyed.get(key) ?? new Set<string>();
-            connections.add(source.connectionName);
-            keyed.set(key, connections);
-         }
       } catch (err) {
          addresses[sourceID] = {
             unaddressable: err instanceof Error ? err.message : String(err),
@@ -584,12 +576,45 @@ export function planAddresses(plan: {
          };
       }
    }
-   // A key two connections' sources share names neither one's table: every
-   // source keyed by it loses its address.
+   withholdShared(
+      { ...plan, sourceOf: (id) => plan.tables[id].source },
+      addresses,
+      keysOf,
+   );
+   return addresses;
+}
+
+/** What {@link withholdShared} reads of a plan. */
+interface SharedKeysPlan {
+   sourceOf(sourceID: string): { name: string; connectionName: string };
+   builds?: readonly {
+      dependsOn: Readonly<Record<string, readonly string[]>>;
+   }[];
+}
+
+/**
+ * Take the address, in `addresses`, from every source keyed by a key that
+ * sources on two connections share, for it names neither one's table, and from
+ * every source that reads such a source. `keysOf`: each addressed source's keys.
+ */
+export function withholdShared(
+   plan: SharedKeysPlan,
+   addresses: Record<string, string | UnaddressableSource>,
+   keysOf: Readonly<Record<string, string[]>>,
+): void {
+   // Each key with the connections whose sources it keys.
+   const keyed = new Map<string, Set<string>>();
+   for (const [sourceID, keys] of Object.entries(keysOf)) {
+      for (const key of keys) {
+         const connections = keyed.get(key) ?? new Set<string>();
+         connections.add(plan.sourceOf(sourceID).connectionName);
+         keyed.set(key, connections);
+      }
+   }
    for (const [sourceID, keys] of Object.entries(keysOf)) {
       const shared = keys.filter((k) => keyed.get(k)!.size > 1);
       if (shared.length === 0) continue;
-      const { source } = plan.tables[sourceID];
+      const source = plan.sourceOf(sourceID);
       const others = new Set<string>();
       for (const k of shared) {
          for (const c of keyed.get(k)!) {
@@ -606,7 +631,6 @@ export function planAddresses(plan: {
       };
    }
    withholdDownstreams(plan, addresses, keysOf);
-   return addresses;
 }
 
 /**
@@ -618,12 +642,7 @@ export function planAddresses(plan: {
  * rule: so it is never built or served, and answers live.
  */
 function withholdDownstreams(
-   plan: {
-      tables: Readonly<Record<string, { source: PersistSource }>>;
-      builds?: readonly {
-         dependsOn: Readonly<Record<string, readonly string[]>>;
-      }[];
-   },
+   plan: SharedKeysPlan,
    addresses: Record<string, string | UnaddressableSource>,
    keysOf: Readonly<Record<string, string[]>>,
 ): void {
@@ -654,7 +673,7 @@ function withholdDownstreams(
          if (!readsWithheld && !keys.some((k) => withheldKeys.has(k))) {
             continue;
          }
-         const { source } = plan.tables[sourceID];
+         const source = plan.sourceOf(sourceID);
          addresses[sourceID] = {
             unaddressable:
                `'${source.name}' has no content address: it reads, or ` +

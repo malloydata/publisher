@@ -238,6 +238,37 @@ export interface Snapshot {
     * no package made.
     */
    readonly unboundSince?: (addresses: Iterable<string>) => boolean;
+   /**
+    * Whether the table at `address` is no longer where its connection points.
+    * No query reads one, as none reads a table past its bound.
+    * Absent: not known, so each is where it was.
+    */
+   readonly lost?: (address: string) => boolean;
+   /**
+    * Whether a manifest is named that could not be read, with no record of what it
+    * held: a table that is not bound may be built all the same.
+    */
+   readonly manifestUnread?: true;
+   /**
+    * The models over these tables, compiled before the bind. With them no query
+    * compiles one, and what has none is not answered from its table. Absent: a
+    * query compiles what it needs.
+    */
+   readonly models?: WrittenSaves;
+}
+
+/** What is saved of a version's models over its stored tables (`serve/saved_copy.ts` reads it). */
+export interface WrittenSaves {
+   /** Of the model file at `modelPath`, for that block of a table's joins. */
+   form(modelPath: string, block: number): Promise<WrittenSave | undefined>;
+   /** Of the rollup, stored view or stored query that `sourceID` names. */
+   small(modelPath: string, sourceID: string): Promise<WrittenSave | undefined>;
+}
+
+/** `value`: what the save of `key` holds. */
+interface WrittenSave {
+   key: string;
+   value: object;
 }
 
 /** The reserved prefix of a built stored table's handle. */
@@ -301,6 +332,8 @@ export interface RefusingTable {
    readonly sourceName: string;
    /** The sourceIDs of the sources it stores. */
    readonly sourceIDs: readonly string[];
+   /** A stored query over no named source: the file and name it is run by. */
+   readonly query?: { readonly modelPath: string; readonly name: string };
    /**
     * Whether a table of it was ever built here: the bound manifest names its
     * address, though the bind may have left it out (drift, an
@@ -546,7 +579,7 @@ type Resolution =
    | { state: "refused"; code: RefusedCode };
 
 /** How a query is refused that a table which does not serve it had to answer. */
-interface TableRefusal extends Pick<RefusingTable, "unplanned"> {
+export interface TableRefusal extends Pick<RefusingTable, "unplanned"> {
    sourceName?: string;
    code: RefusedCode;
 }
@@ -626,6 +659,13 @@ export interface PinnedStore {
     * table does not serve it ({@link refusalAt}).
     */
    refusalAt(address: string): TableRefusal | undefined;
+   /** {@link Snapshot.lost}, as it was at the pin. */
+   lost(address: string): boolean;
+   /**
+    * Whether the unread manifest ({@link Snapshot.manifestUnread}) may name a table
+    * for `address`. It names none for a source that has no address.
+    */
+   unread(address: string): boolean;
    /** The relation map ({@link RelationMap}). */
    readonly relations: RelationMap;
    /** The compiler keys in conflict ({@link KeyConflict}), by key. */
@@ -685,11 +725,22 @@ export function pinNothing(asOf: Date = new Date(0)): Pinned {
  * Evaluated lazily and once each.
  */
 export function pin(snapshot: Snapshot, asOf: Date): Pinned {
+   const gone = new Map<string, boolean>();
+   const lost = (address: string): boolean => {
+      let is = gone.get(address);
+      if (is === undefined) {
+         is = snapshot.lost?.(address) ?? false;
+         gone.set(address, is);
+      }
+      return is;
+   };
    const states = new Map<Binding, Freshness>();
    const stateOf = (b: Binding): Freshness => {
       let state = states.get(b);
       if (state === undefined) {
-         state = freshnessOf(factsOf(b), asOf);
+         state = lost(b.virtualHandle)
+            ? "expired"
+            : freshnessOf(factsOf(b), asOf);
          states.set(b, state);
       }
       return state;
@@ -700,7 +751,7 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
       if (entry === undefined) return undefined;
       let state = entryStates.get(id);
       if (state === undefined) {
-         state = freshnessOf(entry, asOf);
+         state = lost(id) ? "expired" : freshnessOf(entry, asOf);
          entryStates.set(id, state);
       }
       return state;
@@ -736,7 +787,12 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
          return manifest();
       },
       get store() {
-         store ??= pinStore(snapshot, stateOf, entryStateOf, manifest);
+         store ??= pinStore(snapshot, {
+            stateOf,
+            entryStateOf,
+            lost,
+            manifest,
+         });
          return store;
       },
       hasEntries: Object.keys(snapshot.entries).length > 0,
@@ -798,9 +854,17 @@ export function storeFacts(
  */
 function pinStore(
    snapshot: Snapshot,
-   stateOf: (b: Binding) => Freshness,
-   entryStateOf: (id: string) => Freshness | undefined,
-   manifest: () => BuildManifest,
+   {
+      stateOf,
+      entryStateOf,
+      lost,
+      manifest,
+   }: {
+      stateOf: (b: Binding) => Freshness;
+      entryStateOf: (id: string) => Freshness | undefined;
+      lost: (address: string) => boolean;
+      manifest: () => BuildManifest;
+   },
 ): PinnedStore {
    const resolutions = new Map<string, Resolution>();
    const facts = storeFacts(snapshot, stateOf, entryStateOf);
@@ -878,6 +942,10 @@ function pinStore(
       refusalAt(address: string) {
          return refusalAt(snapshot, address);
       },
+      lost,
+      unread: (address: string) =>
+         snapshot.manifestUnread === true &&
+         !address.startsWith(unaddressedHandle("")),
       get relations() {
          relations ??= relationMapOf(snapshot, resolve);
          return relations;

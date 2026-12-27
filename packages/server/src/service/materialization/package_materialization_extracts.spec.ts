@@ -215,6 +215,21 @@ describe("a package whose only stored sources are extracts", () => {
       ]);
    });
 
+   it("says of an extract that it may be built where the manifest is unread", async () => {
+      const m = await planned();
+      const snapshot = {
+         ...m.binding.snapshot(),
+         manifestUnread: true as const,
+      };
+      m.binding.snapshot = () => snapshot;
+      const item = m.materializationSummary()?.items[0];
+      expect(item).toMatchObject({
+         state: "awaiting_build",
+         reason: "manifest_unread",
+         message: expect.stringContaining("503 PACKAGE_MANIFEST_UNAVAILABLE"),
+      });
+   });
+
    it("M-15: previews a serve verdict for each extract its load did not refuse", async () => {
       expect(await (await planned()).previewServeVerdicts()).toEqual([
          {

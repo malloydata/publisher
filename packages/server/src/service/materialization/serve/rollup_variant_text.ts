@@ -331,7 +331,11 @@ export function flagLine(modelDef: unknown): string {
  * re-pointed at a joined source's rollup (`join`).
  */
 export type VariantUse =
-   | ({ kind: "base" } & VariantTarget)
+   | ({
+        kind: "base";
+        /** The model's other names for the source, which then read the rollup too. */
+        otherNames?: ReadonlySet<string>;
+     } & VariantTarget)
    | {
         kind: "join";
         localName: string;

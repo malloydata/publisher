@@ -65,9 +65,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "through_join",
             "reason": "COUNT_SEMANTICS",
             "sourceName": "lines_in",
-            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c"
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -141,9 +143,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "through_join",
             "reason": "COUNT_SEMANTICS",
             "sourceName": "lines_in",
-            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c"
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -211,9 +215,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "extension",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "lines_in",
-            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c"
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
+            "viewCount": 0
           }
         ],
         "notConsidered": [
@@ -294,9 +300,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "through_join",
             "reason": "COUNT_SEMANTICS",
             "sourceName": "lines",
-            "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc"
+            "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],

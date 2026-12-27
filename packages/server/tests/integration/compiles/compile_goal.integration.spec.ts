@@ -30,7 +30,6 @@ import {
 
 const TODAY: Readonly<Record<string, readonly string[]>> = {
    // The rollup's model over its declaring file, compiled by the query that needs it.
-   "first queries": ["unnamed"],
    "first queries of the stored tables": ["unnamed"],
    "queries after the second bind": ["unnamed"],
    // Every loaded version's files, to refresh its build plan.

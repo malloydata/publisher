@@ -26,6 +26,7 @@
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
+import { fieldNameOf, fieldsOf, isAggregateExpression } from "./fields";
 
 /** The raw `_query` of a prepared query, duck-typed. */
 export interface IrQueryLike {
@@ -1051,4 +1052,144 @@ export function sourceFieldJoinReads(
       if (!readsJoin(name, 0)) return "none";
       return f.expressionType === "scalar" ? "scalar" : "aggregate";
    };
+}
+
+interface MeasureField {
+   type?: unknown;
+   e?: unknown;
+   expressionType?: unknown;
+   pipeline?: unknown;
+   path?: unknown;
+   join?: unknown;
+}
+
+/**
+ * Whether the query computes a measure that it defines itself: not one of its
+ * source's, nor of the views it reads. `called` is the view it runs, if any.
+ */
+export function definesOwnMeasure(
+   view: PreparedQueryView,
+   struct: unknown,
+   called?: string,
+): boolean {
+   const views = new Map<string, unknown>();
+   for (const field of fieldsOf<MeasureField>(struct)) {
+      const name = fieldNameOf(field);
+      if (field.type === "turtle" && name !== undefined) {
+         views.set(name, field.pipeline);
+      }
+   }
+   return definesMeasure(
+      view.pipeline,
+      called === undefined ? undefined : views.get(called),
+      views,
+      0,
+   );
+}
+
+/**
+ * Whether the first stage of `pipeline`, or of a nest in it, defines a measure
+ * that the view it was written from (`from`) does not. A compiled query holds
+ * a view expanded, so a view's own measures stand among the query's. A later
+ * stage reads the previous one's output, not the source's rows.
+ */
+function definesMeasure(
+   pipeline: unknown,
+   from: unknown,
+   views: ReadonlyMap<string, unknown>,
+   depth: number,
+   /** What the stages around this one define for it, by name. */
+   outer: ReadonlyMap<string | undefined, MeasureField> = new Map(),
+): boolean {
+   if (depth > 64) return false;
+   const theirs = new Map(
+      firstStageFields(from).map((field) => [fieldNameOf(field), field]),
+   );
+   // By name: a stage that defines a measure in its `extend:` reads it by one.
+   const fromView = new Set(firstStageExtends(from).map(fieldNameOf));
+   const defined = new Map([
+      ...outer,
+      ...firstStageExtends(pipeline)
+         .map((field) => [fieldNameOf(field), field] as const)
+         .filter(([name]) => !fromView.has(name)),
+   ]);
+   return firstStageFields(pipeline).some((given) => {
+      let field = given;
+      if (given.type === "fieldref") {
+         const read = refName(given);
+         const own = read === undefined ? undefined : defined.get(read);
+         if (!own) return false;
+         field = own;
+      }
+      const name = fieldNameOf(field);
+      const inView = theirs.get(name);
+      if (field.type === "turtle") {
+         return definesMeasure(
+            field.pipeline,
+            inView?.pipeline ??
+               (name === undefined ? undefined : views.get(name)),
+            views,
+            depth + 1,
+            defined,
+         );
+      }
+      return (
+         inView === undefined &&
+         (isAggregateExpression(field.expressionType) ||
+            computesAggregate(field.e))
+      );
+   });
+}
+
+function firstStageFields(pipeline: unknown): MeasureField[] {
+   const first = Array.isArray(pipeline) ? pipeline[0] : undefined;
+   const fields = (first as { queryFields?: unknown } | undefined)?.queryFields;
+   return Array.isArray(fields) ? (fields as MeasureField[]) : [];
+}
+
+/** What the first stage of `pipeline` adds to its source with `extend:`. */
+function firstStageExtends(pipeline: unknown): MeasureField[] {
+   const first = Array.isArray(pipeline) ? pipeline[0] : undefined;
+   const added = (first as { extendSource?: unknown } | undefined)
+      ?.extendSource;
+   return Array.isArray(added) ? (added as MeasureField[]) : [];
+}
+
+/** The name of a reference to a field of the stage's own source, no join's. */
+function refName({ path }: MeasureField): string | undefined {
+   return Array.isArray(path) && path.length === 1
+      ? String(path[0])
+      : undefined;
+}
+
+/**
+ * The sources that a query on `struct` joins, at any depth, its first stage's
+ * own joins included, and reads a field through: every one when what the query
+ * reads is not known.
+ */
+export function joinedSources(
+   struct: unknown,
+   view: PreparedQueryView,
+): unknown[] {
+   const out = new Set<unknown>();
+   const visit = (
+      fields: readonly MeasureField[],
+      usage: string[][] | undefined,
+   ) => {
+      for (const field of fields) {
+         if (typeof field.join !== "string" || out.has(field)) continue;
+         const name = fieldNameOf(field);
+         const through = usage
+            ?.filter((path) => path[0] === name)
+            .map((path) => path.slice(1));
+         if (through?.length === 0) continue;
+         out.add(field);
+         visit(fieldsOf<MeasureField>(field), through);
+      }
+   };
+   visit(
+      [...fieldsOf<MeasureField>(struct), ...firstStageExtends(view.pipeline)],
+      queryFieldUsagePaths(view),
+   );
+   return [...out];
 }

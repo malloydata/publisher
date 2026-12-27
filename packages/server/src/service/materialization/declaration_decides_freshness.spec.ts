@@ -151,6 +151,8 @@ const stage = () =>
       }),
    } as unknown as ModelServingHost) as unknown as Stage;
 
+const ADHOC = { kind: "adhoc", query: "run: orders" } as const;
+
 describe("a declared refuse table whose host manifest says live", () => {
    it("is bound as refuse, on its entry and its binding", async () => {
       const snapshot = await boundSnapshot("refuse", "live");
@@ -205,7 +207,7 @@ describe("a declared refuse table whose host manifest says live", () => {
          };
          await expect(
             stage().assertNotRefused(
-               { request: {} },
+               { request: {}, target: ADHOC },
                { liveRunnable: runnable },
                live,
                pin(snapshot, new Date()),
@@ -332,7 +334,7 @@ describe("a host-bound table with a window and no dataAsOf", () => {
          };
          const refused = await stage()
             .assertNotRefused(
-               { request: {} },
+               { request: {}, target: ADHOC },
                { liveRunnable: runnable },
                {
                   leg: "live",
@@ -379,7 +381,7 @@ describe("a refuse table the bind takes out of serving", () => {
       };
       const refused = await stage()
          .assertNotRefused(
-            { request: {} },
+            { request: {}, target: ADHOC },
             { liveRunnable: runnable },
             { leg: "live", considered: [], databaseRead: new Set() } as never,
             pin(snapshot, new Date()),

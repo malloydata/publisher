@@ -251,3 +251,69 @@ query: over_left_out is orders -> by_buyer
       });
    });
 });
+
+describe("a rollup past its freshness bound", () => {
+   let f: PersistedResultFixture;
+   beforeAll(async () => {
+      f =
+         await persistedResultFixture(`##! experimental { persistence parameters givens access_modifiers }
+given: REGION :: string is 'east'
+#(access_filter) region = $REGION
+source: orders(k::number is 2) is duckdb.sql("""
+  SELECT * FROM (VALUES (10, 'A', 'east')) AS t(amount, category, region)
+""") extend {
+  #(rollup) grain=["category", "region"]
+  measure: total is amount.sum()
+  measure: scaled is total * k
+  measure: biggest is amount.max()
+}
+`);
+   });
+   afterAll(() => f?.cleanup());
+
+   /** What a query on the rollup's source declines with, over its table so written. */
+   async function declineOf(aggregate: string, entry: object) {
+      const rollup = [...f.catalog.planned.values()].find(
+         (t) => t.origin === "rollup",
+      )!;
+      const queryString = `run: orders -> { group_by: category; aggregate: ${aggregate} }`;
+      try {
+         await f.rollups.attempt({
+            queryString,
+            givens: undefined,
+            authorRunnable: f.materializer.loadQuery(queryString),
+            pinned: pinnedOf([], {
+               [rollup.sourceEntityId]: {
+                  tableName: "stored_rollup",
+                  ...entry,
+               },
+            }),
+         });
+         return "answered";
+      } catch (error) {
+         if (error instanceof LegDecline) return error.code;
+         throw error;
+      }
+   }
+   const EXPIRED = {
+      dataAsOf: "2020-01-01T00:00:00.000Z",
+      freshnessWindowSeconds: 3600,
+      freshnessFallback: "refuse",
+   };
+
+   it("is stale for each query it covers, one that does not compile over it included", async () => {
+      expect(await declineOf("total", {})).toBe("answered");
+      expect(await declineOf("scaled", {})).toBe("rollup_missing_field");
+      expect(await declineOf("total", EXPIRED)).toBe("rollup_stale");
+      expect(await declineOf("scaled", EXPIRED)).toBe("rollup_stale");
+      expect(await declineOf("biggest", EXPIRED)).toBe("rollup_missing_field");
+   });
+
+   it("is no table for a query whose gate reads a column it leaves out, at any age", async () => {
+      const leftOut = { leftOutColumns: ["region"] };
+      expect(await declineOf("total", leftOut)).toBe("rollup_missing_field");
+      expect(await declineOf("total", { ...leftOut, ...EXPIRED })).toBe(
+         "rollup_missing_field",
+      );
+   });
+});

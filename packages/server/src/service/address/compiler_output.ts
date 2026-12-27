@@ -21,14 +21,23 @@
  * - `planChanges`: one sentence for each change of the plan, or of what a file of
  *   a version holds beside it, that `storedTables` does not show.
  *
- * `compiler_output.spec.ts` and `compile/saves/stored_tables.spec.ts` fail while the file is out of date, and show what
+ * And two are in the key of a model alone that Publisher writes over stored tables
+ * (`materialization/written_models.ts`), so that a change of what it writes compiles
+ * no file again:
+ *
+ * - `written`: what is saved of those models of a few fixed packages;
+ * - `writtenChanges`: one sentence for each change that `written` does not show.
+ *
+ * `compiler_output.spec.ts`, `compile/saves/stored_tables.spec.ts` and
+ * `compile/saves/written_saves.spec.ts` fail while the file is out of date, and show what
  * to write. A release that goes back to an older compiler finds its old saves.
  */
 
 import stated from "./compiler_output.json";
 import { digest } from "./digest";
 
-const { storedTables, planChanges, ...compiled } = stated;
+const { storedTables, planChanges, written, writtenChanges, ...compiled } =
+   stated;
 
 /** In the key of each model. */
 export const COMPILER_OUTPUT = digest([
@@ -41,4 +50,11 @@ export const VERSION_OUTPUT = digest([
    "publisher-version-output/1",
    COMPILER_OUTPUT,
    { storedTables, planChanges },
+]);
+
+/** In the key of each model that Publisher writes over stored tables. */
+export const WRITTEN_OUTPUT = digest([
+   "publisher-written-output/1",
+   COMPILER_OUTPUT,
+   { written, writtenChanges },
 ]);

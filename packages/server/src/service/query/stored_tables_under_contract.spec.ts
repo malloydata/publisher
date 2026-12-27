@@ -165,7 +165,10 @@ interface Stage {
 const stage = (verdicts?: ReadonlyMap<string, InputVerdict>) =>
    new ModelServing(hostOf(verdicts)) as unknown as Stage;
 
-const ctx = { request: { query: "run: orders -> { aggregate: n }" } };
+const ctx = {
+   request: { query: "run: orders -> { aggregate: n }" },
+   target: { kind: "adhoc", query: "run: orders -> { aggregate: n }" },
+};
 const prepared = { liveRunnable: live };
 
 const LIVE: Answer = { leg: "live", considered: [], databaseRead: new Set() };
@@ -592,6 +595,50 @@ describe("a refusing rollup, persisted view or persisted query with no table", (
          expect(refused?.finding.code).toBe("load-table-withdrawn");
       });
    }
+
+   it("refuses a stored query over no named source by its name in its file, and not its text", async () => {
+      const pinned = pin(
+         makeSnapshot(
+            [],
+            {},
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            new Map([
+               [
+                  ADDR,
+                  {
+                     sourceName: "asked",
+                     sourceIDs: [],
+                     query: { modelPath: "m.malloy", name: "asked" },
+                     built: false,
+                  },
+               ],
+            ]),
+         ),
+         NOW,
+      );
+      const asking = (target: object, modelPath = "m.malloy") =>
+         (
+            new ModelServing({
+               ...hostOf(undefined),
+               modelPath,
+            } as ModelServingHost) as unknown as Stage
+         )
+            .assertNotRefused({ ...ctx, target }, prepared, LIVE, pinned, {})
+            .then(
+               () => undefined,
+               (error: SourceRefusedError) => error.finding.code,
+            );
+      const byName = { kind: "named_query", queryName: "asked" };
+      expect(await asking(byName)).toBe("load-table-unbuilt");
+      expect(await asking(byName, "other.malloy")).toBeUndefined();
+      expect(await asking({ ...byName, queryName: "fine" })).toBeUndefined();
+      expect(
+         await asking({ kind: "adhoc", query: "run: asked" }),
+      ).toBeUndefined();
+   });
 
    it("leaves a live fallback's covering table alone: the query answers live", async () => {
       const pinned = pin(makeSnapshot([], {}), NOW);

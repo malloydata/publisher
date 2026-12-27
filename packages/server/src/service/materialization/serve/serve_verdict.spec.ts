@@ -115,6 +115,25 @@ describe("computeServeVerdicts", () => {
       expect(verdict.fixes?.[0]).toContain("index.malloy");
    });
 
+   it("says that a table may be built where the manifest that would name it is unread", () => {
+      const [id, strict] = plan("strict");
+      const refusing = {
+         ...strict,
+         freshness: { fallback: "refuse" as const },
+      };
+      const verdicts = computeServeVerdicts(
+         facts([plan("orders"), [id, refusing]], {
+            manifestUnread: true,
+         }),
+      );
+      expect(verdicts.map((v) => [v.verdict, v.reason])).toEqual([
+         ["awaiting_build", "manifest_unread"],
+         ["awaiting_build", "manifest_unread"],
+      ]);
+      expect(verdicts[0].message).toContain("its queries are answered live");
+      expect(verdicts[1].message).toContain("503 PACKAGE_MANIFEST_UNAVAILABLE");
+   });
+
    it("sends a gated source live unless the gate policy keeps its gate", () => {
       const gated = (keeps: boolean) =>
          computeServeVerdicts(

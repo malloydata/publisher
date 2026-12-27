@@ -164,7 +164,7 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |
 | `contractDigest` (`address/contract_digest.ts`)                                                                  | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | A saved compiled model's key, `publisher-compiled-model/1` (`address/compiled_model_key.ts`)                     | `digest`                                           |
-| What the release adds to those keys, `publisher-compiler-output/1` and `publisher-version-output/1` (`address/compiler_output.ts`)                | `digest`                                           |
+| What the release adds to those keys, `publisher-compiler-output/1`, `publisher-version-output/1` and `publisher-written-output/1` (`address/compiler_output.ts`)                | `digest`                                           |
 | A version's inputs hash, `publisher-compile-inputs/1`, and key, `publisher-compiled-version/1` (the same module) | `digest`, the key over primitive 2                 |
 | `publisher-served-revision/1` (the same module); nothing sends it yet                                            | `digest`                                           |
 | LoadFinding `id` (`inputs/binding_check.ts`)                                                                     | `short(sha256Hex(canonicalJson(...)), 16)`         |

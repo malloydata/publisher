@@ -3442,9 +3442,7 @@ function overMissingUpstreams(
                   earlier.has(sourceID) ? full : compiled,
                   sourceID,
                   UPSTREAM_TABLE_UNUSABLE_REASON,
-                  `its upstream '${name}' declares a persisted table, but ${why}, ` +
-                     "and a downstream is never built by recomputing its " +
-                     "upstream from raw",
+                  overUnusableUpstream(name, why),
                ),
             );
             incompleteUpstream = false;
@@ -3465,6 +3463,11 @@ function overMissingUpstreams(
    }
    return { findings, dropped, omitted: incomplete, unomitted };
 }
+
+/** Why a table is not built over the table of `upstream`, which `why` keeps from being built. */
+export const overUnusableUpstream = (upstream: string, why: string) =>
+   `its upstream '${upstream}' declares a persisted table, but ${why}, ` +
+   "and a downstream is never built by recomputing its upstream from raw";
 
 /**
  * Whether `sourceID` is named by an omission: by itself, or by the file it is
@@ -4348,13 +4351,24 @@ function spanningLocations(
    return { findings, dropped };
 }
 
+/** What a finding on a planned table names. */
+interface NamedTable {
+   source: Pick<PersistSource, "name" | "sourceID">;
+   kind: TablePlan["kind"];
+   modelPath?: string;
+   materialize?: { sourceName: string };
+   spelling?: "materialize";
+}
+
 /**
  * The `*-not-built` finding refusing the plan's source `sourceID` alone, as
  * `reason`, under its mechanism's code: a `#(materialize)` source's, a
  * persisted view's, a rollup's, or a `#@ persist` source's.
  */
-function notBuiltFinding(
-   compiled: Omit<FinishedBuildPlan, "connections">,
+export function notBuiltFinding(
+   compiled: Pick<FinishedBuildPlan, "persistedViews" | "persistedQueries"> & {
+      tables: Readonly<Record<string, NamedTable>>;
+   },
    sourceID: string,
    reason: RefusedReason,
    why: string,
@@ -4440,7 +4454,9 @@ function notBuiltFinding(
  * Whether `source` is a persisted view's generated build source: a persisted
  * result's that is not a named query's (`<query>__query`).
  */
-function isPersistedViewSource(source: PersistSource): boolean {
+function isPersistedViewSource(
+   source: Pick<PersistSource, "sourceID">,
+): boolean {
    return (
       isPersistedResultSourceID(source.sourceID) &&
       !isPersistedQuerySourceID(source.sourceID)
@@ -4455,7 +4471,7 @@ function isPersistedViewSource(source: PersistSource): boolean {
  */
 function persistedViewOf(
    compiled: Pick<CompiledBuildPlan, "persistedViews">,
-   source: PersistSource,
+   source: Pick<PersistSource, "sourceID">,
 ): { sourceName: string; viewName: string } | undefined {
    if (!isPersistedViewSource(source)) return undefined;
    return compiled.persistedViews?.[source.sourceID];

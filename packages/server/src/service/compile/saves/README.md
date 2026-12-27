@@ -98,6 +98,12 @@ Nothing serves from it yet.
   stops no other. Ask for all versions at once: the pool runs as many as it may, and
   those in the `background` wait for the others of their package.
   A `signal`, or that of the package load it runs in, cancels a version.
+  `write(version, models, given)` has a worker compile the models that answer from the
+  tables bound to a version (`writtenModelsOf` in `service/materialization/`), but for
+  those that have a save, and answers those that got none. It asks `given` for the
+  version's inputs only when one has to be compiled.
+- [`written_saves.ts`](./written_saves.ts): the job that compiles them, each from the
+  save of its file. A model that does not compile is saved with the reason.
 - [`kept_versions.ts`](./kept_versions.ts): what a start does with the versions of
   the store. `makeKeptVersions` makes those that lack a file or a save, on a full
   disk after deleting what nothing lists, and gives a reason fit for callers for
@@ -190,9 +196,10 @@ What a caller must know:
   it fail, and the reason they give names the file: deleting it is the remedy.
 - **Keys need one fixed root.** The key of a text Publisher writes holds its
   tables' `sourceIDs`, which are `name@file URL`. Unless every version compiles
-  under the same root, no two versions share such a save, and nothing reports it.
-  The change that first makes these keys owes a test: two versions with equal
-  files and equal stored tables give one `form` key.
+  under the same root, no two versions share such a save, and nothing reports it but
+  `written_saves.spec.ts`.
+- **A model over stored tables holds no table's name**, only its handle, so a build
+  that only renames tables compiles nothing.
 
 ## Domain model
 
@@ -221,6 +228,7 @@ What a caller must know:
 | `version_capture.ts`   | the saves and the contract of one version, by one capture         |
 | `package_files.ts`     | the package's files, each read once                               |
 | `stored_tables_job.ts` | what the plan of the stored tables is made from                   |
+| `written_saves.ts`     | the models over a version's stored tables, each from its file     |
 | `make_once.ts`         | one compile for each key, with everyone else waiting for it       |
 | `models_in_memory.ts`  | the models in use, read one save at a time                        |
 
