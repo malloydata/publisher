@@ -67,7 +67,9 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "Cross Platform run 52108870571 was cancelled on purpose on 2026-12-27; it is no failure of 0.30.2. The push that cut the branch started it, on cc769f0c06, the commit 0.30.1 was released from, which passed every gate. It held back run 52111635093, the full run on 243163d6a1"
+      ]
     },
     {
       "id": "landing",
