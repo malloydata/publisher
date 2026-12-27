@@ -29,8 +29,10 @@ import { Environment } from "../environment/environment";
 import { parsePackageName, VersionRef } from "../core/identity";
 import { Package } from "../package/package";
 import {
+   type BindingRecord,
    BUILT_TABLE_HANDLE_PREFIX,
    parseBindingRecord,
+   recordVerdicts,
 } from "./binding_record";
 import type { LoadFinding } from "./binding_check";
 import * as refusal from "./refusal";
@@ -51,18 +53,19 @@ const opened: Environment[] = [];
 let settings: ReturnType<typeof installSettings>;
 
 /** A package over a table of the warehouse. */
-function tableSource(version: string): string {
+function tableSource(version: string, table = "t"): string {
    const dir = path.join(root, "sources", `table-${version}`);
    writePackageFiles(
       dir,
-      { "model.malloy": `source: t is warehouse.table('t')\n` },
+      { "model.malloy": `source: t is warehouse.table('${table}')\n` },
       { manifest: { name: PKG, version } },
    );
    return dir;
 }
 
 const TABLES = "CREATE OR REPLACE TABLE t AS SELECT 1 AS id, 'a' AS label";
-const NO_TABLES = "DROP TABLE IF EXISTS t";
+/** A table whose name holds a password, as a path can. */
+const WITH_PASSWORD = '"data/password=hunter2/t"';
 
 /** `warehouseSql`: the tables that the warehouse has, or none. */
 async function newEnvironment(warehouseSql = TABLES): Promise<Environment> {
@@ -130,14 +133,19 @@ async function served(): Promise<{
  * A published version 1.0.0 whose table is gone when it loads, so its own
  * check refuses it (load-table-missing).
  */
-async function refusedHere(): Promise<{
+async function refusedHere(table = "t"): Promise<{
    env: Environment;
    loaded: Package;
    connectionName: string;
    handle: string;
 }> {
-   await publish(await newEnvironment(), tableSource("1.0.0"));
-   const env = await newEnvironment(NO_TABLES);
+   await publish(
+      await newEnvironment(
+         `CREATE OR REPLACE TABLE ${table} AS SELECT 1 AS id`,
+      ),
+      tableSource("1.0.0", table),
+   );
+   const env = await newEnvironment(`DROP TABLE IF EXISTS ${table}`);
    const loaded = await version(env, "1.0.0");
    const row = loaded.inputsAnswer().inputs![0];
    expect(row.verdict).toBe("refused");
@@ -236,6 +244,26 @@ afterEach(async () => {
 });
 
 describe("a binding record's body", () => {
+   it("shows no password that an input's path holds, in the row or its findings", async () => {
+      const { loaded } = await refusedHere(WITH_PASSWORD);
+      const inputs = loaded.inputsAnswer().inputs!;
+      expect(inputs[0].findings).not.toEqual([]);
+      expect(inputs[0].handle).toContain("password=***");
+      expect(JSON.stringify(inputs)).not.toContain("hunter2");
+      const { inferredContracts, contract } = loaded.inputsAnswer();
+      expect(contract).toBeUndefined();
+      expect(inferredContracts!.map((c) => c.handle)).toEqual([
+         inputs[0].handle,
+      ]);
+      // Beside the contract, a host finds each by the contract's own handle.
+      loaded.answerContract();
+      const whole = loaded.inputsAnswer();
+      expect(whole.contract).toBeDefined();
+      expect(whole.inferredContracts!.map((c) => c.handle)).toEqual(
+         loaded.getInputContract()!.inputs.map((i) => i.handle),
+      );
+   });
+
    it("refuses a generation that is not a non-negative integer, a refusal with no findings, and a reason only a provider sets", () => {
       const handle = {
          connectionName: "duckdb",
@@ -993,6 +1021,43 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       } finally {
          writes.mockRestore();
       }
+   });
+
+   it("refuses and binds again an input by the masked handle that the answer lists", async () => {
+      const { loaded, connectionName, handle } =
+         await refusedHere(WITH_PASSWORD);
+      const contract = loaded.getInputContract()!;
+      const [input] = contract.inputs;
+      expect(handle).not.toBe(input.handle);
+      const set = (body: BindingRecord, of = contract) => [
+         ...recordVerdicts(body, of, new Date()).values(),
+      ];
+      const refused = record(1, connectionName, handle, "refused");
+      refused.handles[0].target = handle;
+      expect(set(refused)).toMatchObject([
+         {
+            handle: input.handle,
+            verdict: "refused",
+            findings: [{ detail: { virtualName: input.handle } }],
+         },
+      ]);
+      expect(set(record(2, connectionName, handle, "bound"))).toMatchObject([
+         { handle: input.handle, verdict: "bound" },
+      ]);
+      // Both forms of one input, and one form of two.
+      const [byMask] = refused.handles;
+      const both = [byMask, { ...byMask, handle: input.handle }];
+      expect(() => set({ generation: 3, handles: both })).toThrow(/twice/);
+      const other = {
+         ...input,
+         handle: input.handle.replace("hunter2", "hunter3"),
+      };
+      const two = { ...contract, inputs: [input, other] };
+      expect(() => set(refused, two)).toThrow(/more than one input/);
+      const moved = { ...byMask, target: "elsewhere" };
+      expect(() => set({ generation: 4, handles: [moved] })).toThrow(
+         /^(?!.*hunter2).*binding-target change/,
+      );
    });
 
    it("applies on a manifest bind, beside a null manifestLocation", async () => {

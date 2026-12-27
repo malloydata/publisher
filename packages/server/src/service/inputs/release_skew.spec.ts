@@ -263,13 +263,18 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
    }));
 
    /** The rows of `source` that its filters keep, by `by`, or why there are none. */
-   async function kept(pkg: Package, source: string, by: string) {
+   async function kept(
+      pkg: Package,
+      source: string,
+      by: string,
+      givens: Record<string, string> = { SHOWN: "yes" },
+   ) {
       try {
          const { compactResult } = await pkg
             .getModel("model.malloy")!
             .runQuery(unrecordedAudit(), {
                query: `run: ${source} -> { group_by: k is ${by}; order_by: k }`,
-               givens: { SHOWN: "yes" },
+               givens,
             });
          return (compactResult as { k: unknown }[]).map((row) => row.k);
       } catch (error) {
@@ -368,6 +373,19 @@ query: named is duckdb.table('data/calls.json') -> { group_by: k is at.hour }
          expect([source, answer]).toEqual([source, expect.any(Array)]);
       }
       expect(await first(named, unzoned)).toHaveLength(2);
+   });
+
+   it("loads and answers a version published with a signed link in its SQL", async () => {
+      const text = `source: linked is made.sql("SELECT 1 AS id, 'https://h.example/a?X-Amz-Signature=0123' AS link")
+`;
+      const connections = { made: { is: "duckdb", setupSQL: "SELECT 1" } };
+      const published = (await load({ text, connections })).getInputContract();
+      const contract = {
+         ...decodeContract(JSON.parse(JSON.stringify(published))),
+      };
+      const pkg = await load({ contract, text, connections });
+      expect(pkg.getInputContract()?.inputs).toEqual(contract.inputs);
+      expect(await kept(pkg, "linked", "id", {})).toEqual([1]);
    });
 
    it("answers from nothing over a view a connection's setupSQL makes of a file until its first check ends", async () => {

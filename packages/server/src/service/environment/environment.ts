@@ -11,6 +11,7 @@ import {
    decodeContractInputs,
    inferredContractsOf,
    inputRowsOf,
+   shownInputRow,
    type PackageLoadInputs,
    type VersionContract,
 } from "../inputs/contract";
@@ -6727,7 +6728,7 @@ export class Environment {
       const { contractsMalloy, schema } = handedOut(read);
       return {
          inferredContracts: inferredContractsOf(read.contract),
-         inputs: inputRowsOf(read.contract),
+         inputs: inputRowsOf(read.contract).map(shownInputRow),
          contract: { contractsMalloy, schema },
       };
    }

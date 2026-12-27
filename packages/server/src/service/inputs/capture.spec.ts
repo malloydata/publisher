@@ -578,6 +578,15 @@ describe("a credential in a SQL text", () => {
             "copy the file into the package or into storage of your own",
          );
          expect(withCredential[0].detail).not.toMatch(/example|hunter2|0123/);
+         // Also where the publish brings a contract that holds the text.
+         const brought = await capture(
+            `source: q is duckdb.sql("${sql}")`,
+            connection,
+            contractOf(inputs),
+         );
+         expect((await brought.finish()).withCredential).toEqual(
+            withCredential,
+         );
       });
    }
 });
