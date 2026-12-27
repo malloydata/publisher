@@ -234,11 +234,13 @@ describe("an extract over a chain of definitions on a stored source", () => {
          const counts = { refused: 0, right: 0, unread: 0, unplanned: 0 };
          for (const { name, file, other } of extracts) {
             const p = planned.get(name);
-            if (!p) {
+            if (!p || p.refusal?.undecided) {
                // Its query does not compile on its own, so no build makes a
                // copy of it; the default's rows would be right.
                counts.unplanned++;
                if (other) wrong.push({ name, file, unplanned: true });
+            } else if (p.refusal?.code === "extract-invalid") {
+               counts.refused++;
             } else if (p.refusal) {
                expect(p.refusal.code).toBe(EXTRACT_UPSTREAM_REFUSED);
                counts[p.argumentsUnread ? "unread" : "refused"]++;

@@ -86,6 +86,8 @@ Package authors:
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
   with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, your own macros included, or hold
   [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
+- From 0.30.1, an `#(extract)` whose build does not match its live query is refused alone, and queries on it
+  answer 409.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 - A stored source with a parameter that has a default answers from its table only at that default. A query with
@@ -121,6 +123,8 @@ Operators:
 - `publisher_heap_used_bytes` and `publisher_memory_native_bytes` count the package-load workers' heaps
   as JS heap.
 - Under Bun, four `v8js_memory_heap_*` series are gone from `/metrics`.
+- From 0.30.1, some stored tables that read imported names, or names that two files declare, get a new address
+  and are built once more. Until then their sources answer live, or 409 with `freshness.fallback="refuse"`.
 - With `refuseOnDrift` off, a published version no longer adopts a changed upstream table.
 - Connections and storage destinations are read from `settings` and `secrets`, and a row whose secret is
   missing is refused.
@@ -215,6 +219,7 @@ models on 0.27.4, before you upgrade.
 | An expression with no alias in DuckDB `.sql()`, such as `trim(name)`, whose name DuckDB 2.0.1 changes | loads | `field-not-found` in a model that uses the old name. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | add an alias, and publish a new version | [which ones](#unaliased-duckdb-expressions-that-change-name) |
 | DuckDB SQL that picks columns by a pattern, such as `* ~ 'x'` or `* SIMILAR TO 'x'`, in a model that uses a column whose name matches only in part | loads | `field-not-found`; the message says to write `COLUMNS('x')`. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | write `COLUMNS('x')` and publish a new version | [row below](#1-package-authors-models) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
+| An `#(extract)` whose build does not match its live query | answers | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-invalid` or `extract-caller-dependent` | 0.30.1 | make the change its warning names, publish a new version and build it | [what to do](#an-extract-that-does-not-match-its-live-query) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
 | An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.30.0 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
 
@@ -385,6 +390,7 @@ builds the new table under the same name, in place of the old one.
 | SQL on a DuckDB connection that calls `enable_peg_parser` or `disable_peg_parser` | accepted up to 0.29.5; 0.29.6 already refuses it | DuckDB 2.0.1 has neither function, so a package that calls one does not load, a connection whose `setupSQL` calls one cannot be used, and raw SQL you send that calls one answers an error | remove the call |
 | Raw SQL on a DuckDB, DuckLake or MotherDuck connection (`sqlQuery`, `.sql()`, `sql_number()` and its siblings) that calls one of these functions: `bigquery_…`, `snowflake_…`, `mysql_…`, `mssql_…`, `md_…`, `__md_…` or `motherduck_…`, or `sqlite_query`, `get_md_token`, `print_md_token`, `json_serialize_plan` or `try_bind` | accepted up to 0.29.5; 0.29.6 already refuses them, with the same errors | a package whose model calls one does not load, and the error names the file and the function; raw SQL you send answers an error that says it may not name the function. A table, column or attached database whose name starts that way still reads | query the attached database's tables; for SQL only that database can run, create a view there and query it, or use a connection of that database's own type |
 | A `#(materialize)` source with a parameter that has a default, read with another argument (`sales(region is 'EU')` where the default is `'US'`), itself, through an extension or in a join | the read uses the stored table, which holds the rows of the default, so it gives those rows or none. An `#(extract)` or a stored table built on such a read holds the same wrong rows | the query is answered live, and a stored source, view or named query that reads one this way is built from the original data, under a new address. An extract that reads one this way is refused alone, with an `extract-upstream-refused` finding: the package loads with an `extract-refused` warning, no copy of that extract is read, and queries on it answer 409 `SOURCE_REFUSED` until the author changes it. An extract built from its copy is refused with it ([what to know](#a-stored-source-read-with-another-argument)) | run a build after the upgrade, or let the scheduler do it. Write such an extract over what the stored source is built from, with a `where:` for the rows it needs, or read the source at its default; then publish a new version and build it |
+| From 0.30.1, an `#(extract)` whose build does not match its live query ([what to do](#an-extract-that-does-not-match-its-live-query)) | the extract is built, and queries on it answer from its copy | the package loads and the rest of it serves, but that extract is refused: an `extract-refused` warning names it, it is not built, no copy of it is read, and queries on it answer 409 `SOURCE_REFUSED`. An extract that copies it is refused with it | make the change its warning names, publish a new version and build it |
 
 ### DuckDB columns that change type
 
@@ -574,6 +580,27 @@ measures are answered from the source's own table, when it has one, or live.
 
 **Copies outside Publisher.** An export or a later load of such an answer or table can hold wrong rows. Take it again.
 
+### An extract that does not match its live query
+
+This comes with 0.30.1, for everyone on 0.30.0 or earlier. Each load now compares the SQL of an extract's build
+with the SQL of its live query, and refuses an extract whose two differ.
+
+**What you see.** The package loads and the rest of it serves. An `extract-refused` warning names the extract and
+what to change. Queries on that extract answer 409 `SOURCE_REFUSED`. An extract that copies a refused one is refused
+with it.
+
+**What to do.** Make the change the warning names, publish a new version and build it. The 409 ends then, not before.
+
+**What does not change.** Every other extract keeps its text, its address and its rows, and none is built again
+because of this.
+
+**The comparison is of SQL, not of rows.** Two queries written in two ways that return the same rows do not match.
+
+**While an extract could not be compared,** as when its database is down, it is not built. Queries on it answer from
+its copy, or 503 `BUILD_PLAN_REFRESHING` with `Retry-After` where the comparison has to come first. The server compares
+it again by itself. To compare it at once, load the package again with `?reload=true`. This also works on a published
+version, although the answer says `unchanged`.
+
 ## 2. API clients and hosts
 
 | Situation | 0.29.x | 0.30.0 | What to do |
@@ -630,6 +657,7 @@ measures are answered from the source's own table, when it has one, or live.
 | (0.30.1) A run of a published version that builds a stored table, view, query, rollup or extract over an input that no longer holds what the version was published with (a table or column gone, or a column of another type), also when the build only joins that input or never uses the changed column | the build reads the input as it is now and replaces the table, unless DuckDB 2.0 itself made the new type | the run checks the version's inputs before it builds. Each build that reads such an input fails with the `code` `source_refused` and `retryable: false`, and writes nothing. The input is refused for the whole source, not for a column: a build that extends or joins it, at any depth, fails even if it uses no changed column. The table built before stays in the run's manifest and goes on answering, as old as it is. The run's other tables build. An input that only gained columns or widened, or that could not be read, stops nothing | repair the input, or publish a new version that reads it as it is now; the next run builds again. To build over changed inputs as before, set `refuseOnDrift` to `false` (`PUBLISHER_REFUSE_ON_DRIFT=false`), which also stops refusing queries over them |
 | (0.30.1) A standalone run of named sources (`sourceNames`), in a package whose other stored tables declare a freshness window | the run's manifest gives each table it does not touch the time of the run, so an old table counts as fresh | each table it does not touch keeps the time its data is as of. Some tables newly count as stale, and one past its limit answers live, or 409 `SOURCE_REFUSED` under `freshness.fallback="refuse"`, until it is built again. A time an earlier run already moved stays until then | schedule or run the builds of every source that declares a window, not only the ones you name |
 | (0.30.1) An `#(extract)` from a Postgres or Redshift connection whose sessions are not in UTC ([what to do](#extracts-from-a-postgres-that-is-not-in-utc)) | the build runs in the zone of the server, the database or the role, and the copy can hold other rows than the live query | the build runs in UTC, as the live query does. A build whose sessions cannot be opened in UTC fails and says so, and the copy built before stays | rebuild the extracts of such a connection in full, once, after the upgrade |
+| From 0.30.1, a stored table that reaches a source through a file that re-exports it, through a file or folder name with a space or an accent, or beside another source or given of the same name; that reads an imported query beside a source of its own file, or several givens of which one is imported under another name; or that reads a given whose default reads another given | the table has the address the earlier release gave it | its address follows each of those names to the file that declares it, so the table has a new address and is built once more; until then its source is answered live, or refused with `freshness.fallback="refuse"`. A definition that reads a name no import resolves has no address, so no table is built for it (`address_unresolved`) and it is answered live | run a build after the upgrade, or let the scheduler do it; every other stored table keeps its address and its rows |
 
 ### Extracts from a Postgres that is not in UTC
 
@@ -689,6 +717,7 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - A version first published on 0.30.0 with a DuckDB column that 2.0.1 reads as another type ([which ones](#duckdb-columns-that-change-type)), such as `x'00'`, `row(1, 2)`, a 42-digit integer literal or a JSON file's time with a zone, holds the new type, so 0.29.x refuses its source. So does a source whose SQL adds to or subtracts from a decimal of 18 digits, such as `price + 1` with a `DECIMAL(18,3)`: 2.0.1 gives it 19 digits. With the type written out, it answers on both.
 - A version published on 0.29.x answers on 0.29.x as before. A version first published on 0.30.0 with an unaliased DuckDB expression that changed name holds the new name, so 0.29.x refuses the source. With an alias, it answers on both.
 - No 0.29.x release has the fix for [a stored source read with another argument](#a-stored-source-read-with-another-argument). After a rollback such a read can get the default's rows again, with no error, and so can an extract that 0.30.0 refused. Before you roll back, write such a read over what the stored source is built from.
+- On 0.29.x and 0.30.0 an [extract that does not match its live query](#an-extract-that-does-not-match-its-live-query) is built and read again, with no warning. Make the same change before you roll back.
 - Migration `package_list_columns` only adds columns and a table, which 0.29.x ignores. A package whose first publish failed is not listed there.
 - 0.29.x opens `publisher.db` and the DuckDB files Publisher wrote, with one exception. If a DuckDB connection's `setupSQL` creates a view or a table with a nanosecond UTC timestamp column (`TIMESTAMPTZ_NS`), such as `CREATE OR REPLACE VIEW v AS SELECT * FROM read_parquet('…')`, 0.29.x cannot open that connection's file once 0.30.0 has run, and every query on the connection answers 400 with `unrecognized enum value` for `LogicalTypeId`. Stop the server, delete `publisher_data/<env>/<connection>.duckdb` and its `.wal`, and start 0.29.x: `setupSQL` creates them again. Anything else kept in that file is lost, so put back the copy you made before the upgrade instead. With `t::TIMESTAMPTZ` in `setupSQL`, 0.29.x opens the file. It also reads and writes the DuckLake catalogs 0.30.0 created, which are format 1.0. It cannot attach one of format 1.1, which 0.30.0 creates only with `ducklake.newCatalogFormat` set to `1.1`, and an `ATTACH` in SQL of your own creates unless it passes `DUCKLAKE_VERSION '1.0'`: create such a catalog again on 0.29.x, under another name, and build its tables and extracts again. A DuckLake catalog that SQL of your own keeps in a DuckDB file is not covered by that format either: restore it from a backup taken before the upgrade.
 - 0.29.x reads every secret 0.30.0 stored, since each is plaintext. If `publisher.config.json` names `store.secretsKey`, `store.secretsKeyPrevious` or `ducklake.newCatalogFormat`, remove them first, and the flag `--ducklake-new-catalog-format` from the start command: 0.29.x does not start with a key or a flag it does not know. The environment variables can stay.
@@ -700,6 +729,7 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - An earlier 0.30 reads the new contract, warns of nothing, and builds such an extract without the check when its contract lacks the table.
 - An earlier 0.30 builds over a changed input again and replaces the table that was kept.
 - An earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
+- A table that 0.30.1 or later built again at a new address is answered live on 0.30.0 and 0.29.x until it is built there once more.
 
 ## 4. Check before you upgrade
 
@@ -751,6 +781,7 @@ Then read the rows above that apply to you, and check:
 - Search your models and each `setupSQL` for `peg_parser`.
 - Run 0.30.0's `--check --config <file>`: for raw SQL that calls a refused function, it names each package, file and function.
 - Run the new version with `--check --config <file>` and look for `extract-refused`.
+- In the same `--check` output, an `extract-refused` warning with the code `extract-invalid` or `extract-caller-dependent` is an extract that does not match its live query.
 - Find clients that read a package field the short entry does not have, such as `status`, from an environment or a package list, or that take a listed package for one that compiles.
 - Search your clients for `queryData`, and for a generated client's `getQuerydata` and `getQuerydataInPackage`.
 - Find clients that expect a 400 for `CONTRACT_UNREADABLE` or `CONTRACT_LOCATION_NOT_ALLOWED`.
@@ -767,6 +798,7 @@ Then read the rows above that apply to you, and check:
 - Look in `/status` and in each version's `inputFindings` for refused inputs that a scheduled run builds over.
 - Look for runs that name some sources of a package whose other sources declare `freshness.window`.
 - Run `SHOW timezone` in `psql` as the user of each Postgres connection that an `#(extract)` reads. Any answer but UTC or GMT means that its extracts can hold wrong rows.
+- No check lists these tables before the upgrade. After it, `GET …/packages/{packageName}/status` reports each one in `serveVerdicts` as `awaiting_build` until it is built. A package that loads on the earlier version still loads.
 
 ## 5. Known problems
 

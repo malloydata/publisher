@@ -558,3 +558,24 @@ export function unfinalizedPostgresSQL(sql: string): string {
       "SELECT * FROM $1",
    );
 }
+
+/**
+ * Malloy's Postgres query SQL as it writes the same query for a source: its
+ * final stage taken off, and the stage that one reads written last, no longer
+ * a named one two spaces in. SQL with no such stage is returned as it is.
+ */
+export function postgresSQLAsSource(sql: string): string {
+   const final =
+      /\)\nSELECT row_to_json\(finalStage\) as row FROM (__stage\d+) AS finalStage\s*$/.exec(
+         sql,
+      );
+   if (!final) return sql;
+   const stage = `${final[1]} AS (\n`;
+   const at = sql.lastIndexOf(stage, final.index);
+   if (at < 0) return sql;
+   const last = sql.slice(at + stage.length, final.index);
+   return (
+      sql.slice(0, at).replace(/(?:WITH |, )$/, "") +
+      last.replace(/(^|\n) {2}/g, "$1")
+   );
+}
