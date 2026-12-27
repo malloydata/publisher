@@ -5700,7 +5700,8 @@ components:
             (`load-table-expired`: an extract, a `freshness.fallback` of
             `refuse`, or a refused upstream), its `refuse` table has never
             been built (`load-table-unbuilt`), or it was taken out for drift
-            or an incompatibility (`load-table-withdrawn`). `finding`
+            or an incompatibility, or the source's text does not compile
+            over it (`load-table-withdrawn`). `finding`
             says which, and why.
             Checked after the gates and before anything runs. It answers
             again, with no reload, once the check passes or a build lands;
@@ -7832,7 +7833,8 @@ components:
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
-            serving for drift or an incompatibility), `load-table-key-conflict`
+            serving for drift or an incompatibility, or, from 0.31.0, the
+            source's text does not compile over it), `load-table-key-conflict`
             (not sent since 0.31.0: two stored sources with the same SQL each
             read their own table), `load-table-entry-missing`
             (warn, since 0.27.1: a host's manifest is bound to the version and
@@ -17097,6 +17099,8 @@ components:
             be computed: a build Malloy could not key, a connection whose
             identity did not resolve, a definition whose text was not read, a
             `virtual()` read, a `.sql()` read whose output is not recorded,
+            a column whose type no database gives (from 0.31.0, in a version
+            published on that release or later),
             an input that is not among its ancestors, or, where its
             `freshness.fallback` is `refuse`, an address it shares with a
             source on another connection; `message` names which. It alone is
