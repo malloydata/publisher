@@ -249,8 +249,8 @@ export class ServeVerdicts {
          bound: bound ?? {},
          ...(plan.buildPlan
             ? {
-                 refused: new Set(
-                    Object.keys(plan.buildPlan.refusedSources ?? {}),
+                 refused: new Map(
+                    Object.entries(plan.buildPlan.refusedSources ?? {}),
                  ),
               }
             : {}),

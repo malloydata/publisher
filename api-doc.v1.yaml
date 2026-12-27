@@ -9385,12 +9385,13 @@ components:
       type: object
       description: A materialized table the router tried for the query.
       required:
-        - tableId
         - kind
         - outcome
       properties:
         tableId:
           type: string
+          description: "The table's content address. Absent when the table has none: the package refused to build it before its
+            address was computed. That entry is `skipped`, with `reason` `NOT_SERVED` and `code` `refused`."
         kind:
           $ref: "#/components/schemas/QueryPathTableKind"
         outcome:

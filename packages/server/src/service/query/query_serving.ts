@@ -380,6 +380,7 @@ export async function queryPathFor(
       // nothing to name, so skip the chain walks and the catalog reads.
       if (
          (catalog?.planned.size ?? 0) === 0 &&
+         (catalog?.refused?.size ?? 0) === 0 &&
          servedBound.length === 0 &&
          variantRollups.length === 0 &&
          viewTable === undefined &&

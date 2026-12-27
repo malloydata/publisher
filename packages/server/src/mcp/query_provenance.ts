@@ -157,7 +157,10 @@ export function compactQueryPath(
    );
    if (!skip?.reason) return compact;
    const warning = report.warnings?.find(
-      (w) => w.tableId === skip.tableId && w.code === skip.code,
+      (w) =>
+         skip.tableId !== undefined &&
+         w.tableId === skip.tableId &&
+         w.code === skip.code,
    );
    compact.firstSkip = {
       reason: skip.reason,
