@@ -5576,8 +5576,9 @@ components:
         The request was malformed or cannot be performed given the current
         state of the system. A published version that this server refuses as it
         is, such as one with an `#(extract)` that is written wrong, answers it
-        with no `reason` and `retry: none`: only a new version cures it.
-        Typed reasons:
+        with no `reason` and `retry: none`: only a new version cures it. A
+        query is told the finding codes; `notLoadedMessage` in `GET /status`
+        has the whole text. Typed reasons:
 
           * EXTRACT_REFINEMENT_REFUSED: a refinement of an extract's target
             that cannot be answered from its stored copy: one that does not

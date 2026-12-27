@@ -45,8 +45,13 @@ interface NotLoaded {
    triesAgain?: true;
    /** No load may serve its models. */
    isRefused?: true;
-   /** Where its extracts are refused. */
+   /**
+    * Where its extracts are refused. `forQueries` is what a query of it hears in
+    * place of `reason`, which names what only the package's author and the
+    * operator may know.
+    */
    extracts?: {
+      forQueries: string;
       findings: readonly ExtractDeclarationFinding[];
    };
 }

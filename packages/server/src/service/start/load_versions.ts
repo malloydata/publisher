@@ -95,7 +95,7 @@ export type VersionState =
    /**
     * `triesAgain`: what it needs is away for now, so no restart is needed.
     * `isRefused`: no load may serve its models.
-    * `extracts`: where they are refused.
+    * `extracts`: where they are refused, with what a query hears in place of `reason`.
     * `refusal`: what a request hears, when the file that says what the version
     * publishes does not compile.
     */
