@@ -276,7 +276,8 @@ answerer: `R measure` refuses otherwise.
   run from its stored rows. Never begin another run over it.
 
 Each workflow row names the skills commit it ran with (`harness_commit`, and
-`harness_dirty` when the skills differed).
+`harness_dirty` when the skills differed) and its `--agents-version`. A
+resume with another one adds it: `0.1.13, 0.1.14`.
 
 ## Ending a step early
 

@@ -9611,6 +9611,21 @@ class BatchedLoadTest(Base):
         names = [json.loads(l)["table"] for l in out.splitlines()]
         self.assertTrue(names and all(f"_l001_r{after['tag']}" in n for n in names), names)
 
+    def test_a_resume_adds_the_version_that_goes_on_with_the_run(self):
+        """The row kept the first machine's agents version when another one finished the run."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--agents-version", "0.1.13",
+               "--caveat", "Planted for a demo.")
+        wf, stored = self.state()["workflow"], self.out
+        for version, out in (("0.1.14", "b"), ("0.1.14", "c")):
+            self.out = self.tmp / out
+            self.R("begin", "--resume", wf, "--rows", str(stored), "--target", TARGET, "--agents-version", version)
+            row = self.state()["workflow_row"]
+            self.assertEqual((row["agents_version"], row["caveat"]), ("0.1.13, 0.1.14", "Planted for a demo."))
+            self.assertEqual([r["agents_version"] for r in self.rows("opt_workflow__")],
+                             ["0.1.13, 0.1.14"] if out == "b" else [])
+            for f in self.out.glob("*.csv"):
+                shutil.copy(f, stored)
+
     def test_a_resume_with_no_rows_of_the_run_refuses(self):
         """Starting over would write over the run's own rows."""
         empty = self.tmp / "empty"

@@ -2964,6 +2964,14 @@ def resume(a) -> int:
               f"check, the golden agent's routes and any agent call cost is not in its spend; and R cannot tell "
               f"which model's files it keeps (a latency run's kept-model guard says nothing).", file=sys.stderr)
     st.save()
+    # What a run ran with is every version that worked on it, in order: the machine that goes on may have another.
+    import ledger
+    ran = {"agents_version": a.agents_version,
+           "harness_commit": (ledger.skills_git_sha(HERE.parent.parent) or "").removesuffix("-dirty")}
+    more = {k: ", ".join(x for x in (wfrow.get(k), v) if x) for k, v in ran.items()
+            if v and v not in (wfrow.get(k) or "").split(", ")}
+    if more:
+        write_workflow_row(a, st, more)
     summary = {"workflow": wf, "target": target, "next_seq": st["seq"], "open_step": st.get("step"),
                "baseline_check": st.get("baseline_check"), "baseline_replay": st.get("baseline_replay"),
                "checks": {n: c["verdict"] for n, c in st["checks"].items()},
@@ -6265,7 +6273,8 @@ def restore_spend(a, st: State, rows: list[dict], candidates: list[dict], measur
     st["spent_away"] = {k: v for k, v in of_folders.items() if k not in here}
     st["spend_unstored"] = sorted({r["run_id"] for r in measured if RUN_LABEL.match(r["run_id"])
                                    and not COPY_OF.match(r["run_id"])
-                                   and f"answers|{r['run_id']}" not in {**of_folders, **here}})
+                                   and f"answers|{r['run_id']}" not in of_folders
+                                   and not (workdir(a) / "runs" / r["run_id"]).is_dir()})
     if st["spend_unstored"]:
         print(f"# {unstored_words(st)}.", file=sys.stderr)
 

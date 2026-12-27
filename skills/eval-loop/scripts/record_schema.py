@@ -213,7 +213,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("origin", "varchar", ("local", "hosted")), ("started_at", "timestamp", V),
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
-        # whether the skills differed from it: what reproduces the run.
+        # whether the skills differed from it as it began: what reproduces the
+        # run. A resume with another agents_version or commit adds it ("a, b").
         ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
         # A caveat from whoever ran it, shown wherever the run or its
         # candidates appear (`R begin --caveat`, `R caveat`): for example, that
