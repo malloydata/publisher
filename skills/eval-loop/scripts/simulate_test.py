@@ -1070,6 +1070,38 @@ class Main(unittest.TestCase):
                     sim.main(ask)
                 self.assertIn(said, str(e.exception))
 
+    def test_in_a_gated_package_a_table_that_needs_an_import_is_refused_and_does_not_serve(self):
+        """Publisher builds the rollup, then answers every query it takes with a 403 until the import is there."""
+        model, cand = self.root / "model", self.root / "cand"
+        base = "source: base is t extend { where: ok }\n"
+        for gate in ("#(access_filter) org = $ORG\n", ""):
+            for d, roll in ((model, ""), (cand, '#(rollup) grain=["g"]\n')):
+                d.mkdir(exist_ok=True)
+                (d / "base.malloy").write_text(base)
+                (d / "mid.malloy").write_text('import "base.malloy"\n' + gate + "source: orders is base extend {\n"
+                                              + roll + "measure: n is count()\n}\n")
+                (d / "m.malloy").write_text('import "mid.malloy"\n')
+            meta = json.loads((self.set / "set.json").read_text()) if (self.set / "set.json").exists() else {}
+            (self.set / "set.json").write_text(json.dumps({**meta, "targetModelPath": "m.malloy"}))
+            toml = (self.set / "eval.toml").read_text()
+            if "repo = " not in toml:
+                (self.set / "eval.toml").write_text(toml.replace('environment = "e"\n', f'environment = "e"\nrepo = "{model}"\n'))
+            t = {"kind": "rollup", "source": "orders", "grain": ["g"], "measures": ["n"], "tier": "dry-run", "verdict": "serves"}
+            with self.subTest(gate=bool(gate)), unittest.mock.patch.object(sim, "local_server", return_value=True), \
+                    unittest.mock.patch.object(sim, "dry_run_tables", return_value=([t], [], [])), \
+                    unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                ask = ["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)]
+                if gate:
+                    with self.assertRaises(SystemExit) as e:
+                        sim.main(ask)
+                    self.assertIn("leave this table out, and suggest it and `import \"base.malloy\"` in m.malloy together",
+                                  str(e.exception))
+                    self.assertNotIn("Add `import", str(e.exception))
+                    self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
+                else:
+                    self.assertEqual(sim.main(ask), 0)
+                    self.assertIn('Add `import "base.malloy"` in m.malloy', out.getvalue())
+
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
         sims = self.root / "w" / "simulations"
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):

@@ -102,7 +102,11 @@ simulated time as a table's.
         candidate`, `R predict` and `R measure --confirm` refuse every other
         change to the model: a source, query, field, given, import, export or
         gate. The import below, a lookup's measures and a rewritten caller's
-        named query are then a person's to write: suggest them in the reply.
+        named query are then a person's to write: suggest them in the reply,
+        with the table that needs them. Do not commit the edit before the dry
+        run, which compares the copy with its last commit. No
+        `refresh="incremental"` on a gated source: a row that changes owner
+        stays with the old one.
       - A stored copy is `#(materialize)` on the source as written. An
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
@@ -125,8 +129,9 @@ simulated time as a table's.
         model path (set.json `targetModelPath`) in the same edit, or
         Publisher refuses every query routed to the table (403
         `INHERITED_FILTER_UNVERIFIED`). Simulate prints the line
-        (`inherited_filter_unverified`). This import is the one edit that is
-        not an annotation.
+        (`inherited_filter_unverified`). Outside a package with an
+        access gate, this import is the one edit that is not an annotation. In
+        one, the dry run refuses the table: leave it out.
       - A stored result on a view or named query the workload already calls
         is `#(materialize)` on that definition. An ad hoc query gets none:
         a stored result serves only a call by name. With `--answers`,
@@ -198,7 +203,8 @@ simulated time as a table's.
       - Dropped for changed rows or a failed query: name each query and its
         error or rows, and who owns it. A 403 `INHERITED_FILTER_UNVERIFIED`
         with `unresolved_declaration` is Publisher refusing the table: add
-        the import from step 4, open a new candidate with the same option,
+        the import from step 4 (in a package with an access gate, leave the
+        table out), open a new candidate with the same option,
         build and confirm again. Its other reasons (`redefined_field`,
         `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
       - Kept: write the measured numbers beside the forecast, then calibrate:
@@ -361,11 +367,22 @@ that would move, and this checklist. **No script checks any of it.**
   written above `source:`.
 - Every field the gate reads is a bare name in the copied part's `group_by`,
   not renamed or worked out, there or after.
+- The copied part has no `limit:`, `top:`, `all()`, window function or second
+  stage: it runs over every caller's rows, before the gate.
 - Every `where:` of the old source, and of each source under it, is copied.
 - No field the old source hides is given out (`except:`, `private`, `internal`,
-  or not in its `accept:`). To hide the gate's field, add `include { internal:
-  <field> }` to the new source: the gate still reads it, and a caller
-  can still ask for it by name.
+  or not in its `accept:`).
+- To hide the gate's field, add this to the new source, with both lines: with
+  `internal:` alone, every other field is private too. The gate still reads the
+  field, and a caller can still ask for it by name.
+
+  ```malloy
+  include {
+    public: *
+    internal: area
+  }
+  ```
+
 - The `given:` is still the imported one, and still `#(secure)`.
 - The ungated table is read inline. No source or export gives it a name that
   anyone can query.

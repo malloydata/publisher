@@ -58,6 +58,8 @@ class AccessGates(unittest.TestCase):
                 "a gate added": BASE.replace("source: sites", "#(authorize) true\nsource: sites"),
                 "a gate added inside": BASE.replace("extend { primary_key", "extend {\n#(ACCESS_FILTER) true\nprimary_key"),
                 "a gate as a block": BASE.replace("source: sites", "#|(authorize)\n true\n|#\nsource: sites"),
+                "a gate in angle brackets": BASE.replace("source: sites", "#<access_filter> true\nsource: sites"),
+                "a gate in braces": BASE.replace("source: sites", "#{authorize} true\nsource: sites"),
                 "a gate in square brackets": BASE.replace("source: sites", "#[authorize] true\nsource: sites"),
                 "a where taken out": BASE.replace("where: ok ", ""),
                 "a gate moved": BASE.replace("#(access_filter) area in $AREAS\n", "").replace(
@@ -70,6 +72,13 @@ class AccessGates(unittest.TestCase):
         self.assertIn("in publisher.json.", self.why(BASE, publisher_json='{"explores": ["m.malloy"]}'))
         self.assertIn("the model before the edit could not be read", self.why(BASE, before=None))
 
+    def test_a_gate_in_any_brackets_makes_the_package_gated(self):
+        for tag in ("#(secure)", "#<secure>", "#{secure}", "#[secure]", "#<access_filter> a = $A", "#{authorize} true"):
+            with self.subTest(tag):
+                before = f"{tag}\ngiven: A :: string\nsource: s is t\n"
+                self.assertIn("a person must write this", self.why(before + "source: more is s\n", before=before) or "")
+                self.assertIn("a person must write this", self.why(before.replace(tag + "\n", ""), before=before) or "")
+
     def test_a_table_on_what_the_model_has_is_allowed_and_so_is_any_edit_with_no_gate(self):
         self.assertIsNone(self.why(BASE.replace("source: visits is", '#(materialize) freshness.window="24h"\nsource: visits is')
                                    .replace("measure: total", '\n  #(rollup) grain=["area"]\n  measure: total')))
@@ -80,11 +89,12 @@ class AccessGates(unittest.TestCase):
             d = pathlib.Path(d)
             (d / "m.malloy").write_text(BASE)
             self.assertIsNone(access_gates.last_commit(d))
+            (d / "größe 量.malloy").write_text("source: g is t\n")
             (d / "publisher.json").write_text(json.dumps({"name": "p", "version": "1.0.0", "materialization": {}}))
             for w in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "m"]):
                 subprocess.run(["git", "-C", str(d), *w], check=True, capture_output=True)
             (d / "m.malloy").write_text(BASE + "// edited\n")
-            self.assertEqual(access_gates.last_commit(d), {"m.malloy": BASE, "publisher.json": '{"name": "p"}'})
+            self.assertEqual(access_gates.last_commit(d), {"m.malloy": BASE, "größe 量.malloy": "source: g is t\n", "publisher.json": '{"name": "p"}'})
 
     def test_an_inherited_filter_is_reported_with_its_field_share_and_section(self):
         shape = lambda s: {"sourceName": s, "groupedBy": [], "measures": [], "filteredBy": []}  # noqa: E731

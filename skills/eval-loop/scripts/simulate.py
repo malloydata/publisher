@@ -625,7 +625,7 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
 NAMED_DEF = re.compile(r"^[ \t]*(view|query)\s*:\s*([A-Za-z_]\w*)\s+is\b", re.M)
 NESTS = re.compile(r"\bnest\s*:")
 READS_GIVEN = re.compile(r"\$[A-Za-z_]")
-GATE_TAG = re.compile(r"#\((access_filter|authorize)\)")
+GATE_TAG = re.compile(r"#[(\[{<](access_filter|authorize)[)\]}>]")
 
 
 def groups_by_nothing(body: str) -> bool:
@@ -1037,7 +1037,9 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
     - inherited_filter_unverified: a rollup on a source that inherits a
       `where:` from a file the target model does not import directly
       (inherited_filter). Only a prediction until Publisher #2388 ships, so
-      the table is not marked refused; the line names the import to add."""
+      the table is not marked refused; the line names the import to add. In
+      a package with an access gate the import is a person's to write, so the
+      table is marked refused there."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     joins = obj.get("joins") or {}
     stored = set(declared) | {t["source"] for t in tables if t.get("kind") == "materialized"}
@@ -1050,12 +1052,17 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
         if hit:
             base, file = hit
             what = "a rollup" if t.get("kind") == "rollup" else "a stored result"
+            line = f"`import \"{file}\"` in {obj['target_model']}"
+            todo = (f"The package has an access gate, so leave this table out, and suggest it and {line} together for a "
+                    f"person to write" if obj.get("gated_package") else f"Add `import \"{file}\"` in {obj['target_model']}")
+            if obj.get("gated_package"):
+                t["verdict"] = "refused"
+                t["verdict_message"] = f"predicted refusal (inherited_filter_unverified): {todo}"
             t.setdefault("predicted_refusals", []).append({
                 "code": "inherited_filter_unverified",
                 "why": (f"{what} on {t['source']} inherits the where: of {base}, declared in {file}, "
                         f"which {obj['target_model']} does not import; Publisher answers its "
-                        f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). Add `import \"{file}\"` "
-                        f"in {obj['target_model']}"),
+                        f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). {todo}"),
                 "fix": f'import "{file}"', "in": obj["target_model"]})
         if t.get("kind") != "materialized":
             continue
@@ -4685,6 +4692,7 @@ def main(argv: list[str] | None = None) -> int:
     # import (predicted_refusals: inherited_filter_unverified).
     obj["source_filters"] = source_filters(text)
     obj["target_model"] = cfg.set_meta.get("targetModelPath")
+    obj["gated_package"] = bool(text) and access_gates.gated(access_gates.model_files(text))
     imports = model_imports(text, obj["target_model"])
     obj["target_imports"] = None if imports is None else sorted(imports)
     # Whether the target model limits what it publishes with an `export { }`:
@@ -4787,7 +4795,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"{', source ' + x['source'] if x['source'] else ''}). A built table is "
                   f"refused the same way: fix it before building"
                   + (" (INHERITED_FILTER_UNVERIFIED with unresolved_declaration: import the "
-                     "file that declares the inherited where: in the target model path)"
+                     "file that declares the inherited where: in the target model path. In a package with an "
+                     "access gate, take the table out, and suggest both to a person)"
                      if x["reason"] == "INHERITED_FILTER_UNVERIFIED"
                      and x["reason_class"] in (None, "unresolved_declaration") else ""),
                   file=sys.stderr)
@@ -4802,6 +4811,10 @@ def main(argv: list[str] | None = None) -> int:
     blocked = rules.string_gate_blocks(gate_rows)
     tables = block_tables(tables, blocked)
     predicted_refusals(tables, obj)
+    if a.candidate and obj["gated_package"] and (left_out := [
+            f"{table_name(t)}: {p['why']}" for t in tables for p in t.get("predicted_refusals") or []
+            if p["code"] == "inherited_filter_unverified"]):
+        raise SystemExit(f"Invalid --candidate {a.candidate}: " + "\n  ".join(["", *left_out]))
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])

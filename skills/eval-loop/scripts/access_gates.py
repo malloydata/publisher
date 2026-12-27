@@ -14,7 +14,7 @@ import config
 import rules
 
 SECTION = 'improve-latency.md, "When an access gate blocks the tables"'
-GATED = re.compile(r"access_filter|authorize|[(\[]\s*secure\b", re.I)
+GATED = re.compile(r"access_filter|authorize|[(\[{<]\s*secure\b", re.I)
 
 
 def blocked(rows: list[dict[str, Any]], refused: dict[str, dict[str, Any]], forms: list[str],
@@ -53,6 +53,11 @@ def lines(found: list[dict[str, Any]]) -> list[str]:
         for b in found]] if found else []
 
 
+def gated(files: dict[str, str]) -> bool:
+    """Whether any of these files (model_files) has an access gate."""
+    return any(GATED.search(t) for t in files.values())
+
+
 def model_files(package: pathlib.Path) -> dict[str, str]:
     """A package's files that say who can query what: path -> text. publisher.json is there without its version and
     its materialization settings, which a latency edit may change."""
@@ -73,7 +78,7 @@ def last_commit(package: pathlib.Path) -> dict[str, str] | None:
     """model_files as the package's last commit has them. None when git has none."""
     git = lambda *w: subprocess.run(["git", "-C", str(package), *w], capture_output=True)  # noqa: E731
     with tempfile.TemporaryDirectory() as d:
-        for f in git("ls-tree", "-r", "--name-only", "HEAD", ".").stdout.decode().splitlines():
+        for f in git("ls-tree", "-rz", "--name-only", "HEAD", ".").stdout.decode().split("\0"):
             # The last two are how config.is_model_file knows another package's folder, or an eval set's.
             if f.endswith((".malloy", ".malloynb", "publisher.json", "cases.jsonl")):
                 to = pathlib.Path(d) / f
@@ -85,7 +90,7 @@ def last_commit(package: pathlib.Path) -> dict[str, str] | None:
 def refusal(before: dict[str, str] | None, after: dict[str, str]) -> str | None:
     """Why a person must write this edit, or None. `before` and `after` are model_files (None: not known). In a package
     where any file has an access gate, every change to the model's code is refused, and so is one to a gate."""
-    if not any(GATED.search(t) for t in [*(before or {}).values(), *after.values()]):
+    if not gated(before or {}) and not gated(after):
         return None
     if before is None:
         return ("a person must write this: the package has an access gate, and the model before the edit could not be read, "

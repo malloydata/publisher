@@ -9391,7 +9391,8 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
             parts.append(head + "The source inherits a filter (a where:) declared on a source that the "
                          "queried model cannot reach. Follow the source's `extend` chain, and any source "
                          "it is a query of, to the file whose source declares that where:, and add a bare "
-                         "import of that file to the model path the workload queries. Then open a new "
+                         "import of that file to the model path the workload queries (in a package with an "
+                         "access gate a person writes that: take the table out, and suggest both). Then open a new "
                          "candidate with the same tables and the same option, build, and confirm again "
                          "(improve-latency.md, step 4).")
         elif reason in INHERITED_FILTER_ADVICE:
