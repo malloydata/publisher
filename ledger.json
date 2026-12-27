@@ -1,7 +1,7 @@
 {
   "release": "0.30.1",
   "previous": "0.30.0",
-  "plan": "this ledger (patch plan). Cut from main at 4b48bf97318ecde4e6d3f3e7b586c535f878c13a, which holds the fixes merged since v0.30.0; #3241 and #3317 are added on release/0.30.1. People do: the maintainer approves the landing PR's head, and says yes to publish; a repository admin lifts hold-release and dispatches the release.",
+  "plan": "this ledger (patch plan). Cut from main at 4b48bf97318ecde4e6d3f3e7b586c535f878c13a, which holds the fixes merged since v0.30.0; #3241, #3317 and #3325 are added on release/0.30.1. People do: the maintainer approves the landing PR's head, and says yes to publish; a repository admin lifts hold-release and dispatches the release.",
   "patchGates": "patch-gate.mjs v0.30.0 against the branch, with the waiver below for its findings; plan level patch, no breaking title and no changeset above patch",
   "caps": {
     "fixes": 5,
@@ -214,10 +214,35 @@
       "rolloutCheck": "connections with the log codes postgres_build_session_in_utc and postgres_build_time_zone_unread are listed, and their extracts rebuilt in full"
     },
     {
+      "id": "fix-3325",
+      "dependsOn": [
+        "fix-3317"
+      ],
+      "inputs": {
+        "pr": 3325,
+        "title": "A stored table's address follows an imported name to its file, and an extract is compared with its live query"
+      },
+      "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3325,
+        "head": "73abc1ea611639cc32a718c449951c75c81d5dd5",
+        "mergeCommit": "21dc733078115ecc8ce86c88d1e602cddcf2885e"
+      },
+      "evidence": [
+        "#3325 squash-merged into release/0.30.1 as 21dc733078; review and security-review markers at 73abc1ea61"
+      ],
+      "regressionTest": "imported_file_address.spec.ts; extract_refused_alone.integration.spec.ts",
+      "rolloutCheck": "packages with extract-refused are listed and corrected; the tables that got a new address are built once"
+    },
+    {
       "id": "branch-green",
       "dependsOn": [
         "fix-3241",
-        "fix-3317"
+        "fix-3317",
+        "fix-3325"
       ],
       "inputs": {},
       "doneCheck": "Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip",
@@ -315,13 +340,13 @@
   "waivers": [
     {
       "rule": "A patch changes no API spec, error code, reason value, message text or default (patch gate)",
-      "why": "These changes are wanted in the patch: CONTRACT_UNREADABLE and CONTRACT_LOCATION_NOT_ALLOWED answer 424, not 400, with the same reason (#3247); contractHash is accepted on a publish, a bind and a reload (#3247); API texts for the 424 and for source_refused (#3247); x-audience: host on the contract read (#3270); agent-hidden, description and markdown name 0.32.0 as the release that refuses (#3266); the message texts that go with it (#3266); API texts of PackageWarning, Given and NotebookCell (#3257, #3266); the deprecation entry access-word-near-miss (#3257); the reason literals missing, damaged and unreadable, in code nothing calls yet (#3250); the warning load-extract-unchecked and its API text (#3241); COLUMN_CODES lists load-type-field-missing and load-type-field-mismatch (#3241); the log codes postgres_build_session_in_utc and postgres_build_time_zone_unread (#3317). Fixes that are breaking by behavior are marked [breaking] in their changesets: a build stops where an input has changed or could not be read (#3247, #3241), and a build from a Postgres fails where its sessions are not in UTC and cannot be opened in UTC (#3317).",
+      "why": "These changes are wanted in the patch: CONTRACT_UNREADABLE and CONTRACT_LOCATION_NOT_ALLOWED answer 424, not 400, with the same reason (#3247); contractHash is accepted on a publish, a bind and a reload (#3247); API texts for the 424 and for source_refused (#3247); x-audience: host on the contract read (#3270); agent-hidden, description and markdown name 0.32.0 as the release that refuses (#3266); the message texts that go with it (#3266); API texts of PackageWarning, Given and NotebookCell (#3257, #3266); the deprecation entry access-word-near-miss (#3257); the reason literals missing, damaged and unreadable, in code nothing calls yet (#3250); the warning load-extract-unchecked and its API text (#3241); COLUMN_CODES lists load-type-field-missing and load-type-field-mismatch (#3241); the log codes postgres_build_session_in_utc and postgres_build_time_zone_unread (#3317); extract-invalid is added to ExtractFindingCode in both API specs (#3325); the hint of BUILD_PLAN_REFRESHING names a second cause (#3325); the message for an instruction that names a refused extract (#3325). Fixes that are breaking by behavior are marked [breaking] in their changesets: a build stops where an input has changed or could not be read (#3247, #3241), and a build from a Postgres fails where its sessions are not in UTC and cannot be opened in UTC (#3317); some stored tables are built once more, and an extract that differs from its live query is refused alone (#3325).",
       "approvedBy": "maintainer (kylenesbit), given to the release's main session",
       "date": "2026-12-26"
     },
     {
       "rule": "At most five user-visible fixes in a patch",
-      "why": "The fixes on main since 0.30.0 ship together with #3241 and #3317, which can leave wrong rows in an extract.",
+      "why": "The fixes on main since 0.30.0 ship together with #3241, #3317 and #3325.",
       "approvedBy": "maintainer (kylenesbit), given to the release's main session",
       "date": "2026-12-26"
     }
