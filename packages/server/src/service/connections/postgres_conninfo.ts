@@ -404,6 +404,37 @@ function libpqConnectionString(
    );
 }
 
+/**
+ * `conninfo` whose sessions start in UTC, whatever zone the server, the
+ * database or the role sets: Postgres takes a session's `options` over all
+ * three, and the last of one setting. The options it has stay, those of
+ * `PGOPTIONS` too, which libpq reads only where nothing else sets any. The
+ * whole goes last, where it wins over the string's own. Throws where a libpq
+ * service may set options, which these would hide.
+ */
+export function withUtcSessions(conninfo: string): string {
+   const params = pgConninfoParams(conninfo);
+   if (!params) throw new Error("the connection string cannot be read");
+   const own = params.get("options");
+   if (
+      own === undefined &&
+      (params.has("service") || externalEnv("PGSERVICE"))
+   ) {
+      throw new Error(
+         "the connection names a libpq service, whose own options would be lost",
+      );
+   }
+   const options = [own ?? externalEnv("PGOPTIONS"), "-c TimeZone=UTC"]
+      .filter(Boolean)
+      .join(" ");
+   return isUriConnectionString(conninfo)
+      ? mapUriQuery(conninfo, (query) => [
+           ...query,
+           `options=${encodeURIComponent(options)}`,
+        ])
+      : `${conninfo} ${pgConninfoPair("options", options)}`;
+}
+
 /** A raw connectionString with no `application_name`, in either libpq form. */
 export function connectionStringWithoutApplicationName(
    connectionString: string,

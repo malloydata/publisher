@@ -91,6 +91,7 @@ import {
    escapeSQL,
 } from "../../duckdb/duckdb_session_setup";
 import { NO_TRANSACTION } from "./incremental_apply";
+import { classifyBuildError } from "./build_failure_class";
 import {
    connectionPoolSizes,
    storageDestinationFile,
@@ -882,6 +883,7 @@ export async function buildGeneration(
                session,
                sourceType,
                sourceFederationConfig(sourceConnection),
+               { classifyBuildError },
             );
             federatedClose = federated.close;
             // A BigQuery read outlives DuckDB's interrupt, so a cancel also

@@ -176,9 +176,15 @@ export interface FederationConfig {
    poolSizes?: { query?: number; build?: number };
 }
 
-/** Injection seam for tests: how a proxied federation opens its tunnel. */
+/** What a federation is handed by its caller. */
 export interface FederationDeps {
+   /** Injection seam for tests: how a proxied federation opens its tunnel. */
    openProxy?: typeof openProxy;
+   /**
+    * Whether a retry of a failed build could succeed (`classifyBuildError`),
+    * handed in because this module may not import the build's.
+    */
+   classifyBuildError?: (error: unknown) => boolean | undefined;
 }
 
 /**
