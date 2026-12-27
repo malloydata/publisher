@@ -5,16 +5,16 @@ SPDX-License-Identifier: MIT
 
 # BI tools over Publisher's built tables (design suggestion)
 
-> **Status: proposed. A design suggestion for Nathan, not a settled plan.** Nathan owns this work
-> from here: review it fully and revise the architecture wherever it needs it. Any major change that
-> affects the product's shape (what an author can expose, how a BI user logs in, which gates apply,
-> what the open-source and managed halves each own) is discussed with the product owner first.
-> Smaller changes are Nathan's call.
+> **Status: a design suggestion. Nothing in it has shipped, and no release is planned for it.**
+> Whoever takes the work on reviews the design in full first and revises the architecture wherever
+> it needs it. A change that affects the product's shape (what an author can expose, how a BI user
+> logs in, which gates apply, what the open-source and managed halves each own) is discussed with
+> the maintainers first.
 >
-> **Nothing in it ships.** Every annotation, key, reason code, setting, route and metric below is a
-> sketch until it is built, unless the text says it exists today. File paths name code that exists
-> and is meant to be reused; they are under `packages/server/src/` unless they start with `docs/`.
-> Phases and dependencies only, no estimates. Facts about outside projects were checked on
+> Every annotation, key, reason code, setting, route and metric below is a sketch until it is built,
+> unless the text says it exists today. File paths name code that exists and is meant to be reused;
+> they are under `packages/server/src/` unless they start with `docs/`, and were checked against
+> 0.30.0. Phases and dependencies only, no estimates. Facts about outside projects were checked on
 > 2026-12-08 and are listed in [Sources](#sources); re-check them when phase 0 starts.
 
 ## 1. The product surface
@@ -42,7 +42,7 @@ how.
   under a running statement.
 - **Open source and a managed host.** Open-source Publisher has the annotation, the exposure
   listing, the Postgres-wire sidecar and its SQL boundary, and an operator file of credentials for
-  local use. A managed host such as Credible adds the credential, the gateway login, the public
+  local use. A managed host adds the credential, the gateway login, the public
   endpoint and its operations ([section 10](#10-open-source-and-a-managed-host)).
 
 **Not in scope.** Writes of any kind (Looker PDTs and upload schemas included); Malloy semantics
@@ -103,10 +103,13 @@ An `#(extract)` of a query or view is the main route for a model over BigQuery o
 reach BI tools: `#(materialize)` on such a model's query lands in that warehouse, which is
 `not_managed_storage`, while an extract lands in a managed DuckLake destination.
 
-**Write-once stored generations** (planned, not scheduled) give each stored-table build its own
-physical table and a recorded DuckLake snapshot, as extract generations have today. Until then a
-stored source table is swapped in place under one physical name with no recorded snapshot, so it
-has nothing to pin across a refresh. Incremental extracts also change their table in place, but
+**Write-once stored generations** would give each stored-table build its own physical table or a
+recorded DuckLake snapshot, as extract generations have today. No release plans them. Since 0.28.0
+every build of a stored table records a generation number, but the build is still swapped in place
+under one physical name, by decision
+([stored generations](design/stored-generations.md#3-the-physical-write-is-unchanged)), and no
+snapshot is recorded. So a stored source table has nothing to pin across a refresh, and the "Later"
+rows wait for a decision of their own. Incremental extracts also change their table in place, but
 they record a snapshot per generation, so a pin still holds them.
 
 **Load behaviour.** Following the load-versus-refused policy, an authoring mistake fails the load
@@ -122,17 +125,17 @@ and anything environmental leaves the exposure absent with a reason:
 | An exposed column name longer than 63 bytes                                                            | Phase 1 only: its governed SQL reads a given (`reads_givens`; per session)               |
 | Phase 2: a row filter that reads a column not in the built table, or does not compile against it alone |                                                                                          |
 
-**Columns.** Only published columns are exposed: the published surface (#2558, open) plus Malloy's
-access modifiers, so a private or internal field never appears. `columns=` narrows that list and
-never widens it. `#(classification)` and `#(carries)` apply as they do to any query
-([classification.md](classification.md)). An extract exposes only its copied columns: a dimension
-the target computes on read is not in the table, so for computed dimensions expose a materialized
-or extracted query that selects them.
+**Columns.** Only published columns are exposed: the published surface ([discovery and
+access](discovery-and-access.md)) plus Malloy's access modifiers, so a private or internal field
+never appears. `columns=` narrows that list and never widens it. `#(classification)` and
+`#(carries)` apply as they do to any query ([classification.md](classification.md)). An extract
+exposes only its copied columns: a dimension the target computes on read is not in the table, so for
+computed dimensions expose a materialized or extracted query that selects them.
 
 **Names.** `name=` is the Postgres table name: lower case, `[a-z_][a-z0-9_]*`, at most 63 bytes,
 unique within the package. It maps through the package's bound snapshot to whatever physical table
-currently backs the exposure, so it survives rebuilds, new extract generations, and the planned
-change to stored-table addresses.
+currently backs the exposure, so it survives rebuilds, new extract generations, and a
+release that changes stored-table addresses, as 0.28.0 did.
 
 **Column names and types.** Column names reach the client exactly as the table has them, and an
 extract restricts only its `into=` target, so a mixed-case or backtick name (`` `Order Total` ``)
@@ -152,12 +155,13 @@ query: daily_orders is orders -> {
 }
 ```
 
-**Reuse.** The annotation is a route in `PUBLISHER_ROUTES` (`service/annotation_reader.ts`):
-`attachesTo: ["source", "query", "view"]`, closed keys `name` and `columns`, landed `reserved` first
-(as `pipeline` is) and flipped live in phase 1. Placement, near-miss spelling and the generated
-[annotation reference](annotation-reference.md) come with the route. Collision checks reuse the
-persist-target collision code; eligibility facts (rollups, hidden fields, pair tables) are already
-plan facts.
+**Reuse.** The annotation is a route in `PUBLISHER_ROUTES`
+(`service/core/annotations/annotation_reader.ts`): `attachesTo: ["source", "query", "view"]`, closed
+keys `name` and `columns`, landed `reserved` first (as `pipeline` is) and flipped live in phase 1.
+Placement, near-miss spelling and the generated [annotation reference](annotation-reference.md) come
+with the route. Collision checks follow the ones stored tables and extracts have
+(`materialization-table-collision`, `extract-target-duplicate`); eligibility facts (rollups, hidden
+fields, pair tables) are already plan facts.
 
 ## 4. The mechanism
 
@@ -184,8 +188,8 @@ entries. It is frozen and deterministic like `secureGivens`, and `undefined` whe
 short list. The host's choice of serving version is already in the bindings.
 
 A managed host reads the listing the way it reads `/status`. With several replicas briefly bound to
-different snapshots, the sidecar asks the worker that owns the environment (as the host's gateway
-does) or pins to the active version's `boundManifestDigest`, so a listing never flip-flops.
+different snapshots, the sidecar asks the replica that answers the environment's queries, or pins to
+the active version's `boundManifestDigest`, so a listing never flip-flops.
 
 **The listing bound.** The sidecar polls the listing at a fixed interval (sketch: 10 s) and adopts
 the newest `boundManifestDigest` it is given, rebuilding the session catalogs from it. A listing
@@ -197,11 +201,11 @@ nothing.
 
 ### At login: governed SQL per exposure
 
-For each exposure the caller may see, the sidecar asks Publisher, over an internal route (the
-gateway-to-worker pattern), for the exposure's governed SQL given the session's givens. The route's
-answers embed givens' values, so it is never on the client-facing port and never on the admin
-listener, which is unauthenticated and can drop tables. An admin-only process has no environment
-store (`admin_server.ts`), so only a process that serves environments can answer it.
+For each exposure the caller may see, the sidecar asks Publisher, over an internal route, for the
+exposure's governed SQL given the session's givens. The route's answers embed givens' values, so it
+is never on the client-facing port and never on the admin listener, which can drop tables and asks
+for no token unless `auth.bearerTokens` is set. An admin-only process has no environment store
+(`boot/admin_server.ts`), so only a process that serves environments can answer it.
 
 1. Compile `run: <exposed> -> { select: <published columns> }`.
 2. Run it through `QueryGovernor.govern()` (`service/governance/query_governor.ts`) with the
@@ -213,7 +217,7 @@ store (`admin_server.ts`), so only a process that serves environments can answer
    `govern()` grafted a row filter (`decision: "filtered"`), or the compiled query reads a given
    itself, such as a source's own given-reading `where:`. The second comes from Malloy's
    `givenUsage` on the runnable before any graft (read as `queryGivenUsageIds` in
-   `service/governance/ir/prepared_query.ts` reads it), independently of which givens the session
+   `service/model/ir/prepared_query.ts` reads it), independently of which givens the session
    supplies: any used given id counts, and a missing or unreadable `givenUsage` counts as reading
    one (absent, failing closed). It cannot reuse `QueryGovernor.givenNamesReadByQuery`, which starts
    from the supplied gate-only names and returns nothing when none are supplied, so a defaulted
@@ -221,13 +225,14 @@ store (`admin_server.ts`), so only a process that serves environments can answer
    not forbid it a default, and BI has no channel to supply it: its default would apply silently. An
    `#(authorize)` lock is decided at login and leaves no given in the SQL, so an authorize-gated
    exposure is still served.
-4. Turn the governed runnable into SQL with `preparedSQL` (`service/query_execution.ts`) and the
-   pinned snapshot's manifest.
+4. Turn the governed runnable into SQL with `preparedSQL` (`service/query/query_execution.ts`) and
+   the pinned snapshot's manifest.
 5. Admit it only if every table it reads is one of the exposure's pinned DuckLake tables. The check
    enumerates the reads, by DuckDB's own parse, as `boundCatalogReads`
-   (`service/managed_catalog_scope.ts`) does, and compares the whole list; a membership test such as
-   `CompileFacts.readsTable` cannot show that nothing else is read. A live leg, or any other table,
-   means absent: the sidecar cannot reach an origin.
+   (`service/connections/managed_catalog_scope.ts`) does, and compares the whole list; a membership
+   test such as `readsTable` (`service/materialization/domain/table_name.ts`) cannot show that
+   nothing else is read. A live leg, or any other table, means absent: the sidecar cannot reach an
+   origin.
 
 **Never the compile route or `QueryGovernor.check()`.** It checks a query without grafting the row
 filter onto it, so its SQL is not the governed SQL. The type system is the first guard: `check()`
@@ -237,10 +242,11 @@ row filters are this one mechanism, built once.
 
 **Caching.** The governed SQL is cached by (exposure, givens hash, bound snapshot), so identical
 identities share it. A DuckDB instance is keyed by (scoped secret set, catalogs, snapshot), copying
-the `duckdb_instance_sharing.ts` share-key pattern. Isolation between instances exists only for the
-read secrets; givens act through the governed SQL text, so they never multiply instances or their
-metadata connections. When the snapshot or the readable exposure set changes, a new instance
-starts and the old one drains; when only givens change, the session's governed SQL is rebuilt.
+the share-key pattern of `service/duckdb/duckdb_instance_sharing.ts`. Isolation between instances
+exists only for the read secrets; givens act through the governed SQL text, so they never multiply
+instances or their metadata connections. When the snapshot or the readable exposure set changes, a
+new instance starts and the old one drains; when only givens change, the session's governed SQL is
+rebuilt.
 
 ### Per statement: one SELECT, moved, pinned
 
@@ -261,21 +267,23 @@ front ever opens a connection). For each statement it, in order:
 5. runs it on a locked instance, then writes the access record and `statement_usage`.
 
 The deny lists are the shipped ones: `INTROSPECTION_NAMES` and `STATEMENT_REFUSED_NAMES`
-(`service/duckdb_introspection.ts`) and `service/duckdb_lockdown.ts`, including the attached
-`__ducklake_metadata_<alias>` database. Startup parameters, `SET`, and the session statements BI
-drivers send around a refresh (`BEGIN`/`COMMIT`/`ROLLBACK`, which pgjdbc issues to use a fetch size;
-`DECLARE`/`FETCH`/`CLOSE` cursors; `SHOW`; `DISCARD ALL`; `DEALLOCATE`) are answered or emulated by
-the front and never reach DuckDB. The session time zone is the credential's (UTC by default); a
-request for another zone is refused by name rather than acknowledged.
+(`service/duckdb/duckdb_introspection.ts`) and `service/duckdb/duckdb_lockdown.ts`, including the
+attached `__ducklake_metadata_<alias>` database. Startup parameters, `SET`, and the session
+statements BI drivers send around a refresh (`BEGIN`/`COMMIT`/`ROLLBACK`, which pgjdbc issues to use
+a fetch size; `DECLARE`/`FETCH`/`CLOSE` cursors; `SHOW`; `DISCARD ALL`; `DEALLOCATE`) are answered
+or emulated by the front and never reach DuckDB. The session time zone is the credential's (UTC by
+default); a request for another zone is refused by name rather than acknowledged.
 
 **What a pin gives.** One statement reads one consistent state. Two statements, including a
 dashboard's parallel sessions, can straddle a rebuild, as two Publisher queries can today. Stored
-tables gain cross-refresh pinning with write-once stored generations.
+tables would gain cross-refresh pinning only with write-once stored generations.
 
 ## 5. Security: the gateway-front pattern
 
-Publisher is a microservice that authenticates no one
-([security posture](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+Publisher is a microservice that authenticates no end user
+([security posture](security-posture.md#operating-model-a-microservice-behind-your-gateway)). Its
+opt-in [bearer token](security-posture.md#bearer-token-authentication) authenticates the caller in
+front of it, and sets no givens; with one set, the sidecar's calls to Publisher carry it.
 Hosted, the sidecar keeps that shape: **it never verifies a credential itself; the host's gateway
 does.** Open source is the exception, stated plainly below.
 
@@ -314,10 +322,10 @@ session's governed SQL or closes the session.
   givens unresolvable), the front closes the session at once and refuses new logins until the
   gateway answers. It never keeps the last good givens and never falls back to "no gate". Each such
   refusal is counted by reason.
-- **The bound.** A revoked, deleted or expired token is refused within one interval, when the gateway
-  checks tokens uncached. A changed grant, group membership, attribute or block is seen within the
-  interval plus the gateway's own cache lifetime: **at most about 10 minutes** when both are 5. An
-  outage never extends it. That bound goes in the product docs.
+- **The bound.** A revoked, deleted or expired token is refused within one interval, when the
+  gateway checks tokens uncached. A changed grant, group membership, attribute or block is seen
+  within the interval plus the gateway's own cache lifetime. An outage never extends it. That bound
+  goes in the product docs.
 - **Faster, optionally.** A host may push revocations to every sidecar. It is an optimization; the
   interval is the guarantee.
 - **Session lifetime.** A session also closes at a maximum lifetime (sketch: 12 h) whatever its
@@ -327,10 +335,10 @@ session's governed SQL or closes the session.
 
 - The resolved givens, the governed SQL for its exposures, and read secrets scoped to the
   catalog-recorded paths of the exposed tables (`ducklake_table.path`, not folders derived from
-  names), reusing `service/cloud_storage_secret.ts` and `service/dialects/ducklake_catalog.ts` scope
-  handling. A path scope is not a snapshot scope: an incremental extract's table path also holds the
-  files of later deltas that are built but not bound, and only the per-statement snapshot pin keeps
-  them out.
+  names), reusing the scope handling of `service/connections/cloud_storage_secret.ts` and
+  `service/connections/types/ducklake_catalog.ts`. A path scope is not a snapshot scope: an
+  incremental extract's table path also holds the files of later deltas that are built but not
+  bound, and only the per-statement snapshot pin keeps them out.
 - A SELECT-only reader role per DuckLake catalog it attaches. That role still reads every table's
   paths and per-file column statistics in the catalog database; the deny lists keep them from
   clients, and that is a stated residual.
@@ -344,7 +352,7 @@ session's governed SQL or closes the session.
 In open source there is no gateway, so **the sidecar authenticates logins itself.** An operator
 file maps each credential to its endpoint and its givens; each secret is a `${VAR}` reference,
 never a literal, and the front compares the password in constant time. This makes the sidecar the
-one Publisher component that authenticates anyone: a convenience login for a local or
+one Publisher component that authenticates an end user: a convenience login for a local or
 operator-controlled deployment, not an identity provider. It binds `127.0.0.1` by default, as MCP
 does; exposing it further is an explicit setting that requires TLS, and the operator puts it behind
 their own network controls. Every sidecar setting is a registry entry under
@@ -378,9 +386,9 @@ out to the vendor's network, which is egress.
 - **An environment endpoint** lists one schema per package the caller can read, **excludes draft
   packages**, and lists the active version only. **A package endpoint** that names a draft package
   is refused at login.
-- **Database visibility.** Where a host withholds a database from people who can read its
-  environment, an exposure whose table lives in that database's own schema (a dlt or dbt table)
-  also requires read access to the database, so BI never widens the host's rule.
+- **A host's own rule.** A host admits a reader to an exposure by the same rule it applies to a
+  query of the package's models. BI admits no reader whom that rule refuses, and it asks for no
+  further grant. The sidecar serves only what the gateway admits.
 - **The build principal.** A built table holds what the principal that built it could see
   ([extracts.md](extracts.md)). An exposure hands that view, after the gates, to every reader the
   gates admit. The operator docs say so.
@@ -392,7 +400,7 @@ When this ships, [security-posture.md](security-posture.md) gains a section:
 - the sidecar's port may be internet-reachable;
 - hosted, it verifies credentials only through the host's gateway;
 - in open source it authenticates logins against the operator file: the one Publisher component
-  that authenticates anyone, loopback by default, a convenience login rather than an identity
+  that authenticates an end user, loopback by default, a convenience login rather than an identity
   provider;
 - the gates apply as for any query, through the same governor;
 - the SQL boundary is in-process (one SELECT, every name replaced, shipped deny lists, a locked
@@ -417,16 +425,17 @@ plainly.
 
 ## 7. Freshness, addressing and consistency
 
-- **Freshness v1** ([freshness.md](freshness.md#3-planned-freshness-design-v1)). Evaluated per
-  statement at the pin (`service/materialization/domain/freshness.ts`), aged from the original data
-  through chains. Past `freshness.max` the exposure is **withdrawn**: refused by name, absent from
-  the next catalog sync. The sidecar has no live leg, so this holds whatever `fallback` says, as an
-  extract always refuses. A stale-but-not-expired exposure is served; its `dataAsOf` is in the
-  listing (a `NoticeResponse` is the only in-protocol channel, and BI tools ignore it).
-- **The planned stored-table address change.** A planned release gives stored tables new physical
-  addresses, and every stored table rebuilds once under its new address. Until its rebuild binds, a
-  stored exposure is absent with a reason; its stable name comes back unchanged once it binds.
-  Generations are never compared across addresses. Phase 1 ships after that change or tests it.
+- **Freshness** ([freshness.md](freshness.md)). The window, the bound and what happens past it ship
+  today; the triggers of freshness v1 are still planned, and this design does not need them.
+  Evaluated per statement at the pin (`service/materialization/domain/freshness.ts`), aged from the
+  original data through chains. Past `freshness.max` the exposure is **withdrawn**: refused by name,
+  absent from the next catalog sync. The sidecar has no live leg, so this holds whatever `fallback`
+  says, as an extract always refuses. A stale-but-not-expired exposure is served; its `dataAsOf` is
+  in the listing (a `NoticeResponse` is the only in-protocol channel, and BI tools ignore it).
+- **Stored-table addresses.** 0.28.0 gave stored tables new physical addresses, and every stored
+  table rebuilds once under its new address. Whenever an address changes, by an upgrade or by an
+  edit to the source, a stored exposure is absent with a reason until the rebuild binds; its stable
+  name comes back unchanged once it does. Generations are never compared across addresses.
 - **Columns are a contract.** Adding a column changes the table in place. Removing, renaming or
   retyping one makes the exposure absent (`contract_changed`) until the author restores it or picks
   a new `name=`. It is checked at load and at bind.
@@ -442,27 +451,27 @@ Per-statement pins keep this to the existing rules, made explicit. This is the o
 the retention rule; other sections link here.
 
 - **The sidecar reports what it serves in its `/status`**, per (environment, package, version), the
-  manifest digest, the way a worker reports `boundManifestDigest`. **It keeps reporting a version
-  until every statement pinned to it has finished**, and only then moves to the newer one: BI Import
-  statements run far longer than a typical query.
+  manifest digest, the way a serving Publisher reports `boundManifestDigest`. **It keeps reporting a
+  version until every statement pinned to it has finished**, and only then moves to the newer one:
+  BI Import statements run far longer than a typical query.
 - **The host's cleanup treats the sidecar as a serving replica** for that purpose: it drops a
-  superseded version's tables only once no worker and no sidecar still serves that version. BI
-  replicas count as serving for cleanup but **never receive routed queries**: they are not placed,
-  rebalanced or routed to.
-- **The reclaim grace stays well above the statement timeout.** A pin lasts one statement, so the
-  rule is the host's retired-table grace ≥ 2 × the BI statement timeout. It is a config
-  precondition, checked at startup. Standalone, `service/materialization/run/reclaimer.ts` already
-  keeps any table a committed run references; the same inequality holds against its grace.
+  superseded version's tables only once no serving Publisher and no sidecar still serves that
+  version. BI replicas count as serving for cleanup but **never receive routed queries**.
+- **The reclaim grace stays well above the statement timeout.** A pin lasts one statement, so a
+  host waits at least 2 × the BI statement timeout before it drops a replaced table. That is a config
+  precondition, checked at startup. Standalone,
+  `service/materialization/run/reclaimer.ts` already keeps any table a committed run references; the
+  same inequality holds against its grace.
 - **Snapshot expiry stays age-based** (about a week is typical), and pin age, at most one statement
   timeout, stays far below it, asserted at startup. Age-based expiry, never of a snapshot a bound
   version names, is the one retention rule across pipelines, extracts and BI; there is no
   per-snapshot pin store and no pin report.
-- **The served-version report is a lease.** The host counts a sidecar's report only while it is fresh:
-  one not renewed within the listing bound plus the BI statement timeout no longer holds a version.
-  A sidecar whose report has not been acknowledged within the listing bound refuses every statement,
-  as it does without a listing ([section 4](#publisher-resolves-exposures)), so by the time its
-  lease lapses nothing it runs can still read that version. A crashed or partitioned sidecar
-  therefore neither holds a version forever nor loses it while still serving.
+- **The served-version report is a lease.** The host counts a sidecar's report only while it is
+  fresh: one not renewed within the listing bound plus the BI statement timeout no longer holds a
+  version. A sidecar whose report has not been acknowledged within the listing bound refuses every
+  statement, as it does without a listing ([section 4](#publisher-resolves-exposures)), so by the
+  time its lease lapses nothing it runs can still read that version. A crashed or partitioned
+  sidecar therefore neither holds a version forever nor loses it while still serving.
 - **Open source, two places.** The reclaimer expires an extract generation's snapshots only after a
   reclaim drops its tables (`expireGenerationSnapshots`, called from `reclaimer.ts`), which the grace
   rule above already covers. Every other snapshot expires only when an operator runs a storage
@@ -484,59 +493,57 @@ the retention rule; other sections link here.
   and `outcome`. A statement can join exposures with different gates, so the record carries one
   entry per exposure read (its `source`, `fieldsRead`, `decision` and `secureGivens`) where today's
   record has one of each. Catalog queries are counted per session, not recorded one by one. A
-  session open and a session close event bracket each session's per-statement records. A host that
-  keeps its own audit trail records each login per package and joins the per-statement records to it
-  ([open question 4](#14-open-questions)).
+  session open and a session close event bracket each session's per-statement records. A host can
+  join these records to its own by session id ([open question 4](#14-open-questions)).
 - **Cost limits.** Statement time (at most half the reclaim grace); bytes read and bytes returned,
-  per statement and per credential-hour (new: Publisher has no byte limit today); memory and threads
-  per instance under the existing DuckDB caps; sessions per credential and in total; a maximum
-  session lifetime. Every refusal is counted by reason. No row cap by default, since Import reads
-  tables whole.
+  per statement and per credential-hour (new: Publisher today limits the size of one response,
+  `query.maxResponseBytes`, and nothing per caller); memory and threads per instance under the
+  existing DuckDB caps; sessions per credential and in total; a maximum session lifetime. Every
+  refusal is counted by reason. No row cap by default, since Import reads tables whole.
 - **Metering.** `statement_usage` with a new `surface: "bi"` value (today's are `serve`, `sql`,
-  `build` and `load`) and `bytes_out` from day one, so egress is measured even before it is billed.
-  A host admits the sidecar as a usage source and decides whether `bi` is billed.
+  `build` and `load`) and `bytes_out` from day one, so egress is
+  measured.
 - **Connection sessions.** Each instance's attach and running statements hold backends on the
-  DuckLake metadata database. Following the connection-sessions design (the connection is the unit
-  of isolation; a separate process has its own session broker, as
-  [build-runner.md](build-runner.md) describes), size them per connection with the standard pool
-  settings; the host sizes the total against its catalog database's connection pooler. A
-  per-process cap is the backstop.
+  DuckLake metadata database. Under the session rules built in 0.27.0
+  ([database-sessions.md](database-sessions.md): the connection is the unit of isolation, and a
+  separate process has its own pools), size them per connection with the standard pool settings; the
+  host sizes the total against what its catalog database allows. A per-process
+  cap is the backstop.
 - **Multiple catalogs.** An environment can have several storage destinations and managed
   connections, each its own catalog. An instance attaches each catalog its exposures live in, with
   that catalog's reader role and its own scoped read secret; the path scope and the `inlining_on`
   check apply per catalog.
-- **One DuckDB pin.** The sidecar runs Publisher's own DuckDB, 2.0.1 once #2500 (open) lands,
-  reading DuckLake formats 1.0 and 1.1. There is one pin, shared, and the governed SQL is compiled
-  for the same engine and attach alias it runs on. A CI check over `ENGINE_MAX_FORMAT` keeps the
-  sidecar from lagging a format Publisher writes. Extensions are baked into the image (no network
-  `INSTALL`), and each pinned extension is re-checked under the lock on every bump.
+- **One DuckDB pin.** The sidecar runs Publisher's own DuckDB, 2.0.1 since 0.30.0, which reads
+  DuckLake formats 1.0 and 1.1 (Publisher creates a catalog in 1.0 unless
+  `ducklake.newCatalogFormat` says otherwise). There is one pin, shared, and the governed SQL is
+  compiled for the same engine and attach alias it runs on. A CI check over `ENGINE_MAX_FORMAT`
+  keeps the sidecar from lagging a format Publisher writes. Extensions are baked into the image (no
+  network `INSTALL`), and each pinned extension is re-checked under the lock on every bump.
 - **Monitoring.** Domain metrics: logins and statements by outcome, sessions closed by reason
   (`givens_changed`, `withdrawn`, `revoked`, `gateway_unavailable`, `lifetime`, `limit`), pin age,
-  catalog backends per process, listing age. HTTP-derived SLOs do not see this port
+  catalog backends per process, listing age. HTTP metrics do not see this port
   ([open question 5](#14-open-questions)).
 
 ## 10. Open source and a managed host
 
 The split follows the placement rule: capability in open-source Publisher, reliability and
-operations in the managed host (Credible, for the managed offering).
+operations in the managed host.
 
-| Open-source Publisher                                                                            | Managed host                                                                  |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `#(expose)`, its load checks, the exposure listing                                               | The BI personal access token: issue, scope, revoke                            |
-| The internal governed-SQL route                                                                  | Gateway login and re-verification; the trusted-givens policy per exposure     |
-| The sidecar: front, `pg_catalog` emulation, SQL boundary, instances, pins, limits, access record | The sidecar's deployment, identity, TLS, TCP load balancers, DNS              |
-| The operator credential file and local login, loopback by default                                | Cleanup that treats the sidecar as a serving replica; retention preconditions |
-| Freshness, contract and address handling                                                         | Its audit trail, metering, prober, SLOs                                       |
-| The Metabase and Superset suite                                                                  | A catalog connection pooler and read replica before GA                        |
+- **Open-source Publisher:** `#(expose)`, its load checks and the exposure listing; the internal
+  governed-SQL route; the sidecar (front, `pg_catalog` emulation, SQL boundary, instances, pins,
+  limits, access record); the operator credential file and local login, loopback by default;
+  freshness, contract and address handling; the Metabase and Superset suite.
+- **Managed host:** login (the BI personal access token, the gateway, the trusted-givens policy per
+  exposure), deployment, network, cleanup integration and monitoring.
 
-## 11. Phases, gates and owners
+## 11. Phases and gates
 
 Each phase ends at a gate: a list of pass/fail checks, each with a proof (a spec, a suite run, or a
 signed review). Nothing ships to users before phase 1's gate passes.
 
-**Phase 0: the stack.** Owner: Nathan (proposed); security sign-off by a second reviewer. Licensed
-accounts for Power BI, Tableau, Looker and Omni are provided by the maintainers (owner to be
-named). If Omni cannot be verified, phase 0 passes without it and Omni is listed as unsupported.
+**Phase 0: the stack.** It needs a security sign-off by a second reviewer, and licensed accounts for
+Power BI, Tableau, Looker and Omni. If Omni cannot be verified, phase 0 passes without it and Omni
+is listed as unsupported.
 
 | Check                                                                                                                                                                                                                                                                                            | Proof                                                         |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
@@ -547,9 +554,8 @@ named). If Omni cannot be verified, phase 0 passes without it and Omni is listed
 | Each pinned extension works under the lock                                                                                                                                                                                                                                                       | A spec per extension version                                  |
 | Scoped read secrets cannot read another table's files; no write path exists                                                                                                                                                                                                                      | A spec on `gs://` and `s3://`, formats 1.0 and 1.1, encrypted |
 
-**Phase 1: the approved scope, with authorize.** Owner: Nathan (proposed) for Publisher and the
-sidecar; the managed host's service team for the token, the gateway login, the deployment, the
-load balancers and the cleanup integration.
+**Phase 1: the first scope, with authorize.** The managed host does its half beside it: the
+token, the gateway login, the deployment, the load balancers and the cleanup integration.
 
 - `#(expose)` live, for the phase-1 rows of the eligibility table; load errors and absent reasons as
   in [section 3](#3-what-can-be-exposed).
@@ -569,7 +575,7 @@ load balancers and the cleanup integration.
   - no table is dropped under a running statement;
   - the integration suite passes ([section 12](#12-integration-tests)).
 
-**Phase 2: row filters.** Owner: Nathan (proposed).
+**Phase 2: row filters.**
 
 - Admit exposures whose governed SQL carries a row filter, when every given it reads is one the
   gateway supplies. Any other given read stays absent.
@@ -582,23 +588,25 @@ load balancers and the cleanup integration.
   load-time filter check.
 
 **Later: stored tables, with write-once stored generations.** Materialized plain sources and
-incremental in-place builds, once stored tables have their own generations and recorded snapshots.
+incremental in-place builds, once each build has its own table or a recorded snapshot, which
+today's design declines ([section 3](#3-what-can-be-exposed)).
 
-**GA (managed host).** A catalog connection pooler and a read replica are in place, the
-Postgres-wire prober runs, and the public port has its owner's sign-off. Owner: the service team.
+**General availability on a managed host.** Three conditions: the catalog database is sized for the
+added connections, the port is monitored, and the port has passed a security sign-off.
 
-**Dependencies.**
+**Dependencies.** Already in Publisher:
 
-- DuckDB 2.0.1 and DuckLake 1.1 in Publisher (#2500, open), with its prerequisite fix for
-  BigQuery reads under 2.0's lockdown (#2575, open): one shared pin.
-- The planned stored-table address change, and stable names over it.
-- The connection-sessions broker: per-connection sizing of metadata backends.
-- Write-once stored generations: the "Later" rows.
-- The published surface (#2558, open): the column list.
-- Freshness v1.
-- The `#(pipeline)` route live: the phase-1 dlt and dbt row.
-- The managed host: the BI personal access token, the gateway login, and a catalog connection
-  pooler and read replica before GA.
+- DuckDB 2.0.1 and DuckLake 1.1 (#2500), with BigQuery reads under 2.0's lockdown (#2575): one
+  shared pin, in 0.30.0.
+- Stored-table addresses as 0.28.0 changed them, and pools per connection from 0.27.0.
+- The published surface, which gives the column list (#2558), and freshness bounds.
+
+Still needed:
+
+- The `#(pipeline)` route live: the phase-1 dlt and dbt row. It is reserved, and nothing reads it.
+- Write-once stored generations, which no release plans: the "Later" rows.
+- The managed host: the BI personal access token and the gateway login. The port opens to the
+  internet only after the security sign-off.
 
 ## 12. Integration tests
 
@@ -623,13 +631,13 @@ checks:
 It runs **nightly and on dispatch, not in PR merge CI**: the stacks are heavy and slow. Once BI
 ships it becomes a **release gate**, as the nightly hammer suite is.
 
-## 13. Tie-ins with Nathan's own work
+## 13. Tie-ins with pipelines and the build runner
 
-- **dlt and dbt tables are first-class exposures.** A dlt stream lands in one stable DuckLake table
-  pinned by snapshot ([ingest-design.md](ingest-design.md)), and a dbt model in the managed catalog
-  is the same shape: table-shaped and built, with no live origin. They are the cleanest exposures
-  there are. `#(expose)` attaches to the source that declares them once the `#(pipeline)` route is
-  live, and the database-visibility rule above applies.
+- **dlt and dbt tables are first-class exposures.** Both designs are proposed. A dlt stream lands in
+  one stable DuckLake table pinned by snapshot ([ingest-design.md](ingest-design.md)), and a dbt
+  model in the managed catalog ([dbt.md](dbt.md)) is the same shape: table-shaped and built, with no
+  live origin. They are the cleanest exposures there are. `#(expose)` attaches to the source that
+  declares them once the `#(pipeline)` route is live, and a host's own rule above applies.
 - **One snapshot-retention rule across pipelines, extracts and BI:** the age-based rule in
   [section 8](#8-cleanup-and-retention). Pipelines expire only snapshots no bound version reads,
   extracts pin a snapshot per query, and BI pins one per statement, all far inside it.
@@ -643,15 +651,10 @@ ships it becomes a **release gate**, as the nightly hammer suite is.
 2. **The snapshot-retention rule.** Recommendation: the single age-based rule of
    [section 8](#8-cleanup-and-retention).
 3. **Per-credential quotas.** Recommendation: bytes returned per credential-hour and sessions per
-   credential in phase 1, in the sidecar's config; per-organization totals once usage is billed.
-4. **The caller on a host's per-statement audit row.** A host's per-statement access table may
-   deliberately hold no caller identity, keeping identity only in its per-login record, because of
-   who can read that table. Recommendation: keep that rule and join statements to the login by a
-   session or trace id; if a per-statement caller is needed, use an opaque credential id (never an
-   email or the token), as an explicit reversal of the host's rule.
-5. **The Postgres-wire prober and SLOs.** Recommendation: a prober spec that logs in through the
-   public load balancer with a probe token, lists one exposure and checks a row count, starting as a
-   candidate SLO; success-rate and latency SLOs from the domain metrics, not HTTP metrics.
+   credential in phase 1, in the sidecar's config.
+4. **How a host joins a statement to its login.** Recommendation: a session or trace id; if a caller
+   is needed on the statement, an opaque credential id, never an email or the token.
+5. **How a host watches this port**, since HTTP metrics do not see it.
 
 ## Sources
 
