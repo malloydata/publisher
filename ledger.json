@@ -1,0 +1,317 @@
+{
+  "release": "0.30.1",
+  "previous": "0.30.0",
+  "plan": "this ledger (patch plan). Cut from main at 4b48bf97318ecde4e6d3f3e7b586c535f878c13a, which holds the fixes merged since v0.30.0; #3241 and #3317 are added on release/0.30.1. People do: the maintainer approves the landing PR's head, and says yes to publish; a repository admin lifts hold-release and dispatches the release.",
+  "patchGates": "patch-gate.mjs v0.30.0 against the branch, with the waiver below for its findings; plan level patch, no breaking title and no changeset above patch",
+  "caps": {
+    "fixes": 5,
+    "patchesPerDay": 1
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "merge-3250",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3250,
+        "title": "feat(server): keys, a file format and a store for compiled models"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "dc31c7d4c67ccf8a723ef170f4cc4525e30f603a"
+      },
+      "evidence": [
+        "on main as dc31c7d4c6, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "merge-3257",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3257,
+        "title": "fix(server): annotation warnings name the release that refuses, and leave ordinary words alone"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "ee49f556313ee70692b4be1b5ba17ae96b18b56f"
+      },
+      "evidence": [
+        "on main as ee49f55631, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "merge-3247",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3247,
+        "title": "fix(server): a build stops on a changed input and keeps the last good table"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "452c0faafa0329c80e0c7a41e1dce40f0e177fdd"
+      },
+      "evidence": [
+        "on main as 452c0faafa, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "merge-3266",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3266,
+        "title": "fix(server): three annotation warnings name 0.32.0"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "82c4af4782e456ebda4993813e0d165340f503b0"
+      },
+      "evidence": [
+        "on main as 82c4af4782, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "merge-3270",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3270,
+        "title": "docs: name the host's reads of a version, and mark the contract read for the host"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "377ef8a54248b12be8f963fcffc29f7abbf93966"
+      },
+      "evidence": [
+        "on main as 377ef8a542, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "merge-3274",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3274,
+        "title": "docs(api): give contractLocation its minLength back"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "b9d9d2a64023b5a2d120ff9f54c0afe0ea81915e"
+      },
+      "evidence": [
+        "on main as b9d9d2a640, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "merge-3319",
+      "dependsOn": [],
+      "inputs": {
+        "pr": 3319,
+        "title": "fix(skills): a resumed eval run reads the shared rows it names"
+      },
+      "doneCheck": "squash-merged on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "mergeCommit": "4b48bf97318ecde4e6d3f3e7b586c535f878c13a"
+      },
+      "evidence": [
+        "on main as 4b48bf9731, in the commit the branch is cut from"
+      ]
+    },
+    {
+      "id": "cut",
+      "dependsOn": [
+        "merge-3250",
+        "merge-3257",
+        "merge-3247",
+        "merge-3266",
+        "merge-3270",
+        "merge-3274",
+        "merge-3319"
+      ],
+      "inputs": {
+        "branch": "release/0.30.1",
+        "from": "4b48bf97318ecde4e6d3f3e7b586c535f878c13a"
+      },
+      "doneCheck": "release/0.30.1 is on origin at the main commit named here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "4b48bf97318ecde4e6d3f3e7b586c535f878c13a"
+      },
+      "evidence": [
+        "pushed 2026-12-27T03:31Z"
+      ]
+    },
+    {
+      "id": "fix-3241",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3241,
+        "title": "An extract's build stops when a column its query reads changes type"
+      },
+      "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "extract_origin_inputs.spec.ts; drift_refusal_postgres.integration.spec.ts",
+      "rolloutCheck": "packages with load-extract-unchecked are listed and published again; no extract build fails with source_refused on an unchanged database"
+    },
+    {
+      "id": "fix-3317",
+      "dependsOn": [
+        "fix-3241"
+      ],
+      "inputs": {
+        "issue": 3317,
+        "title": "An extract's build reads Postgres in UTC, as the live query does"
+      },
+      "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "federation_time_zone_postgres.spec.ts; connection_federation.spec.ts",
+      "rolloutCheck": "connections with the log codes postgres_build_session_in_utc and postgres_build_time_zone_unread are listed, and their extracts rebuilt in full"
+    },
+    {
+      "id": "branch-green",
+      "dependsOn": [
+        "fix-3241",
+        "fix-3317"
+      ],
+      "inputs": {},
+      "doneCheck": "Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "branch-green"
+      ],
+      "inputs": {},
+      "doneCheck": "landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {},
+      "doneCheck": "the three release gate marks pass on the landing commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "comment on #2227 names the commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "the maintainer's yes to publish; 0.30.1 on npm and Docker; hold-release set again",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; issues closed with a link to the release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "sync-release-branch",
+      "dependsOn": [
+        "confirm"
+      ],
+      "inputs": {
+        "minor": "0.31"
+      },
+      "doneCheck": "main merged into release/0.31 through a sync PR",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": [],
+  "waivers": [
+    {
+      "rule": "A patch changes no API spec, error code, reason value, message text or default (patch gate)",
+      "why": "These changes are wanted in the patch: CONTRACT_UNREADABLE and CONTRACT_LOCATION_NOT_ALLOWED answer 424, not 400, with the same reason (#3247); contractHash is accepted on a publish, a bind and a reload (#3247); API texts for the 424 and for source_refused (#3247); x-audience: host on the contract read (#3270); agent-hidden, description and markdown name 0.32.0 as the release that refuses (#3266); the message texts that go with it (#3266); API texts of PackageWarning, Given and NotebookCell (#3257, #3266); the deprecation entry access-word-near-miss (#3257); the reason literals missing, damaged and unreadable, in code nothing calls yet (#3250); the warning load-extract-unchecked and its API text (#3241); COLUMN_CODES lists load-type-field-missing and load-type-field-mismatch (#3241); the log codes postgres_build_session_in_utc and postgres_build_time_zone_unread (#3317). Fixes that are breaking by behavior are marked [breaking] in their changesets: a build stops where an input has changed or could not be read (#3247, #3241), and a build from a Postgres fails where its sessions are not in UTC and cannot be opened in UTC (#3317).",
+      "approvedBy": "maintainer (kylenesbit), given to the release's main session",
+      "date": "2026-12-26"
+    },
+    {
+      "rule": "At most five user-visible fixes in a patch",
+      "why": "The fixes on main since 0.30.0 ship together with #3241 and #3317, which can leave wrong rows in an extract.",
+      "approvedBy": "maintainer (kylenesbit), given to the release's main session",
+      "date": "2026-12-26"
+    }
+  ]
+}
