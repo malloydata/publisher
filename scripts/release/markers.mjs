@@ -443,7 +443,7 @@ export const PLATFORM_CHECK = "Cross Platform Tests / Platform: (macOS, Windows)
 export const hasLabel = (labels, name) => (labels ?? []).some((l) => l?.name === name);
 
 /** A check run's REST status and conclusion as the `gh pr checks` bucket checksVerdict reads. */
-function bucketOf({ status, conclusion }) {
+export function bucketOf({ status, conclusion }) {
   if (status !== "completed") return "pending";
   if (conclusion === "success") return "pass";
   if (["failure", "cancelled", "timed_out", "action_required"].includes(conclusion)) return "fail";

@@ -84,7 +84,8 @@
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them; a Mac job GitHub never gave a machine is named and left
+//        among them, the gates read from the runs of release-gates.yml on that
+//        commit, gateJobs; a Mac job GitHub never gave a machine is named and left
 //        out, unavailable-macs.mjs), the minor's upgrade guide assembled and current in the
 //        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
 //        APPROVED review at the head by a member with write access who
@@ -142,6 +143,7 @@ import {
 import { parseChangeset } from "./changesets.mjs";
 import { appsOn, IDENTITIES, isAppBot, isMaintainer, prComments } from "./identities.mjs";
 import {
+  bucketOf,
   designApprovalLinks,
   designStatement,
   exceptionLogged,
@@ -227,14 +229,17 @@ export const GATE_CHECKS = [
 
 /**
  * The security scans. They run on each push to a release branch, not on its
- * PRs, so a landing sees them among the tip's checks. A name ending in "*" is
- * a prefix (one check per platform).
+ * PRs, so a landing sees them among the tip's checks. The image scan is one
+ * check per platform of image-scan.yml (a spec compares them). A run skipped as
+ * a whole, as on a draft, reports it once instead, its name still holding
+ * `${{ matrix.platform }}`: no scan, so it is not one of these.
  */
 export const SECURITY_CHECKS = [
   "Trivy filesystem scan (vulnerabilities)",
   "Trivy config scan (Dockerfiles)",
   "Trivy secret scan",
-  "Trivy image scan (built from source, *",
+  "Trivy image scan (built from source, linux/amd64)",
+  "Trivy image scan (built from source, linux/arm64)",
   "CodeQL",
 ];
 
@@ -646,9 +651,7 @@ export function securityChecksVerdict(checks, names = SECURITY_CHECKS) {
   const missing = [];
   const matched = [];
   for (const name of names) {
-    const hit = name.endsWith("*")
-      ? (checks ?? []).filter((c) => c.name.startsWith(name.slice(0, -1)))
-      : (checks ?? []).filter((c) => c.name === name);
+    const hit = (checks ?? []).filter((c) => c.name === name);
     if (hit.length === 0) missing.push(name);
     matched.push(...hit);
   }
@@ -1001,22 +1004,22 @@ const PLATFORM_PREFIXES = [GATE_PREFIX, PLATFORM_CHECK.slice(0, -ROLLUP.length)]
 const macNote = (macs) => (macs?.length ? `; ${NOTE}, so not run: ${macNames(macs)}` : "");
 
 /**
- * The Mac jobs under `prefix` that GitHub gave no machine at `sha`, from the
- * newest run there; one that failed the last time it ran, on `sha` or before
+ * The Mac jobs under `prefix` that GitHub gave no machine at `sha`, from `run`,
+ * or the newest run there; one that failed the last time it ran, on `sha` or before
  * it, leaves none (macsToSkip, which `branch` is for). Throws when they cannot
  * be read.
  */
-function macsUnavailableAt({ gh, sha, prefix, branch }) {
+function macsUnavailableAt({ gh, sha, prefix, branch, run }) {
   const read = (args) => {
     const r = ghCall(gh, args);
     if (r.status !== 0) throw new Error(`could not read the ${prefix}jobs at ${sha.slice(0, 10)}: ${r.stderr.trim()}`);
     return r.stdout;
   };
+  if (run) return macsToSkip({ run, sha, prefix, branch, gh: read });
   const urls = read([
     "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
     "--jq", `.check_runs[] | select(.name | startswith(${JSON.stringify(prefix)})) | .details_url // ""`,
   ]);
-  // A reused gate's roll-up links a whole run, not a job of one at this commit.
   const runs = [...urls.matchAll(/\/actions\/runs\/(\d+)\/job\//g)].map((m) => Number(m[1]));
   return runs.length ? macsToSkip({ run: Math.max(...runs), sha, prefix, branch, gh: read }) : [];
 }
@@ -1323,7 +1326,7 @@ export function behindRefusal({ gh, pinned, base, changes, mergeable }) {
 
 /**
  * Every check on a landing's head, the release branch's tip, passed, and the
- * release gates' roll-ups (GATE_CHECKS) are among them. Checks the branch
+ * release gates' roll-ups (GATE_CHECKS) are among them, none skipped. Checks the branch
  * watcher ignores are left out.
  */
 export function tipVerdict(checks) {
@@ -1331,47 +1334,89 @@ export function tipVerdict(checks) {
   const v = checksVerdict(kept);
   if (v.state === "fail") return v;
   const scans = securityChecksVerdict(kept);
-  const gates = GATE_CHECKS.filter((n) => !kept.some((c) => c.name === n)).map((n) => `${n} (not reported)`);
+  const gates = GATE_CHECKS.filter((n) => !kept.some((c) => c.name === n && c.bucket !== "skipping")).map((n) => `${n} (not reported)`);
   const missing = [...gates, ...(scans.state === "pending" ? scans.names : [])];
   if (v.state === "pending" || missing.length) return { state: "pending", names: [...missing, ...v.names] };
   return v;
 }
 
+/** The release gates' jobs that call a gate's workflow; a gate's own jobs are named `<caller> / <job>`. */
+const GATE_CALLERS = GATE_CHECKS.map((n) => n.split(" / ")[0]);
+const isGateJob = (name) => GATE_CALLERS.some((caller) => name.startsWith(`${caller} / `));
+
+/**
+ * The release gates' jobs on `sha`, the tip of `branch`: `{ checks, macRun }`,
+ * as checks, and the run the macOS and Windows ones are of. `gh pr checks`
+ * never lists them, since a dispatched run belongs to no pull request. They are read from the
+ * runs of release-gates.yml itself, so a check of the same name from another
+ * workflow or App counts for nothing. The run that started last decides, a
+ * re-run included, whatever an older one said; a gate it has no job of yet has not reported.
+ * A gate that run reused from an earlier run has no job in it either: the
+ * newest earlier run of the branch that did run it decides, on `sha` or on a commit with the
+ * same tree. Throws when anything cannot be read.
+ */
+function gateJobs({ gh, sha, branch }) {
+  const read = (args) => {
+    const r = ghCall(gh, args);
+    if (r.status !== 0) throw new Error(`gh exited ${r.status}: ${r.stderr.trim()}`);
+    return r.stdout.split("\n").filter(Boolean);
+  };
+  const runs = read([
+    "api", `repos/{owner}/{repo}/actions/workflows/release-gates.yml/runs?event=workflow_dispatch&branch=${encodeURIComponent(branch)}&per_page=100`,
+    "--jq", ".workflow_runs[] | {id, sha: .head_sha, title: .display_title, at: .run_started_at} | tojson",
+  ])
+    .map((l) => JSON.parse(l))
+    // The run's name says which commit it tested.
+    .filter((r) => r.title === `Release gates on ${r.sha}`)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
+  const jobs = new Map();
+  const jobsOf = ({ id }) => {
+    if (!jobs.has(id)) {
+      jobs.set(id, read([
+        "api", "--paginate", `repos/{owner}/{repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`,
+        "--jq", ".jobs[] | {name, status, conclusion, startedAt: .started_at} | tojson",
+      ]).map((l) => JSON.parse(l)));
+    }
+    return jobs.get(id);
+  };
+  const treeOf = (commit) => read(["api", `repos/{owner}/{repo}/git/commits/${commit}`, "--jq", ".tree.sha"])[0];
+  const checks = [];
+  let macRun = null;
+  for (const caller of GATE_CALLERS) {
+    let tested = false;
+    for (const r of runs) {
+      if (r.sha !== sha && !(tested && treeOf(r.sha) === treeOf(sha))) continue;
+      tested = true;
+      const all = jobsOf(r);
+      const has = (name, conclusion) => all.some((j) => j.name === name && j.conclusion === conclusion);
+      if (has(caller, "skipped") && has("Mark the gates", "success")) continue;
+      checks.push(...all.filter((j) => j.name.startsWith(`${caller} / `)).map((j) => ({
+        name: j.name, bucket: bucketOf(j) ?? "skipping", startedAt: j.startedAt ?? "", workflow: "Release gates",
+      })));
+      if (`${caller} / ` === GATE_PREFIX) macRun = r.id;
+      break;
+    }
+  }
+  return { checks, macRun };
+}
+
 /**
  * The tip's checks with each Mac that never ran left out, and its roll-up,
  * failed or not yet reported for want of it, counted as passed; and those Macs.
+ * `macRun` is the run the gates' jobs are of (gateJobs).
  */
-function withoutUnavailableMacs({ gh, sha, checks }) {
+function withoutUnavailableMacs({ gh, sha, checks, macRun }) {
   let kept = checks;
   const macs = [];
   for (const prefix of PLATFORM_PREFIXES) {
     if (!checks.some((c) => c.name.startsWith(prefix))) continue;
-    const missing = macsUnavailableAt({ gh, sha, prefix });
+    const missing = macsUnavailableAt({ gh, sha, prefix, run: prefix === GATE_PREFIX ? macRun : null });
     if (!missing.length) continue;
     macs.push(...missing);
     kept = kept.filter((c) => c.name !== prefix + ROLLUP && !missing.includes(c.name));
     kept.push({ name: prefix + ROLLUP, bucket: "pass" });
   }
   return { checks: kept, macs };
-}
-
-/**
- * The Macs a passing roll-up of the gates went without, when the gate run took
- * it from a run of the same tree: release-gates.yml copies that mark's
- * description into its summary. Only the explanation names them, so a failed
- * read names none.
- */
-function reusedMacs({ gh, sha }) {
-  try {
-    const r = ghCall(gh, [
-      "api", `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(GATE_PREFIX + ROLLUP)}&per_page=100`,
-      "--jq", '.check_runs | max_by(.id) | select(.output.title == "Reused: same tree") | .output.summary // ""',
-    ]);
-    if (r.status !== 0) return [];
-    return new RegExp(`${NOTE}: ([\\w ()/,&-]+)\\)\\.`).exec(r.stdout)?.[1].split(", ") ?? [];
-  } catch {
-    return [];
-  }
 }
 
 /** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
@@ -1419,18 +1464,26 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   if (guide.length) {
     return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
   }
-  const all = ghJson(gh, [
+  const reported = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
-  let tip = tipVerdict(all ?? []);
+  let gates;
+  try {
+    gates = gateJobs({ gh, sha: pinned, branch: now.headRefName });
+  } catch (e) {
+    if (e instanceof TransientError) throw e;
+    return { action: "wait", why: `${now.headRefName} at ${short}: the release gates could not be read (${e.message})` };
+  }
+  const all = [...(reported ?? []).filter((c) => !isGateJob(c.name)), ...gates.checks];
+  let tip = tipVerdict(all);
   let macs = [];
   if (tip.state !== "pass") {
-    const without = withoutUnavailableMacs({ gh, sha: pinned, checks: all ?? [] });
+    const without = withoutUnavailableMacs({ gh, sha: pinned, checks: all, macRun: gates.macRun });
     macs = without.macs;
     tip = tipVerdict(without.checks);
   }
   const green = () =>
-    `required checks pass, ${now.headRefName} green at its tip${macNote([...new Set([...macs.map((n) => macNames([n])), ...reusedMacs({ gh, sha: pinned })])])}`;
+    `required checks pass, ${now.headRefName} green at its tip${macNote(macs)}`;
   if (tip.state === "fail") {
     return { action: "skip", why: `${now.headRefName} is not green at ${short}: ${tip.names.join("; ")} failed` };
   }
