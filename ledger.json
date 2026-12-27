@@ -325,11 +325,20 @@
       ],
       "inputs": {},
       "doneCheck": "the maintainer's yes to publish; 0.30.1 on npm and Docker; hold-release set again",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "run": 52105846227,
+        "tag": "v0.30.1"
+      },
+      "evidence": [
+        "the maintainer's yes to publish, given to the release's main session",
+        "npm: server, sdk, app and cli 0.30.1, skills 0.10.1, create-malloy-package 0.4.21, all at latest",
+        "Docker: 0.30.1, 0.30 and latest have the digest sha256:b1b3b58b0653197286183b5a6021456c858d35993ed777ba595432a910957295, with a signature attached",
+        "GitHub Release v0.30.1 is latest and lists seven breaking entries",
+        "hold-release is set again"
+      ]
     },
     {
       "id": "confirm",

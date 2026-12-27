@@ -24,11 +24,11 @@ Patch gates: patch-gate.mjs v0.30.0 against the branch, with the waiver below fo
 | fix-3241 | cut | done | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
 | fix-3317 | fix-3241 | done | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
 | fix-3325 | fix-3317 | done | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
-| branch-green | fix-3241, fix-3317, fix-3325 | pending | Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip |
-| landing | branch-green | pending | landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
-| gates-on-main | landing | pending | the three release gate marks pass on the landing commit |
-| announce | gates-on-main | pending | comment on #2227 names the commit |
-| release | announce | pending | the maintainer's yes to publish; 0.30.1 on npm and Docker; hold-release set again |
+| branch-green | fix-3241, fix-3317, fix-3325 | done | Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip |
+| landing | branch-green | done | landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
+| gates-on-main | landing | done | the three release gate marks pass on the landing commit |
+| announce | gates-on-main | done | comment on #2227 names the commit |
+| release | announce | done | the maintainer's yes to publish; 0.30.1 on npm and Docker; hold-release set again |
 | confirm | release | pending | each fix's rollout check passed downstream; issues closed with a link to the release |
 | sync-release-branch | confirm | pending | main merged into release/0.31 through a sync PR |
 
