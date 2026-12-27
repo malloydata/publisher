@@ -24,6 +24,7 @@ export const CHECKED_DOCS = new Set([
   "docs/configuration.md", // settings/reference.spec.ts
   "docs/deprecations.md", // deprecations/reference.spec.ts
   "docs/extracts.md", // extracts_contract.spec.ts
+  "docs/external-pipelines.md", // dlt_relay.spec.ts
   "docs/materialization.md", // dialect_evidence.spec.ts
   "docs/publisher-v1.md", // deprecations/reference.spec.ts
 ]);

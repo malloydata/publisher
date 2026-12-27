@@ -89,6 +89,7 @@ contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored ta
 | [`duckdb/`](./duckdb/README.md)                   | Publisher's DuckDB instances: lockdown, session setup, memory, the statement gate           |
 | [`sessions/`](./sessions/README.md)               | database sessions pooled per connection by the broker                                       |
 | [`syncs/`](./syncs/README.md)                     | an environment's dlt syncs                                                                  |
+| [`ingest/`](./ingest/README.md)                   | the hosted dlt child: its protocol, transport, work directory and relay                     |
 | [`skills/`](./skills/README.md)                   | bundled and package skills                                                                  |
 | [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                                             |
 | [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`, retired manifest keys)                 |
@@ -118,6 +119,8 @@ what it guards, taken with `run(fn)` or `acquire()`, nesting by hand in rank ord
 | `versionSlot`      |   40 | `VersionSlot`                                                |
 | `versionSlotFiles` |   45 | `VersionSlot`                                                |
 | `packagePlacement` |   47 | `PackageNode`                                                |
+| `dltChild`         |   48 | `ChildRuns` (`ingest/child_transport.ts`)                    |
+| `dltWorkDir`       |   49 | `WorkDirClosure` (`ingest/work_dir.ts`)                      |
 | `tableSet`         |   50 | `TableClaims` (`materialization/run/table_claims.ts`), keyed |
 | `tableName`        |   60 | `materialization/run/table_ownership.ts`, keyed              |
 | `themeStore`       |   85 | `server_root/theme_store.ts`                                 |

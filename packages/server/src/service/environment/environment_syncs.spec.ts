@@ -1592,8 +1592,10 @@ describe("a sync's secrets and fields", () => {
    });
 });
 
-describe("a sync's source is a built-in, never a path or a file", () => {
+describe("a sync's source is a built-in, checked for its shape alone", () => {
    const refused = [
+      "orders.py:source",
+      "other.py:source",
       "/etc/cron.d/x.py:f",
       "../x.py:f",
       "sub/orders.py:source",
@@ -1602,10 +1604,11 @@ describe("a sync's source is a built-in, never a path or a file", () => {
       "orders:source",
       "builtin:../x",
       "builtin:Url",
+      "builtin:",
       "x..py:f",
    ];
 
-   it("refuses a path on an environment push, naming the rule", async () => {
+   it("refuses a file source, and a path, on an environment push", async () => {
       const current = await openStore();
       for (const source of refused) {
          await expect(
@@ -1622,37 +1625,37 @@ describe("a sync's source is a built-in, never a path or a file", () => {
       expect(await current.syncs.get(ENV, "orders")).toBeNull();
    });
 
-   it("accepts a built-in", async () => {
+   it("accepts a built-in on a create and on a push that changes it", async () => {
       const current = await openStore();
-      await add(current, [
-         { name: "orders", source: "builtin:url", package: "shop" },
-      ]);
+      const sync = { name: "orders", source: "builtin:url", package: "shop" };
+      await add(current, [sync]);
       expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
          "builtin:url",
       );
+      await push(current, [{ ...sync, source: "builtin:acme_billing" }]);
+      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
+         "builtin:acme_billing",
+      );
    });
 
-   it("refuses a file source on a push and at a config load, saying it arrives with the hosted child", async () => {
+   it("refuses a file source at boot too: the shape check runs on every path", async () => {
       const current = await openStore();
-      const sync = {
-         name: "orders",
-         source: "orders.py:source",
-         package: "shop",
-      };
-      await expect(add(current, [sync])).rejects.toThrow(
-         /file source arrives with the hosted dlt child/,
-      );
-      await add(current);
-      await expect(push(current, [sync])).rejects.toThrow(
-         /file source arrives with the hosted dlt child/,
-      );
       await expect(
          current.addEnvironment(
-            { name: "other", connections: [lake()], syncs: [sync] },
+            {
+               name: "other",
+               connections: [lake()],
+               syncs: [
+                  {
+                     name: "orders",
+                     source: "orders.py:source",
+                     package: "shop",
+                  },
+               ],
+            },
             true,
          ),
-      ).rejects.toThrow(/file source arrives with the hosted dlt child/);
-      expect(await current.syncs.get(ENV, "orders")).toBeNull();
+      ).rejects.toThrow(/must be `builtin:<name>`/);
    });
 });
 

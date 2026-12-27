@@ -2000,6 +2000,8 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--mcp-app-origin",
    "--logs-retention-days",
    "--duckdb-threads",
+   "--dlt-command",
+   "--dlt-work-dir",
    "--duckdb-sessions-per-destination",
    "--duckdb-destination-memory-limit",
    "--duckdb-destination-threads",

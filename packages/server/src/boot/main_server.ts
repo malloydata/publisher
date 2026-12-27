@@ -101,6 +101,8 @@ import {
    removeRetiredSharedSecretDirectory,
 } from "../service/duckdb/duckdb_lockdown";
 import { EnvironmentStore } from "../service/server_root/environment_store";
+import { assertDltConfig } from "../service/ingest/child_transport";
+import { prepareWorkDir } from "../service/ingest/work_dir";
 import { removeStaleBuildDirs } from "../service/materialization";
 import { MaterializationScheduler } from "../service/materialization/run/materialization_scheduler";
 import {
@@ -364,6 +366,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // reporting ready while every query failed. `SET temp_directory` accepts a
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
+   assertDltConfig();
    removeRetiredSharedSecretDirectory();
    removeAbandonedInstanceDirectories();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
@@ -772,6 +775,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
            });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
+   // Not awaited: a server that waits for its store listens meanwhile. A failed initialization settles too.
+   void prepareWorkDir(
+      environmentStore.finishedInitialization.then(() =>
+         environmentStore.storageManager.isInitialized(),
+      ),
+   );
 
    function listen(): RunningServers {
       // A query may ask for up to query.maxTimeoutMs: its socket stays open

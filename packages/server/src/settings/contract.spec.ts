@@ -950,6 +950,50 @@ export const CONTRACT: Record<string, Case[]> = {
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
    ],
+   "dlt.command": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "PUBLISHER_DLT_COMMAND splits on commas and trims",
+         env: { PUBLISHER_DLT_COMMAND: "uv, run ,dlt_sync.py" },
+         expect: value(["uv", "run", "dlt_sync.py"]),
+      },
+      {
+         name: "the flag, repeated",
+         argv: ["--dlt-command", "uv", "--dlt-command", "run"],
+         expect: value(["uv", "run"]),
+      },
+      {
+         name: "in the file fails",
+         file: { dlt: { command: ["uv", "run"] } },
+         expect: fails("it is a variable or a flag only"),
+      },
+      {
+         name: "blank is none",
+         env: { PUBLISHER_DLT_COMMAND: "" },
+         expect: value(null),
+      },
+   ],
+   "dlt.workDir": [
+      {
+         name: "unset is under publisher_data",
+         expect: value(path.join("publisher_data", ".dlt")),
+      },
+      {
+         name: "PUBLISHER_DLT_WORK_DIR",
+         env: { PUBLISHER_DLT_WORK_DIR: "/data/sync" },
+         expect: value("/data/sync"),
+      },
+      {
+         name: "the flag",
+         argv: ["--dlt-work-dir", "/data/sync"],
+         expect: value("/data/sync"),
+      },
+      {
+         name: "in the file fails",
+         file: { dlt: { workDir: "/data/sync" } },
+         expect: fails("it is a variable or a flag only"),
+      },
+   ],
    "logs.enabled": [
       { name: "unset", expect: value(false) },
       {

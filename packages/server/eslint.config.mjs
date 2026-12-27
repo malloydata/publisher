@@ -1274,6 +1274,8 @@ export default [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
          "src/service/package/load/test_fixtures/**",
+         // A standalone script: it runs with no registry, and the variables it reads are the ones Publisher set for it.
+         "src/service/ingest/dlt_relay.ts",
       ],
       rules: {
          "no-restricted-properties": [

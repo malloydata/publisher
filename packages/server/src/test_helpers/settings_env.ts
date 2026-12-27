@@ -71,6 +71,20 @@ export function installSettings(input: SettingsInput = {}): {
 }
 
 /**
+ * The flags that set `dlt.*`, which a config file may not (a variable and a
+ * flag only). `command` repeats its flag, one element each, so an element may start with a dash; a flag's value splits on commas, so no element holds one.
+ */
+export function dltFlags(dlt: {
+   command?: string[];
+   workDir?: string;
+}): string[] {
+   return [
+      ...(dlt.command ?? []).map((element) => `--dlt-command=${element}`),
+      ...(dlt.workDir === undefined ? [] : ["--dlt-work-dir", dlt.workDir]),
+   ];
+}
+
+/**
  * Run `fn` with the settings `input` describes, then put the previous ones
  * back, after `fn`'s promise settles when it returns one.
  */

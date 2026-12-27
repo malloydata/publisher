@@ -94,6 +94,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
+   "dlt.command": "PUBLISHER_DLT_COMMAND",
+   "dlt.workDir": "PUBLISHER_DLT_WORK_DIR",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
@@ -1398,6 +1400,22 @@ describe("step 1's rules, refused from step 3", () => {
       withSettings({ argv: ["--materialize-simulate"] }, () => {
          expect(settings.get("materialize.simulate")).toBe(true);
       });
+   });
+
+   it("refuses every dlt setting in the file and says so", () => {
+      const names = {
+         command: ["PUBLISHER_DLT_COMMAND", "--dlt-command", ["uv"]],
+         workDir: ["PUBLISHER_DLT_WORK_DIR", "--dlt-work-dir", "/w"],
+      } as const;
+      for (const [key, [variable, flag, value]] of Object.entries(names)) {
+         const [message] = errorsFor({ file: { dlt: { [key]: value } } });
+         expect(message).toMatch(
+            new RegExp(`^"dlt\\.${key}" in .* cannot be set there: `),
+         );
+         expect(message).toEndWith(
+            `it is never read from a config file, so it is a variable or a flag only (${variable}, ${flag}).`,
+         );
+      }
    });
 
    it("leaves a structured setting's own keys to its parser", () => {

@@ -18,7 +18,7 @@ dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-ni
 train; docs/release-process.md). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
-`bun run` on the bundle), `docker_smoke_test`, and `cross_platform_test`, which calls
+`bun run` on the bundle), `docker_smoke_test`, `dlt_image` (builds and smoke-tests the `-dlt` image, which no release publishes), and `cross_platform_test`, which calls
 `cross-platform-tests.yml`.
 
 `cross-platform-tests.yml` is `workflow_call`-only and is where the tests actually run: the SDK and
@@ -366,14 +366,14 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
   and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
   name, which any token with `checks: write` could post. Each workflow names only jobs that test:
-  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `dlt child contract`, `Docker smoke test`,
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt image`, `Docker smoke test`,
   `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
   `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
   `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
 
 When it skips:
 
-- `Typecheck`, `Lint and check formatting`, `dlt child contract` and `Docker smoke test` are skipped by their `if:`, which
+- `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt image` and `Docker smoke test` are skipped by their `if:`, which
   a required check counts as passed.
 - `npx test` and `bun-direct test` come from `runtime_test_skipped`, which passes without running.
   A matrix job skipped by `if:` reports its name unexpanded (`${{ matrix.runtime }} test`), which
