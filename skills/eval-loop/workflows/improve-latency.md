@@ -78,10 +78,12 @@ simulated time as a table's.
       `--server-log <its publisher.log>`, so a source whose collation probe
       failed is forecast live rather than "collation unknown".
    2. **Choose** `fastest`. Do not pick a slower option because it builds
-      less. When `fastest` is the model as it is, say why for each table
+      less. When the simulation picked no table, say why for each table
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
-      person. When the report also names keys the slow queries share, do "A
+      person. When it scored one that helps and did not pick it, or one whose
+      time is not known, `R` names it: open it, or say so in the reply. When
+      the report also names keys the slow queries share, do "A
       new source for a shared key" below before you end; when it names a
       source whose access gate blocks every table, do "When an access gate
       blocks the tables". The report, `R options` and `R end`
@@ -330,7 +332,8 @@ person approves it.
    `#(materialize)` where `serving` is `warehouse`, `extract` for `#(extract)`
    where it is `lake`, and either pair under `either`. Then `R exec -- EVAL simulate --set <set> --from <base replay>
    --tables <file>`, `R options --simulation <its folder>`, and `R candidate
-   --option <its option> --title "<what the edit does>"`. A time it cannot forecast reads "not known": that is
+   --option <its option> --simulation <its folder> --title "<what the edit
+   does>"`. The run's own options stay as they are. A time it cannot forecast reads "not known": that is
    no reason to stop.
 3. **Write the source in the copy, with no annotation yet**: `source: <new
    source> is <base> -> { group_by: <the key, and fields with one value per
@@ -363,8 +366,19 @@ share of the slow runs. **Only suggest a new source.** A person writes and merge
 it, and a later run may measure it: a mistake there shows a caller rows that are
 not theirs. A gate that comes through a join has no such way out.
 
-Say in the reply which source, its share, the gate's fields, the slow queries
-that would move, and this checklist. **No script checks any of it.**
+**Predict what each suggested source would save.** Write them all in one file,
+as in step 2 of "A new source for a shared key". `rows` is what the source would
+hold for every caller, not for one given's value: when you cannot count it, leave
+`rows` out and report no prediction. `answers` is the slow queries that would
+move, and `build_ms` the slowest of them. Then `R exec -- EVAL simulate --set
+<set> --from <base replay> --tables <file>` and `R options --simulation <its
+folder>`, with no `R candidate`. This simulation has a folder of its own and is
+stored beside the run's options, which stay the ones to choose from. Compare the
+source's line (not `fastest`, which leaves it out) with those options.
+
+Say in the reply which source, its share, its prediction, the gate's fields,
+the slow queries that would move, and this checklist. **No script checks the
+checklist.**
 
 - The new source has the same gate as the one it replaces, word for word,
   written above `source:`.
@@ -414,9 +428,12 @@ non-production host (`<target>_test`), let the host build, then confirm with
 
 **Reply:** lead with the largest saving, even when it needs a change to the
 model or to the calling application. Label each number: *counted* (from the
-log), *predicted* (the simulator's) or *measured* (a replay's). Then: this run's
-page in the history app; the goal and limits used;
-each option's p50 and p95 before and after, build time against the budget,
+log), *predicted* (the simulator's) or *measured* (a replay's). Rank each
+source you suggest among the options, as "predicted", and say that a person
+writes it when an access gate is why. With no prediction, say so and why, and
+never say that no table comes close to another option, such as reusing answers
+in the application. Then: this run's page in the history app; the goal and
+limits used; each option's p50 and p95 before and after, build time against the budget,
 and why chosen or not; the chosen option's predicted (and, after step 7,
 measured) time per query; the dry run's verdicts; where the annotations are
 for a person to publish; and what could not be known before a build.

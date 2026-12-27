@@ -16,6 +16,7 @@ import contextlib
 import csv
 import dataclasses
 import io
+import functools
 import json
 import os
 import pathlib
@@ -779,6 +780,27 @@ def two_simulations(d: pathlib.Path) -> None:
                               "event": "kept"}])
 
 
+def with_hand_tables(d: pathlib.Path, wrote: str = "", goal: str = "latency") -> None:
+    """A run's own simulation, then one of a table written by hand (`simulate --tables`), recorded an hour later. Under
+    the default targets the hand-written one picks nothing of its own, so no row of it is chosen. `wrote`: the
+    simulation whose option a kept change wrote."""
+    w = history_model_test.write
+    for sim, option, hour in (("sim-1", "fastest", 1), ("sim-1-hand-tables", "copy of per_day", 2)):
+        at = f"2026-12-10T0{hour}:00:00+00:00"
+        w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o, "simulated_at": at}
+                        for o in ("baseline", option)])
+        w(d, "option_query", [{"workflow_run_id": LWF, "simulation_id": sim, "option": option, "query_id": "q1",
+                               "before_ms": 9.0, "predicted_ms": 1.0, "covered": True}])
+        w(d, "domain_result", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o, "domain": "dash",
+                                "recorded_from": "forecast", "simulated_at": at,
+                                "chosen": o == option and (goal == "latency" or sim == "sim-1")} for o in ("baseline", option)])
+    if wrote:
+        w(d, "candidate", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "kind": "latency", "n": 1,
+                            "option_id": "copy of per_day", "simulation_id": wrote, "title": "edit 1"}])
+        w(d, "candidate_event", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T02:30:00+00:00",
+                                  "event": "kept"}])
+
+
 # The answer page's fixture: each question's routes on the model version, and two tries of five questions.
 PAGE_ROUTES = {
     "q1": {"state": "reproduces", "missing": [], "routes": [
@@ -1246,8 +1268,12 @@ def blocked_run(d: pathlib.Path) -> None:
     w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
                      "source": src, "covered": n, "faster_queries": n, "p50_before_ms": 709.0, "p50_after_ms": after,
                      "p95_before_ms": 709.0, "p95_after_ms": after, "simulated_at": "2026-12-14T00:30:00+00:00"}
-                    for o, kind, src, n, after in (("baseline", "", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
+                    for o, kind, src, n, after in (("baseline", "none", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
                                                    ("small", "rollup", "flights", 1, 90.0))])
+    # One whose table answers a query in a time nobody knows, and a search that picked no table: not a set of tables.
+    w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
+                     "source": "flights", "covered": n, "faster_queries": "", "p50_before_ms": 709.0, "p95_before_ms": 709.0,
+                     "simulated_at": "2026-12-14T00:30:00+00:00"} for o, kind, n in (("whole", "materialized", 1), ("cheapest", "none", 0))])
 
 
 def silent_run(d: pathlib.Path, wf: str = SILENT_WF, ended: tuple = ()) -> None:
@@ -1275,7 +1301,9 @@ FIXTURES = {"blocked": (blocked_run,), "blocked_ended": (blocked_then_ended,), "
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
-            "two_sims": (two_simulations,), "search_after_run": (search_after_run,),
+            "two_sims": (two_simulations,), "hand_latency": (with_hand_tables,),
+            "hand_targets": (functools.partial(with_hand_tables, goal="targets"),),
+            "hand_kept": (functools.partial(with_hand_tables, wrote="sim-1-hand-tables"),), "search_after_run": (search_after_run,),
             # A record both guides can follow: a question wrong at first and right at the latest measurement, with a
             # kept change aimed at it, and a slow query a kept latency change's stored table made fast.
             "guides": (guides,)}
@@ -1300,6 +1328,7 @@ class BlockedRun(Served):
         run, kind = self.kind("blocked", BLOCKED_WF)
         self.assertEqual(kind, ("blocked", "crashed", CRASH))
         self.assertEqual((run["steps_running"], run["steps_stopped"]), (0, 1))
+        self.assertEqual((run["options_scored"], run["options_faster"], run["options_unknown"]), (3, 2, 1))
         needs = self.needs("blocked")
         self.assertEqual(needs["blocked"], (1, CRASH, 0))
         self.assertEqual(needs["stopped"][0], 0)
@@ -1316,7 +1345,7 @@ class BlockedRun(Served):
     def test_the_options_of_a_run_that_opened_no_change_are_listed(self):
         got = self.run_view("blocked", "options", "by_option", target="t")
         self.assertEqual(sorted((o["option"], o["chosen"]) for o in got),
-                         [("baseline", False), ("fastest", False), ("small", False)])
+                         [("baseline", False), ("cheapest", False), ("fastest", False), ("small", False), ("whole", False)])
 
 
 class SearchFamily(Served):
@@ -2367,6 +2396,8 @@ class FactsAsTimePasses(Served):
         self.assertEqual([(r["candidate_id"], r["status"], r["facts_pending"]) for r in got],
                          [(f"{LWF}_c1", "predicted", True)])
         # A record filled over the whole record never says so.
+        self.assertEqual({r["simulation_id"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
+                         {"sim-1"})
         self.assertEqual({r["facts_pending"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
                          {False})
 
@@ -2500,6 +2531,17 @@ class LatencyFamily(Served):
         self.assertEqual(got, {"sim-old"})
         self.assertEqual({r["simulation_id"] for r in self.run_view("two_sims", "domain_results", "by_domain", "", "t")},
                          {"sim-old"})
+
+    def test_a_simulation_of_tables_written_by_hand_is_shown_only_when_a_kept_change_wrote_one(self):
+        for pkg, shown in (("hand_latency", "sim-1"), ("hand_targets", "sim-1"), ("hand_kept", "sim-1-hand-tables")):
+            for view, rows in (("by_domain", 1), ("by_option", 2)):
+                got = [r["simulation_id"] for r in self.run_view(pkg, "domain_results", view, "", "t")]
+                self.assertEqual(got, [shown] * rows, (pkg, view))
+        self.assertEqual([r["simulation_id"] for r in self.run_view("hand_latency", "domain_results", "over_time", "", "t")],
+                         ["sim-1"])
+        for source, view, where in (("options", "by_option", ""), ("option_rows", "for_row", "query_id = 'q1'")):
+            got = {(r["simulation_id"], r["hand_written"]) for r in self.run_view("hand_latency", source, view, where, "t")}
+            self.assertEqual(got, {("sim-1", False), ("sim-1-hand-tables", True)}, source)
 
     def test_a_query_left_out_of_the_comparison_has_no_move(self):
         """latency run 3: heavy-state-profile was left out as not deterministic, and its pair read "within"."""

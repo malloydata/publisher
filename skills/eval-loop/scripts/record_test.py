@@ -1964,6 +1964,44 @@ class OptionMatchTest(ModelRepoBase):
         self.assertIn(said, self.err)
         self.assertIn(said, [r["why"] for r in self.rows("opt_step__") if r["event"] == "ended"])
 
+    def test_tables_written_by_hand_are_stored_beside_the_runs_options_and_not_in_their_place(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        said = "68% of the slow runs read orders, and its access gate allows no table"
+        folders = {n: self.work / "simulations" / n for n in ("sim-1", "sim-1-hand-tables")}
+        for (name, f), source in zip(folders.items(), ("s", "per_day")):
+            f.mkdir(parents=True)
+            option = "fastest" if source == "s" else "per_day copy"
+            (f / "options.csv").write_text(f"option,kind,source,grain\n{option},materialized,{source},\nbaseline,none,,\n")
+            (f / "options.json").write_text(json.dumps({"beyond_fastest": said if source == "s" else ""}))
+            self.R("options", "--simulation", str(f))
+        self.assertIn("the run's options stay sim-1", self.err)
+        self.assertEqual({(r["simulation_id"], r["option"]) for r in self.rows("opt_option__")},
+                         {("sim-1", "fastest"), ("sim-1", "baseline"),
+                          ("sim-1-hand-tables", "per_day copy"), ("sim-1-hand-tables", "baseline")})
+        for resumed in (False, True):
+            if resumed:
+                self.resume()
+            self.assertEqual(self.state()["simulation_id"], "sim-1")
+            # An option of the hand-written tables is opened by naming its simulation, and the refusal says so.
+            self.assertIn("add --simulation sim-1-hand-tables",
+                          self.refused("candidate", "--option", "per_day copy", "--title", "t", "--targets", "w0"))
+        kept = (self.out / "state.json").read_text()
+        self.R("end", "--reason", "nothing_to_do")
+        self.assertIn(said, self.err)
+        # A candidate for the source written by hand is checked against its own simulation, and answers what was said.
+        (self.out / "state.json").write_text(kept)
+        self.R("candidate", "--option", "per_day copy", "--simulation", str(folders["sim-1-hand-tables"]),
+               "--title", "t", "--targets", "w0")
+        self.assertEqual(self.rows("opt_candidate__")[0]["simulation_id"], "sim-1-hand-tables")
+        self.edit("-- a comment\nsource: s is t\n#(materialize)\nsource: other is s -> { group_by: day }\n")
+        self.assertIn("which the option per_day copy did not cost", self.refused(
+            "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
+        self.R("reject", "--reason", "other")
+        self.R("end")
+        self.assertNotIn(said, self.err)
+
     def test_a_confirmed_edit_that_adds_a_source_waits_for_a_person_and_can_be_proposed(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
@@ -2423,6 +2461,97 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.assertEqual(nxt, "fastest is the model as it is (improve-latency.md, step 3.2): say why for each table "
                               "(the simulate report does) and what would change it, then R end --reason nothing_to_do")
         self.said_next(nxt)
+
+    def options_stored(self, name: str, rows: str, objective: str = "") -> str:
+        """Store a simulation of these option rows, and give the whole of what comes next."""
+        sim = self.work / "simulations" / name
+        sim.mkdir(parents=True)
+        (sim / "options.csv").write_text("option,kind,source,covered,faster_queries,feasible\n" + rows)
+        if objective:
+            opts = [{"option": r.split(",")[0]} for r in rows.splitlines()]
+            (sim / "options.json").write_text(json.dumps({"objective": {"objective": objective}, "options": opts}))
+        self.R("options", "--simulation", str(sim))
+        return self.err
+
+    def test_the_pick_under_targets_is_named_and_is_never_nothing_to_do(self):
+        wf, _ = self.to_options()
+        rows = "cheapest,rollup,s,1,1,yes\nbaseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        for name, objective in ((f"sim-l-{wf}-2", "targets"), (f"sim-l-{wf}-2x", "")):   # and with no options.json
+            said = self.options_stored(name, rows, objective)
+            self.assertIn("choose cheapest, this simulation's pick", said)
+            self.assertIn("R candidate --option cheapest", said)
+            self.assertNotIn("nothing_to_do", said)
+            self.assertNotIn("model as it is", said)
+        # The way on it names, for a run that writes no table, is one R end accepts.
+        self.assertIn("R end --reason not_worth_a_table", said)
+        self.R("end", "--reason", "not_worth_a_table", "--why", "two people read it")
+        self.assertEqual([(r["status"], r["reason"]) for r in self.rows("opt_step__") if r["event"] == "ended"
+                          and r["reason"]], [("done", "not_worth_a_table")])
+
+    def test_the_pick_under_targets_is_opened_as_a_candidate(self):
+        wf, _ = self.to_options()
+        self.options_stored(f"sim-l-{wf}-2", "cheapest,rollup,s,1,1,yes\nbaseline,none,,0,0,yes\n", "targets")
+        self.assertEqual(self.R("candidate", "--option", "cheapest", "--title", "t", "--targets", "w0")[0], 0)
+
+    def test_no_table_picked_names_the_ones_that_may_help(self):
+        wf, _ = self.to_options()
+        base = "baseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        said = self.options_stored(f"sim-l-{wf}-2", base + "small,rollup,s,1,1,yes\nbig,materialized,s,1,,yes\n"
+                                                           "dear,rollup,s,1,1,no\n", "latency")
+        self.assertNotIn("is the model as it is", said)
+        self.assertIn("it scored some that may help (forecast to make a query faster within the limits: small; "
+                      "answers a query, how fast is not known: big)", said)
+        self.assertIn("R candidate --option small", said)
+        self.assertNotIn("dear", said.split("# Next:")[1])
+        # None of the run's own helps, and one written by hand answers a query in a time nobody knows.
+        said = self.options_stored(f"sim-l-{wf}-2y", base, "latency")
+        self.assertIn("fastest is the model as it is", said)
+        said = self.options_stored(f"sim-l-{wf}-2y-hand-tables", "baseline,none,,0,0,yes\nper_day,materialized,p,1,,yes\n")
+        self.assertIn("# Next: a table written by hand may help (answers a query, how fast is not known: per_day): "
+                      "R candidate --option per_day --simulation ", said)
+
+    def test_a_source_written_by_hand_behind_a_gate_is_suggested_and_never_opened(self):
+        """The hint and the refusal are one check: R predict refuses the edit that writes this source."""
+        gated = "#(access_filter) org = $ORG\nsource: s is t\n"
+        self.edit(gated)
+        wf, _ = self.to_options()
+        base = "baseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        self.options_stored(f"sim-l-{wf}-2", base, "latency")
+        said = self.options_stored(f"sim-l-{wf}-2-hand-tables", "baseline,none,,0,0,yes\nper_day,materialized,p,1,1,yes\n")
+        self.assertNotIn("R candidate", said)
+        self.assertIn("Suggest per_day in the reply: a person writes it", said)
+        self.assertIn("# Next: a source written by hand may help (forecast to make a query faster within the limits: "
+                      "per_day): suggest it in the reply, a person writes it (improve-latency.md, \"When an access gate "
+                      "blocks the tables\"). Then, with nothing else left to try, R end --reason nothing_to_do", said)
+        self.assertIn("suggest it in the reply",
+                      self.refused("candidate", "--option", "per_day", "--title", "t", "--targets", "w0"))
+        # A table on a source the model has is an annotation, which R takes.
+        said = self.options_stored(f"sim-l-{wf}-2x-hand-tables", "baseline,none,,0,0,yes\nwhole,materialized,s,1,1,yes\n")
+        self.assertIn("# Next: a table written by hand may help (forecast to make a query faster within the limits: "
+                      "whole): R candidate --option whole --simulation ", said)
+        self.assertIn("a source written by hand may help", said)
+        # The edit itself, refused by the same check.
+        self.R("candidate", "--option", "whole", "--simulation", str(self.work / "simulations" / f"sim-l-{wf}-2x-hand-tables"),
+               "--title", "t", "--targets", "w0")
+        self.edit(gated + "source: p is s -> { group_by: day }\n")
+        self.assertIn("a person must write this", self.refused("predict", "--metric", "p95_ms", "--before", "9", "--after",
+                                                               "1", "--basis", "predicted", "--dry-run", "serves"))
+
+    def test_next_leaves_out_a_dropped_option_and_reads_a_table_simulated_twice_once(self):
+        wf, _ = self.to_options()
+        base = "baseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        self.options_stored(f"sim-l-{wf}-2", base + "small,rollup,s,1,1,yes\nother,rollup,s,1,1,yes\n", "latency")
+        hand = f"sim-l-{wf}-2-hand-tables"
+        self.options_stored(hand, "baseline,none,,0,0,yes\nper_day,materialized,p,1,,yes\n")
+        shutil.rmtree(self.work / "simulations" / hand)
+        said = self.options_stored(hand, "baseline,none,,0,0,yes\nper_day,materialized,p,1,1,yes\n")
+        self.assertIn("may help (forecast to make a query faster within the limits: per_day): R candidate", said)
+        state = self.state()
+        state["candidates"] = {"1": {"id": f"{wf}_c1", "kind": "latency", "option": "small", "last": "dropped"}}
+        (self.out / "state.json").write_text(json.dumps(state))
+        steps = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(any("within the limits: other)" in s for s in steps), steps)
+        self.assertFalse(any("small" in s for s in steps), steps)
 
     def test_a_dropped_candidate_puts_the_model_back_and_replays_the_base_first(self):
         wf, _ = self.to_options()

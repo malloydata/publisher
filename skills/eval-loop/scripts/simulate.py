@@ -151,7 +151,7 @@ import shared_keys  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
-from boxes import decide_rules, diagnose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules, propose_rules  # noqa: E402
 
 OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
@@ -232,13 +232,17 @@ def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list
     return [n for _, n in sorted(out, reverse=True)]
 
 
-def sim_label(from_run: str, candidate: bool = False) -> str:
-    """The default simulation label, and so its folder's name: `sim-` and the
+def sim_label(from_run: str, candidate: bool = False, label: str = "", hand: bool = False) -> str:
+    """The simulation's label, and so its folder's name: `label`, or `sim-` and the
     replay's own name, never the path it was given by (an absolute --from
     made the folder a path under simulations/). A `--candidate` run ends in
     `-candidate`: it simulates the same replay, and under the baseline's
-    name it overwrote the options.json that `R options` had recorded."""
-    return f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
+    name it overwrote the options.json that `R options` had recorded. A
+    `--tables` run (`hand`) ends in HAND_TABLES for the same reason, under a label
+    of its own too: the ending is how record.py and the app know that its
+    options are not the run's to choose from."""
+    out = label or f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
+    return out + propose_rules.HAND_TABLES if hand and not propose_rules.hand_written(out) else out
 
 
 CONNECTION_READ = re.compile(r"\b([A-Za-z_]\w*)\.(?:table|sql)\s*\(")
@@ -2522,10 +2526,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # Each surface the workload names: its p95, slow share and open time.
         "surfaces": surface_rows(rows, preds, obj),
         "mean_after_ms": round(sum(ms * c for ms, c in after) / runs, 1),
-        # Queries forecast faster by more than the noise band; None when no
-        # query a table answers has a forecast, which is not "0 faster".
-        "faster_queries": (None if blind and blind == sum(1 for p in preds if p["covered"]) else
-                           sum(1 for p in preds if p["predicted_ms"] < p["before_ms"] * (1 - band))),
+        # Queries forecast faster by more than the noise band; None when there
+        # is none and a query a table answers has no forecast, which is not
+        # "0 faster".
+        "faster_queries": sum(1 for p in preds if p["predicted_ms"] < p["before_ms"] * (1 - band))
+                          or (None if blind else 0),
         "saved_ms_per_day": round(saved, 1),
         # Building is a limit (max_build_ms_per_day), never subtracted from
         # the time saved: one build a day serves every run of every query.
@@ -2845,20 +2850,27 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     allow = obj.get("allow_model_changes")
     band = obj.get("latency_band") or 0.0
     left_out: dict[str, str] = {}
+    could: dict[str, set[Any]] = {}     # the queries each table left out answers
 
     def candidate(t: dict[str, Any]) -> bool:
         mine = [r for r in live if covers(t, r)[0]]
+        reads = [costmodel.read_forecast(t, r, obj) for r in mine]
         why = ("a model change, and allow_model_changes is off"
                if t.get("model_change") and not allow and not t.get("stored_result")
                else "answers no live query" if not mine
                else "large and unmeasured, so its read time is a guess"
                if costmodel.unmeasured_large(t, mine, obj)
-               else "makes no query faster by more than the noise band"
-               if obj["objective"] == "latency" and not any(
-                   costmodel.read_forecast(t, r, obj)["ms"] < r["median_ms"] * (1 - band) for r in mine)
-               else None)
+               else None
+               if obj["objective"] != "latency" or any(
+                   f["ms"] < r["median_ms"] * (1 - band) for f, r in zip(reads, mine))
+               else "its read time is not known for every query it answers, and it makes none of the others faster "
+                    "by more than the noise band"
+               if any(f.get("cannot_tell") for f in reads)
+               else "makes no query faster by more than the noise band")
         if why:
-            left_out[t.get("name") or f"{t['kind']} {t['source']}"] = why
+            name = t.get("name") or f"{t['kind']} {t['source']}"
+            left_out[name] = why
+            could[name] = {r["qid"] for r in mine}
         return why is None
     useful = [t for t in tables if candidate(t)]
     # A stored copy of a source the live queries read through a join answers
@@ -2878,8 +2890,10 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                  and rules.kind(r) == rules.LIVE
                  and not any(covers(t, r)[0] for t in useful)]
         if stuck:
-            return [], (f"no candidate table answers {', '.join(stuck[:5])}, which run over "
-                        f"max_query_ms live: fix the query or the model, not a table")
+            answers = {n: w for n, w in left_out.items() if could[n] & set(stuck)}
+            return [], (f"no candidate table answers {', '.join(stuck[:5])}, which run over max_query_ms live: "
+                        + ("a table left out of the search does: " + "; ".join(f"{n}: {w}" for n, w in answers.items())
+                           if answers else "fix the query or the model, not a table"))
 
     # Every set scored, by the ids of its tables: the search's own record,
     # read again for each table's gain (earns) and for the Pareto front.
@@ -2956,8 +2970,9 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                         if left_out else "no table to choose from")
         record()
         return best, (f"exact: every combination of {len(useful)} candidates tried"
-                      + ("; every table chosen earns its place (min_table_saved_ms_per_day, "
-                         "min_table_gain)" if gate else ""))
+                      + ("" if not gate else "; every table chosen earns its place (min_table_saved_ms_per_day, "
+                         "min_table_gain)" if best else "; no set whose tables each earn their place "
+                         "(min_table_saved_ms_per_day, min_table_gain) beats the model as it is"))
     chosen: list[dict[str, Any]] = []
     improved = True
     while improved:
@@ -3084,7 +3099,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # No set meets every target: show the one that misses by least,
             # and name what misses.
             near = closest(rows, [[], *([t] for t in tables), tables, *found], obj)
-            sets.append(("closest", near, "no set of tables meets every domain's targets; "
+            sets.append(("closest", near, "no set of tables tried meets every domain's targets; "
                                           "this one misses by least"))
     # One row per distinct set of tables: when the fastest, the cheapest and a
     # budget step pick the same tables, they are one option with several
@@ -3528,7 +3543,7 @@ def pick(sim: dict[str, Any]) -> dict[str, Any] | None:
     """The option the objective picks: under `targets` the cheapest that
     meets every domain's targets, else the closest; otherwise the fastest."""
     names = ("cheapest", "closest") if sim["objective"].get("objective") == "targets" else ("fastest",)
-    return next((x for n in names for x in sim["options"] if x["option"] == n), None)
+    return next((x for n in names for x in sim["options"] if is_option(x, n)), None)
 
 
 def domain_rows(sim: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3795,7 +3810,8 @@ def report(sim: dict[str, Any]) -> str:
                          f"p50 {span(x['p50_before_ms'])} -> {span(x['p50_after_ms'])}, "
                          f"p95 {span(x['p95_before_ms'])} -> {span(x['p95_after_ms'])}, "
                          f"over {span(x['slow_query_ms'])}: {x['slow_share_before']:.0%} -> "
-                         f"{x['slow_share_after']:.0%} of runs; {x['faster_queries']} faster, "
+                         f"{x['slow_share_after']:.0%} of runs; "
+                         f"{'none known to be' if x['faster_queries'] is None else x['faster_queries']} faster, "
                          f"{x['covered']} answered by a table{build}{usd}{why}")
             continue
         lines.append(f"  {'ok ' if x['feasible'] else 'NO '} {name:<40} "
@@ -3810,8 +3826,17 @@ def report(sim: dict[str, Any]) -> str:
                 f"{table_name(t)}" + (f" ({t['rows']:,.0f} rows)" if t.get("rows") is not None else "")
                 for t in best["tables"])]
         elif any(x.get("tables") for x in sim["options"]):
-            lines += ["", "fastest is the model as it is: no table here is forecast to make a query faster by "
-                          "more than the noise band within the limits. Each option above says why."
+            helps = propose_rules.option_help(sim["options"])
+            over = next((x["why_not"] for x in sim["options"] if is_option(x, "baseline") and x.get("why_not")), None)
+            lines += ["", ("the simulation picked no fastest set of tables, but it scored some that may help ("
+                           + propose_rules.option_help_words({**helps, "unknown": []})
+                           + "). It picks a table only when the table earns its place (min_table_saved_ms_per_day, "
+                             "min_table_gain), has a forecast, and changes no model (allow_model_changes)."
+                           if helps["faster"] else
+                           f"the simulation picked no fastest set of tables, and the model as it is breaks a limit: "
+                           f"{over}. Each option above says why." if over else
+                           "fastest is the model as it is: no table here is forecast to make a query faster by "
+                           "more than the noise band within the limits. Each option above says why.")
                       + (" An option marked ? is not ruled out: its time is unknown."
                          if any(x.get("cannot_tell") for x in sim["options"]) else "")]
         lines += per_query(sim, best["option"] if best else "fastest")
@@ -3950,17 +3975,29 @@ def is_option(o: dict[str, Any], name: str) -> bool:
 def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
                    slow: float, band: float, blocked: list[dict[str, Any]] = ()) -> str | None:
     """The key more slow runs share, or the source an access gate blocks that more of them read, than `fastest` speeds
-    up beyond the noise band, in words (shared_keys, access_gates). None when there is none, or `fastest` is not
-    feasible. With no table to propose there is no `fastest`, and nothing is sped up."""
+    up beyond the noise band, in words (shared_keys, access_gates). None when there is none. With no feasible
+    `fastest` it says only that none was picked: another option may still help, and why none was picked is that
+    option's `why_not`. A shared key is then said only when no `fastest` is listed at all."""
     best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
-    if not best and any(is_option(o, "fastest") for o in opts) or not (shared or blocked):
-        return None
+    unfit = not best and any(is_option(o, "fastest") for o in opts)
+    if unfit:
+        shared = []
     runs = [(p["count"], p["predicted_ms"] < p["before_ms"] * (1 - band)) for p in preds
             if best and p["option"] == best["option"] and p["before_ms"] > slow]
     sped_up = sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1)
     said = ". ".join(filter(None, (access_gates.beyond_fastest(blocked, sped_up),
                                    shared_keys.beyond_fastest(shared, sped_up, ROW_GRAIN_SHARE)))) or None
-    return said if best or not said else said.replace("fastest speeds up 0%", "no table proposed speeds up any")
+    blind = sum(1 for p in preds if best and p["option"] == best["option"] and p["before_ms"] > slow
+                and p.get("cannot_tell"))
+    if said and blind:
+        said += (f". How fast fastest answers {blind} more slow quer{'y' if blind == 1 else 'ies'} is not known, so it "
+                 f"may speed up more")
+    if best or not said:
+        return said
+    if unfit or any(o.get("tables") for o in opts):
+        return said.replace("fastest speeds up 0% of the slow runs", "the simulation picked no fastest set of tables"
+                            ).replace("% of them ", "% of the slow runs ")
+    return said.replace("fastest speeds up 0%", "no table proposed speeds up any")
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
@@ -4927,7 +4964,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
     tier = "dry-run" if a.candidate else "hand" if a.tables else "estimate"
     opts, preds = options(rows, tables, obj, bool(a.candidate))
-    label = a.label or sim_label(a.from_run, bool(a.candidate))
+    label = sim_label(a.from_run, bool(a.candidate), a.label or "", bool(a.tables))
     sim_stuck = [{"qid": r["qid"], "why": "; ".join(r["unmergeable"]),
                   "weighted_ms": r["median_ms"] * (r.get("count") or 1)}
                  for r in rows if r.get("unmergeable") and not r.get("lookup")]
