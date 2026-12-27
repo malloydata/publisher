@@ -468,7 +468,10 @@ export interface ModelServingHost {
     * {@link inputVerdicts}. `runs` is false when its SQL is only shown.
     */
    askPermit?(
-      compiled: CompiledQuery,
+      compiled: CompiledQuery & {
+         /** The model's, or `undefined` for none. */
+         givens: unknown;
+      },
       asker: {
          /** The source the query is on, as the answer names it. */
          sourceName: string;
@@ -489,7 +492,9 @@ export interface ModelServingHost {
     * the version's inputs are checked again, in the background, when the
     * version enforces a contract (the package decides).
     */
-   onWarehouseRejection?(compiled: () => Promise<CompiledQuery>): void;
+   onWarehouseRejection?(
+      compiled: () => Promise<CompiledQuery & { givens: unknown }>,
+   ): void;
    /** The `sourceID`s `struct` derives from, itself first (materialization's source map). */
    sourceChainOf?(struct: unknown, modelDef: unknown): readonly string[];
    /** Every source that what a query reads is built on, whatever file declares it. */
@@ -3128,13 +3133,13 @@ async function compiledQueryOf(
 async function compiledFormsOf(
    runnable: Parameters<typeof compiledQueryOf>[0],
    live: Parameters<typeof compiledQueryOf>[0],
-): Promise<CompiledQuery> {
+): Promise<CompiledQuery & { givens: unknown }> {
    const formOf = async (one: Parameters<typeof compiledQueryOf>[0]) => {
       const { query, modelDef } = await compiledQueryOf(one);
       const contents = modelDef?.contents as
          | Record<string, unknown>
          | undefined;
-      return { query, contents };
+      return { query, contents, givens: modelDef?.givens };
    };
    const form = await formOf(runnable);
    return live === runnable ? form : { ...form, asWritten: await formOf(live) };

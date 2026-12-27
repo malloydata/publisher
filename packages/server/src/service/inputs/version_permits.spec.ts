@@ -23,6 +23,10 @@ import type { PlannedExtract } from "../materialization/domain/extract_generatio
 import { inputKey } from "../model/ir/column_reads";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
+import {
+   managedSchemas,
+   recordConnectionType,
+} from "../connections/connection_type";
 import { setInputCheckModeForTests } from "./binding_check";
 import { asReadIn, readsOf } from "./columns_read";
 import { type ConnectionSettings, LiveChecks } from "./live_checks";
@@ -39,6 +43,8 @@ source: joined is other extend { join_one: t is open_t on j = t.k }
 source: joins_ruled is other extend { join_one: r is ruled on j = r.k }
 #(materialize)
 source: summary is open_t -> { group_by: k }
+#(materialize)
+query: five_less is open_t -> { group_by: n is sql_number("5 -\${k}") }
 source: narrow is lake.table('t') extend { accept: k }
 source: narrower is narrow -> { group_by: k }
 source: joins_narrow is other extend { join_one: n is narrow on j = n.k }
@@ -125,6 +131,7 @@ async function open(files: Record<string, string>): Promise<void> {
       version: VERSION,
       loadedAt: () => new Date(0),
       judgedBy: () => ({ contract: "captured", hostOwned: false }),
+      facts: () => [],
    });
    // Its models are in memory already, and ask the permits they were read with.
    for (const path of Object.keys(files)) {
@@ -212,6 +219,19 @@ describe("a package that asks for permits", () => {
          connectionName: "lake",
          handle: "t",
       });
+   });
+
+   it("refuses a query and a build with a minus directly before an argument once the connection is managed", async () => {
+      hold();
+      expect(await answer("five_less", "n")).toEqual([{ n: 4 }]);
+      expect(await build("five_less")).toBeUndefined();
+      recordConnectionType(lake, "duckdb", {
+         managed: true,
+         schemas: managedSchemas(),
+      });
+      expect(await answer("five_less", "n")).toBeInstanceOf(Error);
+      expect(await build("five_less")).toBeInstanceOf(Error);
+      expect(await answer("other", "j")).toEqual([{ j: 1 }]);
    });
 
    it("checks again beside a query that the database rejects", async () => {

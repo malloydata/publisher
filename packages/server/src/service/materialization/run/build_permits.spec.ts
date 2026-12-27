@@ -117,6 +117,7 @@ beforeEach(async () => {
       version: VERSION,
       loadedAt: () => new Date(0),
       judgedBy: () => ({ contract: "captured", hostOwned: false }),
+      facts: () => [],
    });
 }, 60_000);
 

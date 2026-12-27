@@ -51,6 +51,9 @@ async function ask(states: InputState[], connectionName = "wh") {
             inputs: states.map((_, i) => input(`t${i}`, connectionName)),
             outside: [],
          },
+         sql: [],
+         facts: [],
+         scopes: () => new Map(),
          runs: true,
       },
    );
@@ -96,7 +99,7 @@ describe("a step of a build", () => {
    });
 });
 
-it("a build's reads are of the form that runs", () => {
+it("a build's reads are of the form that runs, and its author SQL of the form as written", () => {
    const table = (tablePath: string) => ({
       type: "table",
       name: tablePath,
@@ -108,17 +111,16 @@ it("a build's reads are of the form that runs", () => {
    const query = (tablePath: string) => ({
       query: { type: "query", structRef: table(tablePath), pipeline: [] },
       contents: {},
+      givens: undefined,
    });
    const contract = {
       inputs: [input("raw", "wh").contract],
    } as unknown as VersionContract;
-   const { reads } = readsOfBuild(
+   const { reads, sql } = readsOfBuild(
       { built: query("stored"), written: query("raw") },
       contract,
-      {
-         tableOf: (_, handle) => handle,
-         isStored: () => true,
-      },
+      { tableOf: (_, handle) => handle, isStored: () => true },
    );
    expect(reads).toEqual({ inputs: [], outside: [] });
+   expect(sql.map((text) => text.sql)).toEqual(["SELECT * FROM raw"]);
 });

@@ -31,6 +31,8 @@ export interface AuthorSqlInventory {
        * asked for.
        */
       definitions?: string[];
+      /** See {@link minusBeforeArgument}. */
+      minusBeforeArgument?: true;
    }[];
    /** Why each cast that may not be written into SQL may not, on any database. */
    invalidCasts?: string[];
@@ -67,6 +69,13 @@ export function selectOfExpression(
 ): string {
    return `SELECT ${textOfExpression(fragments, argCount, " NULL ")}`;
 }
+
+/** Whether an argument of a raw SQL expression stands directly after a `-`. */
+export const minusBeforeArgument = ({
+   fragments,
+   argCount,
+}: Pick<AuthorSqlExpression, "fragments" | "argCount">): boolean =>
+   fragments.some((f, i) => i < argCount && f.endsWith("-"));
 
 /** The author SQL that `record` itself holds, not what is in it. */
 function textOf(
@@ -279,7 +288,15 @@ export function authorSqlInventory(
          tablePaths.add(String(record.tablePath));
       } else sqlSources.add(sql);
       if (place.connection) {
-         byConnection.push({ connection: place.connection, what, sql });
+         byConnection.push({
+            connection: place.connection,
+            what,
+            sql,
+            ...(expression &&
+               minusBeforeArgument(expression) && {
+                  minusBeforeArgument: true,
+               }),
+         });
       }
    };
 

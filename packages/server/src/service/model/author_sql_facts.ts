@@ -22,6 +22,8 @@ export interface AuthorSqlText {
     * as in a given's default, and stands for the whole file.
     */
    definitions: string[];
+   /** Of an expression: an argument stands directly after a `-`, which no managed connection takes. */
+   minusBeforeArgument?: true;
 }
 
 export interface AuthorSqlFact extends AuthorSqlText {

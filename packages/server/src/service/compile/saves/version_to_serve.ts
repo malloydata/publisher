@@ -56,6 +56,12 @@ export function toServe(
       surfaceFiles: () => record.current.surfaceFiles(),
       errorOf: (path) =>
          errorOf(record.current, path, { make: make(path), whyRefused }),
+      authorSql: (path) =>
+         compiled.version.files.flatMap((file) =>
+            file.state === "saved" && (path ?? file.path) === file.path
+               ? file.authorSql
+               : [],
+         ),
       stored: compiled.version.storedTables,
       get binding() {
          return bindingOf(record.current);

@@ -1621,6 +1621,8 @@ export class Package implements LoadGatedPackage {
                : await permits.forQuery(compiled, {
                     ...asker,
                     modelPath,
+                    declares: (name) =>
+                       Object.hasOwn(model.getModelDef()?.contents ?? {}, name),
                     isStored: (handle) =>
                        pinned !== undefined && isBoundIn(pinned, handle),
                  });
@@ -2439,7 +2441,7 @@ export class Package implements LoadGatedPackage {
       pkg.inputs = contract && { contract };
       pkg.upstreamTypesUnread = typesUnread;
       pkg.inputReads = version.listing.readers;
-      if (permits) pkg.usePermits(permits);
+      if (permits) pkg.usePermits({ ...permits, facts: version.authorSql });
       pkg.hold(version, packageMetadata);
       const unlike = unreadContract
          ? contractUnreadable(unreadContract.why, unreadContract.inputs)
@@ -3430,7 +3432,7 @@ export class Package implements LoadGatedPackage {
    public usePermits(
       parts: Pick<
          VersionPermitsParts,
-         "checks" | "version" | "loadedAt" | "judgedBy"
+         "checks" | "version" | "loadedAt" | "judgedBy" | "facts"
       >,
    ): void {
       this.permits = new VersionPermits({

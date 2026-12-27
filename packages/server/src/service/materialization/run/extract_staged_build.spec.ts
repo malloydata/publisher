@@ -240,6 +240,7 @@ it("checks its inputs again inside its transaction, on the origin that it just r
          const answer = await checks.permitToBuild({
             version,
             loadedAt: new Date(0),
+            facts: [],
             connectionOf: async () => duck,
             isStored: () => false,
             forms: { built: form, written: form },

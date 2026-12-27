@@ -9,8 +9,18 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
+import { logger } from "../../logger";
+import { redactSecrets } from "../../redaction";
+import { errMessage } from "../../utils";
 import { connectionIdentity } from "../address/connection_identity";
-import { dialectOfConnectionType } from "../connections/connection_type";
+import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
+import {
+   dialectOfConnectionType,
+   extractScopeOf,
+   managedSchemasOf,
+   publisherSchemasOf,
+} from "../connections/connection_type";
+import type { AuthorSqlFact } from "../model/author_sql_facts";
 import { inputKey } from "../model/ir/column_reads";
 import {
    type CheckerParts,
@@ -22,6 +32,7 @@ import { checksForBuild, readsOfBuild } from "./build_checks";
 import type { CheckClock } from "./connection_checks";
 import type { FindingDraft } from "./binding_check";
 import type { InputContract, VersionContract } from "./contract";
+import type { ConnectionScopes } from "./forbidden_schemas";
 import { HeldInputs, keyOf, type VersionKey } from "./held_inputs";
 import {
    findingsOf,
@@ -32,8 +43,11 @@ import {
 import { InputObservations } from "./observations";
 import { isFileToCheck, OwnFiles } from "./own_files";
 import { askPermit, type PermitAnswer, type PermitRequest } from "./permit";
-import { liveReads } from "./query_reads";
-import type { CompiledQuery } from "./refusal";
+import {
+   liveReads,
+   type QueryWithGivens,
+   ReachedSqlLists,
+} from "./query_reads";
 import type { InputName } from "./read_inputs";
 import type { InputVerdict } from "./verdict";
 
@@ -97,6 +111,8 @@ export interface ToPermit extends Pick<PermitRequest, "asRead"> {
    version: VersionKey;
    /** When the version was loaded. */
    loadedAt: Date;
+   /** The author SQL of the model file. */
+   facts: readonly AuthorSqlFact[];
    /** The package's own view of a connection, which its extracts may narrow. */
    connectionOf(connectionName: string): Promise<Connection>;
    /** Whether a relation is a table that Publisher built, which is no input. */
@@ -107,9 +123,11 @@ export interface ToPermit extends Pick<PermitRequest, "asRead"> {
 
 /** A query that asks for its permit. */
 interface QueryToPermit extends ToPermit {
-   compiled: CompiledQuery;
+   compiled: QueryWithGivens;
    /** Whether it will run; a compile that only shows its SQL does not. */
    runs: boolean;
+   /** Whether its model file itself has a source of that name. Absent: not known. */
+   declares?(name: string): boolean;
 }
 
 /** A step of a build that asks for its permit ({@link readsOfBuild}). */
@@ -125,6 +143,7 @@ export class LiveChecks {
    /** By version, the inputs that were found broken since it is held, by `inputKey`. */
    private readonly wereBroken = new Map<string, Set<string>>();
    private readonly clock: CheckClock;
+   private readonly sqlLists = new ReachedSqlLists();
    /** The dialects of opened connections, by identity: a proxy's is its remote's. */
    private readonly dialects = new Map<string, string>();
 
@@ -192,9 +211,10 @@ export class LiveChecks {
     * not held yet waits, since nothing can judge what it reads.
     */
    permit(query: QueryToPermit): Promise<PermitAnswer> {
-      const { compiled, runs } = query;
+      const { compiled, runs, declares = () => false } = query;
       return this.ask(this.checker, query, runs, (contract, settings) => ({
          reads: liveReads(compiled, contract, settings),
+         sql: this.sqlLists.of(compiled, declares),
       }));
    }
 
@@ -335,6 +355,7 @@ export class LiveChecks {
       {
          version,
          loadedAt,
+         facts,
          isStored,
          connectionOf,
          reportsBreaks,
@@ -348,7 +369,7 @@ export class LiveChecks {
    ): Promise<PermitAnswer> {
       const contract = this.held.of(version);
       if (!contract) return { waiting: true };
-      const { reads } = readsBy(contract, {
+      const { reads, sql } = readsBy(contract, {
          // A `virtual()` handle is the table of its name.
          tableOf: (_, handle) => handle,
          isStored,
@@ -356,6 +377,9 @@ export class LiveChecks {
       // One the contract holds too: an extract's copy, which a source names.
       const inputs = reads.inputs.filter(
          ({ contract: input }) => !isStored(input.connectionName, input.handle),
+      );
+      const named = new Set(
+         [...sql, ...facts].map(({ connection }) => connection),
       );
       const withOwnFiles: Parameters<typeof askPermit>[0] = {
          states: (...asked) => this.checker.states(...asked),
@@ -382,6 +406,12 @@ export class LiveChecks {
          environmentId: version.environmentId,
          loadedAt,
          reads: { ...reads, inputs },
+         sql,
+         facts,
+         scopes: () =>
+            connectionScopes(named, connectionOf, (name) =>
+               this.isConfigured(version.environmentId, name),
+            ),
          runs,
          reportsBreaks,
          asRead,
@@ -401,6 +431,13 @@ export class LiveChecks {
          this.ownFiles.set(key, files);
       }
       return files;
+   }
+
+   private isConfigured(environmentId: string, name: string): boolean {
+      return (
+         name === PACKAGE_SANDBOX_CONNECTION ||
+         this.parts.connections(environmentId)?.settings(name) !== undefined
+      );
    }
 
    private factsOf(
@@ -459,4 +496,54 @@ function merged(
    return inputs.map((input, i) =>
       isFileToCheck(input) ? (files.next().value ?? states[i]) : states[i],
    );
+}
+
+/**
+ * What each connection of `names` may read. One that does not open is `away`, or left
+ * out, and so refused, when the environment has none of that name.
+ */
+async function connectionScopes(
+   names: ReadonlySet<string>,
+   connectionOf: ToPermit["connectionOf"],
+   isConfigured: (name: string) => boolean,
+): Promise<ConnectionScopes> {
+   const scopes = await Promise.all(
+      [...names].map(async (name) => {
+         try {
+            return [[name, scopeOf(await connectionOf(name))] as const];
+         } catch (error) {
+            if (!isConfigured(name)) return [];
+            logger.warn(
+               "A connection that a query reads did not open; the query is answered once it does",
+               {
+                  connection: name,
+                  error: redactSecrets(errMessage(error), "operator"),
+               },
+            );
+            return [[name, "away"] as const];
+         }
+      }),
+   );
+   return new Map(scopes.flat());
+}
+
+function scopeOf(
+   connection: Connection,
+): ConnectionScopes extends ReadonlyMap<string, infer Scope> ? Scope : never {
+   const schemas = managedSchemasOf(connection);
+   if (!schemas) return "not_held";
+   const bound = extractScopeOf(connection);
+   return {
+      schemas,
+      publisherSchemas: publisherSchemasOf(connection),
+      ...(bound
+         ? {
+              extracts: {
+                 catalog: bound.catalog,
+                 schema: bound.extractSchema,
+                 targets: bound.targets ?? new Set(),
+              },
+           }
+         : {}),
+   };
 }

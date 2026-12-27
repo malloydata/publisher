@@ -19,6 +19,9 @@ import {
    type ContractServer,
 } from "../../test_helpers/contract_server";
 import { SaveStore } from "../compile/saves/save_store";
+import { VERSION_OUTPUT, outputsOf } from "../address/compiler_output";
+import { compiledVersionKey } from "../address/compiled_model_key";
+import stated from "../address/compiler_output.json";
 import { VersionFiles } from "../compile/saves/version_file";
 import { NO_CHECKS, modelsIn } from "../../test_helpers/held_checks";
 import { VersionMaker } from "../compile/saves/version_maker";
@@ -255,6 +258,62 @@ describe("the versions that a start finds", () => {
          }
          expect(holds).toEqual([]);
       }
+   }, 60_000);
+
+   it("are listed again when what was kept of them is of other rules for an author's SQL", async () => {
+      await keepContract(await server.contract());
+      const folder = path.join(root, "of-other-rules");
+      const [text, why] = REFUSED_FILES.expression;
+      writePackageFiles(folder, { ...FILES, "refused.malloy": text });
+      const environment = server.environment.atStart();
+      const hashes: string[] = [];
+      const startNow = async () => {
+         const { started } = await start({
+            environments: [{ ...environment, folderOf: async () => folder }],
+            maker: {
+               ...maker,
+               make: async (version) => {
+                  const one = await maker.make(version);
+                  if (one.key !== undefined) hashes.push(one.inputsHash);
+                  return one;
+               },
+            },
+         });
+         return started[0]!;
+      };
+      const REFUSED = {
+         state: "failed",
+         reason: expect.stringContaining(why),
+      };
+      expect(await startNow()).toMatchObject(REFUSED);
+      const files = new VersionFiles(directory);
+      const [key] = [...(await files.store.list()).keys()];
+      const read = await files.get(key!);
+      if (!read.found) throw new Error(read.reason);
+      const { version } = read;
+      // To those rules, nothing of it was refused.
+      const listing = { ...version.listing, refusals: [] };
+      const [inputsHash] = hashes;
+      const compilerOutput = outputsOf({
+         ...stated,
+         sqlRules: { ...stated.sqlRules, "core/quoting.ts": "other" },
+      }).versionOutput;
+      const { contentHash } = version;
+      const before = compiledVersionKey({
+         contentHash,
+         inputsHash: inputsHash!,
+         compilerOutput,
+      });
+      expect(
+         compiledVersionKey({
+            contentHash,
+            inputsHash: inputsHash!,
+            compilerOutput: VERSION_OUTPUT,
+         }),
+      ).toBe(key!);
+      fs.rmSync(path.join(directory, "versions"), { recursive: true });
+      await files.put(before, { ...version, compilerOutput, listing });
+      expect(await startNow()).toMatchObject(REFUSED);
    }, 60_000);
 
    it("tell a contract that cannot be read from none, and one of a later release from both", async () => {

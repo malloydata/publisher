@@ -101,16 +101,26 @@ export function outcomeOf(
       state: "saved",
       exports: { sources: named(sources), queries: named(queries) },
       ...(report && { report: { layout: report.layout } }),
-      // Many places of a model can hold one text.
-      authorSql: [
-         ...new Map(
-            save.authorSql.byConnection.map((text) => [
-               JSON.stringify([text.connection, text.what, text.sql]),
-               { ...text, definitions: text.definitions ?? [] },
-            ]),
-         ).values(),
-      ],
+      authorSql: textsOnce(save.authorSql.byConnection),
    };
+}
+
+/** Many places of a model can hold one text, and what is marked at one of them holds for it. */
+function textsOnce(
+   texts: SavedModel["authorSql"]["byConnection"],
+): AuthorSqlText[] {
+   const once = new Map<string, AuthorSqlText>();
+   for (const text of texts) {
+      const key = JSON.stringify([text.connection, text.what, text.sql]);
+      const isMarked =
+         text.minusBeforeArgument ?? once.get(key)?.minusBeforeArgument;
+      once.set(key, {
+         ...text,
+         definitions: text.definitions ?? [],
+         ...(isMarked && { minusBeforeArgument: true }),
+      });
+   }
+   return [...once.values()];
 }
 
 /** `gone`: the paths of the files whose saves are to be made again. */

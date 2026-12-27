@@ -20,6 +20,7 @@ import {
 } from "../governance/authorize_routes";
 import type { EventLoopYielder } from "../core/event_loop_yield";
 import { gateExprsForRoute } from "../governance/gate_registry_walk";
+import type { AuthorSqlFact } from "../model/author_sql_facts";
 import {
    type FindingDraft,
    finishFinding,
@@ -37,7 +38,8 @@ import {
    contractRequired,
    type ContractStanding,
 } from "./policy";
-import { type CompiledQuery, sourcesReached } from "./refusal";
+import type { QueryWithGivens } from "./query_reads";
+import { sourcesReached } from "./refusal";
 
 type LoadFinding = components["schemas"]["LoadFinding"];
 type Refused = Extract<PermitAnswer, { refused: unknown }>["refused"];
@@ -64,6 +66,8 @@ export interface VersionPermitsParts
    judgedBy(): JudgedBy;
    /** When the version was loaded, by a load or a capture. */
    loadedAt(): Date;
+   /** The author SQL of one of its model files; of all of them with no path. */
+   facts(modelPath?: string): readonly AuthorSqlFact[];
    /** Whether a caller may query the source of this name in a model file. */
    isPublished(name: string, modelPath: string | undefined): boolean;
 }
@@ -84,6 +88,8 @@ interface Asker {
     */
    isStored?(handle: string): boolean;
    modelPath?: string;
+   /** Whether that model file itself has a source of that name. */
+   declares?(name: string): boolean;
    /** Every column of a table that it reads counts, whichever it uses. */
    readsWhole?: boolean;
 }
@@ -93,8 +99,14 @@ export class VersionPermits {
 
    /** The permit for a query, or the finding its caller gets. */
    async forQuery(
-      compiled: CompiledQuery,
-      { sourceName, modelPath, runs, isStored }: Asker & { runs: boolean },
+      compiled: QueryWithGivens,
+      {
+         sourceName,
+         modelPath,
+         runs,
+         isStored,
+         declares,
+      }: Asker & { runs: boolean },
    ): Promise<
       | Extract<PermitAnswer, { permit: unknown } | { waiting: true }>
       | { refused: LoadFinding }
@@ -105,10 +117,11 @@ export class VersionPermits {
          return { contractRequired: true };
       }
       const answer = await this.parts.checks.permit({
-         ...this.asked(compiled, isStored),
+         ...this.asked(modelPath, compiled, isStored),
          asRead: this.asReadBy(compiled, modelPath),
          compiled,
          runs,
+         declares,
       });
       return "refused" in answer
          ? { refused: this.finding(answer.refused, compiled, sourceName) }
@@ -199,7 +212,7 @@ export class VersionPermits {
    }
 
    /** The database rejected `compiled` for a relation, a column or a type. */
-   noteRejected(compiled: CompiledQuery): void {
+   noteRejected(compiled: QueryWithGivens): void {
       const { checks, version, isStored } = this.parts;
       checks.noteRejected({ version, isStored, compiled });
    }
@@ -212,7 +225,7 @@ export class VersionPermits {
       { sourceName, modelPath, isStored, readsWhole }: Asker,
    ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const answer = await this.parts.checks.permitToBuild({
-         ...this.asked(forms.written, isStored),
+         ...this.asked(modelPath, forms.written, isStored),
          asRead: readsWhole
             ? undefined
             : this.asReadBy(forms.written, modelPath),
@@ -232,11 +245,16 @@ export class VersionPermits {
       );
    }
 
-   private asked(compiled: CompiledQuery, isOwn?: Asker["isStored"]): ToPermit {
-      const { version, loadedAt, connectionOf, isStored } = this.parts;
+   private asked(
+      modelPath: string | undefined,
+      compiled: QueryWithGivens,
+      isOwn?: Asker["isStored"],
+   ): ToPermit {
+      const { version, loadedAt, facts, connectionOf, isStored } = this.parts;
       return {
          version,
          loadedAt: loadedAt(),
+         facts: facts(modelPath),
          connectionOf,
          isStored: (connectionName, handle) =>
             isOwn?.(handle) === true || isStored(connectionName, handle),
@@ -246,7 +264,7 @@ export class VersionPermits {
    }
 
    private asReadBy(
-      compiled: CompiledQuery,
+      compiled: QueryWithGivens,
       modelPath: string | undefined,
    ): () => Promise<AsRead> {
       let asRead: Promise<AsRead> | undefined;
@@ -308,12 +326,12 @@ export class VersionPermits {
 
    private finding(
       refused: Refused,
-      compiled: CompiledQuery,
+      compiled: QueryWithGivens,
       sourceName: string,
    ): LoadFinding {
       const { version, environmentName } = this.parts;
       if (refused.kind !== "input") {
-         // The caller is not told of it: it names what only the operator may know.
+         // The caller is told of neither: both name what only the operator may know.
          logger.warn("Refused to run SQL that a version may not run", {
             environmentName,
             packageName: version.packageName,
@@ -340,7 +358,7 @@ export class VersionPermits {
                  ),
                  refused,
               )
-            : notRunnable(sourceName),
+            : notRunnable(refused.kind, sourceName),
          this.where(),
          new Date(),
          "query",
@@ -348,21 +366,35 @@ export class VersionPermits {
    }
 }
 
-function notRunnable(sourceName: string): FindingDraft {
-   return {
+function notRunnable(
+   kind: Exclude<Refused["kind"], "input">,
+   sourceName: string,
+): FindingDraft {
+   const said = {
       scope: "source",
       severity: "error",
       code: "load-table-unreadable",
       location: { sourceName },
-      cause: "contract",
-      fixedBy: "author",
-      message: `Source ${sourceName} reads something that its version was not published with.`,
-      why: "Publish a new version of the package. The server's log names what it reads.",
-   };
+   } as const;
+   return kind === "sql"
+      ? {
+           ...said,
+           cause: "connection",
+           fixedBy: "operator",
+           message: `SQL that source ${sourceName} reads may not run on its connection as it is set up now.`,
+           why: "Let the connection read what the SQL names again, or publish a new version of the package that does not read it. The server's log names it.",
+        }
+      : {
+           ...said,
+           cause: "contract",
+           fixedBy: "author",
+           message: `Source ${sourceName} reads something that its version was not published with.`,
+           why: "Publish a new version of the package. The server's log names what it reads.",
+        };
 }
 
 /** The sources that a query, or each of several, is on. */
-function queried({ query, contents }: CompiledQuery): unknown[] {
+function queried({ query, contents }: QueryWithGivens): unknown[] {
    return (Array.isArray(query) ? query : [query]).map((one) => {
       const ref = (one as { structRef?: unknown } | undefined)?.structRef;
       return typeof ref === "string" ? contents?.[ref] : (ref ?? one);
@@ -370,7 +402,7 @@ function queried({ query, contents }: CompiledQuery): unknown[] {
 }
 
 /** Whether anything that `compiled` is over has an access rule: a source, what it joins or what it is built on. */
-const reachesAccessRule = (compiled: CompiledQuery): boolean =>
+const reachesAccessRule = (compiled: QueryWithGivens): boolean =>
    hasAccessRule(compiled, { joins: true }) ||
    sourcesReached(compiled.query, compiled.contents).some((def) =>
       isRuled(def, compiled),
@@ -378,7 +410,7 @@ const reachesAccessRule = (compiled: CompiledQuery): boolean =>
 
 /** The names of the sources and queries of a model that have an access rule in reach. */
 export async function namesWithRules(
-   { contents }: Pick<ModelDef, "contents">,
+   { contents, givens }: Pick<ModelDef, "contents" | "givens">,
    yielder: EventLoopYielder,
 ): Promise<string[]> {
    const names: string[] = [];
@@ -387,14 +419,14 @@ export async function namesWithRules(
       const isQuery = entry.type === "query";
       if (!isQuery && !isSourceDef(entry)) continue;
       const query = isQuery ? entry : { structRef: name, pipeline: [] };
-      if (reachesAccessRule({ query, contents })) names.push(name);
+      if (reachesAccessRule({ query, contents, givens })) names.push(name);
    }
    return names;
 }
 
 /** Undefined with an access rule in reach: every column counts, for a rule may read any. */
 const columnReadsOf = async (
-   compiled: CompiledQuery,
+   compiled: QueryWithGivens,
    isPublished: (name: string) => boolean,
 ) => (reachesAccessRule(compiled) ? undefined : readsOf(compiled, isPublished));
 
@@ -437,7 +469,7 @@ export async function columnsBySource(
  * One whose rules cannot be read counts as having one.
  */
 function hasAccessRule(
-   compiled: CompiledQuery,
+   compiled: QueryWithGivens,
    { joins = false } = {},
 ): boolean {
    const defs = new Set(queried(compiled));
@@ -453,7 +485,7 @@ function hasAccessRule(
 }
 
 /** Whether `def` has a rule of its own, or is nothing that can be read for one. */
-function isRuled(def: unknown, { contents }: CompiledQuery): boolean {
+function isRuled(def: unknown, { contents }: QueryWithGivens): boolean {
    const model = { contents } as unknown as ModelDef;
    try {
       return (

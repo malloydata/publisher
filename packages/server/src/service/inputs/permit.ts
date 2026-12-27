@@ -10,13 +10,21 @@
  */
 
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
+import type { AuthorSqlFact } from "../model/author_sql_facts";
+import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import type { InputChecker, InputState, VersionInput } from "./checker";
 import type { AsRead } from "./columns_read";
+import {
+   type ConnectionScopes,
+   forbiddenSqlRefusal,
+} from "./forbidden_schemas";
 import type { Permit, Unread } from "./permit_proof";
 import type { LiveReads } from "./query_reads";
 
 /** Why SQL may not run. Its facts are the operator's; what a caller hears is made from them. */
 type PermitRefusal =
+   /** `detail` names the schemas and tables. */
+   | { kind: "sql"; detail: string }
    /** The version's contract holds no such relation, so nothing can judge it. */
    | ({ kind: "outside" } & LiveReads["outside"][number])
    | {
@@ -39,6 +47,15 @@ export interface PermitRequest {
    loadedAt: Date;
    /** `liveReads` of the query that will run. */
    reads: LiveReads;
+   /** The author SQL reached (`sqlReached`). */
+   sql: AuthorSqlInventory["byConnection"];
+   /**
+    * Every fact of the author SQL of the model file: one that is missing may
+    * be of the whole file, which `sql` does not show.
+    */
+   facts: readonly AuthorSqlFact[];
+   /** Of each connection in `sql` and `facts`, by the settings of the moment it is called. */
+   scopes: () => ConnectionScopes | Promise<ConnectionScopes>;
    /** Whether the query will run; a compile that only shows its SQL does not. */
    runs: boolean;
    /** Whether a broken input is reported only, and refuses nothing. */
@@ -55,17 +72,26 @@ const isBrokenByColumns = ({ verdict }: InputState): boolean =>
    verdict.state === "broken" && verdict.finding.kind === "columns";
 
 /**
- * The permit for `request`, or why there is none. A relation outside the
- * contract needs no check. One broken input refuses, whatever another waits
- * for.
+ * The permit for `request`, or why there is none. The settings are asked
+ * first, since they need no check, as a relation outside the contract needs
+ * none. One broken input refuses, whatever another waits for.
  */
 export async function askPermit(
    checker: Pick<InputChecker, "beforeQuery"> &
       Partial<Pick<InputChecker, "states">>,
    request: PermitRequest,
 ): Promise<PermitAnswer> {
-   const { environmentId, reads, loadedAt, runs, reportsBreaks, asRead } =
-      request;
+   const { environmentId, reads, loadedAt, sql, facts, scopes, runs } = request;
+   const { reportsBreaks, asRead } = request;
+   const forbidden = async (): Promise<PermitAnswer | undefined> => {
+      const why = await forbiddenSqlRefusal(facts, sql, await scopes());
+      if (!why) return undefined;
+      return "away" in why
+         ? { waiting: true, unread: "input" }
+         : { refused: { kind: "sql", detail: why.refused } };
+   };
+   const before = await forbidden();
+   if (before) return before;
    const [outside] = reads.outside;
    if (outside) return { refused: { kind: "outside", ...outside } };
    let { inputs } = reads;
@@ -107,6 +133,9 @@ export async function askPermit(
       unread ??=
          connectionName === PACKAGE_SANDBOX_CONNECTION ? "file" : "input";
    }
+   // An edit made while the check ran counts too.
+   const after = await forbidden();
+   if (after) return after;
    if (!waiting) {
       return {
          permit: {} as Permit,

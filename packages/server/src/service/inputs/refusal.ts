@@ -33,6 +33,8 @@ export type { BindingReason, InputVerdict } from "./verdict";
 export interface CompiledQuery {
    query: unknown;
    contents: Readonly<Record<string, unknown>> | undefined;
+   /** The model's givens: a default may hold SQL. */
+   givens?: unknown;
    /**
     * It fills a table, compiled with a strict manifest: each stored source it
     * reads is read from its table, never from what that table was built from.
@@ -135,9 +137,6 @@ export function verdictsOf(
    return verdicts;
 }
 
-/** Deep enough for any real model; a backstop against a shape the walk does not expect. */
-const MAX_DEPTH = 200;
-
 /** The handle key of a relation struct, or undefined for anything else. */
 export function relationKey(struct: Obj): string | undefined {
    const connection = struct.connection;
@@ -205,31 +204,29 @@ function walkStructs(
    isTable: (struct: Obj) => boolean = () => false,
 ): void {
    const seen = new WeakSet<object>();
-   const named = new Set<string>();
-   const visit = (value: unknown, depth: number): void => {
-      if (!isObj(value) || depth > MAX_DEPTH) return;
-      if (seen.has(value)) return;
+   // A stack, not recursion: an expression can nest deeper than a call stack
+   // should, and none of it may go unread.
+   const stack: unknown[] = [root];
+   while (stack.length > 0) {
+      const value = stack.pop();
+      if (!isObj(value) || seen.has(value)) continue;
       seen.add(value);
       if (Array.isArray(value)) {
-         for (const item of value) visit(item, depth + 1);
-         return;
+         for (const item of value) stack.push(item);
+         continue;
       }
       const table = isTable(value);
       if (!table) visitStruct(value);
       const ref = value.structRef;
-      if (typeof ref === "string" && contents && !named.has(ref)) {
-         named.add(ref);
-         visit(contents[ref], depth + 1);
-      }
+      if (typeof ref === "string" && contents) stack.push(contents[ref]);
       for (const [field, child] of Object.entries(value)) {
          if (field === "location" || field === "annotation") continue;
          if (table && (field === "query" || field === "selectSegments")) {
             continue;
          }
-         if (isObj(child)) visit(child, depth + 1);
+         if (isObj(child)) stack.push(child);
       }
-   };
-   visit(root, 0);
+   }
 }
 
 /** The name in `contents` of every source `root` reaches by a `structRef`. */

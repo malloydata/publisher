@@ -23,7 +23,7 @@ import {
    savedModelOf,
 } from "../compile/saves/saved_model";
 import { acceptBundledExperimentalDialects } from "../model/experimental_dialects";
-import { COMPILER_OUTPUT } from "./compiler_output";
+import { COMPILER_OUTPUT, outputsOf } from "./compiler_output";
 import stated from "./compiler_output.json";
 import { digest, sha256Hex } from "./digest";
 
@@ -89,6 +89,33 @@ function patchHashes(): Record<string, string> {
          ]),
    );
 }
+
+/** What each model's save holds of an author's SQL. */
+const SQL_FACTS = [
+   "core/native_type_names.ts",
+   "model/author_sql_inventory.ts",
+];
+/** What judges it, for a version's file: its names, separators and statements. */
+const SQL_RULES = [
+   "connections/managed_catalog_scope.ts",
+   "core/quoting.ts",
+   "core/saved_target.ts",
+   "duckdb/duckdb_introspection.ts",
+   "duckdb/duckdb_lockdown.ts",
+   "duckdb/single_select.ts",
+];
+
+const sourceHashes = (files: string[]): Record<string, string> =>
+   Object.fromEntries(
+      files.map((file) => [
+         file,
+         sha256Hex(
+            fs
+               .readFileSync(path.resolve(import.meta.dir, "..", file), "utf8")
+               .replaceAll("\r\n", "\n"),
+         ),
+      ]),
+   );
 
 /** The dialects of the connections we have, as Malloy names them. */
 const DIALECTS = [
@@ -276,13 +303,31 @@ acceptBundledExperimentalDialects();
 
 it("names what is installed, our patches, and what the fixed models are", async () => {
    expect(COMPILER_OUTPUT).toHaveLength(64);
-   const { versions, patches, models } = stated;
+   const { versions, patches, models, sqlFacts, sqlRules } = stated;
    expect(
       {
          versions: installedVersions(),
          patches: patchHashes(),
          models: await fixedSaves(),
+         sqlFacts: sourceHashes(SQL_FACTS),
+         sqlRules: sourceHashes(SQL_RULES),
       },
       WHAT_TO_DO,
-   ).toEqual({ versions, patches, models });
+   ).toEqual({ versions, patches, models, sqlFacts, sqlRules });
+});
+
+it("lists versions again after a change of what judges an author's SQL, and compiles no model", () => {
+   const now = outputsOf(stated);
+   expect(now.compilerOutput).toBe(COMPILER_OUTPUT);
+   for (const file of SQL_RULES) {
+      const other = outputsOf({
+         ...stated,
+         sqlRules: { ...stated.sqlRules, [file]: "another" },
+      });
+      expect(other.versionOutput).not.toBe(now.versionOutput);
+      expect(other).toMatchObject({
+         compilerOutput: now.compilerOutput,
+         writtenOutput: now.writtenOutput,
+      });
+   }
 });
