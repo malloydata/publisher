@@ -1022,8 +1022,8 @@ def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None
 
 
 def edit_tables(before: dict[str, str], after: dict[str, str]) -> dict[str, list[tuple]]:
-    """The rollups and stored results two sets of model files (file -> text) declare: those in `before`, and those the
-    edit `added` or changed. Each is (kind, source, name, grain, its tags); the source is None where it is not known."""
+    """The rollups and stored results two sets of model files (file -> text) declare: those in `before`, those the
+    edit `added` or changed, and those `gone` from it, as they were. Each is (kind, source, name, grain, its tags); the source is None where it is not known."""
     def read(files: dict[str, str]) -> collections.Counter:
         out: collections.Counter = collections.Counter()
         for text in files.values():
@@ -1037,11 +1037,12 @@ def edit_tables(before: dict[str, str], after: dict[str, str]) -> dict[str, list
                         f"{a['tag']} {' '.join(a['tags'].split())}"] += 1
         return out
     was, now = read(before), read(after)
-    return {"before": list(was), "added": list(now - was)}
+    return {"before": list(was), "added": list(now - was), "gone": list(was - now)}
 
 
-def was_there(t: dict[str, Any], obj: dict[str, Any]) -> bool:
-    """Whether the model had this dry-run table before the edit, as it is now (edit_tables)."""
+def was_there(t: dict[str, Any], obj: dict[str, Any]) -> bool | None:
+    """Whether the model had this dry-run table before the edit, as it is now (edit_tables). None when it had it on
+    the same measure, view or query, and the edit changed it."""
     edit = obj.get("edit_tables")
     if edit is None or t.get("tier") != "dry-run":
         return False
@@ -1052,7 +1053,10 @@ def was_there(t: dict[str, Any], obj: dict[str, Any]) -> bool:
     # A rollup is told by its grain, a stored result by its name.
     mine = {w: [d for d in edit[w] if d[0] == t["kind"] and d[1] in chain] for w in edit}
     same = lambda d: d[3] == tuple(sorted(t.get("grain") or [])) if t["kind"] == "rollup" else d[2] == t.get("view")  # noqa: E731
-    return not mine["added"] or any(map(same, mine["before"])) and not any(map(same, mine["added"]))
+    new = [d for d in mine["added"] if same(d)]
+    if not mine["added"] or any(map(same, mine["before"])) and not new:
+        return True
+    return None if any(d[1:3] == g[1:3] for d in new for g in mine["gone"]) else False
 
 
 def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> None:
@@ -1088,8 +1092,11 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
             base, file = hit
             what = "a rollup" if t.get("kind") == "rollup" else "a stored result"
             line = f"`import \"{file}\"` in {obj['target_model']}"
-            stays = bool(obj.get("gated_package")) and was_there(t, obj)
+            there = was_there(t, obj) if obj.get("gated_package") else False
+            stays = bool(there)
             todo = (f"This was already here, so leave it as it is; a person should add {line}" if stays else
+                    f"This was already here and the edit changed it. The package has an access gate, so put it back as it "
+                    f"was, and suggest the change and {line} together for a person to write" if there is None else
                     f"The package has an access gate, so leave this table out, and suggest it and {line} together for a "
                     f"person to write" if obj.get("gated_package") else f"Add {line}")
             if obj.get("gated_package") and not stays:

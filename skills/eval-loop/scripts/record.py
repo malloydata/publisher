@@ -290,7 +290,7 @@ from record_schema import (  # noqa: E402
     HISTORY_INDEX, KEPT_STATES, KIND_CODE, LOAD_KEYS, MERGED_INTO, METRICS, PREFIX, RECORD_SCHEMA_VERSION,
     ROW_KINDS, SCHEMA, SERVE_EVENTS, SERVING_STATES, STEP_REASON_LABEL, TASK_KIND, TASK_LABEL, TEST_LABEL, as_kind,
     as_stored, columns, hosted_database, kind_of, record_tables, stored_table, table_columns,
-    RESUME_MUST_HOLD, RESUME_NAMED, RESUME_TABLES, resume_names)
+    RESUME_MUST_HOLD, RESUME_NAMED, RESUME_TABLES, resume_names, stored_source)
 from record_text import clip  # noqa: E402
 from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
@@ -1512,10 +1512,11 @@ def pull_again(a, *more: str) -> str:
     except (SystemExit, KeyError, OSError, ValueError):
         url = env = None
     source = ["--csv", str(store)] if store else ["--publisher", str(url), "--environment", str(env)] if url and env else []
+    package = cfg.set_meta.get("truthPackage") if url and env and not store else None
     words = ["--target", getattr(a, "target", None) or set_target(a.set_dir) or "<target>", "--out", str(a.set_dir),
-             *(["--base", base] if base else []), *source]
-    return " ".join(["python3 pull_set.py", shlex.join(words), *([] if source else ["--publisher <url> --environment <env>"]),
-                     *more])
+             *(["--base", base] if base else []), *source, *(["--package", package] if package else [])]
+    return " ".join([f"python3 {shlex.quote(str(HERE / 'pull_set.py'))}", shlex.join(words),
+                     *([] if source else ["--publisher <url> --environment <env>"]), *more])
 
 
 def refuse_taken(a) -> None:
@@ -3569,7 +3570,8 @@ def cmd_end(a) -> int:
     if step["task"] == "improve-quality":
         store_overfit(a, st)
         store_unstable(a, st)
-    print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
+    print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st),
+                    compares_published(a)), file=sys.stderr)
     if beyond:
         print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
     for line in proposal_lines(a, st) if step["task"] in ("improve-quality", "measure-quality") else []:
@@ -3907,10 +3909,20 @@ def confirm_undecided_words(st: State) -> str:
             f"{u.get('detail') or ''}). No pull request carries them until a confirm check keeps them")
 
 
+def compares_published(a) -> bool:
+    """Whether the set names the server of the published version, which a baseline is compared with (served_guards)."""
+    import config
+    try:
+        return bool(config.load(a.set_dir).data.get("published", {}).get("publisher"))
+    except (Exception, SystemExit):  # noqa: BLE001 -- what R end says never stops it
+        return False
+
+
 def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
-              after: str = "R push, then R publish-recording, then your reply") -> str:
+              after: str = "R push, then R publish-recording, then your reply", compared: bool = False) -> str:
     """What `R end` says: how the step ended, where the model stands (standing_words),
-    what its candidates came to, and what to do next."""
+    what its candidates came to, and what to do next. `compared`: whether the next run compares the model served
+    with a published version (`[published]` in eval.toml), and so stops on an edit nobody published."""
     by: dict[str, list[str]] = {}
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
         by.setdefault(c.get("last") or "open", []).append(c["id"] + (f": {edit_words(c)}" if edit_words(c) else ""))
@@ -3918,7 +3930,11 @@ def end_words(st: State, task: str, status: str, reason: str, standing: str = ""
     kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
     pr = "" if not by.get("kept") or kept_pr else f" {confirm_undecided_words(st)}: report them as not confirmed." \
         if confirm_undecided_words(st) else (
-        " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
+        " A kept edit has no pull request recorded, so it still needs publishing: open one and run R pr --url <url>, or "
+        "report where the edits are.")
+    if pr:
+        pr += (" The next run on this package will stop until the edit is published or discarded from the draft." if compared
+               else "") + " Say so in your reply."
     flagged = flagged_edits(st)
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
             + f".{' ' + standing if standing else ''} Candidates: {came}.{pr}"
@@ -4562,6 +4578,90 @@ def published_by_file(url: str, env: str, target: str, models: dict[str, str], r
     return differ, [], propose_rules.only_describes((p, live.get(p), disk.get(p)) for p in differ)
 
 
+def unpublished_edit(a, st: State, target: str, differ: list[str]) -> tuple[str, dict[str, dict]] | None:
+    """The newest finished run on this package that kept an edit no pull request is recorded for, and each such edit
+    (candidate id -> its model_edit row, {} when none is stored), read from the record. None when there is none, or
+    when its edits are known to change none of the files that `differ`."""
+    import config
+    import pull_set
+    store, cfg = local_rows_dir(a), config.load(a.set_dir)
+    if not store and not cfg.truth_publisher():
+        return None
+    run = None if store else pull_set.rest_runner(
+        cfg.truth_publisher(), cfg.get("truth", "environment"), cfg.set_meta.get("truthPackage") or HISTORY_PACKAGE,
+        HISTORY_INDEX, cfg.get("truth", "version"))
+
+    def read(table: str, **where: str) -> list[dict]:
+        if store:
+            return [r for r in pull_set.from_csv([store], (table,))[table] if all(r.get(k) == v for k, v in where.items())]
+        return pull_set.paged(run, stored_source(table), " and ".join(
+            f"{k} = {pull_set.literal(v)}" for k, v in where.items()), "key")
+    ended = {}
+    for r in read("workflow_event", target=target, from_table="step"):
+        if r.get("event") == "ended" and not truthy(r.get("command")) and r["workflow_run_id"] != st.get("workflow"):
+            ended[r["workflow_run_id"]] = max(ended.get(r["workflow_run_id"], ""), pull_set.moment(r.get("at")))
+    stands: dict[str, dict[str, str]] = {}
+    for r in sorted(read("workflow_event", target=target, from_table="candidate_event"), key=decide_rules.event_order):
+        of = stands.setdefault(r["workflow_run_id"], {})
+        of[r["candidate_id"]] = decide_rules.standing_after(of.get(r["candidate_id"], "open"), r["event"])
+    for wf in sorted(ended, key=ended.get, reverse=True):
+        kept = sorted((c for c, s in stands.get(wf, {}).items() if s == "kept"), key=lambda c: cand_n(c) or 0)
+        rows = {r["candidate_id"]: r for r in read("model_edit", target=target, workflow_run_id=wf)} if kept else {}
+        edits = {c: rows.get(c) or {} for c in kept if not (rows.get(c) or {}).get("pr_url")}
+        if edits:
+            files = [f for r in edits.values() for f in (r.get("files") or "").split(",")]
+            return (wf, edits) if "" in files or any(f == d or f.endswith(f"/{d}") for f in files for d in differ) else None
+    return None
+
+
+def is_that_edit(repo: pathlib.Path, published: dict[str, str], differ: list[str], diffs: list[str]) -> bool:
+    """Whether the published text of the files that `differ`, with these stored diffs applied, is the text in `repo`.
+    The diffs in order, or the last alone: one of an edit made with an earlier one uncommitted holds both."""
+    import tempfile
+    at = (git(repo, "rev-parse", "--show-prefix") or "").strip()
+    changed = {f for d in diffs for f in diff_stats(d)[0] if f.endswith(".malloy")}
+    if not diffs or not all(diffs) or not changed <= {at + p for p in differ}:
+        return False
+    text = lambda f: f.read_bytes() if f.is_file() else None  # noqa: E731
+    for some in (diffs, diffs[-1:]):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = pathlib.Path(tmp).resolve()
+            for p in differ:
+                (top / at / p).parent.mkdir(parents=True, exist_ok=True)
+                if published.get(p):
+                    (top / at / p).write_bytes(published[p].encode())
+            if all(subprocess.run(["git", "apply", *(f"--include={at}{p}" for p in differ), "-"], cwd=top, input=d.encode(),
+                                  capture_output=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(top.parent)}
+                                  ).returncode == 0 for d in some) \
+                    and all(text(top / at / p) == text(repo / p) for p in differ):
+                return True
+    return False
+
+
+def refuse_draft(a, st: State, target: str, differ: list[str], published: tuple[str, str]) -> Refused:
+    """The refusal of a baseline on a draft that is not the published version (at `published`, a server and its
+    environment). It names the edit an earlier run kept and nobody published, when the record holds one."""
+    said = f"the served {target} is not its published version: {', '.join(differ)} differ."
+    try:
+        wf, edits = unpublished_edit(a, st, target, differ) or ("", {})
+        repo = model_repo(a)
+        same = bool(edits and repo) and not any(truthy(r.get("truncated")) for r in edits.values()) and is_that_edit(
+            repo, publisher_rest.shown_models(published[0], published[1], target)[0], differ,
+            [r.get("diff") or "" for r in edits.values()])
+    except (Exception, SystemExit):  # noqa: BLE001 -- a record that cannot be read never hides the refusal itself
+        edits = {}
+    if not edits:
+        return Refused(f"{said} A chat takes over any open draft, so these may be someone else's unmerged edits.",
+                       "put back the published text of those files and reload; or, if they are this run's "
+                       "edit, open a candidate for them (R candidate) and measure it as one")
+    which = "; ".join(f"{c}: {(r.get('files') or 'its files are not in the record').replace(',', ', ')}"
+                      for c, r in edits.items())
+    return Refused(f"{said} This {'is' if same else 'may be'} the edit that workflow run {wf} kept, with no pull request "
+                   f"recorded ({which})" + ("." if same else ", or someone else's unmerged edit."),
+                   "publish that edit, or discard it from the draft (put back the published text of those files and "
+                   "reload); then start again")
+
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -4672,10 +4772,7 @@ def served_guards(a, st: State, role: str) -> None:
               f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
         return
     if differ:
-        raise Refused(f"the served {target} is not its published version: {', '.join(differ)} differ. A chat "
-                      f"takes over any open draft, so these may be someone else's unmerged edits.",
-                      "put back the published text of those files and reload; or, if they are this run's "
-                      "edit, open a candidate for them (R candidate) and measure it as one")
+        raise refuse_draft(a, st, target, differ, sides[1])
     if unseen:
         print(f"# the served {target} was compared with its published version in part: what both servers show is the "
               f"same, and these files were not compared: {some_paths(unseen)}. A server may show hidden files only to "

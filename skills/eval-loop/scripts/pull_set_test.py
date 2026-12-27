@@ -77,6 +77,17 @@ print(len(pull_set.from_csv([d], tables={{"golden": None}})["golden"]), len(reco
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "1 1"), r.stderr[-500:])
 
 
+class DroppedConnection(unittest.TestCase):
+    def test_a_connection_dropped_part_way_says_to_run_it_again(self):
+        import http.client
+        import publisher_rest
+        for exc in (ConnectionResetError("reset by peer"), http.client.RemoteDisconnected("closed"),
+                    http.client.IncompleteRead(b"")):
+            with self.subTest(exc), mock.patch.object(publisher_rest, "query", side_effect=exc), \
+                    self.assertRaisesRegex(SystemExit, "https://d dropped the connection.*\n.*run the same command again"):
+                pull_set.rest_runner("https://d", "e", "p", "m")("run: x -> { select: * }")
+
+
 class PullTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -302,7 +313,7 @@ class PullTest(unittest.TestCase):
         # A copy with the proposals in it is not the approved set: no run measures it, and the Fix is the right pull.
         taken, _ = self.pull_on(rows, base, "--take-waiting")
         self.assertEqual((taken["t-scalar"]["golden"]["value"], "q-new" in taken), ({"n": 777}, True))
-        with self.assertRaisesRegex(SystemExit, "nobody approved(.|\n)*Fix: python3 pull_set.py .*--base"):
+        with self.assertRaisesRegex(SystemExit, "nobody approved(.|\n)*Fix: python3 .*/pull_set.py .*--base"):
             record.refuse_taken(a)
         # One command, on the repository's own folder. Merged, it is scored and waits no more, and neither does the
         # row a run stored of it before the next pull request changed it, nor a question deleted since.
@@ -460,6 +471,14 @@ class PullTest(unittest.TestCase):
         got, _ = self.pull_on(rows, base, "--take-waiting")
         self.assertEqual({k: got["t-gap"][k] for k in ("question", "split", "tags")},
                          {"question": "Reworded?", "split": "dev", "tags": ["mine"]})
+
+    def test_a_workflow_id_the_record_does_not_hold_is_refused_and_one_that_measured_nothing_is_not(self):
+        rows = {**self.stored, "review": [], "measurement": [], "set_member": [],
+                "workflow": [{"target": "t", "workflow_run_id": "w1", "key": "w1"}]}
+        with self.assertRaisesRegex(SystemExit, "Invalid --workflow w2: the record holds no such workflow run on t"):
+            self.pull_on(rows, self.tmp / "src", "--workflow", "w2")
+        self.assertFalse((self.tmp / "out").exists())
+        self.assertIn("t-scalar", self.pull_on(rows, self.tmp / "src", "--workflow", "w1")[0])
 
     def test_a_golden_verified_while_measuring_is_still_verified_after_a_resume(self):
         """Confirming a golden kept the stamp of the row it was pulled from, so the run's set named the old row, a

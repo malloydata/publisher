@@ -250,7 +250,8 @@ answerer: `R measure` refuses otherwise.
   `R caveat --text "..."` while the run is open. Plain words, never a golden.
 - **A change stored by hand**: `R model-edit` stores one change from the
   model repo (`--base` to `--commit`) or a diff file (`--diff`). Use it for a
-  candidate recorded before R stored changes (`--candidate <id>`), or for a
+  candidate recorded before R stored changes, or a diff you set aside by hand,
+  which is lost with the machine otherwise (`--candidate <id>`), or for a
   change a reader must see that the run did not make (`--planted --id
   <name>`, with the run's caveat). A candidate that undoes it names it with
   `--undoes <name>`.

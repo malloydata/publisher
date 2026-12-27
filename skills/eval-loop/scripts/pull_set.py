@@ -318,6 +318,13 @@ def measured_sets(run: Callable | None, target: str, workflow: str, dirs: list[p
     return out
 
 
+def no_such_run(run: Callable | None, target: str, workflow: str, dirs: list[pathlib.Path]) -> bool:
+    """Whether the record holds no workflow run of that id on `target`."""
+    return not any(r.get("workflow_run_id") == workflow and r.get("target") == target for r in from_csv(dirs, ("workflow",))["workflow"]) \
+        and not (run and paged(run, record_schema.stored_source("workflow"),
+                               f"target = {literal(target)} and workflow_run_id = {literal(workflow)}", "key"))
+
+
 def run_rows(target: str, stored: dict[str, list[dict]], sets: list[tuple[str, list[dict]]],
              workflow: str) -> tuple[dict[str, list[dict]], list[str]]:
     """The set a run goes on with: (rows, the questions whose repair by this run a person rejected). Each question
@@ -489,6 +496,7 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
 
 def rest_runner(url: str, environment: str, package: str, model: str,
                 version: str | None = None) -> Callable[[str], list[dict]]:
+    import http.client
     import urllib.error
     import publisher_rest
 
@@ -513,6 +521,9 @@ def rest_runner(url: str, environment: str, package: str, model: str,
         except urllib.error.URLError as exc:
             raise SystemExit(f"Cannot reach {url}: {exc.reason}\nFix: start that server, or name the one that serves "
                              f"{package}.") from None
+        except (OSError, http.client.HTTPException) as exc:
+            raise SystemExit(f"{url} dropped the connection before it had answered: {exc or type(exc).__name__}\n"
+                             f"Fix: run the same command again. Nothing was written.") from None
     return run
 
 
@@ -680,7 +691,12 @@ def main(argv: list[str]) -> int:
     # The run a set is for: the one named, or, over an approved set, the one open in --local.
     on = a.workflow or (here.get("workflow") if here.get("step") else "") or ""
     kept = None
-    if on and not a.take_waiting and (sets := measured_sets(run, a.target, on, [*a.csv, *([a.local] if local else [])])):
+    dirs = [*a.csv, *([a.local] if local else [])]
+    sets = measured_sets(run, a.target, on, dirs) if on and not a.take_waiting else []
+    if a.workflow and not sets and no_such_run(run, a.target, a.workflow, dirs):
+        raise SystemExit(f"Invalid --workflow {a.workflow}: the record holds no such workflow run on {a.target}.\n"
+                         f"Fix: check the id (R ends every reply with it) and --target, or leave --workflow out.")
+    if sets:
         kept, rejected = run_rows(a.target, rows, sets, on)
         note = {"workflow": on, "rejected": rejected}
     scored = kept

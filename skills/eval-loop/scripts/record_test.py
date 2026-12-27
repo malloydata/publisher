@@ -11676,6 +11676,74 @@ class ServedGuardTest(Base):
         self.assertIn("not its published version: m.malloy differ", msg)
         self.assertIn("open a candidate", msg)
 
+    def test_the_refusal_names_the_edit_an_earlier_run_kept_and_nobody_published(self):
+        """Every later run stopped on it, and nothing said whose edit it was."""
+        repo = self.tmp / "repo" / "pkg"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo.parent)], check=True)
+        text = (self.set / "eval.toml").read_text().replace("[model]\n", f'[model]\nrepo = "{repo}"\n', 1)
+        (self.set / "eval.toml").write_text(text + '[truth]\npublisher = "http://truth"\nenvironment = "h"\n')
+        self.on_published()
+        was = self.published[TARGET]["m.malloy"] + "\n"
+        now = was + "// kept\n"
+        self.published[TARGET]["m.malloy"], self.served[TARGET]["m.malloy"] = was, now
+        (repo / "m.malloy").write_text(now)
+        diff = ("diff --git a/pkg/m.malloy b/pkg/m.malloy\n--- a/pkg/m.malloy\n+++ b/pkg/m.malloy\n"
+                "@@ -1 +1,2 @@\n source: s is d.table('x')\n+// kept\n")
+        event = lambda wf, at, what, **k: {"from_table": "candidate_event", "target": TARGET, "workflow_run_id": wf,  # noqa: E731
+                                           "candidate_id": f"{wf}_c1", "event": what, "at": at, "key": f"{wf}{what}", **k}
+        ended = lambda wf, at: {"from_table": "step", "target": TARGET, "workflow_run_id": wf, "event": "ended", "at": at,  # noqa: E731
+                                "command": False, "key": f"{wf}end"}
+        edit = {"candidate_id": "old_c1", "workflow_run_id": "old", "target": TARGET, "files": "pkg/m.malloy", "diff": diff,
+                "key": "old_c1"}
+        # A later run dropped its edit at the confirm check, one opened a pull request, and one never ended.
+        rows = {"workflow_event": [ended("old", "2026-12-01"), event("old", "2026-12-01", "kept"),
+                                   ended("drop", "2026-12-02"), event("drop", "2026-12-02 01:00", "kept"),
+                                   event("drop", "2026-12-02 02:00", "dropped"), ended("pr", "2026-12-03"),
+                                   event("pr", "2026-12-03 01:00", "kept"), event("pr", "2026-12-03 02:00", "pr_opened"),
+                                   event("open", "2026-12-04", "kept")],
+                "model_edit": [edit]}
+
+        def paged(run, source, where, by):
+            table = next(t for t in rows if record.stored_source(t) == source)
+            want = dict(w.split(" = ") for w in where.split(" and "))
+            return [r for r in rows[table] if all(f"'{r[k]}'" == v for k, v in want.items())]
+        import pull_set
+        today = "A chat takes over any open draft, so these may be someone else's unmerged edits."
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        with mock.patch.object(pull_set, "paged", paged), mock.patch.object(record, "files_served", lambda *a: None):
+            msg = self.refused("measure")
+            self.assertIn("m.malloy differ. This is the edit that workflow run old kept, with no pull request recorded "
+                          "(old_c1: pkg/m.malloy).", msg)
+            self.assertIn("Fix: publish that edit, or discard it from the draft (put back the published text of those "
+                          "files and reload); then start again", msg)
+            for changed in ({"diff": diff.replace("// kept", "// other")}, {"diff": ""}, {"truncated": "true"}):
+                with self.subTest(changed):
+                    rows["model_edit"] = [{**edit, **changed}]
+                    self.assertIn("This may be the edit that workflow run old kept", self.refused("measure"))
+            rows["model_edit"] = []
+            self.assertIn("(old_c1: its files are not in the record), or someone else's", self.refused("measure"))
+            for row in ({**edit, "files": "pkg/other.malloy"}, {**edit, "pr_url": "https://pr/1"}):
+                rows["model_edit"] = [row]
+                self.assertIn(today, self.refused("measure"))
+        with mock.patch.object(pull_set, "rest_runner", side_effect=SystemExit("no server")), \
+                mock.patch.object(record, "files_served", lambda *a: None):
+            self.assertIn(today, self.refused("measure"))
+
+    def test_an_end_with_a_kept_edit_and_no_pull_request_says_it_must_be_published(self):
+        st = record.State(workflow="w", candidates={"1": {"id": "w_c1", "last": "kept"}})
+        said = record.end_words(st, "improve-quality", "done", "", compared=True)
+        self.assertIn("A kept edit has no pull request recorded, so it still needs publishing: open one", said)
+        self.assertIn("The next run on this package will stop until the edit is published or discarded from the draft. "
+                      "Say so in your reply.", said)
+        self.assertNotIn("will stop", record.end_words(st, "improve-quality", "done", ""))
+        st["candidates"]["1"]["last"] = "dropped"
+        self.assertNotIn("publish", record.end_words(st, "improve-quality", "done", "", after="", compared=True))
+        a = record.argparse.Namespace(set_dir=self.set)
+        self.assertFalse(record.compares_published(a))
+        self.on_published()
+        self.assertTrue(record.compares_published(a))
+
     DRAFT = "#(doc) One row a sale.\nsource: s is d.table('x')"
 
     def replays(self):
@@ -17655,7 +17723,7 @@ class SetIntegrityTest(Base):
         msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("behind the stored rows for 1 question(s): q4 (golden: storage has revision 2, "
                       "the set file 1)", msg)
-        self.assertIn("pull_set.py --target", msg)
+        self.assertIn(f"python3 {record.HERE / 'pull_set.py'} --target", msg)
         self.assertIn("--stale-set", msg)
         self.assertEqual(self.rows("opt_workflow__"), [])     # no run was opened
         self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET,
