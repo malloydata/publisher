@@ -967,7 +967,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A column reads, on a new release, as another spelling of the same type (a native-type synonym, another case, or another Malloy reading of one native type) | the warning `load-type-field-remapped`; the input is accepted ([below](#a-contract-captured-by-another-release)) |
 | A column outside the contract changes | nothing |
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
-| A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
+| A field is added inside a record the contract covers | refused, until Malloy compares records by subset; not on Snowflake, where the members are sampled |
 | A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe` (not built yet), at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
 | A grant is revoked, or a table is no longer visible to the connection | `load-check-incomplete` (0.25.1): the handles keep their verdicts, and a query fails at the warehouse until the grant is back. On Postgres, whose schema read answers a missing grant as it does a missing table, it is `load-table-missing` |
 | The database is briefly unreachable | retried; never refused for an outage alone |
@@ -1008,16 +1008,17 @@ compares such a column as this release reads both sides, and reports it, never r
   Snowflake, Databricks, MySQL (whose `data_type` drops `unsigned`, lengths and precision) and
   SQL Server, another number kind or `sql native` against a type of its
   own is a change, as before; so is any of these with no native type on either side to show the
-  table did not change.
+  table did not change. A Snowflake `VARIANT`, `OBJECT` or `ARRAY` is the exception, below.
 - **A record's or an array's members** read differently in the same ways, a member's
   `sql native` and a type of its own included, in either direction. The column's own native type
   shows it only when it spells its members (`STRUCT(h HUGEINT)`, `STRUCT<h INT64>`, `ROW(h
   integer)`, `INTEGER[]`; a list of a composite type such as Postgres's `address[]` does not) on
-  both sides, on a dialect above. A bare `OBJECT`, `ARRAY`, `VARIANT` or
-  `STRUCT`, which is all Snowflake's and Databricks's catalogs report for a nested column (and
-  Snowflake's members are sampled), says nothing of the members: there a lost or retyped member
-  refuses. Without a native type that spells them, each such member's raw type on both sides must
-  show one native type.
+  both sides, on a dialect above. A bare `ARRAY` or `STRUCT`, which is
+  all Databricks's catalog reports for a nested column, says nothing of the members: there a lost
+  or retyped member refuses. On Snowflake, a table's `VARIANT`, `OBJECT` or `ARRAY` column is
+  judged by that type alone, because Malloy reads its members from a sample of rows: another
+  sample is no change, and gives no finding. Elsewhere, without a native type that spells them,
+  each such member's raw type on both sides must show one native type.
 
 Each is the warning `load-type-field-remapped`, naming the columns in
 `detail.tableColumns`, the capturing release in `detail.capturedBy` when the contract recorded one,
