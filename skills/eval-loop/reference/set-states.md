@@ -37,6 +37,27 @@ A question's group (`case.split`) is given once, when it enters the set, and
 moves only from holdout or test to working (`sizing-a-set.md`, "Splitting").
 Storage ignores any other move.
 
+## Where the approved goldens are
+
+With an approved set in a repository (`pull_set.py --base <folder>`), a golden
+is approved by a pull request a person merges, and the folder's row is the one
+scored. Whatever a run stores since (`repaired`, a question from the logs, a
+review) is a **proposal**: stored at once, so a resume has it, and not scored by
+a later run. The pull names each one that waits by id, field and run
+(`<set>/waiting.json`, never a value), and `R show` and `R end` say how many.
+The run that repaired a golden uses its repair until it ends.
+
+A person takes them in with one command, reads the diff and opens a pull request:
+
+    python3 pull_set.py --target <target> --base <approved set> --out <approved set> \
+      --take-waiting --publisher <url> --environment <env>
+
+To turn one down, pull a copy with `--take-waiting` (another `--out`), then
+`R review --reject <qid>`, or `--retire <qid>` for a question.
+
+With no `--base`, storage is the set's only home: the newest stored golden is
+scored, and the pull says nobody approved it in a pull request.
+
 ## A golden (`golden.status`)
 
 The statuses are `STATUSES` in `scripts/boxes/golden_rules.py`. A run scores
@@ -46,7 +67,7 @@ status reads as `provisional`.
 | Status | Scored | Written by |
 |---|---|---|
 | `verified` | yes | `verify_goldens.py --promote`, `R sample-logs keys` and `R measure`, when an agent that did not write the golden confirms its value (`verifiedBy` says what gave it), or two different queries confirm a refusal; `R review --accept` |
-| `repaired` | yes, and reported both with and without it until a person reviews it | `R repair` during a workflow run, when it repairs the golden or the rubric, or rewords the question (`repair-agent.md`) |
+| `repaired` | yes (with an approved set, by its own run alone until a pull request takes it in), and reported both with and without it until a person reviews it | `R repair` during a workflow run, when it repairs the golden or the rubric, or rewords the question (`repair-agent.md`) |
 | `needs_review` | no | `R sample-logs keys` for every golden it does not store as `verified` or `provisional`, `R measure` before a baseline check when every route of a golden gives another value, and `R repair --hold`. `needsReviewBecause` says why: `disagreed` (its query on the model and its raw data query give different values; both are kept, and `golden_routes.py disagreements` shows a person both queries and the shape of what each gave, to say which is wrong, and `golden_routes.py resolve` settles it with a reason), `unchecked` (no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell) or `held` (the repair agent held it). A held question ends the workflow run "Incomplete: needs a person" |
 | `provisional` | no | an imported or derived golden before `verify_goldens.py --promote`, or one stored with `R set-rows` as it was; `R sample-logs keys` for a golden whose check had no usable answer, which can be asked again |
 | `invalid`, `ambiguous`, `verified_wrong` | no | `R review --reject` (as `invalid`); otherwise a person settles these through `golden-side-door.md` |

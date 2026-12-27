@@ -364,17 +364,19 @@ The set a run starts from is read the same way: `pull_set.py` reads the stored
 `case`, `golden`, `review` and `set_meta` rows as stored and keeps each
 question's newest revision. That is not the model's `questions` source, which
 is the set the latest run measured. The two differ after a repair, or after a
-question is stored, until the next measurement. That is by design: the next
-run must start from the repaired golden.
+question is stored, until the next measurement.
 
 The stored `routes` and `route` rows come with it, as the set's routes files,
-so the golden agent is not paid for them again. When a package ships the set as
-a folder, `--base <folder>` starts from it and puts the stored rows on top. A
-question or golden edited in that folder since, which storage has never held,
-counts as the newest and is named in the output (`edited_in_base`). The
-folder's `slices.json` and the routes of its current goldens come too. Some
-differences are not applied, and `not_applied_from_base` names each with what
-to do instead: a question or a golden the folder lacks (deleted there, or
+so the golden agent is not paid for them again. When the approved set is a
+folder in a repository, `--base <folder>` scores that folder's goldens, and what
+storage has beyond it waits (`set-states.md`, "Where the approved goldens are").
+A resumed run is pulled with `--workflow <W>` too: it keeps the goldens it
+began with and its own repairs. The
+folder's `slices.json` and the routes of its current goldens come too.
+`--take-waiting` puts the stored rows on top. A question or golden edited in the
+folder since, which storage has never held, still counts as the newest
+(`edited_in_base`). Some differences are not applied then, and
+`not_applied_from_base` names each with what to do instead: a question or a golden the folder lacks (deleted there, or
 stored since), a split other than the stored one, and a `set.json` other than
 the stored one. The one split change that is applied is from holdout or test
 to dev.

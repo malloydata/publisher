@@ -1218,7 +1218,7 @@ def show_report(a, st: State) -> dict:
                  "checks": [], "working": {}, "clusters": [],
                  "candidates": [], "waiting_for": [], "budget": budget_line(a, st),
                  "spend": [{"step": label, "usd": usd} for label, usd in spend_by_step(a, st)],
-                 "spent": spend_words(a, st)}
+                 "spent": spend_words(a, st), "proposals": proposal_lines(a, st)}
     base = str(st.get("baseline_check") or "")
     for n, ck in sorted((st.get("checks") or {}).items(), key=lambda x: int(x[0])):
         lines, verdicts = check_lines(a, st, n, ck, splits, per_question=True)
@@ -1476,6 +1476,21 @@ def routes_words(a, r: dict | None) -> str:
     return out
 
 
+def proposal_lines(a, st: State) -> list[str]:
+    """The goldens nobody approved, for R show and R end: what waits (pull_set.py --base), and what this run
+    itself changed, which is scored in this run alone."""
+    import set_store
+    over, own = set_store.pulled_over(a.set_dir), sorted(st.get("repaired") or [])
+    out = [w for w in [set_store.waiting_words(a.set_dir)] if w]
+    if own and over is not None:
+        out.append(f"this run repaired {len(own)} golden(s) ({', '.join(own)}): each is a proposal, used in this run "
+                   f"alone. A later run scores the approved golden until a pull request changes it. {set_store.TAKE_IN}")
+    elif own:
+        out.append(f"this run repaired {len(own)} golden(s) ({', '.join(own)}). The set has no approved home "
+                   f"(pull_set.py --base), so later runs score them and nobody approved them in a pull request")
+    return out
+
+
 def cmd_show(a) -> int:
     """R show: the run as the conductor needs it, so it never opens a run
     file. Scores for each group, each working question's verdicts, the
@@ -1498,6 +1513,7 @@ def cmd_show(a) -> int:
         out.append(f"budget: {rep['budget']}")
     if rep.get("spent"):
         out.append(f"spent: {rep['spent']}")
+    out += [f"goldens: {x}" for x in rep["proposals"]]
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
@@ -2222,6 +2238,9 @@ def set_behind_check(a) -> None:
                  else "storage is not a local folder")
         print(f"# set check: {where}, so the set was compared with this out folder's rows only", file=sys.stderr)
     late = set_store.set_behind(a.set_dir, target, {t: stored_rows(a, t) for t in ("case", "golden")})
+    # What a pull over the approved set read and left waiting is not newer than the set: nobody approved it.
+    read = (set_store.pulled_over(a.set_dir) or {}).get("read") or {}
+    late = [m for m in late if int(m["stored_revision"] or 0) > read.get(m["qid"], {}).get(m["table"], 0)]
     if not late:
         return
     said = [f"{m['qid']} ({m['table']}: " + ("stored as selected, not in the set" if m["why"] == "missing" else
@@ -2899,6 +2918,14 @@ def resume(a) -> int:
         newest[r["qid"]] = r
     repaired = sorted({r["qid"] for r in R["golden"] if r.get("status") == "repaired"})
     if repaired:
+        import set_store
+        here = {c["qid"]: int(c.get("goldenRevision") or 0) for c in set_store.read_cases(a.set_dir)}
+        lost = [q for q in repaired if set_store.pulled_over(a.set_dir) and q in here
+                and here[q] < int(newest[q].get("revision") or 0)]
+        if lost:
+            raise Refused(f"this run repaired {', '.join(lost)}, and the set at {a.set_dir} holds the approved "
+                          f"golden: a run keeps the goldens it began with and its own repairs.",
+                          f"pull the set again with --workflow {wf}, then the same command")
         st.update(repaired=repaired, repair_n=len(repaired))
     held = sorted(q for q, r in newest.items() if r.get("status") == "needs_review")
     if held:
@@ -3466,6 +3493,8 @@ def cmd_end(a) -> int:
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     if beyond:
         print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
+    for line in proposal_lines(a, st) if step["task"] in ("improve-quality", "measure-quality") else []:
+        print(f"# goldens: {line}", file=sys.stderr)
     # The numbers the run is read by, at its start and at its end: right answers, and search.
     if step["task"] == "improve-quality":
         untried = held_untried_words(a, st)

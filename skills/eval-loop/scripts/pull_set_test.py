@@ -195,7 +195,7 @@ class PullTest(unittest.TestCase):
                 {"routes_id": rid, "target": "t"})]
         with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(rows)):
             args = ("--target", "t", "--out", str(out), "--base", str(base), "--publisher", "u",
-                    "--environment", "e", "--local", str(self.tmp / "none"))
+                    "--environment", "e", "--local", str(self.tmp / "none"), "--take-waiting")
             _, counts = self.main(*args)
             self.assertEqual((counts["cases"], counts["routes"], counts["edited_in_base"]), (5, 1, []))
             self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 4})
@@ -210,13 +210,13 @@ class PullTest(unittest.TestCase):
             self.assertEqual((counts["routes"], counts["edited_in_base"]), (0, ["t-scalar"]))
             self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 5})
 
-    def pull_on(self, rows, base):
+    def pull_on(self, rows, base, *how):
         """What a pull of `rows` over the folder `base` writes: its cases, and the counts it prints."""
         out = self.tmp / "out"
         shutil.rmtree(out, ignore_errors=True)
         with mock.patch.object(pull_set, "from_csv", return_value=rows):
             _, counts = self.main("--target", "t", "--out", str(out), "--base", str(base), "--csv", "x",
-                                  "--local", str(self.tmp / "none"))
+                                  "--local", str(self.tmp / "none"), *how)
         return self.cases("out"), counts
 
     def edit(self, d, qid, change):
@@ -241,15 +241,63 @@ class PullTest(unittest.TestCase):
         later = {**first, "golden": first["golden"] + [
             {**g, "revision": g["revision"] + 1, "status": "repaired", "value_json": '{"n": 9}',
              "content_sha": g["qid"] + "-2"} for g in first["golden"]]}
-        got, counts = self.pull_on(later, base)
+        got, counts = self.pull_on(later, base, "--take-waiting")
         self.assertEqual(counts["edited_in_base"], [])
         self.assertEqual(counts["not_applied_from_base"], [])
         self.assertEqual({q: (c["golden"]["status"], c["golden"]["value"]) for q, c in got.items() if "golden" in c},
                          dict.fromkeys(("t-scalar", "t-rows", "t-gap"), ("repaired", {"n": 9})))
         # A value a person changed in the folder still wins, and is named, whatever the review said.
         self.edit(base, "t-scalar", lambda c: c["golden"].update(value={"n": 5}))
-        got, counts = self.pull_on(later, base)
+        got, counts = self.pull_on(later, base, "--take-waiting")
         self.assertEqual((counts["edited_in_base"], got["t-scalar"]["golden"]["value"]), (["t-scalar"], {"n": 5}))
+
+    def test_the_approved_golden_is_scored_and_what_a_run_stored_waits(self):
+        """A run's own repair, or a question from the logs, was scored by every later run with nobody's approval."""
+        import record
+        base, out = self.tmp / "src", self.tmp / "out"
+        g = next(r for r in self.stored["golden"] if r["qid"] == "t-scalar")
+        rows = {**self.stored, "review": [], "golden": [*self.stored["golden"], {
+            **g, "revision": 2, "value_json": '{"n": 777}', "status": "repaired", "workflow_run_id": "w2",
+            "content_sha": "s2"}], "case": [*self.stored["case"], {
+                **self.stored["case"][0], "qid": "q-new", "question": "new?", "workflow_run_id": "w3"}]}
+        want = self.cases("src")["t-scalar"]["golden"]["value"]
+        got, counts = self.pull_on(rows, base)
+        self.assertEqual((got["t-scalar"]["golden"]["value"], "q-new" in got), (want, False))
+        self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("q-new", "w3"), ("t-scalar", "w2")])
+        self.assertIn("golden value", counts["waiting"][1]["changed"])
+        for f in (p for p in out.rglob("*") if p.is_file()):
+            self.assertNotIn("777", f.read_text(), f)
+        # Sampling the logs sees the new question, so it is not derived and paid for again.
+        self.assertIn("q-new", {c["qid"] for c in set_store.read_jsonl(out / set_store.NOT_SELECTED)})
+        # The run's report says it, and R begin does not call the approved set behind.
+        a = record.argparse.Namespace(set_dir=out, target="t", out=self.tmp / "none", stale_set="")
+        with mock.patch.object(record, "stored_rows", lambda a, t: rows[t]), \
+                mock.patch.object(record, "local_rows_dir", return_value=out):
+            record.set_behind_check(a)
+            self.assertIn("2 proposal(s) wait for a person", record.proposal_lines(a, record.State())[0])
+            rows["golden"].append({**rows["golden"][-1], "revision": 3, "content_sha": "s3"})
+            with self.assertRaises(SystemExit):   # stored after the pull: pull again
+                record.set_behind_check(a)
+            rows["golden"].pop()
+        # The run that made the repair goes on with it, whatever the approved set says since.
+        self.edit(base, "t-rows", lambda c: c["golden"].update(note="approved since"))
+        rows["golden"][:] = [dict(r, workflow_run_id="w2") if r["qid"] == "t-rows" else r for r in rows["golden"]]
+        got, counts = self.pull_on(rows, base, "--workflow", "w2")
+        self.assertEqual(got["t-scalar"]["golden"]["value"], {"n": 777})
+        self.assertNotIn("note", got["t-rows"]["golden"])
+        self.assertEqual([w["qid"] for w in counts["waiting"]], ["q-new"])
+        # In the approved set by a pull request, it is scored and waits no more; turned down, it waits no more.
+        taken, _ = self.pull_on(rows, base, "--take-waiting")
+        self.assertEqual((taken["t-scalar"]["golden"]["value"], "q-new" in taken), ({"n": 777}, True))
+        no = {"target": "t", "qid": "t-scalar", "revision": 2, "golden_sha": "s2", "decision": "reject", "at": "2026-12-03"}
+        got, counts = self.pull_on({**rows, "review": [no]}, base)
+        self.assertEqual((got["t-scalar"]["golden"]["value"], [w["qid"] for w in counts["waiting"]]), (want, ["q-new"]))
+        with mock.patch.object(pull_set, "from_csv", return_value=rows):   # one command, on the repository's own folder
+            self.main("--target", "t", "--out", str(base), "--base", str(base), "--csv", "x", "--take-waiting",
+                      "--local", str(self.tmp / "none"))
+        self.assertFalse((base / set_store.WAITING).exists())
+        got, counts = self.pull_on(rows, base)
+        self.assertEqual((got["t-scalar"]["golden"]["value"], counts["waiting"]), ({"n": 777}, []))
 
     def test_the_folders_routes_and_slices_come_with_it(self):
         import golden_routes
@@ -399,7 +447,7 @@ class PullTest(unittest.TestCase):
         by["t-rows"]["split"] = "dev"                # the one it does
         (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
         (base / "set.json").write_text('{"name": "t-quality", "note": "mine"}')
-        got, counts = self.pull_on(self.stored, base)
+        got, counts = self.pull_on(self.stored, base, "--take-waiting")
         self.assertEqual((got["t-bare"]["question"], got["t-gap"]["golden"]["rubric"]), ("Best?", "says no"))
         self.assertEqual((got["t-scalar"]["split"], got["t-rows"]["split"]), ("dev", "dev"))
         self.assertEqual(counts["edited_in_base"], ["t-rows"])

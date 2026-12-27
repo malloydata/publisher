@@ -9909,6 +9909,20 @@ class FirstPinSurvivesResumeTest(Base):
         self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         return wf
 
+    def over_the_approved_set(self, q: str, revision: int) -> str:
+        """What a resume, then R show, say on a set pulled with --base whose golden of `q` is at `revision`."""
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        next(c for c in cases if c["qid"] == q)["goldenRevision"] = revision
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        (self.set / "waiting.json").write_text(json.dumps({"base": "b", "waiting": [], "read": {}}))
+        record_io.write(self.out, "golden", "repaired", [{"target": TARGET, "qid": q, "revision": 2, "status": "repaired",
+                                                          "workflow_run_id": self.state()["workflow"]}])
+        try:
+            self.resume()
+        except SystemExit as exc:
+            return str(exc)
+        return self.R("show")[1]
+
     def test_a_golden_repaired_before_a_resume_is_still_caught_and_set_aside(self):
         """Begin with golden A, repair to B, resume: the first pin is still A."""
         self.baseline()
@@ -9922,6 +9936,10 @@ class FirstPinSurvivesResumeTest(Base):
         # The keep rule is handed the same first pin.
         a = argparse.Namespace(out=self.out, set_dir=self.set)
         self.assertEqual(json.loads(record.first_pin(a, record.State.load(self.out)).read_text()), first)
+        # A set pulled over the approved one without the run's own repair is refused: the run would change goldens.
+        self.assertIn("each is a proposal, used in this run alone", self.over_the_approved_set(q, 9))
+        wf = self.state()["workflow"]
+        self.assertIn(f"--workflow {wf}", self.over_the_approved_set(q, 0))
 
     def test_a_signoff_setting_changed_before_a_resume_is_refused(self):
         setting = {"by": "person", "turnedOnBy": ""}

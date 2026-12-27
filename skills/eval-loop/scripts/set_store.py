@@ -88,6 +88,28 @@ GOLDEN_STATUSES = golden_rules.STATUSES
 REVIEW_DECISIONS = ("accept", "reject")
 # The cases a run does not measure, without their goldens: `<set>/NOT_SELECTED`.
 NOT_SELECTED = "not_selected.jsonl"
+# A set pulled over an approved one (pull_set.py --base): what runs stored since and nobody approved, by id, and
+# the stored revisions that pull read.
+WAITING = "waiting.json"
+
+
+def pulled_over(set_dir: pathlib.Path) -> dict | None:
+    """The WAITING file of a set pulled over an approved one; None for a set with no approved home."""
+    f = pathlib.Path(set_dir) / WAITING
+    return json.loads(f.read_text()) if f.is_file() else None
+
+
+def waiting_words(set_dir: pathlib.Path) -> str:
+    """How many proposals wait, which, and how a person takes them in; "" for none."""
+    got = pulled_over(set_dir) or {}
+    if not got.get("waiting"):
+        return ""
+    said = "; ".join(f"{w['qid']} ({', '.join(w['changed'])}; run {w['run'] or 'unknown'})" for w in got["waiting"])
+    return (f"{len(got['waiting'])} proposal(s) wait for a person and are not scored: {said}. {TAKE_IN}")
+
+
+TAKE_IN = ("To take them in: on a laptop, pull with --take-waiting and both --base and --out on the approved set in its "
+           "repository, read the diff, and open a pull request. To turn one down: R review --reject or --retire on that pull")
 
 
 def dumps(v: Any) -> str:

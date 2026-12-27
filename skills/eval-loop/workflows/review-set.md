@@ -10,7 +10,11 @@ never read a holdout or test golden (`concepts.md`, "Who reads which golden"):
 the person opens those in the history app.
 
 Before step 1, your host's setup has pulled the set into `<set>`
-(`pull_set.py`), and `R` defined. This workflow measures nothing.
+(`pull_set.py`), and `R` defined. This workflow measures nothing. With an
+approved set in a repository, pull with `--base <it> --take-waiting`: the
+proposals to review are only in that pull, and a decision here counts once a
+person merges the pull request that takes it in
+(`../reference/set-states.md`, "Where the approved goldens are").
 
 1. `R begin --task review-set --target <target>`.
 2. **Get the decisions from the instruction**, each by its question id. The
