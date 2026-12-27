@@ -123,12 +123,37 @@ Every run counts, however many sessions a question came in: popular is not the
 same as scheduled. When the rows name a `session`, a line is marked
 `likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
 one `--test-caller` names, or the same `question` (or query, with none given)
-came in 5 sessions or more (`--repeated-sessions`), either all from one caller
-in a log that names others, or from one caller at near-even times. It still
+came in 5 sessions or more (`--repeated-sessions`) in one of three ways: all
+from one caller in a log that names others; from one caller at near-even times, a
+few late or missing runs aside (a monitor); or from one caller with the same
+other questions each time, as often as they come (a test suite). A question asked
+about once a day may be a person's habit, so its caller and its times mark it only
+when it comes within a minute of the same time. This is a guess: the summary names
+the questions, with the logged figures with and without them, and the owner
+settles it with `--test-question` or `--not-test-question`. A marked line still
 counts every run, beside what one session of it would count (`count_once`);
 `--likely-tests once` ranks it by that. A `dashboard` or `report` line is
-marked only by `--test-caller`. `--environment` also filters rows that
+marked only by the owner's word (`--test-caller`, `--test-question`). `--environment` also filters rows that
 name theirs, so a test environment can be left out.
+
+**Repeated answers.** `--reuse-windows 600,3600,86400` counts the logged runs that
+would not reach the warehouse if an answer were reused for that many seconds: the
+same query text, model path, package version and value of every given, started
+after the earlier run finished. Each line gets `reuse`, and the summary the
+totals. The rows need `durationMs`, and `version` and `decision` when the log has
+them.
+
+- It is a count of past runs, never a forecast. Do not say that the p95 falls or
+  that the answers were unchanged, put no price on it, and never add it to what
+  a table saves on the same query.
+- A run is counted only when every given it names has a logged value. The summary
+  says how many were not and why. Standard logs keep the values of `#(secure)`
+  givens only, and can leave out one whose gate is in another model: compare the
+  names with the model's.
+- Publisher reuses no answer itself: this belongs in the application that calls
+  it. That application must check the caller's access before it reuses an answer,
+  and key on every given. A reused answer writes no access record.
+- A query that reads `now` or a relative date is flagged (`relative_date`).
 
 A query that finds no data here has no time: the replay lists it under the
 times, leaves it out of all of them, and says the likely cause, most often a
