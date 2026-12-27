@@ -646,8 +646,8 @@ copy, whether a source reads them or not, are compared once, when a server first
 those that the version was compiled over. An earlier release, or a server with `refuseOnDrift` off,
 may have built it after a change. All its readers then answer 409 `SOURCE_REFUSED` until it is built
 again, and no other extract is built from it. With `refuseOnDrift` off, only some differing copies
-are refused; the others are reported alone. The comparison reads the copy's own catalog, never the
-origin ([extracts](extracts.md#findings)).
+are refused; the others are reported alone. The comparison reads the copy's own catalog, at the
+snapshot that its rows are read at, never the origin ([extracts](extracts.md#findings)).
 
 **A periodic check, standalone.** A table that nobody queries is not checked. To hear of its drift
 all the same, ask on a cadence of your own; each request reads the schema of every table that the
