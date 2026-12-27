@@ -15,6 +15,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 // Two publishes of the SAME version id at once, against a real registry and
@@ -40,21 +41,23 @@ let log: string[];
 function host(): VersionHost<Loaded> {
    const packageLock = new Mutex();
    return {
-      loadVersion: async (packageName, versionPath, version) => {
-         log.push(`load ${packageName}@${version.versionId}`);
-         // A compile takes a while, so the other publish runs meanwhile.
-         await new Promise((resolve) => setTimeout(resolve, 10));
-         return {
-            versionId: version.versionId,
-            model: fs.readFileSync(
-               path.join(versionPath, "model.malloy"),
-               "utf8",
-            ),
-         };
-      },
+      ...preparedByLoad<Loaded>(
+         () => envPath,
+         async (packageName, versionPath, version) => {
+            log.push(`load ${packageName}@${version.versionId}`);
+            // A compile takes a while, so the other publish runs meanwhile.
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            return {
+               versionId: version.versionId,
+               model: fs.readFileSync(
+                  path.join(versionPath, "model.malloy"),
+                  "utf8",
+               ),
+            };
+         },
+      ),
       releaseVersion: (packageName, versionId) =>
          log.push(`release ${packageName}@${versionId}`),
-      bindVersionManifest: async () => {},
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
       ...standaloneVersionSlots(),

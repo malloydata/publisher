@@ -85,13 +85,9 @@ import {
    type Snapshot,
 } from "../materialization/domain/binding";
 import { servedCopyOutcomes } from "../materialization/domain/source_decline";
-import {
-   currentPackageLoadPool,
-   deserializeError,
-} from "./load/package_load_pool";
+import { deserializeError } from "./load/package_load_pool";
 import { contractConfig } from "../inputs/contract_config";
 import { READ_LIVE_UNRECORDED } from "../inputs/schema_source";
-import { compileServedCopyOnWorker } from "./load/served_copy_compile";
 import type { SerializedModel } from "./load/protocol";
 import { decodeSerializedModel } from "./load/protocol_decode";
 import { BuildManifest } from "../materialization/domain/types";
@@ -3419,14 +3415,6 @@ export class Model {
          facts: () => this.versionFacts(),
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
-         // Off this thread when a load worker is free; inline otherwise.
-         compileElsewhere: (args) => {
-            const contract = this.policy.inputContract?.();
-            return compileServedCopyOnWorker(currentPackageLoadPool(), {
-               ...args,
-               ...(contract ? { contract } : {}),
-            });
-         },
          contractConfig: (config) => {
             const contract = this.policy.inputContract?.();
             return (
@@ -3724,7 +3712,7 @@ export class Model {
 
    /**
     * {@link prepareServedCopy} over `snapshot`, the tables a bind is about
-    * to swap in (`PackageMaterialization.bindCompiled`): the copy is then
+    * to swap in: the copy is then
     * current the moment the swap makes `snapshot` the one this model reads.
     */
    public async prepareServedCopyOver(snapshot: Snapshot): Promise<void> {

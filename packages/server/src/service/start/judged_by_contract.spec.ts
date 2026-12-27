@@ -6,6 +6,7 @@
  * the version that the server holds is judged by.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -98,7 +99,7 @@ const startAgain = () => {
       packageName: KEY[0],
       versionId: KEY[1],
    });
-   server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(server.environment, ...KEY);
 };
 
 describe("standalone", () => {

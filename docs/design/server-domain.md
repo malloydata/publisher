@@ -593,9 +593,9 @@ locks.detach(fn: (free: Free) => Promise<void>): void;
 ### 2.3 Rules
 
 Status: the target rules. On `main`: rule 3's two named exceptions are partly fixed by SD-P2c (#2692): a lazy restore
-fetches with no lock and takes `versionSlotFiles` only to place (`restoreIfMissing`); `PUT …/manifest` can load a
-cold version before it takes `versionSlot` (`loadBeforeBind`), but other binds still load under the lock, among them
-a bind naming a `contractLocation`, which records it and loads under the lock. Rule 4
+fetches with no lock and takes `versionSlotFiles` only to place (`restoreIfMissing`); `PUT …/manifest`
+fetches the manifest before it takes `versionSlot`, and binds under it (`bindPrepared`), compiling no model that is
+saved. Rule 4
 holds for the version reclaim and the owed reclaim since SD-F5 (#2620, 0.26.0): their DROPs run under the version lock
 (SD-L3; SD-L2 then SD-L3 on the retry path, `retryVetoedReclaims` → `reclaimVersion`), with `tableSet` released by
 `TableClaims.withDropClaims`. It does not hold for four other paths, which drop under every lock they hold: the rename reclaim (`reclaimRenamedTables`) and the superseded-generation reclaim (`reclaimSupersededGenerations`) decide and drop under the run lock (SD-L3 then SD-L4 for a version; SD-L2 alone, with no `tableSet`, for an unversioned package), the swept-run reclaim
@@ -695,7 +695,7 @@ swapped while another version slot's binding carries the old schema. The run abo
 
 Status: built in part. Of §4.1's map, these exist on `main`, all directly under `service/` (there is no
 `environment/` directory and no `package/` directory; the Copy is `package.ts`): `locks/`, `environment_store.ts`,
-`environment.ts`, `package_node.ts`, `version_slot.ts`, `binding/` (`binding_sources.ts`, `binding_coordinator.ts`,
+`environment.ts`, `package_node.ts`, `version_slot.ts`, `binding/` (`binding_coordinator.ts`,
 with the table in `bind_policy.ts`), `plan_refresh_queue.ts`, `environment_ports.ts`, `versions/` (with
 `version_owner.ts`), `materialization/run/table_claims.ts`, `materialization/run/run_history.ts` and
 `materialization/domain/serving_line.ts`. Beside them are `registry_keys.ts` and `environment_node.ts`, which the map
@@ -742,7 +742,8 @@ hold no state of their own: they act on aggregate fields with held tokens.
   applied binding records persist with the version, and `versionSlot.inputs.appliedGeneration` mirrors the row.
 - **Binding (`BindingSources` + `BindingCoordinator`).** _On `main` (#2702), `BIND_POLICY` had eleven sites, not the
   thirteen below: `reloadAllModelsForPackage` and `bindStoreEntries` were not rows of it. Since 0.31.0 a load binds
-  through what holds the version (`service/start/`), so the first two are gone too._ The thirteen acquisition sites (`rebindServeBindingsFromLocalStore`,
+  through what holds the version (`service/start/`), and the coordinator only says which of three sites may bind
+  (`simulateAndBind`, `loadRunManifest`, `rebindPackageFromStore`); the other sites and `BindingSource` are gone._ The thirteen acquisition sites (`rebindServeBindingsFromLocalStore`,
   `rebindFromReplaced`, `simulateAndBind`, `reloadAllModelsForPackage`, `rebindVersionFromStore`, `bindStoreEntries`,
   `bindLocalStoreOrLive`, `markVersionHostOwned`, `bindVersionManifest`, `restoreBinding`, `loadRunManifest`,
   `rebindPackageFromStore`, `bindManifestUncounted`) call `rebind(versionSlot, source, reason)`. It applies one

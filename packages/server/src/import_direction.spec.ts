@@ -818,7 +818,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/x.ts",
-               `import type { B } from "./environment/binding/binding_sources";`,
+               `import type { B } from "./environment/binding/bind_policy";`,
             ),
          ),
       ).toEqual(["R18"]);
@@ -842,7 +842,7 @@ describe("import-direction rule: fixtures", () => {
       expect(
          lint(
             "service/environment/binding/binding_coordinator.ts",
-            `import { s } from "./binding_sources";\nimport type { V } from "../version_slot";`,
+            `import { s } from "./bind_policy";\nimport type { V } from "../version_slot";`,
          ),
       ).toEqual([]);
       expect(

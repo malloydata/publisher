@@ -6,6 +6,7 @@
  * builds are told of its own files, which DuckDB may read otherwise now.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import {
    afterEach,
    beforeEach,
@@ -89,7 +90,7 @@ async function publishedOnDuckdb1(
       contractOf: async () => ({ state: "held", contract, skipped: [] }),
    };
    held.release(NAME);
-   environment().unloadVersionForMemory(NAME.packageName, NAME.versionId);
+   unloadVersion(environment(), NAME.packageName, NAME.versionId);
    for (const each of fs.readdirSync(directory)) {
       fs.rmSync(path.join(directory, each), { recursive: true });
    }

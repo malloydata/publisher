@@ -90,7 +90,6 @@ export const MODULE_PUBLIC = {
       "capture",
       "capture_requests",
       "capture_tries",
-      "check_file",
       "check_state",
       "duckdb_contract_types",
       "duckdb_release_reads",
@@ -395,8 +394,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/package/package_patch":
       "reorg",
-   "service/environment/environment.ts -> service/versions/version_cache":
-      "reorg",
    "service/environment/environment.ts -> service/versions/version_file_hashes":
       "reorg",
    "service/environment/environment.ts -> service/versions/version_owner":
@@ -569,8 +566,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/load/served_content_sha.ts -> service/skills/package_workflows":
       "reorg",
-   "service/package/load/served_copy_compile.ts -> service/extracts/extract_rerooter":
-      "reorg",
    "service/package/model.ts -> service/compile/compile_restriction": "reorg",
    "service/package/model.ts -> service/extracts/extract_name": "reorg",
    "service/package/model.ts -> service/extracts/extract_reroot_query": "reorg",
@@ -587,7 +582,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/package/package.ts -> service/duckdb/duckdb_hard_close": "reorg",
    "service/package/package.ts -> service/duckdb/package_sandbox_use": "reorg",
    "service/package/package.ts -> service/entities/explore_walk": "reorg",
-   "service/package/package.ts -> service/entities/index_reach_record": "reorg",
    "service/package/package.ts -> service/entities/internal_types": "reorg",
    "service/package/package.ts -> service/extracts/extract_query_checks":
       "reorg",
@@ -595,7 +589,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/package.ts -> service/extracts/extract_stored_upstreams":
       "reorg",
-   "service/package/package.ts -> service/inputs/inputs_metrics": "reorg",
    "service/package/package.ts -> service/inputs/refusal": "reorg",
    "service/package/package.ts -> service/inputs/verdict": "reorg",
    "service/package/package.ts -> service/package_sources/github_url": "reorg",
@@ -645,8 +638,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/server_root/environment_store.ts -> service/duckdb/destination_sessions":
       "reorg",
    "service/server_root/environment_store.ts -> service/duckdb/duckdb_memory_budget":
-      "reorg",
-   "service/server_root/environment_store.ts -> service/duckdb/duckdb_memory_release":
       "reorg",
    "service/server_root/environment_store.ts -> service/inputs/inputs_metrics":
       "reorg",

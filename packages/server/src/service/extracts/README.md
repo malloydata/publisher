@@ -70,8 +70,7 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   modules materialization reads (`binding_lifecycle.ts`,
   `package_materialization.ts`, `plan_lifecycle.ts`,
   `run/extract_build.ts`, `serve/served_copy_*`). `extract_rerooter.ts` is
-  also read by `model/model_runtime.ts` and
-  `package/load/served_copy_compile.ts`, `extract_pin.ts` by
+  also read by `model/model_runtime.ts`, `extract_pin.ts` by
   `query/model_serving.ts`, and `extract_stored_upstreams.ts` by
   `package/package.ts`.
 - [`storage_rewrite.ts`](./storage_rewrite.ts): used by

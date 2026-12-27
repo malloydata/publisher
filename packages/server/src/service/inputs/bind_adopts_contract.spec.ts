@@ -288,6 +288,7 @@ describe("a manifest bind naming a contract location", () => {
    it("keeps the copy served when the load within the bind fails", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source());
+      const held = first.getInputContract();
       const hosted = hostContract(first, "fails.json", otherInputs);
       const creates = spyOn(Package, "ofVersion").mockRejectedValue(
          new Error("the load failed"),
@@ -302,7 +303,7 @@ describe("a manifest bind naming a contract location", () => {
          creates.mockRestore();
       }
       expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
-      expect(first.getLoadedContractLocation()).toBeUndefined();
+      expect(first.getInputContract()).toBe(held);
       expect(
          (await store.getVersionContract(ENV_ID, PKG, V))?.contractLocation,
       ).toBeNull();

@@ -45,7 +45,6 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import { HackyDataStylesAccumulator } from "../../model/data_styles";
-import { overlayKey } from "../../core/overlay_key";
 import { ModelCompilationError } from "../../../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
@@ -131,8 +130,6 @@ import {
 import type {
    MakeSavesRequest,
    MakeSavesResult,
-   CompileServedCopyRequest,
-   CompileServedCopyResult,
    ConnectionMetadata,
    ConnectionMetadataRequest,
    ConnectionMetadataResponse,
@@ -2055,8 +2052,8 @@ async function loadPackage(
 }
 
 /**
- * What each input the compiled models read is bound to, for the binding check
- * (run_binding_check.ts), which compiles no model. A `virtual()` handle is
+ * What each input the compiled models read is bound to, for the binding check,
+ * which compiles no model. A `virtual()` handle is
  * read as a canonical table path, the runtime default.
  */
 function checkReadsOf(
@@ -2537,11 +2534,6 @@ export function startPackageLoadWorker(runSavesJob: RunSavesJob): void {
          void runJob(message);
          return;
       }
-      if (message.type === "compile-served-copy") {
-         jobStarted(message.requestId);
-         void runServedCopyJob(message);
-         return;
-      }
       if (message.type === "make-saves") {
          jobStarted(message.requestId);
          void runMakeSaves(message, runSavesJob);
@@ -2555,90 +2547,6 @@ export function startPackageLoadWorker(runSavesJob: RunSavesJob): void {
    });
    // The pool dispatches nothing to a new worker until this arrives.
    port.postMessage({ type: "ready" });
-}
-
-/**
- * Compile one pass of a served copy (see CompileServedCopyRequest): the
- * package's model over the re-rooted files, as `packageFiles(...).loadModel`
- * compiles it on the main thread. Its failure is the result, in-band.
- */
-async function compileServedCopy(
-   job: CompileServedCopyRequest,
-): Promise<CompileServedCopyResult> {
-   const start = performance.now();
-   const done = (
-      outcome: Pick<CompileServedCopyResult, "modelDef" | "error">,
-   ): CompileServedCopyResult => ({
-      type: "compile-served-copy-result",
-      requestId: job.requestId,
-      protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
-      ...outcome,
-      compileDurationMs: performance.now() - start,
-   });
-   try {
-      const files = new Map(job.files);
-      const packageReader = makeWorkerUrlReader(job);
-      const urlReader = new HackyDataStylesAccumulator({
-         readURL: async (url: URL): Promise<string> =>
-            files.get(overlayKey(url)) ?? packageReader.readURL(url),
-      });
-      const runtime = new Runtime({
-         urlReader,
-         config: buildWorkerMalloyConfig(
-            job,
-            undefined,
-            undefined,
-            job.contract
-               ? {
-                    schemas: new ContractSchemas(job.contract),
-                    onMiss: READ_LIVE_UNRECORDED,
-                 }
-               : undefined,
-         ),
-      });
-      const modelURL = compileURL(job.modelPath);
-      const virtualMap = job.virtualMap
-         ? new Map(
-              job.virtualMap.map(
-                 ([connection, handles]) =>
-                    [connection, new Map(handles)] as const,
-              ),
-           )
-         : undefined;
-      const model = await runtime
-         .loadModel(modelURL, {
-            importBaseURL: new URL(".", modelURL),
-            ...(virtualMap ? { virtualMap } : {}),
-         })
-         .getModel();
-      return done({ modelDef: model._modelDef });
-   } catch (error) {
-      return done({ error: serializeError(error) });
-   }
-}
-
-async function runServedCopyJob(job: CompileServedCopyRequest): Promise<void> {
-   const context: JobContext = {
-      jobId: job.requestId,
-      packagePath: job.packagePath,
-   };
-   try {
-      port.postMessage(
-         await jobContext.run(context, () => compileServedCopy(job)),
-      );
-   } catch (error) {
-      // Answer the job in-band rather than leave it waiting for the job timeout.
-      const result: CompileServedCopyResult = {
-         type: "compile-served-copy-result",
-         requestId: job.requestId,
-         protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
-         error: serializeError(error),
-         compileDurationMs: 0,
-      };
-      port.postMessage(result);
-   } finally {
-      jobEnded(job.requestId);
-   }
 }
 
 type RunSavesJob = (

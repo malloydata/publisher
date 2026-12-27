@@ -52,12 +52,10 @@ import type {
    IndexUpstreamsEntry,
    IndexUpstreamsUnknown,
    RootReach,
-   WorkerIndexReach,
 } from "../domain/index_upstreams";
 import type { BuildPlan } from "../domain/types";
 import { buildIdOf, scanStruct } from "../text/persist_build_ids";
 import { reachableSourceIDs } from "../text/source_map";
-import { yieldToEventLoop } from "../../core/event_loop_yield";
 import { diskFile } from "../../core/compile_root";
 import { mayNameSavedTarget, savedTargetPath } from "../../core/saved_target";
 
@@ -162,7 +160,7 @@ export function declaredSourceIn(
 }
 
 /** The key one indexed source's reach is held under: its model and its root source. */
-export function rootReachKey(modelPath: string, sourceName: string): string {
+function rootReachKey(modelPath: string, sourceName: string): string {
    return `${modelPath}\0${rootSourceOf(sourceName)}`;
 }
 
@@ -298,58 +296,8 @@ export function indexReaches(
 }
 
 /**
- * {@link indexReaches} on the main thread, for the roots `computed` lacks (a
- * load whose entities the main thread planned, or whose worker plan it
- * replaced): each such root is walked in a task of its own, so a package of
- * many indexed sources never holds the event loop for more than one.
- */
-export async function indexReachesYielding(
-   dimensions: readonly IndexedDimension[],
-   inputs: IndexReachInputs,
-   computed: ReadonlyMap<string, RootReach> = new Map(),
-): Promise<IndexUpstreamsEntry[]> {
-   const roots = new RootReaches(inputs);
-   const all = new Map(computed);
-   for (const { modelPath, sourceName } of indexedRoots(dimensions)) {
-      const key = rootReachKey(modelPath, sourceName);
-      if (all.has(key)) continue;
-      // Nothing to walk when nothing is stored: no task needed.
-      if (!inputs.storesNothing) await yieldToEventLoop();
-      all.set(key, roots.of(modelPath, sourceName));
-   }
-   return indexReaches(dimensions, inputs, all);
-}
-
-/**
- * The worker's root reaches, when they were computed against the digests
- * and the stored-nothing verdict in force here, so using them changes no
- * entry; otherwise none, and every root is walked on this thread. The
- * models are the worker's own (the main thread hydrates them from the same
- * load), so those are the only inputs that can differ: a plan the main
- * thread derived itself (the worker left it, or it failed there).
- */
-export function workerRootReaches(
-   computed: WorkerIndexReach | undefined,
-   inForce: Pick<RootReachInputs, "connectionDigests" | "storesNothing">,
-): ReadonlyMap<string, RootReach> | undefined {
-   if (!computed || computed.storesNothing !== inForce.storesNothing) {
-      return undefined;
-   }
-   const a = computed.connectionDigests;
-   const b = inForce.connectionDigests;
-   const keys = Object.keys(a);
-   if (
-      keys.length !== Object.keys(b).length ||
-      keys.some((k) => !Object.hasOwn(b, k) || a[k] !== b[k])
-   ) {
-      return undefined;
-   }
-   return new Map(computed.roots);
-}
-
-/**
  * The reach of every indexed source among `dimensions`, as the load worker
- * computes it for {@link WorkerIndexReach}: synchronously, since the worker
+ * computes it for `WorkerIndexReach`: synchronously, since the worker
  * has no event loop to keep.
  */
 export function computeRootReaches(

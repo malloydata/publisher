@@ -72,21 +72,10 @@ export const UNIMPORTED_EXPORTS = {
       "named in service/entities/README.md",
    "service/entities/extract.ts#resolveModelEntities":
       "named in service/entities/README.md",
-   "service/environment/binding/bindable.ts#BindableBinding":
-      "named in service/environment/binding/README.md",
-   "service/environment/binding/bindable.ts#BindableMaterialization":
-      "named in service/environment/binding/README.md",
-   "service/environment/binding/bindable.ts#messageOf": "unused: delete",
-   "service/environment/binding/binding_coordinator.ts#ApplyOptions":
-      "named in service/environment/binding/README.md",
    "service/environment/binding/binding_coordinator.ts#BindSkip":
       "named in service/environment/binding/README.md",
    "service/environment/binding/binding_coordinator.ts#BindingPorts":
       "named in service/environment/binding/README.md",
-   "service/environment/binding/binding_coordinator.ts#TierApply":
-      "named in service/environment/binding/README.md",
-   "service/environment/binding/binding_sources.ts#SourcedEntries":
-      "named in docs/design/server-domain.md",
    "service/environment/version_slot.ts#LEGAL_FROM":
       "named in docs/design/server-domain.md",
    "service/environment/version_slot.ts#VersionPhase":
@@ -188,9 +177,6 @@ export const SPEC_ONLY_EXPORTS = {
    "service/inputs/capture_requests.ts#REQUESTS_OF_NEW_PUBLISH": SPEC_ONLY,
    // What a spec's environment is given in place of a server's holder.
    "service/environment/holder_for_specs.ts#setHolderForSpecs": SPEC_ONLY,
-   // 0.30.x writes it: this release only reads it.
-   // The old load, which a server no longer uses. It goes with the load worker.
-   "service/package/load_package.ts#packageFromFolder": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,

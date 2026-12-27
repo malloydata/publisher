@@ -3,6 +3,7 @@
 
 /** A {@link contractServer} that holds its version, as a started server does. */
 
+import { unloadVersion } from "./unload_version";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -62,7 +63,7 @@ export async function heldServer(
          for (const { environmentName, row } of held.all()) {
             const { packageName, versionId } = row;
             held.release({ environmentName, packageName, versionId });
-            server.environment.unloadVersionForMemory(packageName, versionId);
+            unloadVersion(server.environment, packageName, versionId);
          }
          const { started } = await startVersions({
             hold: checks.hold,

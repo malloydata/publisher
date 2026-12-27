@@ -384,7 +384,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
             // byte-compatible with the CREATE side's quoteTablePath: a
             // case-folding engine (Snowflake uppercases unquoted identifiers)
             // can only resolve the case-preserved created table through the
-            // same quoting (Package.quoteBoundTableNames).
+            // same quoting (bindDatabaseEntries).
             expect(routed.tableSql).toContain('"order_summary"');
             expect(routedCompiled).toContain('"order_summary"');
 

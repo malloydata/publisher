@@ -36,7 +36,6 @@ import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
 import {
    type TargetContainer,
-   targetContainerKey,
    type TargetContainerReadings,
 } from "./domain/target_containers";
 import { containersToRead, containerWarnings } from "./plan/container_warnings";
@@ -46,8 +45,6 @@ import { callerVisibleText } from "../../package_relative_text";
 import { logger } from "../../logger";
 import { outsideQueryPin } from "../extracts/extract_pin";
 import { errorCodeOf } from "../../error_code";
-import { BuildPlanRefreshingError } from "../../errors";
-import { redactSecrets } from "../../redaction";
 import {
    materializationDigest,
    extractBoundKey,
@@ -102,21 +99,12 @@ import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
-import type {
-   IndexedDimension,
-   IndexUpstreamsEntry,
-   IndexUpstreamsUnknown,
-   WorkerIndexReach,
-} from "./domain/index_upstreams";
+import type { IndexUpstreamsEntry } from "./domain/index_upstreams";
 import {
-   declaredSourceIn,
    type IndexedField,
    indexedDataIdentity,
    fieldsReadAny,
-   indexReachesYielding,
    renderIndexes,
-   rootReachKey,
-   workerRootReaches,
 } from "./plan/index_upstreams";
 import {
    type CopiesAsIfBuilt,
@@ -142,9 +130,6 @@ import type {
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 
-/** A plan that plans nothing, as the build-plan route answers for none. */
-const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
-
 /** The one plan's base for a package that declares no stored table. */
 const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
    graphs: [],
@@ -158,14 +143,11 @@ import type { BoundTables, StoredEntriesOnly } from "./host";
 import {
    BindingLifecycle,
    askStringsLogged,
-   type BindUpdate,
    REREAD_REFUSALS,
    simulatedColumns,
    warehouseColumns,
 } from "./binding_lifecycle";
 import { diskFile } from "../core/compile_root";
-
-export { toTableNameManifest } from "./binding_lifecycle";
 
 /** What a {@link PackageMaterialization} reads of the package that holds it. */
 export interface PackageMaterializationOwner {
@@ -222,34 +204,22 @@ const STRINGS_TIMEOUT_MS = 15_000;
 export const PLAN_VIEW_MEMBERS = [
    "connectionNames",
    "isStale",
-   "lastRefreshFailedTransiently",
    "refresh",
    "whenCurrent",
 ] as const;
 
 /**
  * The binding lifecycle's members a caller outside `Package` reaches,
- * through `Package.materialization().binding`. A bind goes through the
- * facade's `bindCompiled`, which tells its bound-data listeners; the
- * lifecycle's own `bindCompiled`, `publish`, `dispose` and the like are
- * `Package`'s alone.
+ * through `Package.materialization().binding`.
  */
 export const BINDING_VIEW_MEMBERS = [
    "bindingState",
-   "boundManifestKey",
    "forgetKeyUniqueness",
    "getBuildManifestEntries",
    "getFreshCompilerManifest",
    "hasBoundTableNameManifest",
-   "hasUnreadDatabaseTables",
-   "holdBindingState",
-   "markManifestBindFailed",
    "markServingLive",
-   "markStoreBound",
    "readDatabaseColumns",
-   "recordManifestBound",
-   "releaseBindingState",
-   "servedTableIds",
    "snapshot",
    "widenedTables",
 ] as const;
@@ -349,9 +319,6 @@ export class PackageMaterialization {
            at: number;
            digest: MaterializationDigest | undefined;
         }
-      | undefined;
-   private preaggregateEntityIdCache:
-      | { plan: BuildPlan | null; ids: ReadonlySet<string> }
       | undefined;
 
    /**
@@ -566,70 +533,6 @@ export class PackageMaterialization {
    }
 
    /**
-    * Record each fingerprinted `#(index)` dimension's reach against the plan
-    * now in force (`plan/index_upstreams.ts`), by sourceID, so a re-derived
-    * plan renders its own addresses. Returns the cause of each entry the
-    * plan in force lists as `null`. Never throws: a reach that cannot be
-    * computed is unknown.
-    *
-    * `computed` is the load worker's reach of each indexed source, used when
-    * it was computed against what is in force here (`workerRootReaches`);
-    * any source it lacks is walked here, one per task, and logs how many
-    * were.
-    */
-   async recordIndexUpstreams(
-      dimensions: readonly IndexedDimension[],
-      computed?: WorkerIndexReach,
-   ): Promise<IndexUpstreamsUnknown[]> {
-      const models = this.owner.models();
-      const inputs = {
-         modelDefOf: (modelPath: string) =>
-            models.get(modelPath)?.getModelDef(),
-         plan: this.plan.buildPlan,
-         compilerKeys: this.plan.compilerKeys,
-         connectionDigests: this.plan.connectionDigests,
-         declaredSource: (sourceID: string) => this.declaredSource(sourceID),
-         storesNothing: this.plan.storesNothing(),
-      };
-      try {
-         const fromWorker = workerRootReaches(computed, inputs);
-         if (dimensions.length > 0) {
-            const roots = new Set(
-               dimensions.map((d) => rootReachKey(d.modelPath, d.sourceName)),
-            );
-            logger.info("Package index reaches recorded", {
-               packageName: this.owner.packageName(),
-               indexedSources: roots.size,
-               // Sources the worker's reach did not cover, walked on this thread.
-               walkedOnMainThread: [...roots].filter((k) => !fromWorker?.has(k))
-                  .length,
-            });
-         }
-         this.indexEntries = await indexReachesYielding(
-            dimensions,
-            inputs,
-            fromWorker,
-         );
-      } catch (err) {
-         logger.warn(
-            "Package index reaches could not be recorded; each reads unknown",
-            {
-               packageName: this.owner.packageName(),
-               code: errorCodeOf(err),
-            },
-         );
-         this.indexEntries = dimensions.map(
-            ({ recorded: _, ...dimension }) => ({
-               dimension,
-               reach: { unknown: "threw" },
-            }),
-         );
-      }
-      this.indexedPlans = new WeakMap();
-      return this.renderIndexes(this.servedOrPersistPlan()).unknown;
-   }
-
-   /**
     * `plan` with its `indexes` rendered against the plan in force; `plan`
     * as it is when no load recorded them (a dry run), which a host reads as
     * every index unknown.
@@ -642,49 +545,6 @@ export class PackageMaterialization {
          this.indexedPlans.set(plan, rendered);
       }
       return rendered;
-   }
-
-   /**
-    * The plan as served, its extracts joined; the persist plan alone while
-    * the extract plan is still being made.
-    */
-   private servedOrPersistPlan(): BuildPlan {
-      const persist = this.plan.buildPlan ?? EMPTY_PLAN;
-      try {
-         return this.plan.servedBuildPlan(persist);
-      } catch (err) {
-         // Still being made: expected, and read again once it is. Anything
-         // else is a fault the persist-only plan would otherwise hide.
-         if (!(err instanceof BuildPlanRefreshingError)) {
-            const versionId = this.owner.versionId();
-            const name = err instanceof Error ? err.name : typeof err;
-            // Masked as every other log line's text is.
-            const masked = redactSecrets(
-               err instanceof Error ? err.message : String(err),
-               "operator",
-            );
-            logger.warn(
-               "The served build plan could not be read; indexes are read against the persist plan alone",
-               {
-                  packageName: this.owner.packageName(),
-                  ...(versionId ? { versionId } : {}),
-                  name,
-                  code: errorCodeOf(err),
-                  message: masked,
-               },
-            );
-         }
-         return persist;
-      }
-   }
-
-   /** See `declaredSourceIn` (plan/index_upstreams.ts). */
-   private declaredSource(
-      sourceID: string,
-   ): { struct: object; modelDef: ModelDef } | undefined {
-      return declaredSourceIn(this.owner.packagePath(), sourceID, (modelPath) =>
-         this.owner.models().get(modelPath)?.getModelDef(),
-      );
    }
 
    private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {
@@ -723,44 +583,7 @@ export class PackageMaterialization {
          .sort();
    }
 
-   /**
-    * The containers the plan bindings are matched against refused sources
-    * as `container_not_found` for (`PackagePlan.missingContainers`), each
-    * once: what `Package.replanIfContainersAppeared` reads again. Empty when
-    * it refused none so.
-    */
-   missingContainers(): TargetContainer[] {
-      const refused = this.plan.servingPlan()?.refusedSources ?? {};
-      const out = new Map<string, TargetContainer>();
-      for (const [sourceID, target] of Object.entries(
-         this.plan.missingContainers,
-      )) {
-         if (refused[sourceID]?.reason !== "container_not_found") continue;
-         out.set(targetContainerKey(target), target);
-      }
-      return [...out.values()];
-   }
-
    // ---- Bindings and the snapshot -----------------------------------------
-
-   /** Whether an extract generation is bound. */
-   hasBoundExtractEntries(): boolean {
-      return this.binding.boundExtractEntries().length > 0;
-   }
-
-   /** Point every model's policy at this package's snapshot; idempotent. */
-   wireServingResolvers(
-      policy: PackageModelPolicy = this.owner.modelPolicy(),
-   ): void {
-      policy.setServingResolvers({
-         snapshot: () => this.binding.servedSnapshot(),
-         preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
-         materializedTables: () => this.verdicts.tableCatalog(),
-         reportIncompatible: (handles) => this.binding.onIncompatible(handles),
-         versionId: () => this.owner.versionId(),
-         inputContract: () => this.owner.inputContract?.(),
-      });
-   }
 
    /**
     * What the package binds now, read live ({@link BoundTables}): what
@@ -789,35 +612,6 @@ export class PackageMaterialization {
          (await overBuilt?.(tableNameManifest)) ??
          this.binding.snapshotOver(tableNameManifest)
       );
-   }
-
-   /**
-    * The `sourceEntityId`s pre-aggregation synthesized, read off the plan's
-    * `origin` (never the rollup naming convention, which an author's source
-    * could share). Memoized on plan identity; the plan is replaced wholesale.
-    */
-   private getPreaggregateEntityIds(): ReadonlySet<string> {
-      const plan = this.plan.buildPlan;
-      if (this.preaggregateEntityIdCache?.plan === plan) {
-         return this.preaggregateEntityIdCache.ids;
-      }
-      const ids = rollupAddressesOf(plan);
-      this.preaggregateEntityIdCache = { plan, ids };
-      return ids;
-   }
-
-   /**
-    * Record that `uri`'s manifest is bound. Asserted rather than derived from
-    * the entry count (a bind may carry no database entries); called after both
-    * tiers apply.
-    */
-   markManifestBound(
-      uri: string,
-      digest?: string,
-      held?: ReadonlyMap<string, string>,
-   ): void {
-      this.binding.markManifestBound(uri, digest, held);
-      this.clearFailuresOfBoundTables();
    }
 
    /**
@@ -885,16 +679,6 @@ export class PackageMaterialization {
    /** Whether a host owns this version's binding ({@link hostOwned}). */
    isHostOwned(): boolean {
       return this.hostOwned;
-   }
-
-   /**
-    * See {@link BindingLifecycle.bindCompiled}. Once it commits, each
-    * {@link onBoundDataChanged} listener is told of new data.
-    */
-   async bindCompiled(update: BindUpdate): Promise<void> {
-      const before = this.binding.boundDataIdentities();
-      await this.binding.bindCompiled(update);
-      this.tellBoundData(before);
    }
 
    /** Tells the {@link onBoundDataChanged} listeners what is bound otherwise than `before`. */

@@ -25,15 +25,15 @@ What it does not do:
 - Persist contracts or checks. The store keeps them in `version_contracts`
   and `version_input_checks` through `storage/`'s `VersionContractStore`; a host may instead keep one at a
   `contractLocation` that this directory only reads.
-- Run the check. `package/load/run_binding_check.ts` does, as a job that
-  compiles no model, and `environment/environment.ts` starts it; this
-  directory supplies the comparisons.
+- Know which versions there are to check. `service/start/live_checks.ts` joins
+  the [`live_checks.ts`](./live_checks.ts) here to the versions that the server
+  holds.
 - Decide who owns a version's verdicts. That is the version owner's
   `inputAuthority` (`versions/version_owner.ts`).
 
 ## Interface
 
-**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_file.ts`, `check_state.ts`,
+**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
 `duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
 `missing_inputs.ts`, `model_reads.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
@@ -58,7 +58,7 @@ The other outside imports below are ratchet entries in
   names by location and hash. [`policy.ts`](./policy.ts): what `inputs.policy`
   makes of a verdict.
 - [`binding_check.ts`](./binding_check.ts): `checkInferred`,
-  `checkReadInput`, the `LoadFinding` constructors, `inputCheckMode`. Used by
+  the `LoadFinding` constructors, `inputCheckMode`. Used by
   `package/` (including `load/`), `environment/`, `query/model_serving.ts`,
   `extracts/extract_binding.ts`, `controller/package.controller.ts` and
   `errors.ts` (the `LoadFinding` type).
@@ -95,8 +95,6 @@ The other outside imports below are ratchet entries in
   `environment/`.
 - [`contract_schemas.ts`](./contract_schemas.ts), [`release.ts`](./release.ts):
   used by `package/load/package_load_worker.ts`.
-- [`check_file.ts`](./check_file.ts): `checkFileOf`, used by
-  `package/load/run_binding_check.ts`.
 - [`contract_config.ts`](./contract_config.ts): `contractConfig`, a package's
   Malloy config whose compiles read their schemas from the version's contract. Used by `package/` for the main thread's compiles
   (a served copy's, a run's plan). `contractAnswers`, one connection's
@@ -105,9 +103,7 @@ The other outside imports below are ratchet entries in
   `alignDuckdbTypes`, a contract and a live schema with DuckDB's type names
   read one way. Used by `package/load/`.
 - [`duckdb_release_reads.ts`](./duckdb_release_reads.ts):
-  `heldForFirstCheck`, `withHeld`, the inputs this DuckDB may type otherwise
-  than the one the contract was captured on, held until a check reads them;
-  and `refusedToBuilds`, the refusals no build reads past. Used by
+  `refusedToBuilds`, the refusals no build reads past. Used by
   `package/package.ts`.
 - [`capture.ts`](./capture.ts): `Capture`, what a version's compiles read,
   recorded as they read it: every compile is answered from the stored form, and
@@ -124,7 +120,7 @@ The other outside imports below are ratchet entries in
 - [`schema_source.ts`](./schema_source.ts): `SchemaSource`, what a compiler
   is given: it answers schemas and cannot run SQL. Its maker says what a read
   it does not hold gets (`OnMiss`): an error, or a read that is recorded.
-  Used by `package/load/run_binding_check.ts`. The other compiles still take
+  The other compiles still take
   a package's connections; those over a contract name
   `READ_LIVE_UNRECORDED`, which goes with the last of them.
 - [`embedded_texts.ts`](./embedded_texts.ts): the columns of an SQL text whose
@@ -267,8 +263,7 @@ passes or a host's record says so.
   ([`uncached_schema_read.ts`](./uncached_schema_read.ts)), after
   [`duckdb_contract_types.ts`](./duckdb_contract_types.ts) reads a type that
   DuckDB 2.0 names otherwise than 1.x as one type on both sides. A declared
-  contract is checked by compiling one check file
-  ([`check_file.ts`](./check_file.ts)).
+  contract is judged by its declared types ([`judge.ts`](./judge.ts)).
 - **Verdicts and refusal:** [`refusal.ts`](./refusal.ts) turns findings
   into verdicts and refuses a query whole-source: when anything it reads
   (its source, every source it extends or joins, a nest's or named query's

@@ -18,6 +18,7 @@
  *
  * Driven on real versions in a real Environment, over a DuckDB registry.
  */
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { withNativeSchema } from "../../test_helpers/host_manifest";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -188,8 +189,6 @@ async function storeTables(pkg: Package): Promise<void> {
       `CREATE OR REPLACE TABLE summary_local AS SELECT 1 AS a, 7::BIGINT AS n`,
    );
    if (pkg.getVersionId() !== undefined) await rebound(pkg);
-   const { binding } = now(pkg).materialization();
-   expect(binding.hasUnreadDatabaseTables()).toBe(false);
 }
 
 /** Binds the version of `pkg` again to what its row and its store say. */
@@ -241,7 +240,7 @@ async function publishLive(version: string): Promise<string> {
 /** Drop the version from memory, so the next read loads it from its row. */
 async function loadAfresh(version: string): Promise<Package> {
    const before = await loadedVersion(version);
-   env.unloadVersionForMemory(PKG, version);
+   unloadVersion(env, PKG, version);
    const after = await loadedVersion(version);
    expect(after).not.toBe(before);
    return after;
@@ -333,12 +332,6 @@ async function instructedRun(
    );
 }
 
-type Rebinder = {
-   bindManifest(pkg: Package, uri: string): Promise<void>;
-   bindVersionManifest(pkg: Package, uri: string | null): Promise<void>;
-};
-const internals = () => env as unknown as Rebinder;
-
 describe("a version's manifestLocation is its registry row's", () => {
    it("after a load, a table-changing rebind, a freshness-only rebind and an identical rebind", async () => {
       const id = await publishLive("1.0.0");
@@ -369,7 +362,7 @@ describe("a version's manifestLocation is its registry row's", () => {
       expect(now(pkg).getManifestLocation()).toBe(fresher);
 
       // The identical manifest again.
-      await internals().bindManifest(pkg, fresher);
+      await versions().setManifest(PKG, "1.0.0", fresher);
       expect(now(pkg).getManifestLocation()).toBe(fresher);
       expect(await rowOf("1.0.0")).toBe(fresher);
    });
@@ -495,9 +488,6 @@ describe("a version's manifestLocation is its registry row's", () => {
       const reloaded = await loadAfresh("1.0.0");
       expect(now(reloaded).getManifestLocation()).toBeNull();
       expect(tableOf(reloaded, id)).toBeUndefined();
-      expect(reloaded.materialization().binding.hasUnreadDatabaseTables()).toBe(
-         false,
-      );
       expect(await total(reloaded)).toBe(1);
       expect(now(reloaded).getOperationalFields()).toMatchObject({
          manifestBindingStatus: "unbound",

@@ -10,18 +10,12 @@ import {
    PackageManifestError,
    ServiceUnavailableError,
 } from "../../errors";
-import { operatorLlmConfigured } from "../../config";
 import { logger } from "../../logger";
-import type { LoadPackageOutcome } from "./load/package_load_pool";
 import { PackageLoadProtocolError } from "./load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
 import { ExtractDeclarationError } from "../extracts/extract_binding";
 import { EXTRACT_DECLARATIONS_HEADER } from "../extracts/extract_scan";
 import type { components } from "../../api";
-import {
-   DEFAULT_PACKAGE_RETRIEVAL,
-   assertRequiredStagesAvailable,
-} from "./package_retrieval_settings";
 
 type ApiPackage = components["schemas"]["Package"];
 /** The listing fields a load is judged under. */
@@ -85,33 +79,6 @@ export async function loadOutcomeOrThrow<T>(
          // The cause may be a refused filesystem access, which the error
          // mapper reads from it; a bare 503 would read as "retry".
          { cause: realError },
-      );
-   }
-}
-
-/**
- * A stage the package requires (`enabled: true`) needs the operator's
- * LLM; without one the package does not load.
- */
-export function assertOutcomeStagesAvailable(
-   outcome: LoadPackageOutcome,
-): void {
-   assertRequiredStagesAvailable(
-      outcome.packageMetadata.retrieval ?? DEFAULT_PACKAGE_RETRIEVAL,
-      operatorLlmConfigured(),
-   );
-}
-
-/** Checked before anything is installed, so a worker that left out the walk or the source content sha fails the load instead of half of a reload. */
-export function assertServingIdentityShipped(
-   outcome: LoadPackageOutcome,
-): void {
-   if (
-      !outcome.packageMetadata.workflowsRead ||
-      outcome.sourceContentSha === undefined
-   ) {
-      throw new PackageLoadProtocolError(
-         `a load-package-result for an installing load has no workflows walk or source content sha`,
       );
    }
 }

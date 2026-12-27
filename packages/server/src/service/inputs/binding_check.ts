@@ -3,16 +3,14 @@
 
 /**
  * The binding check (docs/inputs.md, §4): each input a version reads, held
- * to its contract. `package/load/run_binding_check.ts` reads and runs it, in
- * the background after a version loads.
+ * to its contract. `live_checks.ts` reads the live
+ * schemas, in the background after a version loads.
  *
  * - An **inferred** contract is compared with the bound table's live schema
  *   column by column: Malloy type, number kind and native type, so
  *   `DECIMAL(18,2)` becoming `DOUBLE` is seen though both are `number`.
- * - A **declared** contract (`virtual('h')::T`) is checked by compiling one
- *   check file, `source: chk_<n> is <conn>.table('<bound path>')::<T_n>`,
- *   against the live schemas; each `T_n` is written by the served copy's type
- *   generator (`typeDeclaration`).
+ * - A **declared** contract (`virtual('h')::T`) is judged by the
+ *   declared types (judge.ts).
  *
  * Only contract columns are compared; the check reads the catalog, not the
  * data. An inferred contract's table or query that gained a column since capture is
@@ -182,10 +180,7 @@ function capturedField(input: InputContract, name: string): unknown {
  * predicted `BIGINT` and copied as `INTEGER`): those differences are the
  * prediction's, at any depth, never the target's change.
  */
-export function targetAsPredicted(
-   input: InputContract,
-   schema: unknown,
-): unknown {
+function targetAsPredicted(input: InputContract, schema: unknown): unknown {
    type Field = {
       name?: unknown;
       type?: unknown;
@@ -1087,70 +1082,6 @@ export function checkIncomplete(
 }
 
 /**
- * How many inputs `findings` report incomplete: each input once, however
- * many of its sources a `load-check-incomplete` names. A `table('t')` and a
- * `virtual('t')::T` of one handle are two inputs.
- */
-export function incompleteInputCount(findings: readonly LoadFinding[]): number {
-   return new Set(
-      findings
-         .filter((f) => f.code === "load-check-incomplete")
-         .map((f) =>
-            JSON.stringify([
-               f.detail?.connection,
-               f.detail?.virtualName,
-               f.detail?.contractOrigin,
-            ]),
-         ),
-   ).size;
-}
-
-/**
- * One input held to what the check read of its bound relation. What the
- * check could not read is not compared: an input whose
- * columns were not read reports only `load-check-incomplete`, and so does an
- * inferred one whose native types were not read, since its comparison reads
- * them, so either keeps the verdict it had. A declared input is checked by
- * its check file, which reads the table itself: `declared` is true when that
- * check runs next.
- */
-export function checkReadInput(
-   input: InputContract,
-   relation: LiveRelation,
-   sources: readonly string[],
-   untypedSources: readonly string[],
-   /** The release that captured the contract, when it recorded one. */
-   capturedBy?: ContractRelease,
-): { findings: FindingDraft[]; declared: boolean } {
-   const incomplete = relation.incomplete?.length
-      ? checkIncomplete(input, relation.incomplete, sources, relation.error)
-      : [];
-   if (relation.incomplete?.includes("structure")) {
-      return { findings: incomplete, declared: false };
-   }
-   if (input.origin === "declared") {
-      return {
-         findings: [
-            ...incomplete,
-            ...checkDeclaredPrecision(input, relation, sources),
-         ],
-         declared: true,
-      };
-   }
-   if (incomplete.length) return { findings: incomplete, declared: false };
-   return {
-      findings: checkInferred(
-         input,
-         relation,
-         sources,
-         untypedSources,
-         capturedBy,
-      ),
-      declared: false,
-   };
-}
-
-/**
  * The live columns the table had no column for when the contract was
  * captured: compared with the whole captured schema, not the contract's
  * columns, which hold only what the version depends on, so a column the
@@ -1246,25 +1177,6 @@ export function declaredProblemCode(malloyCode: string | undefined): string {
       default:
          return "load-table-unreadable";
    }
-}
-
-/** Drafts for a declared contract's check-file problems. */
-export function declaredDrafts(
-   input: InputContract,
-   problems: readonly { code?: string; message: string }[],
-   sources: readonly string[],
-): FindingDraft[] {
-   return problems.flatMap((p) => {
-      const code = p.code?.startsWith("user-type-")
-         ? declaredProblemCode(p.code)
-         : (affirmativeUnreadCode(p.message) ?? declaredProblemCode(p.code));
-      // Malloy's message, redacted (it may quote a driver's text); never
-      // parsed for a field name.
-      return drafts(input, sources, code, "error", {
-         why: redactSecrets(p.message),
-         ...(p.code ? { compilerCode: p.code } : {}),
-      });
-   });
 }
 
 /**

@@ -5,6 +5,7 @@
 // refuse and heal as flags with no reload, a generation that refuses a stale
 // push, and a compile started under a superseded generation that never
 // becomes active.
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -384,7 +385,7 @@ describe("a host's push of a version's binding record", () => {
       expect(loaded.refusedInputCount()).toBe(1);
       /** Memory pressure takes the copy, and the next request loads it again. */
       const evictAndReload = async (): Promise<Package> => {
-         env.unloadVersionForMemory(PKG, "1.0.0");
+         unloadVersion(env, PKG, "1.0.0");
          return version(env, "1.0.0");
       };
       const reloaded = await evictAndReload();
@@ -777,7 +778,7 @@ describe("a push while a load finishes", () => {
       generation: number,
       verdict: "bound" | "refused",
    ): Promise<Package> {
-      env.unloadVersionForMemory(PKG, "1.0.0");
+      unloadVersion(env, PKG, "1.0.0");
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       let entered!: () => void;
@@ -974,7 +975,7 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
             null,
          );
          // A manifest bind of a version not loaded.
-         env.unloadVersionForMemory(PKG, "1.0.0");
+         unloadVersion(env, PKG, "1.0.0");
          await expectRefused(
             controllerFor(env).setManifest(ENV_NAME, PKG, "1.0.0", {
                manifestLocation: manifest,

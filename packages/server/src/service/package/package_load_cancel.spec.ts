@@ -359,13 +359,12 @@ describe("a package load past its deadline", () => {
       expect(env.getBuildRefusingReloads().has("pkg")).toBe(true);
    }, 30_000);
 
-   it("still counts a timed-out reload of edited files stale for a plan, while builds are not refused for it", async () => {
+   it("still counts a timed-out reload of edited files as refused, while builds are not refused for it", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
       writePackage(pkgDir, GOOD_MODEL);
       await env.addPackage("pkg");
       const serving = await env.getPackage(parsePackageName("pkg"), false);
-      expect(env.servesOlderModel(serving)).toBe(false);
 
       // An edit whose reload runs out of time: the copy serving is older
       // than the files, so a replan or a run must not plan from them.
@@ -379,7 +378,6 @@ describe("a package load past its deadline", () => {
       expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
          serving,
       );
-      expect(env.servesOlderModel(serving)).toBe(true);
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
       // The build's up-front refusal is for files a reload refused, not for
       // a reload that ran out of time.

@@ -105,8 +105,7 @@ function onDisk(packagePath: string, url: string): string | undefined {
 /**
  * Record every overlay handed to `createModelRuntime` while `run` runs: the
  * build plan's companions and build copies, and the served copy's and the
- * variants' generated files; and the files of each served-copy pass a load
- * worker takes instead. Calls run sequentially in these specs, so what `run`
+ * variants' generated files. Calls run sequentially in these specs, so what `run`
  * triggers is what is recorded.
  */
 export async function recordingOverlays<T>(
@@ -120,18 +119,6 @@ export async function recordingOverlays<T>(
          return original(...args);
       },
    );
-   const offered = PackageLoadPool.prototype.compileServedCopy;
-   const offThread = spyOn(
-      PackageLoadPool.prototype,
-      "compileServedCopy",
-   ).mockImplementation(function (
-      this: PackageLoadPool,
-      ...args: Parameters<typeof offered>
-   ) {
-      const taken = offered.apply(this, args);
-      if (taken) into.addAll(args[0].files, args[0].packagePath);
-      return taken;
-   });
    // Of the models over the stored tables, which a worker saves: here, on this thread.
    const saves = PackageLoadPool.prototype.makeSaves;
    const saving = spyOn(
@@ -147,7 +134,6 @@ export async function recordingOverlays<T>(
    } finally {
       saving.mockRestore();
       spy.mockRestore();
-      offThread.mockRestore();
    }
 }
 

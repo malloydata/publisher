@@ -305,10 +305,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * it read of the warehouse, before the run's manifest binds (see
     * Package.replanWhereRunPlans). Nothing when they agree.
     */
-   replanWhereRunPlans?(
-      planned: ReadonlySet<string>,
-      options?: { isStale?: () => boolean },
-   ): Promise<boolean>;
+   replanWhereRunPlans?(planned: ReadonlySet<string>): Promise<boolean>;
    /**
     * Re-derive the package's plan when a run found sources dispatched at
     * addresses of it (`dispatched`) compiling to others now
@@ -318,7 +315,6 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    replanWhereDefinitionChanged?(
       dispatched: readonly string[],
-      options?: { isStale?: () => boolean },
    ): Promise<boolean>;
    /**
     * The physical names of the database tables this copy is bound to now,
@@ -426,12 +422,6 @@ export interface MaterializationEnvironment {
    getRefusedReloads(): ReadonlyMap<string, unknown>;
    /** The packages a build refuses up front (see Environment.getBuildRefusingReloads). */
    getBuildRefusingReloads(): ReadonlySet<string>;
-   /**
-    * Re-derive the package's plan when a container it refused sources for
-    * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
-    * Never throws.
-    */
-   replanIfContainersAppeared?(pkg: MaterializationPackage): Promise<boolean>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it

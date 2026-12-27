@@ -6,6 +6,7 @@
  * origin is asked"), and what is served by what they answered.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { answerTo } from "../../test_helpers/every_query";
 import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
@@ -120,7 +121,7 @@ const becomes = (code: string | undefined) =>
 /** Loads it as a start does. */
 async function startAgain(): Promise<void> {
    stand.held.release(NAME);
-   environment().unloadVersionForMemory(...KEY);
+   unloadVersion(environment(), ...KEY);
    await loaded();
 }
 

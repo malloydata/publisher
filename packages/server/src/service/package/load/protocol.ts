@@ -18,13 +18,13 @@
  *
  * Per-model compile failures come back in-band on
  * `SerializedModel.compilationError`; whole-package failures come back as
- * `LoadPackageError`, which `Package.loadViaWorker` rewraps as a 503 (there
+ * `LoadPackageError`, which `loadOutcomeOrThrow` rewraps as a 503 (there
  * is no in-process fallback).
  *
- *   main  ──▶ worker:  LoadPackageRequest, CompileServedCopyRequest,
- *                      MakeSavesRequest, ShutdownRequest, *Response (correlated by requestId)
+ *   main  ──▶ worker:  LoadPackageRequest, MakeSavesRequest,
+ *                      ShutdownRequest, *Response (correlated by requestId)
  *   worker ──▶ main:   LoadPackageResult | LoadPackageError,
- *                      CompileServedCopyResult, MakeSavesResult, ReadyMessage,
+ *                      MakeSavesResult, ReadyMessage,
  *                      WorkerLogMessage, and the proxy requests
  *                      (connection metadata, schema fetches, non-file URLs)
  *
@@ -88,7 +88,7 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 4: every field of a build plan's outcome is sent, so
  * the pool reads none as missing.
  *
- * 5: the served-copy compile job ({@link CompileServedCopyRequest}).
+ * 5: a compile of a model's served copy (gone in 27).
  *
  * 6: the build plan is sent as its `PackagePlan` (its tables, builds and
  * addresses as data), and the pre-aggregation companion fields are gone.
@@ -102,8 +102,7 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  *
  * 9: the target-container read ({@link TargetContainersRequest}).
  *
- * 10: a served-copy compile's `virtualMap`
- * ({@link CompileServedCopyRequest.virtualMap}).
+ * 10: that compile's `virtualMap`.
  *
  * 11: a build plan's findings (`WorkerBuildPlan.diagnostics`), in place of
  * its `digestSkipped`, and each model's sent as collected
@@ -143,10 +142,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  *
  * 23: a version's compile answers from its contract in every mode:
  * `LoadInputsRequest.mode` is gone, a served copy's job carries the
- * contract ({@link CompileServedCopyRequest.contract}), and
+ * contract, and
  * `ConnectionMetadata.extractAddresses` names each address's target.
  *
- * 24: the binding check runs on the main thread (run_binding_check.ts): a load
+ * 24: the binding check runs on the main thread: a load
  * returns what each input is bound to (`LoadInputsResult.reads`), and
  * `LoadInputsRequest.unchecked` and `checkFile` and
  * `LoadInputsResult.checked` are gone.
@@ -155,8 +154,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * compiles.
  *
  * 26: {@link MakeSavesRequest} and {@link ReadInputsRequest}.
+ *
+ * 27: no job compiles a served copy: each is read from what a version saved.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 26;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 27;
 
 /**
  * What a load does about a published version's input contracts
@@ -749,64 +750,6 @@ interface SerializedErrno {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// The served-copy compile job (main ──▶ worker ──▶ main)
-// ──────────────────────────────────────────────────────────────────────
-
-/**
- * Compile one pass of a model's served copy (served_copy_serve.ts): the
- * package's model over the re-rooted files, read in place of the package's
- * own. The main thread writes the files and hydrates the `modelDef` that
- * comes back; connections are proxied, as for a package load, against the
- * served copy's own connections (the package's, and its storage
- * destinations under their aliases).
- */
-export interface CompileServedCopyRequest {
-   type: "compile-served-copy";
-   requestId: string;
-   /** Absolute path to the package directory on disk. */
-   packagePath: string;
-   /** Scopes the worker's schema cache, as {@link LoadPackageRequest.environmentName}. */
-   environmentName: string;
-   /** The model the copy is of, relative to the package. */
-   modelPath: string;
-   /** The connection an unnamed lookup resolves to. */
-   defaultConnectionName: string | null;
-   /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
-   files: [string, string][];
-   /** See {@link LoadPackageRequest.extractBound}. */
-   extractBound?: { modelPath: string; sha256: string }[];
-   /**
-    * The copy's `virtualMap` (connection -> handle -> table path), which a
-    * `.sql()` source's `%{}` of a re-rooted source reads at compile time.
-    */
-   virtualMap?: [string, [string, string][]][];
-   /**
-    * The version's stored input contract (docs/inputs.md, §8): the copy
-    * compiles every read it holds from it, as the version's load does.
-    */
-   contract?: VersionContract;
-}
-
-/**
- * A served-copy compile's outcome: the compiled `modelDef`, or the compile
- * failure, in-band so the main thread reads it as the inline compile's
- * failure (a `MalloyError` keeps its problems). A failure of the job itself
- * (a timeout, a crash) rejects instead.
- */
-export interface CompileServedCopyResult {
-   type: "compile-served-copy-result";
-   requestId: string;
-   /** The sender's {@link PACKAGE_LOAD_PROTOCOL_VERSION}. */
-   protocolVersion: number;
-   /** Set when the copy compiled. A `ModelDef`, wire-typed `unknown`. */
-   modelDef?: unknown;
-   /** Set when it did not. */
-   error?: SerializedError;
-   /** Wall-clock ms the compile took in the worker. */
-   compileDurationMs: number;
-}
-
-// ──────────────────────────────────────────────────────────────────────
 // Direction: worker ──▶ main (proxy connection metadata)
 // ──────────────────────────────────────────────────────────────────────
 
@@ -1015,7 +958,6 @@ export interface MakeSavesResult {
 
 export type MainToWorkerMessage =
    | LoadPackageRequest
-   | CompileServedCopyRequest
    | MakeSavesRequest
    | ConnectionMetadataResponse
    | SchemaForTablesResponse
@@ -1030,7 +972,6 @@ export type MainToWorkerMessage =
 
 export type WorkerToMainMessage =
    | LoadPackageResult
-   | CompileServedCopyResult
    | MakeSavesResult
    | LoadPackageError
    | ConnectionMetadataRequest

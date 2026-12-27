@@ -7,6 +7,7 @@
  * table afterwards, and is judged as its author wrote it.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -89,7 +90,7 @@ describe("an SQL text over a stored source", () => {
          (await versions().getLoaded("pkg", "1.0.0"))!.loaded;
       const before = await held();
       stand.held.release(NAME);
-      stand.server.environment.unloadVersionForMemory("pkg", "1.0.0");
+      unloadVersion(stand.server.environment, "pkg", "1.0.0");
       expect(await held()).not.toBe(before);
       expect(await answers()).toEqual(answered("database"));
    }, 60_000);

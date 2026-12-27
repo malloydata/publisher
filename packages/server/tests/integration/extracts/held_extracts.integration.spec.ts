@@ -9,6 +9,7 @@
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL.
  */
 
+import { unloadVersion } from "../../../src/test_helpers/unload_version";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -385,7 +386,7 @@ source: joins is ids extend { join_one: reader on id = reader.id }`,
 
       it("refuses its readers, after a restart too, until it is built again", async () => {
          for (const again of [false, true]) {
-            if (again) x.environment.unloadVersionForMemory(AGED, KEY[1]);
+            if (again) unloadVersion(x.environment, AGED, KEY[1]);
             expect(await ask(LATEST, AGED)).toMatchObject(REFUSED);
             // Whether the query uses the join or not, as with any table.
             for (const field of ["reader.at", "id"]) {
@@ -457,7 +458,7 @@ source: joined is a extend { join_one: b on id = b.id }`,
 
       Object.assign(entry, { physicalTableName: table, generation });
       await x.lake(`DROP TABLE credible.extracts.${table}`);
-      x.environment.unloadVersionForMemory(NAME, KEY[1]);
+      unloadVersion(x.environment, NAME, KEY[1]);
       expect(await ask(UNUSED, NAME)).toMatchObject(FROM_COPY);
       expect(await ask(USED, NAME)).toMatchObject({
          refused: {
@@ -495,12 +496,12 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`;
                inputs: contract.inputs.filter((input) => !isOrigin(input)),
             }),
          });
-         x.environment.unloadVersionForMemory(NAME, KEY[1]);
+         unloadVersion(x.environment, NAME, KEY[1]);
          const upgraded = (await now(NAME)).getInputContract()!;
          expect(upgraded.capturedBy).toMatchObject({ publisher });
          expect(upgraded.inputs.some(isOrigin)).toBe(false);
          for (const isRestarted of [false, true]) {
-            if (isRestarted) x.environment.unloadVersionForMemory(NAME, KEY[1]);
+            if (isRestarted) unloadVersion(x.environment, NAME, KEY[1]);
             expect(await build(NAME)).toEqual({
                kept: "built",
                copied: "built",
@@ -611,7 +612,7 @@ source: reader is copied extend { measure: revenue is id.sum() }`,
             packageName: KEY[0],
             versionId: KEY[1],
          });
-         x.environment.unloadVersionForMemory(...KEY);
+         unloadVersion(x.environment, ...KEY);
          expect(await thrownBy(now())).toContain(REASON);
       },
       300_000,

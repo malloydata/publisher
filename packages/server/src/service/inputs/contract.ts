@@ -1034,68 +1034,6 @@ export function withUpstreamReadings(
         };
 }
 
-/** Those of `readings` that say a catalog holds no columns of their table. */
-export function unreadOnly(
-   readings: UpstreamSchemaReadings,
-): UpstreamSchemaReadings {
-   return Object.fromEntries(
-      Object.entries(readings).filter(([, r]) => r && "unread" in r),
-   );
-}
-
-/**
- * `planned`, a plan's readings, with `now`'s of `tables`. A table whose
- * read now failed, or that no longer reads as the plan read it, has none: the
- * plan's would be taken for what the table holds, and `now`'s would move the
- * addresses the plan in force gave.
- */
-export function withReadingsNow(
-   planned: UpstreamSchemaReadings,
-   tables: readonly UpstreamTable[],
-   now: UpstreamSchemaReadings,
-): UpstreamSchemaReadings {
-   const out: Record<string, UpstreamSchemaReading> = { ...planned };
-   for (const key of tables.map(upstreamTableKey)) {
-      const before = out[key];
-      const agrees =
-         !before ||
-         "unread" in before ||
-         JSON.stringify(columnsOf(before)) ===
-            JSON.stringify(columnsOf(now[key]));
-      if (agrees && now[key]) out[key] = now[key];
-      else delete out[key];
-   }
-   return out;
-}
-
-/** A reading's columns, or undefined when it has none. */
-function columnsOf(
-   reading: UpstreamSchemaReading | undefined,
-): [string, string][] | undefined {
-   return reading && "columns" in reading
-      ? reading.columns.map((c) => [c.name, c.nativeType])
-      : undefined;
-}
-
-/**
- * The tables `contract` holds a column of with no native type, that no
- * reading it holds says it cannot have: the capture's catalog read failed, or
- * ran out of time.
- */
-export function tablesLackingNativeTypes(
-   contract: VersionContract,
-): UpstreamTable[] {
-   const held = contract.upstreamSchemas ?? {};
-   return contract.inputs
-      .filter(
-         (i) =>
-            i.kind === "table" &&
-            i.columns.some((c) => c.nativeType === undefined),
-      )
-      .map((i) => ({ connectionName: i.connectionName, table: i.handle }))
-      .filter((t) => !Object.hasOwn(held, upstreamTableKey(t)));
-}
-
 /** `PackageWarning.code` of the tables whose column types a contract lacks. */
 export const UPSTREAM_TYPES_UNREAD = "upstream-types-unread";
 
@@ -1122,41 +1060,6 @@ export function upstreamTypesUnreadMessage(
       `The version's input contract does not hold the database's column types of ${named}${more > 0 ? ` and ${more} more` : ""}: ` +
       `they could not be read, or changed while this version loaded. A later load reads them again, and a stored table built from one of these before then may be rebuilt once.`
    );
-}
-
-/**
- * `contract` with each table column's missing native type taken from the
- * reading it holds of that table, but for a table `leave` names. One it holds
- * is never changed. `contract` itself when nothing is added.
- */
-export function withNativeTypes(
-   contract: VersionContract,
-   leave: (table: UpstreamTable) => boolean = () => false,
-): VersionContract {
-   let added = false;
-   const inputs = contract.inputs.map((input) => {
-      if (input.kind !== "table") return input;
-      const table = {
-         connectionName: input.connectionName,
-         table: input.handle,
-      };
-      const reading = contract.upstreamSchemas?.[upstreamTableKey(table)];
-      if (!reading || !("columns" in reading) || leave(table)) return input;
-      const types = new Map(
-         reading.columns.map((c) => [c.name, c.nativeType] as const),
-      );
-      const columns = input.columns.map((column) => {
-         if (column.nativeType !== undefined) return column;
-         const nativeType = nativeTypeOf(types, column.name);
-         if (nativeType === undefined || rawTypeRefusal(nativeType)) {
-            return column;
-         }
-         added = true;
-         return { ...column, nativeType };
-      });
-      return { ...input, columns };
-   });
-   return added ? { ...contract, inputs } : contract;
 }
 
 /**
@@ -1346,14 +1249,4 @@ export function decodeContractForms(raw: unknown): DecodedContract {
       );
    }
    return decodeContractInputs(raw.schema);
-}
-
-/**
- * A declared contract's check file (`check_file.ts`), and which
- * declared input each `source:` line checks.
- */
-export interface CheckFile {
-   text: string;
-   /** The 0-based line of each input's `source:`, with its connection and handle. */
-   sources: { line: number; connectionName: string; handle: string }[];
 }

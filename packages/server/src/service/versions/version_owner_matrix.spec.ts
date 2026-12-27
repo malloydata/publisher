@@ -16,6 +16,7 @@
  * own mark, the row, and the binding the copy reports.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import fsp from "fs/promises";
@@ -163,7 +164,7 @@ describe("the owner matrix", () => {
       await org.markVersionHostOwned("sales", "1.0.0");
       const versions = org.getVersionService()!;
       const before = versions.cache.peek("sales", "1.0.0");
-      org.unloadVersionForMemory("sales", "1.0.0");
+      unloadVersion(org, "sales", "1.0.0");
       await server!.settle();
       expect(versions.cache.peek("sales", "1.0.0")).toBeUndefined();
       const observed = await observe("sales", "1.0.0");

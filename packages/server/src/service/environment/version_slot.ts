@@ -23,15 +23,10 @@ export type Life = "creating" | "live" | "deleting" | "dead";
 
 /**
  * Why a version this cache does not hold is not loaded, when something other
- * than "never asked for" explains it: its last load failed, or it was taken
- * out of the cache under memory pressure, or because a rebind of its binding
- * failed. Held until the version next loads (or is put), so `/status` can
+ * than "never asked for" explains it: its last load failed. Held until the version next loads (or is put), so `/status` can
  * tell a version that will load on demand from one that cannot.
  */
-export type NotLoadedCause =
-   | { kind: "load_failed"; error: unknown }
-   | { kind: "memory_unloaded" }
-   | { kind: "bind_failed"; error: unknown };
+export type NotLoadedCause = { kind: "load_failed"; error: unknown };
 
 /**
  * Where a version is in its loading (docs/design/server-domain.md §1.5): the
@@ -70,25 +65,15 @@ type VersionPhaseEvent =
    /** The load that started under `generation` failed for the version. */
    | { type: "loadFaulted"; generation: number; error: unknown }
    /**
-    * A load made beside the one in flight under `generation` (off the
-    * cache) failed for the version: the cause the load in flight reports
-    * while it runs, and leaves if it ends without speaking.
-    */
-   | { type: "loadFaultedBeside"; generation: number; error: unknown }
-   /**
     * The load that started under `generation` ended without speaking for
     * the version: an evict overtook it, or its failure was not the
     * version's.
     */
    | { type: "loadAborted"; generation: number }
    /** The copy served left the cache, released. */
-   | { type: "evicted"; cause?: NotLoadedCause }
-   /** The copy served left the cache, kept by a build that holds it. */
-   | { type: "detached"; cause?: NotLoadedCause }
+   | { type: "evicted" }
    /** Another copy took the served one's place (a load beside it). */
    | { type: "replaced" }
-   /** Why it is not loaded, put back after a change was rolled back. */
-   | { type: "restoreNotLoaded"; prior: NotLoadedCause | null }
    /** The version's row went: nothing explains it any more. */
    | { type: "forgetNotLoaded" };
 
@@ -146,12 +131,9 @@ export const LEGAL_FROM: Readonly<
    // placed; the load's copy then replaces it, SD-RS-D17).
    placed: ["registered", "loading", "serving"],
    loadFaulted: ["loading", "serving"],
-   loadFaultedBeside: ["loading"],
    loadAborted: ["loading", "registered", "serving"],
    evicted: ["serving", "loading", "registered"],
-   detached: ["serving", "loading", "registered"],
    replaced: ["serving", "registered", "loading"],
-   restoreNotLoaded: ["registered", "loading", "serving"],
    forgetNotLoaded: ["registered", "loading", "serving"],
 };
 
@@ -422,37 +404,15 @@ function nextPhase(
             ? { kind: "serving", stale: cause }
             : { kind: "registered", cause };
       }
-      case "loadFaultedBeside":
-         return from.kind === "loading" && from.generation === event.generation
-            ? {
-                 ...from,
-                 prior: { kind: "load_failed", error: event.error },
-              }
-            : undefined;
       case "loadAborted":
          return from.kind === "loading" && from.generation === event.generation
             ? { kind: "registered", cause: from.prior }
             : undefined;
       case "evicted":
-      case "detached":
          // Only a copy held leaves; a load in flight is overtaken, and says
          // so itself (loadAborted), with the cause it had.
          if (from.kind !== "serving") return undefined;
-         return { kind: "registered", cause: event.cause ?? from.stale };
-      case "restoreNotLoaded": {
-         if (from.kind === "serving") return withCause(from, null);
-         const now = causeOf(from);
-         // An unload since (memory pressure, a failed rebind) is kept: it
-         // happened beside the change, and says why itself.
-         if (
-            now !== null &&
-            now !== event.prior &&
-            now.kind !== "load_failed"
-         ) {
-            return undefined;
-         }
-         return withCause(from, event.prior);
-      }
+         return { kind: "registered", cause: from.stale };
       case "forgetNotLoaded":
          return withCause(from, null);
    }

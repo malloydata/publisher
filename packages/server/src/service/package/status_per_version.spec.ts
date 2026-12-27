@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -368,7 +369,7 @@ describe("/status: loadErrors per version", () => {
       ]);
 
       // Its copy gone, the failure is still the version's.
-      environment.unloadVersionForMemory("sales", "1.0.0");
+      unloadVersion(environment, "sales", "1.0.0");
       const gone = await errorsOf();
       expect(gone).toHaveLength(1);
       expect(gone[0]).toMatchObject({ versionId: "1.0.0", transient: true });
@@ -463,7 +464,7 @@ describe("/status: a version's loadErrors entry ends only with a copy served", (
       await publish(environment, "2.0.0");
       setTransientRetryPolicyForTesting({ windowMs: 0 });
       failRebind(environment);
-      environment.unloadVersionForMemory("sales", "1.0.0");
+      unloadVersion(environment, "sales", "1.0.0");
       const versions = versionsOf(environment) as unknown as {
          loadFromRegistry(p: string, v: string): Promise<Package>;
       };
@@ -482,7 +483,7 @@ describe("/status: a version's loadErrors entry ends only with a copy served", (
       await publish(environment, "2.0.0");
       setTransientRetryPolicyForTesting({ windowMs: 0 });
       failRebind(environment);
-      environment.unloadVersionForMemory("sales", "1.0.0");
+      unloadVersion(environment, "sales", "1.0.0");
       expect(await errorsOf()).toHaveLength(1);
       // A build's rebind of its own version finds no copy to rebind.
       await (

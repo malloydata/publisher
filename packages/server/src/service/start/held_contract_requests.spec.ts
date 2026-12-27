@@ -6,6 +6,7 @@
  * bind leaves of what its host said before.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -215,7 +216,7 @@ it("answers from what the tables hold now over a contract of a later release, an
          packageName: KEY[0],
          versionId: KEY[1],
       });
-      server.environment.unloadVersionForMemory(...KEY);
+      unloadVersion(server.environment, ...KEY);
       const pkg = await server.loaded();
       expect(await answer(pkg)).toMatchObject({ rows: ['{"n":3}'] });
       expect(pkg.getInputFindings()).toMatchObject([
@@ -340,7 +341,7 @@ it("says of an input that this release cannot read its connection, and its table
       packageName: KEY[0],
       versionId: KEY[1],
    });
-   server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(server.environment, ...KEY);
    const logged = spyOn(logger, "warn");
    try {
       const pkg = await server.loaded();

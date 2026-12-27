@@ -3,6 +3,7 @@
 
 /** What becomes of a version whose compiled models cannot be written. */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -61,7 +62,7 @@ it("refuses a publish, and leaves no row of it", async () => {
 it("says why a version whose models must be made does not answer, and it answers once there is room", async () => {
    await stand.server.publish(FILES);
    stand.held.release(NAME);
-   stand.server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(stand.server.environment, ...KEY);
    for (const each of fs.readdirSync(stand.directory)) {
       fs.rmSync(path.join(stand.directory, each), { recursive: true });
    }

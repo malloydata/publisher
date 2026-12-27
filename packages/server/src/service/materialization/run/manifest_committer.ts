@@ -380,7 +380,7 @@ export class ManifestCommitter {
          if (entry.physicalTableName && !entryDestination(entry)) {
             manifestEntries[sourceEntityId] = {
                tableName: entry.physicalTableName,
-               // For dialect quoting at bind (Package.quoteBoundTableNames): the
+               // For dialect quoting at bind (bindDatabaseEntries): the
                // build CREATEd it quoted, so an unquoted read misses on a
                // case-folding engine.
                connectionName: entry.connectionName,

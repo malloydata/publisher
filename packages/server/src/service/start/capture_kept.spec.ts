@@ -28,7 +28,7 @@ import {
    completedFileHash,
    REQUESTS_OF_NEW_PUBLISH,
 } from "../inputs/capture_requests";
-import { contractIdentity, encodeCheckState } from "../inputs/check_state";
+import { encodeCheckState } from "../inputs/check_state";
 import * as inputReads from "../inputs/read_inputs";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { backgroundWorkInFlight } from "../core/background_work";
@@ -356,7 +356,8 @@ it("refuses what an earlier release refused until a check has read it, over a ca
       contentHash: row!.contentHash,
       checkState: encodeCheckState({
          checkedAt: refused.at,
-         contract: contractIdentity(contract),
+         // Made for some contract: which one is not asked.
+         contract: "a contract's hash",
          findings: [],
          extracts: {},
          verdicts: [refused],

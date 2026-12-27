@@ -4549,13 +4549,11 @@ query: a_ci is pg.table('main.src_ci') -> { select: id, name }
             };
          },
       }) as Connection;
-      const { binder, status, check } = await accepted(() => pg);
+      const { status, check } = await accepted(() => pg);
       expect(await status()).toEqual(["awaiting_build", undefined]);
       expect(asked).toEqual([]);
-      expect(binder.originsUnchecked()).toBe(true);
       await check();
       expect(asked).not.toEqual([]);
-      expect(binder.originsUnchecked()).toBe(false);
       expect(await status()).toEqual(["refused", UNACKNOWLEDGED]);
    });
 
@@ -4640,30 +4638,22 @@ query: a_ci is pg.table('main.src_ci') -> { select: id, name }
       }
    });
 
-   it("answer the check with the generation bound to a target, and nothing before its build", async () => {
-      const unbuilt = await accepted(() => refusesReads);
-      expect(
-         await unbuilt.binder.boundGenerationSchema("credible", "a_ci"),
-      ).toBeUndefined();
+   it("give their readers the columns of the generation bound to a target, and the same before its build", async () => {
+      const read = async ({ binder }: Awaited<ReturnType<typeof accepted>>) => {
+         const { schemas } = await (
+            (await binder.lookup("credible")) as ExtractBoundConnection
+         ).fetchSchemaForTables({ a_ci: "a_ci" }, {});
+         return schemas.a_ci.fields.map((f) => [f.name, f.type]);
+      };
+      const columns = [
+         ["id", "number"],
+         ["name", "string"],
+      ];
+      expect(await read(await accepted(() => refusesReads))).toEqual(columns);
       const built = await accepted(() => refusesReads, {}, [
          entryOf("credible.a_ci", address, 1),
       ]);
-      const schema = await built.binder.boundGenerationSchema(
-         "credible",
-         "a_ci",
-      );
-      expect(schema?.fields.map((f) => [f.name, f.type])).toEqual([
-         ["id", "number"],
-         ["name", "string"],
-      ]);
-      // What its readers compiled against before the build says the same.
-      const { schemas } = await (
-         (await unbuilt.binder.lookup("credible")) as ExtractBoundConnection
-      ).fetchSchemaForTables({ a_ci: "a_ci" }, {});
-      expect(schemas.a_ci.fields.map((f) => [f.name, f.type])).toEqual([
-         ["id", "number"],
-         ["name", "string"],
-      ]);
+      expect(await read(built)).toEqual(columns);
    });
 });
 

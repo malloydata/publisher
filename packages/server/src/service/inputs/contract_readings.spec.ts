@@ -19,12 +19,10 @@ import { compileRunPlan } from "../materialization/run/run_plan";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 import {
+   contractColumnOf,
    decodeContract,
    readingsThroughContract,
-   tablesLackingNativeTypes,
    upstreamTypesUnreadMessage,
-   withNativeTypes,
-   withReadingsNow,
    withUpstreamReadings,
    type PackageLoadInputs,
    type VersionContract,
@@ -128,7 +126,6 @@ describe("the upstream types a contract holds", () => {
             dialect: "duckdb",
          },
       });
-      expect(first.completedInputContract()).toBe(false);
    });
 
    it("address its tables after a restart, whatever the columns are by then", async () => {
@@ -136,7 +133,7 @@ describe("the upstream types a contract holds", () => {
       restart();
       const again = await load({ contract });
       expect(addresses(again)).toEqual(addresses(first));
-      expect(again.completedInputContract()).toBe(false);
+      expect(again.getInputContract()).toEqual(contract);
       await table();
    });
 
@@ -332,45 +329,6 @@ describe("the native types a capture's catalog read did not get", () => {
       expect(drifted.getInputContract()!.inputs).toEqual(without(whole).inputs);
       await table();
    });
-
-   it("fill only a column with none, from a reading the contract holds", () => {
-      const held = {
-         formatVersion: 1 as const,
-         capturedAt: "2026-01-01T00:00:00.000Z",
-         inputs: [
-            {
-               connectionName: "lake",
-               handle: "t",
-               kind: "table" as const,
-               origin: "inferred" as const,
-               columns: [
-                  { name: "k", type: "number", nativeType: "INTEGER" },
-                  { name: "v", type: "number" },
-               ],
-            },
-         ],
-         upstreamSchemas: {
-            [T]: {
-               columns: [
-                  { name: "k", nativeType: "BIGINT" },
-                  { name: "v", nativeType: "DOUBLE" },
-               ],
-            },
-         },
-      };
-      expect(withNativeTypes(held).inputs[0].columns).toEqual([
-         { name: "k", type: "number", nativeType: "INTEGER" },
-         { name: "v", type: "number", nativeType: "DOUBLE" },
-      ]);
-      expect(withNativeTypes(held, () => true)).toBe(held);
-      // A table no catalog can describe is not asked for again.
-      expect(
-         tablesLackingNativeTypes({
-            ...held,
-            upstreamSchemas: { [T]: { unread: "not_found" } },
-         }),
-      ).toEqual([]);
-   });
 });
 
 describe("a contract's upstream readings", () => {
@@ -404,26 +362,6 @@ describe("a contract's upstream readings", () => {
       ).toBe(base);
    });
 
-   it("are what the tables hold now, and none where that is not known or not what the plan read", () => {
-      const t = { connectionName: "lake", table: "t" };
-      const u = { connectionName: "lake", table: "u" };
-      const failed = { unread: "catalog_query_failed" as const };
-      const now = (before: object, after: object) =>
-         withReadingsNow({ [T]: before, [U]: big } as never, [t], {
-            [T]: after,
-         } as never);
-      expect(now(int, int)).toEqual({ [T]: int, [U]: big });
-      expect(now(int, big)).toEqual({ [U]: big });
-      expect(now(int, failed)).toEqual({ [U]: big });
-      expect(now({ ...int, standIn: true }, int)).toEqual({
-         [T]: int,
-         [U]: big,
-      });
-      // A table the plan could not read moves no address.
-      expect(now(failed, int)).toEqual({ [T]: int, [U]: big });
-      expect(withReadingsNow({}, [u], { [U]: big })).toEqual({ [U]: big });
-   });
-
    it("decode without the ones that are not a catalog's reading", () => {
       const decode = (upstreamSchemas: unknown) =>
          decodeContract(
@@ -453,25 +391,13 @@ describe("a contract's upstream readings", () => {
          ),
       );
       expect(upstreamSchemas).toEqual({ [T]: { columns } });
-      const contract = withNativeTypes({
-         ...base,
-         inputs: [
-            {
-               connectionName: "lake",
-               kind: "table",
-               handle: "t",
-               origin: "inferred",
-               columns: columns.map(({ name }) => ({ name, type: "string" })),
-            },
-         ],
-         upstreamSchemas,
-      });
-      expect(contract.inputs[0].columns.map((c) => c.nativeType)).toEqual([
-         undefined,
-         undefined,
-         "DOUBLE",
-      ]);
-      expect(tablesLackingNativeTypes(contract)).toEqual([]);
+      expect(
+         columns.map(
+            ({ name, nativeType }) =>
+               contractColumnOf({ name, type: "string" }, nativeType)
+                  ?.nativeType,
+         ),
+      ).toEqual([undefined, undefined, "DOUBLE"]);
    });
 
    it("that are missing are named with no storage location or credential", () => {

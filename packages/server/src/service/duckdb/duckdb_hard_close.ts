@@ -392,15 +392,6 @@ function instanceNow(connection: object): object | undefined {
       : undefined;
 }
 
-/** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
-export function ownedDuckDBCallsInFlight(owner: object): number {
-   let calls = 0;
-   for (const connection of ownedBy.get(owner) ?? []) {
-      calls += inFlight.get(connection) ?? 0;
-   }
-   return calls;
-}
-
 /**
  * Native calls running or queued (waiting on the statement gate) on
  * `connection`; 0 when the count is off (db-duckdb's internals changed shape).

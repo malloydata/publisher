@@ -19,10 +19,7 @@ import {
    checkDeclaredPrecision,
    checkIncomplete,
    checkInferred,
-   checkReadInput,
-   declaredDrafts,
    extractUnavailableFinding,
-   incompleteInputCount,
    inputCheckMode,
    loadFindingId,
    nothingServable,
@@ -692,28 +689,6 @@ describe("the binding check's rules", () => {
       ).toContain("load-type-field-mismatch");
    });
 
-   it("redacts a declared input's compile message before it reaches a finding", () => {
-      const [draft] = declaredDrafts(
-         {
-            connectionName: "wh",
-            handle: "amounts",
-            kind: "virtual",
-            origin: "declared",
-            columns: [{ name: "amt", type: "number" }],
-         },
-         [
-            {
-               code: "user-type-type-mismatch",
-               message:
-                  "could not read postgres://reader:hunter2@db.example/warehouse",
-            },
-         ],
-         ["s"],
-      );
-      expect(draft.why).toContain("could not read");
-      expect(draft.why).not.toContain("hunter2");
-   });
-
    it("warns a declared number over a wide Snowflake NUMBER, not a narrow one", () => {
       const input = {
          connectionName: "wh",
@@ -826,40 +801,6 @@ describe("the binding check's rules", () => {
    });
 });
 
-describe("the incomplete-inputs count", () => {
-   it("counts each input once, however many sources read it", () => {
-      const input = {
-         connectionName: "duckdb",
-         handle: "orders",
-         kind: "table" as const,
-         origin: "inferred" as const,
-         columns: [],
-      };
-      const finished = (drafts: ReturnType<typeof checkIncomplete>) =>
-         drafts.map(
-            (d, i) =>
-               ({
-                  ...d,
-                  id: String(i),
-                  phase: "load",
-                  detectedAt: "t",
-               }) as LoadFinding,
-         );
-      const two = finished(checkIncomplete(input, ["structure"], ["a", "b"]));
-      expect(two).toHaveLength(2);
-      expect(incompleteInputCount(two)).toBe(1);
-      // A declared read of the same handle is another input.
-      const declared = finished(
-         checkIncomplete(
-            { ...input, kind: "virtual", origin: "declared" },
-            ["structure"],
-            ["c"],
-         ),
-      );
-      expect(incompleteInputCount([...two, ...declared])).toBe(2);
-   });
-});
-
 describe("a version with nothing servable, as /status reports it", () => {
    it("keeps its own wording, not a read failure's", () => {
       const draft = nothingServable();
@@ -949,37 +890,6 @@ describe("a check that could not read all of an input", () => {
       expect(finding.severity).toBe("warn");
       expect(finding.why).toContain("its native types");
       expect(finding.detail?.virtualName).toBe("orders");
-   });
-
-   it("compares nothing of an inferred input whose native types were not read, so it refuses nothing", () => {
-      const input = {
-         connectionName: "duckdb",
-         handle: "orders",
-         kind: "table" as const,
-         origin: "inferred" as const,
-         columns: [{ name: "amount", type: "number" as const }],
-      };
-      // Its columns were read and `amount` now reads as a string, but its
-      // native types were not: the check did not finish, so the handle
-      // keeps its verdict (decided item 24).
-      const live = {
-         schema: { fields: [{ name: "amount", type: "string" }] },
-         incomplete: ["native" as const],
-      };
-      const checked = checkReadInput(input, live, ["orders"], ["orders"]);
-      expect(checked.findings.map((f) => f.code)).toEqual([
-         "load-check-incomplete",
-      ]);
-      expect(checked.declared).toBe(false);
-      // Read whole, the same change is drift.
-      expect(
-         checkReadInput(
-            input,
-            { schema: live.schema },
-            ["orders"],
-            ["orders"],
-         ).findings.map((f) => f.code),
-      ).toEqual(["load-type-field-mismatch"]);
    });
 });
 

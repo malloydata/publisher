@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { PackageModelPolicy } from "./model_policy";
 import { versionFact, VersionFacts } from "./version_facts";
 
 const TABLES = versionFact<string>("tables");
@@ -46,18 +45,5 @@ describe("what a version knows of its models", () => {
       facts.getOrMake(fact, make);
       facts.getOrMake(fact, make);
       expect(made).toBe(1);
-   });
-
-   it("outlives a reload's new policy, for the models the reload keeps", () => {
-      const model = {};
-      const before = new PackageModelPolicy();
-      const kept = before.forModel("m.malloy");
-      kept.versionFacts.of(model).set(TABLES, "a");
-      const after = new PackageModelPolicy(before.versionFacts);
-      before.handOffTo(after);
-      expect(kept.versionFacts).toBe(after.versionFacts);
-      expect(
-         after.forModel("m.malloy").versionFacts.of(model).get(TABLES),
-      ).toBe("a");
    });
 });

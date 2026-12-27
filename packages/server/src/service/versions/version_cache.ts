@@ -30,9 +30,6 @@ export class VersionEvictedDuringLoadError extends Error {
 
 export type { NotLoadedCause } from "../environment/version_slot";
 
-/** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
-export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
-
 interface VersionCacheHooks<T> {
    /** Load one version. Runs at most once at a time per version. */
    load(packageName: string, versionId: string): Promise<T>;
@@ -112,15 +109,10 @@ export class VersionCache<T> {
    private readonly loading = new Map<string, Promise<T>>();
    /** Bumped by every evict, so a load in flight can tell it was overtaken. */
    private readonly generations = new Map<string, number>();
-   /** When each loaded version was last served from the cache ({@link get}), or cached. */
-   private readonly lastUsed = new Map<string, number>();
    /** The cache's own slots, when the hooks give none (a cache on its own). */
    private readonly ownSlots = new Map<string, VersionSlot>();
 
-   constructor(
-      private readonly hooks: VersionCacheHooks<T>,
-      private readonly now: () => number = Date.now,
-   ) {}
+   constructor(private readonly hooks: VersionCacheHooks<T>) {}
 
    /** The version's slot: where its phase, and so its not-loaded cause, live. */
    private slot(packageName: string, versionId: string): VersionPhaseCell {
@@ -152,48 +144,6 @@ export class VersionCache<T> {
    }
 
    /**
-    * Record that a load of the version made off the cache, from
-    * `generation`, failed: why it is not loaded, as a failed load through
-    * {@link get} records it, unless a copy is held or an evict overtook it.
-    * With a load through the cache in flight, that load speaks for the
-    * version: the failure is kept as the cause it reports while it runs, and
-    * leaves if it ends without speaking (an abort).
-    */
-   noteLoadFailed(
-      packageName: string,
-      versionId: string,
-      error: unknown,
-      generation: number,
-   ): void {
-      const k = key(packageName, versionId);
-      if (this.loaded.has(k)) return;
-      if ((this.generations.get(k) ?? 0) !== generation) return;
-      if (!(this.hooks.isVersionFault?.(error) ?? true)) return;
-      if (this.loading.has(k)) {
-         // Its phase is loading: `loaded` from registered is illegal, so
-         // the failure goes on the load in flight, never a phase of its own.
-         this.move(packageName, versionId, {
-            type: "loadFaultedBeside",
-            generation,
-            error,
-         });
-         return;
-      }
-      // On the slot, as a load through the cache that failed moves it.
-      this.move(packageName, versionId, { type: "beginLoad", generation });
-      this.move(packageName, versionId, {
-         type: "loadFaulted",
-         generation,
-         error,
-      });
-   }
-
-   /** Whether a load of the version is in flight now. */
-   isLoading(packageName: string, versionId: string): boolean {
-      return this.loading.has(key(packageName, versionId));
-   }
-
-   /**
     * The loaded version, loading it first if it is not. A load is shared by
     * every caller that asks while it runs, so it runs outside any caller's
     * package load (package_load_deadline.ts), under a deadline of its own:
@@ -208,7 +158,6 @@ export class VersionCache<T> {
       const ready = this.loaded.get(k);
       if (ready !== undefined) {
          if (this.hooks.isCurrent?.(packageName, versionId, ready) ?? true) {
-            this.lastUsed.set(k, this.now());
             return ready;
          }
          this.evict(packageName, versionId);
@@ -305,7 +254,6 @@ export class VersionCache<T> {
                   type: "loaded",
                   generation,
                });
-               this.lastUsed.set(k, this.now());
                this.hooks.loaded?.(packageName, versionId, value);
                return value;
             } finally {
@@ -341,16 +289,13 @@ export class VersionCache<T> {
       }
       this.setLoaded(packageName, versionId, value);
       this.move(packageName, versionId, { type: "placed" });
-      this.lastUsed.set(k, this.now());
    }
 
    /**
     * Take a version out of the cache and release it. A load in flight for it
-    * releases its result instead of caching it. `cause`, when the version
-    * leaves for a reason `/status` reports (memory pressure, a failed
-    * rebind), is kept as why it is not loaded.
+    * releases its result instead of caching it.
     */
-   evict(packageName: string, versionId: string, cause?: UnloadCause): void {
+   evict(packageName: string, versionId: string): void {
       const k = key(packageName, versionId);
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       // A read after the evict starts a fresh load rather than joining the
@@ -358,43 +303,19 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       if (value === undefined) return;
-      this.move(packageName, versionId, { type: "evicted", cause });
+      this.move(packageName, versionId, { type: "evicted" });
       this.deleteLoaded(packageName, versionId);
-      this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
    }
 
-   /**
-    * Take a version out of the cache without releasing it: the next read
-    * loads it afresh, while whoever still holds this copy (a build of it)
-    * goes on using it. The caller releases what this returns. A load in
-    * flight for it is overtaken, as by an evict.
-    */
-   detach(
-      packageName: string,
-      versionId: string,
-      cause?: UnloadCause,
-   ): T | undefined {
-      const k = key(packageName, versionId);
-      this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
-      this.loading.delete(k);
-      const value = this.loaded.get(k);
-      if (value !== undefined) {
-         this.move(packageName, versionId, { type: "detached", cause });
-      }
-      this.deleteLoaded(packageName, versionId);
-      this.lastUsed.delete(k);
-      return value;
-   }
-
-   /** The version's generation: bumped by every evict, detach and replace. */
+   /** The version's generation: bumped by every evict and replace. */
    generationOf(packageName: string, versionId: string): number {
       return this.generations.get(key(packageName, versionId)) ?? 0;
    }
 
    /**
     * Serve `value`, loaded off the cache, in place of the copy cached now,
-    * unless an evict, a detach or another replace overtook `generation`
+    * unless an evict or another replace overtook `generation`
     * (read before `value` began loading): then nothing changes and this
     * answers undefined, and the caller releases `value`. Otherwise answers
     * the copy it replaced, which the caller releases. A load in flight is
@@ -413,7 +334,6 @@ export class VersionCache<T> {
       const previous = this.loaded.get(k);
       this.setLoaded(packageName, versionId, value);
       this.move(packageName, versionId, { type: "replaced" });
-      this.lastUsed.set(k, this.now());
       return { previous };
    }
 
@@ -446,23 +366,6 @@ export class VersionCache<T> {
    /** Forget why a version is not loaded: it was deleted. */
    forgetNotLoaded(packageName: string, versionId: string): void {
       this.move(packageName, versionId, { type: "forgetNotLoaded" });
-   }
-
-   /**
-    * Put back why a version not held is not loaded, as read before a change
-    * that was rolled back (undefined: nothing explains it). A version held
-    * now keeps none. An unload since (memory pressure, a failed rebind) is
-    * kept: it happened beside the change, and says why itself.
-    */
-   restoreNotLoaded(
-      packageName: string,
-      versionId: string,
-      cause: NotLoadedCause | undefined,
-   ): void {
-      this.move(packageName, versionId, {
-         type: "restoreNotLoaded",
-         prior: cause ?? null,
-      });
    }
 
    /** Evict every version of a package, loaded or loading. */
@@ -506,26 +409,6 @@ export class VersionCache<T> {
       if (!versions) return;
       versions.delete(versionId);
       if (versions.size === 0) this.loadedByPackage.delete(packageName);
-   }
-
-   /**
-    * The versions loaded now with when each was last served from the cache
-    * (or cached), least recently used first.
-    */
-   leastRecentlyUsed(): {
-      packageName: string;
-      versionId: string;
-      loaded: T;
-      lastUsedAt: number;
-   }[] {
-      return this.entries()
-         .map(([packageName, versionId, loaded]) => ({
-            packageName,
-            versionId,
-            loaded,
-            lastUsedAt: this.lastUsed.get(key(packageName, versionId)) ?? 0,
-         }))
-         .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
    }
 
    /** The versions loaded now, as `[packageName, versionId, loaded]`. */

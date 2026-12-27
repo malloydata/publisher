@@ -5,6 +5,7 @@
 // version's contract (docs/inputs.md, §8): what an upstream table holds by
 // then changes neither them nor which tables they answer from. A bind compiles
 // from it too, and leaves the version held to it.
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import type { ContractServer } from "../../test_helpers/contract_server";
@@ -53,7 +54,7 @@ const ask = async (query: string) =>
 /** As a start does: what is held of the version comes from the store alone. */
 const startAgain = () => {
    stand.held.release(NAME);
-   server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(server.environment, ...KEY);
 };
 const check = () => server.environment.checkVersionInputs(...KEY);
 

@@ -566,9 +566,7 @@ DuckDB holds, brought it to 166 MiB; closing them frees all of it. DuckDB refuse
 instance, though, and every package sandbox and environment connection is locked: so the governor
 flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), holding
 every session's statement gate on the instance from before the limit is lowered (the eviction and spill
-can take seconds) until it is restored, so none of them runs a statement under the squeezed limit, and,
-once pressure has lasted a minute, unloads the least recently used idle package version that is not
-its package's `latest`, which closes its sandbox.
+can take seconds) until it is restored, so none of them runs a statement under the squeezed limit.
 
 ### Run it
 

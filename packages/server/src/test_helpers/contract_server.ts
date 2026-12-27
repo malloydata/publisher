@@ -7,6 +7,7 @@
  * publish captured, loads again from it, and builds its stored tables.
  */
 
+import { unloadVersion } from "./unload_version";
 import type { DuckDBConnection as WarehouseConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as path from "path";
@@ -173,7 +174,7 @@ export async function contractServer(
       },
       async reload() {
          const before = await server.loaded();
-         env.unloadVersionForMemory(PKG, VERSION);
+         unloadVersion(env, PKG, VERSION);
          const after = await server.loaded();
          if (after === before) throw new Error("The version was not unloaded.");
          return after;

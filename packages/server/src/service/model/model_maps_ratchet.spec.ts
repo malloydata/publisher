@@ -90,7 +90,6 @@ const NOT_ON_A_MODEL = [
    // By the version's own `Model` object, not the compiled model in it.
    "service/materialization/serve_verdicts.ts#sourceMaps",
    "service/model/compile_facts.ts#probeTexts",
-   "service/package/load/check_reads.ts#cachedCheckLogged",
    "service/package/load/package_load_pool.ts#connectionGenerations",
    "service/package/load/package_load_pool.ts#pendingExtractAdoptions",
    "service/reports/notebook.ts#cellOffsets",

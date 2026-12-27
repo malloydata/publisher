@@ -156,16 +156,6 @@ of the bindings (everything but their freshness), so a rebind that moves only
 a table's data-as-of instant reuses the compiled copy, rebound to the pin's
 bindings.
 
-### Worker threads
-
-The served copy compiles each pass on the package-load worker when one is
-ready and idle
-([`service/package/load/served_copy_compile.ts`](../../package/load/served_copy_compile.ts),
-through the host's `compileElsewhere`), and hydrates the compiled model here.
-With no worker free, or a job that fails, the pass compiles inline. The
-worker's compile is the inline one, so the copy, its gates and its answers are
-the same either way.
-
 ### Dependencies
 
 In: `../domain/`, `../text/`, `../reads/`, `service/model/ir/` and other

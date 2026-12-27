@@ -444,23 +444,6 @@ function handlesOf(
 }
 
 /**
- * `snapshot` holding `extracts` as its extract generations, in place of
- * those it held: every other handle kept as it is.
- */
-export function withExtracts(
-   snapshot: Snapshot,
-   extracts: readonly ManifestEntry[],
-): Snapshot {
-   const handles = new Map(
-      [...snapshot.handles].filter(([, h]) => h.kind === "stored"),
-   );
-   for (const [handle, h] of handlesOf([], {}, extracts, undefined)) {
-      handles.set(handle, h);
-   }
-   return Object.freeze({ ...snapshot, handles, extractsHeld: true });
-}
-
-/**
  * `snapshot` serving none of the stored tables at `addresses`: a source
  * that refuses live is refused as withdrawn, any other answers live.
  */

@@ -15,10 +15,7 @@
  */
 
 export { PackageMaterialization } from "./package_materialization";
-export {
-   BUILD_PLAN_REFRESH_WAIT_MS,
-   reportRefusedLoadPlan,
-} from "./plan_lifecycle";
+export { BUILD_PLAN_REFRESH_WAIT_MS } from "./plan_lifecycle";
 export type {
    BindFrom,
    BindReads,
@@ -49,7 +46,7 @@ export type { CopiesAsIfBuilt } from "./serve_verdicts";
 export { withNameProblems } from "./plan/load_gate_text";
 export { plansAnyTable } from "./domain/one_plan";
 export { sourceChain } from "./text/source_map";
-export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
+export { withheldKeysOf } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
 export {
    type AskedStrings,

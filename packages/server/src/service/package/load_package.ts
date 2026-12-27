@@ -3,7 +3,6 @@
 
 /**
  * How the rest of the server reaches a package and its models:
- * {@link packageFromFolder} loads one from its folder,
  * {@link packageToAnswer} gives the one a request reads, and
  * {@link withModel} one of its models ({@link withModels}, several).
  * `service/materialization/` asks its host for a package instead (host.ts).
@@ -12,40 +11,6 @@
 import type { PackageName, VersionRef } from "../core/identity";
 import type { Model } from "./model";
 import { Package } from "./package";
-
-type CreateArguments = Parameters<typeof Package.create>;
-
-interface PackageFromFolder extends NonNullable<CreateArguments[5]> {
-   environmentName: string;
-   packageName: string;
-   packagePath: string;
-   /** The connections the package's models read through. */
-   connections: CreateArguments[3];
-   /**
-    * Delete `packagePath` if the load fails: only for a caller that made the
-    * directory (see {@link Package.create}).
-    */
-   cleanupOnFailure?: boolean;
-}
-
-/** Load the package at `packagePath`: compiled, and ready to answer. */
-export function packageFromFolder({
-   environmentName,
-   packageName,
-   packagePath,
-   connections,
-   cleanupOnFailure = false,
-   ...options
-}: PackageFromFolder): Promise<Package> {
-   return Package.create(
-      environmentName,
-      packageName,
-      packagePath,
-      connections,
-      cleanupOnFailure,
-      options,
-   );
-}
 
 interface ServesPackages {
    getPackage(

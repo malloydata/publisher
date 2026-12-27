@@ -336,12 +336,8 @@ export const MATERIALIZATION_OUTCOMES = [
    "swept",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
-/**
- * Manifest bind outcome: timeout is split out from generic failure on
- * purpose, and `unchanged` is a rebind of the manifest already bound that
- * read and committed nothing.
- */
-type ManifestBindOutcome = "bound" | "failed" | "timeout" | "unchanged";
+/** Manifest bind outcome. */
+type ManifestBindOutcome = "bound" | "failed";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
@@ -398,13 +394,7 @@ void ROUTE_REASONS_COVER_SKIP_REASONS;
 /** `publisher_served_copy_bind_total{scope}`. */
 export const BIND_SCOPES = ["manifest", "source"] as const;
 /** `publisher_served_copy_bind_total{outcome}`, by scope. */
-export const BIND_OUTCOMES = [
-   "bound",
-   "declined",
-   "failed",
-   "timeout",
-   "unchanged",
-] as const;
+export const BIND_OUTCOMES = ["bound", "declined", "failed"] as const;
 /**
  * `publisher_served_copy_outcome_total{outcome}`: a source the served copy
  * serves with part of its copy read as written or left out (`partial`), or
@@ -1203,17 +1193,10 @@ export function recordNotRerooted(tier: BuildTier): void {
  * (`publisher_materialization_rebind_total{trigger}`): `store`, the
  * package's loaded copies rebound from the run store (after a run commits, a
  * table is dropped or a run deleted); `lapse`, a
- * bound table's freshness window lapsing; `capability`, a string capability
- * read that re-derived the plan; `catalog`, the bound tables read again after
+ * bound table's freshness window lapsing; `catalog`, the bound tables read again after
  * a stored read failed; `retry`, a retry of the tables a bind left unread.
  */
-export const REBIND_TRIGGERS = [
-   "store",
-   "lapse",
-   "capability",
-   "catalog",
-   "retry",
-] as const;
+export const REBIND_TRIGGERS = ["store", "lapse", "catalog", "retry"] as const;
 export type RebindTrigger = (typeof REBIND_TRIGGERS)[number];
 
 /**

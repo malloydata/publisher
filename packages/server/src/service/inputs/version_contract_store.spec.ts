@@ -4,6 +4,7 @@
 // Where a published version's input contract lives (docs/inputs.md): in
 // publisher.db, captured by the version's publish or taken from the
 // `contractLocation` that a host names, and read by its later loads.
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -1217,7 +1218,7 @@ describe("a binding record on a host's placement that names no contractLocation"
       expect(
          env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
       ).toContain("load-binding-record-passed-over");
-      env.unloadVersionForMemory(PKG, "1.0.0");
+      unloadVersion(env, PKG, "1.0.0");
       expect(told(await version(env, "1.0.0"))).toHaveLength(1);
    });
 });

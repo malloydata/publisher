@@ -42,9 +42,8 @@ files.
 `plan/` has no public files of its own. The rest of the server enters
 materialization through [`../index.ts`](../index.ts) and `../domain/` (lint
 rule R10 in `packages/server/eslint.config.mjs`). `index.ts` re-exports
-`resolveIndexFreshness` (`freshness_checks.ts`), `withheldKeysOf` and
-`withoutWithheldKeys` (`addressing.ts`), and `withNameProblems`
-(`load_gate_text.ts`).
+`resolveIndexFreshness` (`freshness_checks.ts`), `withheldKeysOf`
+(`addressing.ts`) and `withNameProblems` (`load_gate_text.ts`).
 
 Inside materialization:
 

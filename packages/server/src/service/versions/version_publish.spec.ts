@@ -25,6 +25,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
@@ -54,32 +55,31 @@ let loadsWaiting: string[];
 
 function host(): VersionHost<Loaded> {
    return {
-      loadVersion: async (packageName, versionPath, version) => {
-         const held = heldLoads.get(version.versionId);
-         if (held) {
-            loadsWaiting.push(version.versionId);
-            await held;
-         }
-         if (failLoadFor.has(version.versionId)) {
-            throw new Error(`compile failed for ${version.versionId}`);
-         }
-         log.push(`load ${packageName}@${version.versionId}`);
-         return {
-            versionId: version.versionId,
-            path: versionPath,
-            manifest: version.manifestPath,
-            model: fs.readFileSync(
-               path.join(versionPath, "model.malloy"),
-               "utf8",
-            ),
-         };
-      },
+      ...preparedByLoad<Loaded>(
+         () => envPath,
+         async (packageName, versionPath, version) => {
+            const held = heldLoads.get(version.versionId);
+            if (held) {
+               loadsWaiting.push(version.versionId);
+               await held;
+            }
+            if (failLoadFor.has(version.versionId)) {
+               throw new Error(`compile failed for ${version.versionId}`);
+            }
+            log.push(`load ${packageName}@${version.versionId}`);
+            return {
+               versionId: version.versionId,
+               path: versionPath,
+               manifest: version.manifestPath,
+               model: fs.readFileSync(
+                  path.join(versionPath, "model.malloy"),
+                  "utf8",
+               ),
+            };
+         },
+      ),
       releaseVersion: (packageName, versionId) =>
          log.push(`release ${packageName}@${versionId}`),
-      bindVersionManifest: async (loaded, manifestPath) => {
-         loaded.manifest = manifestPath;
-         log.push(`bind ${loaded.versionId} ${manifestPath}`);
-      },
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
       ...standaloneVersionSlots(),
@@ -494,6 +494,7 @@ describe("VersionService.publish of a version already published", () => {
       const svc = service();
       const location = source("v1", { version: "1.0.0" });
       const first = await publish(svc, location);
+      expect((await publish(svc, location)).loaded).toBe(first.loaded);
       const before = fs.statSync(
          path.join(envPath, PKG, "1.0.0", "model.malloy"),
       );
@@ -502,7 +503,6 @@ describe("VersionService.publish of a version already published", () => {
          manifestLocation: "s3://m/after-build.json",
       });
       expect(again.created).toBe(false);
-      expect(again.loaded).toBe(first.loaded);
       expect(again.loaded.manifest).toBe("s3://m/after-build.json");
       expect(again.version.manifestPath).toBe("s3://m/after-build.json");
       const after = fs.statSync(

@@ -95,8 +95,7 @@ export async function bindTables(
         }
       | undefined;
    if (!environment) {
-      await pkg.reloadAllModels(tables, { extracts });
-      return;
+      throw new Error("The package has no environment that binds it.");
    }
    const [packageName, versionId] = [pkg.getPackageName(), pkg.getVersionId()];
    const from: RunTables = {

@@ -251,7 +251,6 @@ describe("a version's stored contract", () => {
          await restart();
          const again = await load("2.0.0");
          expect(Object.keys(again.getBuildPlan()!.sources)).toHaveLength(1);
-         expect(again.completedInputContract()).toBe(false);
          expect(await row("2.0.0")).toEqual(before);
       });
    }

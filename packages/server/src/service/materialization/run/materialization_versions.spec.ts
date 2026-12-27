@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { unloadVersion } from "../../../test_helpers/unload_version";
 import { unrecordedAudit } from "../../governance/access_record";
 import {
    BuildRunFailedError,
@@ -1440,16 +1441,7 @@ const manifestRead = (): FetchedManifest => ({
    digest: "d1",
 });
 
-describe("memory pressure's unload of an idle version", () => {
-   it("takes none that is held: its models are read from disk for each query", async () => {
-      await publish("1.0.0", 1, "version");
-      await publish("2.0.0", 2, "version");
-      const held = () => env.versionUnloadCandidates().map((c) => c.pinned);
-      await answerOf("1.0.0");
-      await answerOf("2.0.0");
-      expect(held()).toEqual([true, true]);
-   });
-
+describe("a version's copy that leaves the cache", () => {
    it("expects no sandbox of a copy that reads only the environment's connections", async () => {
       await publish("1.0.0", 1, "version");
       await env.getPackage(parsePackageName(PKG), false, {
@@ -1460,7 +1452,7 @@ describe("memory pressure's unload of an idle version", () => {
       expect(env.loadedPackageCopiesWithUnopenedSandbox()).toBe(0);
    });
 
-   it("rebinds a version bound from a credentialed read from the manifest it recorded, after a memory unload, with no fetch", async () => {
+   it("rebinds a version bound from a credentialed read from the manifest it recorded, once its copy is gone, with no fetch", async () => {
       const location = writePackage("1.0.0", 1, "version");
       const manifestLocation = "https://h.example.test/m.json";
       let reads = 0;
@@ -1490,7 +1482,7 @@ describe("memory pressure's unload of an idle version", () => {
          "fetchManifestEntriesWithTimeout",
       );
       try {
-         env.unloadVersionForMemory(PKG, "1.0.0");
+         unloadVersion(env, PKG, "1.0.0");
          const reloaded = await env.getPackage(parsePackageName(PKG), false, {
             versionId: VersionRef.parse("1.0.0"),
          });
@@ -1564,19 +1556,7 @@ describe("memory pressure's unload of an idle version", () => {
       expect(recorded()).toBe(false);
    });
 
-   it("keeps every version a write named latest since the last registry read unloadable", async () => {
-      await publish("1.0.0", 1, "version");
-      await publish("2.0.0", 2, "version");
-      const versions = env.getVersionService()!;
-      // Two moves of latest whose after-commit steps could finish in either
-      // order: until the registry is read again, both may be latest.
-      await versions.setLatest(PKG, "1.0.0");
-      await versions.setLatest(PKG, "2.0.0");
-      expect(versions.mayBeLatest(PKG, "1.0.0")).toBe(true);
-      expect(versions.mayBeLatest(PKG, "2.0.0")).toBe(true);
-   });
-
-   it("takes a version a build registered since the pick out of service only after that build", async () => {
+   it("closes the connections of a copy that left while a build of it ran only after that build", async () => {
       await publish("1.0.0", 1, "version");
       await env.getPackage(parsePackageName(PKG), false, {
          versionId: VersionRef.parse("1.0.0"),
@@ -1594,7 +1574,7 @@ describe("memory pressure's unload of an idle version", () => {
       const retiredFor = () =>
          retire.mock.calls.filter(([label]) => label.includes("version 1.0.0"));
       const release = env.registerVersionBuild(PKG, "1.0.0");
-      env.unloadVersionForMemory(PKG, "1.0.0");
+      unloadVersion(env, PKG, "1.0.0");
       expect(cache.isLoaded(PKG, "1.0.0")).toBe(false);
       expect(retiredFor()).toEqual([]);
       release();

@@ -225,19 +225,6 @@ describe("an unversioned package whose publisher.json names an https manifest", 
          expect(requested).toEqual([]);
       });
 
-      it("the bind", async () => {
-         await (
-            env as unknown as {
-               bindManifestUncounted(
-                  p: Package,
-                  location: string,
-               ): Promise<void>;
-            }
-         ).bindManifestUncounted(pkg, CONTENT_MANIFEST);
-         expect(requested).toEqual([]);
-         expect(pkg.getOperationalFields().boundManifestUri).toBeNull();
-      });
-
       it("the registered manifests a drop reads", async () => {
          expect(await env.registeredManifests()).toEqual([]);
          expect(requested).toEqual([]);

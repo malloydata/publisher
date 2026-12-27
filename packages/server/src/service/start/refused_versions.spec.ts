@@ -6,6 +6,7 @@
  * server comes to hold a version. A start is in start_versions.spec.ts.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -83,7 +84,7 @@ describe.each(Object.entries(REFUSED_FILES))("%s", (_, [text, why]) => {
       const { row } = stand.held.get(NAME)!;
       hasFiles(refused);
       stand.held.release(NAME);
-      stand.server.environment.unloadVersionForMemory(...KEY);
+      unloadVersion(stand.server.environment, ...KEY);
       const refusal = await now().catch((error: unknown) => error);
       expect(String(refusal)).toContain(why);
       // As a load of it answers: nothing but a new version cures it.

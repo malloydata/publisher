@@ -3,11 +3,11 @@
 
 /**
  * Code and specs reach a load through a few functions, so that how a package
- * is loaded can change in one place: `packageFromFolder`, `packageToAnswer`
- * and `withModel` (load_package.ts) and, for a spec that needs one model
- * alone, `modelFromFile` (test_helpers/model_from_file.ts). Each file that
- * calls what is behind them is listed here with its calls; a new one goes
- * through the function instead.
+ * is loaded can change in one place: `packageToAnswer` and `withModel`
+ * (load_package.ts) and, for a spec that needs one model alone,
+ * `modelFromFile` (test_helpers/model_from_file.ts). Each file that calls what
+ * is behind them is listed here with its calls; a new one goes through the
+ * function instead.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -44,12 +44,6 @@ function callsOf(pattern: RegExp): Record<string, number> {
 }
 
 describe("a load is reached", () => {
-   it("from a package's folder through packageFromFolder", () => {
-      expect(callsOf(/\bPackage\s*\.create\(/g)).toEqual({
-         "src/service/package/load_package.ts": 1,
-      });
-   });
-
    it("for one model through modelFromFile, but for the compile of edited text", () => {
       expect(callsOf(/\bModel\s*\.create\(/g)).toEqual({
          "src/service/compile/compile_source.ts": 2,

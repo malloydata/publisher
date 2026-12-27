@@ -167,7 +167,6 @@ import {
    duckDBMemoryOvercommit,
    warnIfDuckDBMemoryOvercommitted,
 } from "../duckdb/duckdb_memory_budget";
-import type { UnloadCandidate } from "../duckdb/duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -3638,40 +3637,6 @@ export class EnvironmentStore
          copies += environment.loadedPackageCopiesWithUnopenedSandbox();
       }
       return copies;
-   }
-
-   /**
-    * Every loaded version memory pressure might unload, across environments,
-    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
-    * nothing.
-    */
-   public versionUnloadCandidates(): UnloadCandidate[] {
-      const candidates: UnloadCandidate[] = [];
-      for (const [environmentName, environment] of this.environments) {
-         for (const version of environment.versionUnloadCandidates()) {
-            candidates.push({
-               environmentName,
-               packageName: version.packageName,
-               versionId: version.versionId,
-               lastUsedAt: version.lastUsedAt,
-               mayBeLatest: version.mayBeLatest,
-               pinned: version.pinned,
-            });
-         }
-      }
-      return candidates;
-   }
-
-   /** Unload one loaded version to free its memory (Environment.unloadVersionForMemory). */
-   public unloadVersionForMemory(
-      candidate: Pick<
-         UnloadCandidate,
-         "environmentName" | "packageName" | "versionId"
-      >,
-   ): void {
-      this.environments
-         .get(environmentKeyOf(candidate.environmentName))
-         ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
    /** Why initialization failed, or null when it did not (or has not yet). */

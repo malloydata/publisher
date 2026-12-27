@@ -27,7 +27,7 @@ schema cache decide whether a stored table still serves a source
 [`package_load_pool.ts`](./package_load_pool.ts) (`MODULE_PUBLIC`, lint R21):
 
 - `getPackageLoadPool()` → `PackageLoadPool`, with `loadPackage(job)`,
-  `compileServedCopy(...)`, `makeSaves(...)`, `oneJobAtATime()` (for when the server
+  `makeSaves(...)`, `oneJobAtATime()` (for when the server
   is ready: whatever `packageLoad.workers` says, one job runs from then on, and the
   other workers stop), `stopIdleWorkers()` (the memory governor's release
   pass, through `currentPackageLoadPool()`) and `shutdown()`. Called by `../package.ts`,
@@ -40,8 +40,7 @@ schema cache decide whether a stored table still serves a source
 
 Inside `service/package/`, `model.ts`, `package.ts` and
 `package_load_gates.ts` also read [`protocol.ts`](./protocol.ts),
-[`protocol_decode.ts`](./protocol_decode.ts),
-[`served_copy_compile.ts`](./served_copy_compile.ts) and
+[`protocol_decode.ts`](./protocol_decode.ts) and
 [`job_files.ts`](./job_files.ts). `service/model/model_runtime.ts` reads
 [`notebook_cell_wire.ts`](./notebook_cell_wire.ts), a leaf kept apart so it
 need not import the whole protocol.
@@ -68,21 +67,12 @@ that entry as `dist/package_load_worker.mjs`, beside `server.mjs`.
   compile error in-band. Messages are structured-cloned, which keeps
   internal aliasing; `#(authorize)` enforcement depends on it.
 - **Jobs** ([`package_load_pool.ts`](./package_load_pool.ts)). A
-  `LoadPackageJob` or `CompileServedCopyJob`, its cutoff, and the
-  `LoadPackageOutcome` the main thread gets back.
+  `LoadPackageJob` or a job that makes saves, its cutoff, and what the main
+  thread gets back.
 - **Load refusal** ([`load_refusal.ts`](./load_refusal.ts)). A load the
   package's invalid annotations refuse, decided in the worker so the main
   thread never hydrates a package only to refuse it. Its text matches the
   main thread's load gate.
-- **Binding check** ([`run_binding_check.ts`](./run_binding_check.ts)). The
-  job that holds a version's inputs to its contract. A load returns what each
-  input is bound to (`reads`); the job reads those on the main thread and
-  compiles no model, so it holds no worker.
-- **Binding check reads** ([`check_reads.ts`](./check_reads.ts),
-  [`answered_elsewhere.ts`](./answered_elsewhere.ts)). The read bounds of the
-  input binding check: what a read cut short by the deadline leaves unknown,
-  and tables a connection answered at another path. See
-  [`docs/inputs.md`](../../../../../../docs/inputs.md).
 - **Served content sha** ([`served_content_sha.ts`](./served_content_sha.ts)).
   The sha of what a package serves, from the texts the load read.
 
@@ -93,8 +83,7 @@ that entry as `dist/package_load_worker.mjs`, beside `server.mjs`.
   at a time, after its `ready` handshake; extra jobs queue. A worker's proxy
   RPCs are routed by `jobId` to that job's live `MalloyConfig`. A worker
   that fails to spawn or exits mid-job fails its jobs and is pruned. A job
-  past its limit terminates its worker. A served copy's compile takes only a
-  ready, idle worker with nothing queued, and otherwise compiles inline. On
+  past its limit terminates its worker. On
   a refreshing load, [`schema_refetch.ts`](./schema_refetch.ts) drops and
   refetches each cached schema, sharing refetches between overlapping loads.
 - **Worker** ([`package_load_worker.ts`](./package_load_worker.ts)). Runs
@@ -111,9 +100,6 @@ that entry as `dist/package_load_worker.mjs`, beside `server.mjs`.
   [`protocol_decode.ts`](./protocol_decode.ts) checks a result's envelope on
   arrival (never the IR inside it) and throws `PackageLoadProtocolError` on
   a version mismatch or malformed payload.
-- **Served copy** ([`served_copy_compile.ts`](./served_copy_compile.ts)).
-  Writes the re-rooted files, has a worker compile them, and hydrates the
-  `modelDef` over the copy's own connections.
 - **Persistence.** None. Locks: none; the caller holds whatever package or
   version lock the load needs.
 

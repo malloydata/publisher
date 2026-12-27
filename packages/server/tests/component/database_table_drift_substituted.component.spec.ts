@@ -6,8 +6,7 @@
  * read by Malloy's build-manifest substitution (a rollup, a persisted view, a
  * persisted query), built by a real run and then altered in its warehouse,
  * no longer matches the column contract its build recorded, once the package
- * binds again (`Package.reloadAllModels`, the path a run's commit, a manifest
- * bind and a restart take). Whatever the drift (a wider integer, a zone, a
+ * binds again, as a run's commit, a manifest bind and a restart do. Whatever the drift (a wider integer, a zone, a
  * dropped column, a type Malloy cannot read, a boolean now an integer), the
  * table is left out, never cast or narrowed: every query on it answers live,
  * equal to live's answer read before the first build, and the serve verdict

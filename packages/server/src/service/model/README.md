@@ -26,7 +26,7 @@ Compiling a file:
   `createModelMaterializer` build a Malloy `Runtime` for one file of a package
   (connections, build manifest, text overlay); `makeHydrationRuntime` rebuilds
   a materializer from an already compiled `ModelDef`. Used by
-  `package/model.ts`, `package/load/served_copy_compile.ts`,
+  `package/model.ts`,
   `governance/query_governor.ts` and `materialization/serve/`.
 - [`model_notebook_cell.ts`](./model_notebook_cell.ts): compiles a legacy
   `.malloynb`'s cells.

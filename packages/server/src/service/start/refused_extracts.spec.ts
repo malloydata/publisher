@@ -5,6 +5,7 @@
  * A version whose extracts are refused: what its author and the operator read, and which refusals are tried again.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -83,7 +84,7 @@ async function lostAndFound(files: Record<string, string>): Promise<void> {
    await stand.server.publish(PLAIN);
    hasFiles(files);
    stand.held.release(NAME);
-   environment().unloadVersionForMemory(...KEY);
+   unloadVersion(environment(), ...KEY);
 }
 
 const lookup = () =>

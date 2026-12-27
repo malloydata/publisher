@@ -104,7 +104,7 @@ interface OriginCheckFinding {
 export interface InputCheckState {
    /** When the check ended (ISO 8601). */
    checkedAt: string;
-   /** The contract it held the inputs to (`contractIdentity`, check_state.ts); absent for a version with none. */
+   /** The contract it held the inputs to; absent for a version with none. */
    contract?: string;
    findings: LoadFinding[];
    /** The inputs it read, by `inputKey`; absent when nothing was checked. */

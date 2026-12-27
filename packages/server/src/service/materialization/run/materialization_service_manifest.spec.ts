@@ -111,7 +111,7 @@ describe("autoLoadManifest", () => {
       });
       expect(calls).toHaveLength(1);
       // connectionName is carried alongside tableName so the bind step
-      // (Package.quoteBoundTableNames) can quote the path for its dialect.
+      // (bindDatabaseEntries) can quote the path for its dialect.
       expect(calls[0].packageName).toBe("pkg");
       expect(calls[0].database).toEqual({
          b1: { tableName: "orders_v1", connectionName: "duckdb" },

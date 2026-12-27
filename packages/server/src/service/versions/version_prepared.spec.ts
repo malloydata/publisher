@@ -47,6 +47,8 @@ let svc: VersionService<Copy>;
 let told: string[];
 let asked: Parameters<NonNullable<VersionHost<Copy>["prepareVersion"]>>[1][];
 let held: Version | undefined;
+/** The copy a binding record was last checked against. */
+let checked: Copy | undefined;
 let isUnread: boolean;
 let isUnbound: boolean;
 let meanwhile: (() => Promise<void>) | undefined;
@@ -87,10 +89,16 @@ function host(): VersionHost<Copy> {
       releaseVersion: (_packageName, _versionId, loaded) => {
          loaded.released = true;
       },
-      bindVersionManifest: async () => {
-         throw new Error("It is bound as it is prepared.");
+      prefetchManifest: (location) => {
+         expect(heldLocks()).toEqual([]);
+         told.push(`fetch ${location}`);
       },
-      checkBindingRecord: (_packageName, _versionId, _loaded, record) => {
+      shareManifestFetches: async (fn, preread) => {
+         if (preread) told.push("signed read");
+         return fn();
+      },
+      checkBindingRecord: (_packageName, _versionId, loaded, record) => {
+         checked = loaded;
          if (record.generation < 0) throw new BadRequestError("No such input.");
       },
       applyBindingRecord: (_packageName, _versionId, _loaded, record) =>
@@ -139,6 +147,7 @@ beforeEach(async () => {
    told = [];
    asked = [];
    held = undefined;
+   checked = undefined;
    isUnread = false;
    isUnbound = false;
    meanwhile = undefined;
@@ -187,7 +196,7 @@ it("binds beside the copy that answers, and serves the new one once its row is w
       expect((await rowNow())!.manifestPath).toBeNull();
    };
    const bound = await svc.setManifest(PKG, "1.0.0", MANIFEST);
-   expect(told).toEqual([`prepare ${MANIFEST}`, "hold"]);
+   expect(told).toEqual([`fetch ${MANIFEST}`, `prepare ${MANIFEST}`, "hold"]);
    expect(asked.at(-1)).toEqual({ needsManifest: true });
    expect(held).toMatchObject({ manifestPath: MANIFEST, hostOwned: true });
    expect(svc.cache.peek(PKG, "1.0.0")).toBe(bound);
@@ -208,7 +217,7 @@ it("changes nothing for a manifest that cannot be read, and for a binding record
       } as never),
    );
    expect(await refused).toBeInstanceOf(BadRequestError);
-   expect(told).toEqual([`prepare ${MANIFEST}`, "drop"]);
+   expect(told).toEqual([`fetch ${MANIFEST}`, `prepare ${MANIFEST}`, "drop"]);
    expect(await rowNow()).toEqual(held!);
    expect(svc.cache.peek(PKG, "1.0.0")).toBe(before);
    expect(before.released).toBe(false);
@@ -223,7 +232,7 @@ it("drops the copy of a version whose row is gone when it is written", async () 
    expect(await failure(svc.setManifest(PKG, "1.0.0", MANIFEST))).toMatchObject(
       { message: "Package sales has no version 1.0.0." },
    );
-   expect(told).toEqual([`prepare ${MANIFEST}`, "drop"]);
+   expect(told).toEqual([`fetch ${MANIFEST}`, `prepare ${MANIFEST}`, "drop"]);
 });
 
 it("binds no archived version", async () => {
@@ -236,7 +245,7 @@ it("binds no archived version", async () => {
          message: expect.stringContaining("1.0.0 of package sales is archived"),
       },
    );
-   expect(told).toEqual([]);
+   expect(told).toEqual([`fetch ${MANIFEST}`]);
 });
 
 it("binds a published version that is placed again to what the placement names, and prepares none that names nothing", async () => {
@@ -260,13 +269,48 @@ it("binds a published version that is placed again to what the placement names, 
    expect(first.loaded.released).toBe(true);
 });
 
+it("changes nothing for a placement whose binding record is refused", async () => {
+   const { loaded: before } = await publish();
+   told = [];
+   const refused = failure(
+      publish({
+         manifestLocation: MANIFEST,
+         contract: { location: CONTRACT },
+         bindingRecord: { generation: -1 } as never,
+      }),
+   );
+   expect(await refused).toBeInstanceOf(BadRequestError);
+   expect(told).toEqual([`prepare ${MANIFEST}`, "drop"]);
+   expect(await rowNow()).toEqual(held!);
+   expect(svc.cache.peek(PKG, "1.0.0")).toBe(before);
+});
+
+it("binds a placement at the location that its row has when the request brings a signed read of it", async () => {
+   await publish({ manifestLocation: MANIFEST });
+   told = [];
+   await publish({ manifestLocation: MANIFEST });
+   expect(told).toEqual([]);
+   const manifestPreread = {
+      location: MANIFEST,
+      read: async () => ({ tableNameManifest: {}, extractEntries: {} }),
+   };
+   await publish({ manifestLocation: MANIFEST, manifestPreread });
+   expect(told).toEqual(["signed read", `prepare ${MANIFEST}`, "hold"]);
+});
+
 it("applies a binding record before the copy answers", async () => {
    await publish();
    told = [];
-   await svc.setManifest(PKG, "1.0.0", MANIFEST, undefined, {
+   const bound = await svc.setManifest(PKG, "1.0.0", MANIFEST, undefined, {
       generation: 3,
    } as never);
-   expect(told).toEqual([`prepare ${MANIFEST}`, "record 3", "hold"]);
+   expect(told).toEqual([
+      `fetch ${MANIFEST}`,
+      `prepare ${MANIFEST}`,
+      "record 3",
+      "hold",
+   ]);
+   expect(checked).toBe(bound);
 });
 
 it("refuses a bind that is written and not bound, and answers from no copy of it", async () => {

@@ -19,7 +19,6 @@ import {
    flushDuckDBAllocator,
    openSqueezeTargets,
    releaseDuckDBMemory,
-   UNLOAD_IDLE_MS,
 } from "../../src/service/duckdb/duckdb_memory_release";
 import type { Environment } from "../../src/service/environment/environment";
 import { EnvironmentStore } from "../../src/service/server_root/environment_store";
@@ -32,11 +31,7 @@ import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import { withModel } from "../../src/service/package/load_package";
 import type { Package } from "../../src/service/package/package";
 import { getPackageLoadPool } from "../../src/service/package/load/package_load_pool";
-import {
-   PackageMemoryGovernor,
-   RELEASE_INTERVAL_MS,
-   SUSTAINED_PRESSURE_MS,
-} from "../../src/service/package/package_memory_governor";
+import { PackageMemoryGovernor } from "../../src/service/package/package_memory_governor";
 import type { VersionService } from "../../src/service/versions/version_service";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { startedStore } from "../../src/test_helpers/started_store";
@@ -167,30 +162,19 @@ describe("memory pressure over versions that the server holds", () => {
       const environment = await org();
       const versions = versionsOf(environment);
 
-      // One fake clock for the cache's last-used stamps, the governor's
-      // release timing and the idle rule.
+      const answersAll = async () => {
+         for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+            expect(await answer(v)).toEqual([{ answer: 1 }]);
+            expect(await entryOf(v)).toMatchObject({ loaded: true });
+         }
+      };
+      await answersAll();
+      const copies = ["1.0.0", "2.0.0", "3.0.0"].map((v) =>
+         versions.cache.peek("sales", v),
+      );
+
       let clock = 1_700_000_000_000;
       const now = () => clock;
-      (versions.cache as unknown as { now: () => number }).now = now;
-
-      // `latest` (3.0.0) is served first, so it is the least recently used of
-      // all: only the `latest` rule keeps it. 2.0.0 is served after 1.0.0, and
-      // both are idle at the unload, so only the LRU order picks 1.0.0.
-      async function serveFrom(base: number): Promise<void> {
-         clock = base;
-         expect(await answer("3.0.0")).toEqual([{ answer: 1 }]);
-         clock = base + 1_000;
-         expect(await answer("1.0.0")).toEqual([{ answer: 1 }]);
-         clock = base + 30_000;
-         expect(await answer("2.0.0")).toEqual([{ answer: 1 }]);
-      }
-      await serveFrom(clock);
-      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
-         expect(await entryOf(v)).toMatchObject({ loaded: true });
-      }
-
-      // RSS stays high until a version is unloaded.
-      const unloads: string[] = [];
       let rss = HIGH_RSS;
       governor = new PackageMemoryGovernor(
          {
@@ -206,83 +190,37 @@ describe("memory pressure over versions that the server holds", () => {
          { heapUsedSampler: () => 0, now },
       );
       store!.setMemoryGovernor(governor);
-      const environmentStore = store!;
+      let passes = 0;
       // As main_server.ts wires it, on the fake clock.
-      governor.setReleaser(
-         ({ unload }) =>
-            releaseDuckDBMemory(
-               {
-                  stopIdleLoadWorkers: () =>
-                     getPackageLoadPool().stopIdleWorkers(),
-                  flush: flushDuckDBAllocator,
-                  squeezeTargets: openSqueezeTargets,
-                  unloadCandidates: () =>
-                     environmentStore.versionUnloadCandidates(),
-                  unload: (candidate) => {
-                     environmentStore.unloadVersionForMemory(candidate);
-                     unloads.push(candidate.versionId);
-                     rss = LOW_RSS;
-                  },
-                  now,
-               },
-               { unload },
-            ),
-         now,
-      );
+      governor.setReleaser(async () => {
+         passes++;
+         await releaseDuckDBMemory({
+            stopIdleLoadWorkers: () => getPackageLoadPool().stopIdleWorkers(),
+            flush: flushDuckDBAllocator,
+            squeezeTargets: openSqueezeTargets,
+         });
+      }, now);
 
-      // A short episode once every copy is idle: until back-pressure has
-      // lasted SUSTAINED_PRESSURE_MS a pass flushes and squeezes, and
-      // unloads nothing. Then it clears.
-      clock += UNLOAD_IDLE_MS;
       expect(getPackageLoadPool().size).toBeGreaterThan(0);
       governor.tick();
       expect(governor.isBackpressured()).toBe(true);
       await governor.whenReleased();
-      expect(unloads).toEqual([]);
       // The first pass stops the load workers, which have no job.
       expect(getPackageLoadPool().size).toBe(0);
-      rss = LOW_RSS;
-      governor.tick();
-      expect(governor.isBackpressured()).toBe(false);
-      rss = HIGH_RSS;
 
-      // Every copy served again, and a second episode right after.
-      const t0 = clock + RELEASE_INTERVAL_MS;
-      await serveFrom(t0);
-      const activatedAt = t0 + 31_000;
-      clock = activatedAt;
-      governor.tick();
-      expect(governor.isBackpressured()).toBe(true);
-      await governor.whenReleased();
-      // Not sustained yet: the passes flush and squeeze, and unload nothing.
-      expect(unloads).toEqual([]);
-      clock = activatedAt + RELEASE_INTERVAL_MS;
-      governor.tick();
-      await governor.whenReleased();
-      expect(unloads).toEqual([]);
-
-      // Sustained, but no copy has gone unserved for UNLOAD_IDLE_MS: the
-      // idle rule unloads nothing, and back-pressure holds.
-      clock = activatedAt + SUSTAINED_PRESSURE_MS;
-      expect(clock - (t0 + 1_000)).toBeLessThan(UNLOAD_IDLE_MS);
-      governor.tick();
-      await governor.whenReleased();
-      expect(unloads).toEqual([]);
-      governor.tick();
-      expect(governor.isBackpressured()).toBe(true);
-
-      // Every copy but `latest` has been idle for long: the server holds what
-      // they answer from, so none of them has a model to give back.
-      clock = t0 + 30_000 + UNLOAD_IDLE_MS;
-      governor.tick();
-      await governor.whenReleased();
-      expect(unloads).toEqual([]);
-      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
-         expect(await entryOf(v)).toMatchObject({ loaded: true });
-         expect(await answer(v)).toEqual([{ answer: 1 }]);
+      // An hour of pressure, with no version asked for.
+      for (; passes < 5; clock += 60 * 60_000) {
+         governor.tick();
+         await governor.whenReleased();
       }
       rss = LOW_RSS;
       governor.tick();
       expect(governor.isBackpressured()).toBe(false);
+      expect(
+         ["1.0.0", "2.0.0", "3.0.0"].map((v) =>
+            versions.cache.peek("sales", v),
+         ),
+      ).toEqual(copies);
+      await answersAll();
    });
 });

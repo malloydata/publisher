@@ -4,9 +4,8 @@
 /**
  * End to end, through the real package and environment: a database table
  * built by a real run, then altered in its warehouse (`ALTER TABLE`), is read
- * with the type it holds once the package binds again
- * (`Package.reloadAllModels`, the path a run's commit, a manifest bind and a
- * restart take). A number altered to text answers live's `10`, never the
+ * with the type it holds once the package binds again, as
+ * a run's commit, a manifest bind and a restart do. A number altered to text answers live's `10`, never the
  * text maximum `"9.0"`. The production wiring is what is held: a bind that
  * did not read the warehouse (`observed` undefined) answers `"9.0"` and
  * fails here.

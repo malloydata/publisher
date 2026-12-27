@@ -264,6 +264,31 @@ describe("a version's bind", () => {
       expect(bound.outcome.notFound[0]).toStartWith("by_category@");
    });
 
+   it("logs a table that it leaves out by a code, never by a name that its host gave it", async () => {
+      const warn = spyOn(logger, "warn");
+      spies.push(warn);
+      await bind({
+         ...MANIFEST,
+         tables: {
+            gone: {
+               tableName: "public.secret_host_table",
+               connectionName: "duckdb",
+            },
+         },
+         extracts: {},
+      });
+      const fields = (warn.mock.calls as unknown[][]).flatMap(
+         ([message, more]) =>
+            String(message).includes("is not bound") ? [more] : [],
+      ) as { sourceEntityId: string; reason: string }[];
+      expect(fields).toHaveLength(1);
+      expect(fields[0]!.sourceEntityId).toBe("gone");
+      expect(fields[0]!.reason).toMatch(/^[a-z_]+$/);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(
+         "secret_host_table",
+      );
+   });
+
    it("tells of a table not found only where the manifest names one that it does not know", async () => {
       const bound = await bind({
          ...MANIFEST,

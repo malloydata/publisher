@@ -9,6 +9,7 @@
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL.
  */
 
+import { unloadVersion } from "../../../src/test_helpers/unload_version";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -17,10 +18,8 @@ import { VersionMaker } from "../../../src/service/compile/saves/version_maker";
 import { parsePackageName } from "../../../src/service/core/identity";
 import { runStoreBindingResolverFor } from "../../../src/service/materialization";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
-import {
-   packageFromFolder,
-   withModel,
-} from "../../../src/service/package/load_package";
+import { withModel } from "../../../src/service/package/load_package";
+import { packageFromFolder } from "../../../src/test_helpers/package_from_folder";
 import { upstreamTableKey } from "../../../src/service/materialization/domain/upstream_schemas";
 import type { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
@@ -185,7 +184,7 @@ describe.each(URL ? ["credible", "store"] : [])(
             packageName: PACKAGE,
             versionId: version,
          });
-         x.environment.unloadVersionForMemory(PACKAGE, version);
+         unloadVersion(x.environment, PACKAGE, version);
       };
 
       it("reads the managed database's own tables, sees them change, and is made again from its contract", async () => {

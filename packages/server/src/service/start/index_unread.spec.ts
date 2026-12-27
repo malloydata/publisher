@@ -7,6 +7,7 @@
  * does not compile the version is refused.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "fs";
 import { cp } from "fs/promises";
@@ -126,7 +127,7 @@ it.each([
 
       // Loaded from its row, as one that nothing is held of, and captured again.
       stand.held.release(NAME);
-      stand.server.environment.unloadVersionForMemory(...KEY);
+      unloadVersion(stand.server.environment, ...KEY);
       await expectUnavailable();
       await stand.held.tryNow(NAME);
       await expectUnavailable();
@@ -215,7 +216,7 @@ it("answers 422 for a version in the store whose index does not compile, until a
       }
    }
    stand.held.release(NAME);
-   stand.server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(stand.server.environment, ...KEY);
    // The request that loads it, and one that finds it so.
    for (let i = 0; i < 2; i++) {
       const refused = await thrownBy(now());

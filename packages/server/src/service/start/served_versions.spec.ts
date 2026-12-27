@@ -6,6 +6,7 @@
  * what is held, and no query compiles a model.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -128,7 +129,7 @@ it("answers from what its publish saved, and loads it again with no compile", as
    expect(held.get(NAME)).toMatchObject({ state: "loaded", missing: [] });
    const toPublish = jobs;
    expect(await answer(pkg)).toMatchObject({ rows: LIVE });
-   server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(server.environment, ...KEY);
    const again = await now();
    expect(again).not.toBe(pkg);
    expect(await answer(again)).toMatchObject({ rows: LIVE });
@@ -165,7 +166,7 @@ source: hidden is warehouse.table('orders')`,
    expect(before.metadata.warnings.length).toBeGreaterThan(1);
    expect(before.reports).toHaveLength(1);
    for (let again = 0; again < 2; again++) {
-      server.environment.unloadVersionForMemory(...KEY);
+      unloadVersion(server.environment, ...KEY);
       const loaded = await now();
       expect(loaded).not.toBe(pkg);
       expect(described(loaded)).toEqual(before);
@@ -317,7 +318,7 @@ it("counts the rows of no data file while it is published, loaded or bound", asy
    try {
       const pkg = await server.publish(FILES);
       await versions().setManifest(...KEY, await manifestFor(pkg));
-      server.environment.unloadVersionForMemory(...KEY);
+      unloadVersion(server.environment, ...KEY);
       await now();
       expect(read).not.toHaveBeenCalled();
    } finally {
@@ -427,7 +428,7 @@ query: asked is narrow -> { group_by: region }`,
    expect(refused()).toEqual(["whole", "ruled"]);
    expect(await names()).toEqual(["ruled", "whole"]);
    for (const again of [false, true]) {
-      if (again) environment.unloadVersionForMemory(...KEY);
+      if (again) unloadVersion(environment, ...KEY);
       expect(
          await answer(await now(), "run: narrow -> { aggregate: n }"),
       ).toMatchObject({ rows: ['{"n":3}'] });
@@ -631,7 +632,7 @@ it("answers from no table of a run when a host takes the version over while it l
    await server.publish(FILES);
    await server.build();
    held.release(NAME);
-   server.environment.unloadVersionForMemory(...KEY);
+   unloadVersion(server.environment, ...KEY);
    const own = server.environment.atStart();
    let reads = 0;
    told = {
@@ -659,7 +660,7 @@ it("answers from no table while materialization is simulated", async () => {
       });
       try {
          held.release(NAME);
-         server.environment.unloadVersionForMemory(...KEY);
+         unloadVersion(server.environment, ...KEY);
          expect(await answer(await now())).toMatchObject({
             rows: LIVE,
             servedFrom: null,
@@ -695,7 +696,7 @@ source: orders is warehouse.table('orders') extend { measure: n is count() }`,
    for (const isLoadedAgain of [false, true]) {
       if (isLoadedAgain) {
          held.release(NAME);
-         server.environment.unloadVersionForMemory(...KEY);
+         unloadVersion(server.environment, ...KEY);
       }
       const of = isLoadedAgain ? await now() : pkg;
       expect(await asked(of, "admin")).toMatchObject({ rows: ['{"n":3}'] });

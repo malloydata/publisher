@@ -391,8 +391,7 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       } finally {
          ran.mockRestore();
       }
-      // The check read the ordinary tables again, and never the target: its
-      // generation, once bound, is what the check reads.
+      // The check read the ordinary tables again, and never the target, which is no input.
       expect(statements.join("\n")).toMatch(/\borders\b/);
       expect(statements.join("\n")).not.toContain("orders_x");
       expect(pkg.getInputFindings()).toEqual([]);

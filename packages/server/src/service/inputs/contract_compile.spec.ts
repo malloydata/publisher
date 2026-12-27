@@ -87,7 +87,7 @@ describe("a version compiled against its stored contract", () => {
          "table",
       ]);
       const fromContract = await load({ contract });
-      expect(fromContract.capturedInputContract()).toBe(false);
+      expect(fromContract.inputsAnswer().contract).toBeUndefined();
       expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
       // Answered from the stored schemas (enforce), the compile is the same.
       setInputCheckModeForTests("enforce");

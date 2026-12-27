@@ -73,7 +73,7 @@ const DEEP_IMPORT = /@malloydata\/[^/]+\/dist(\/|$)/;
 /** The sites in each file today. A file not listed has none. */
 const ALLOWED: Record<string, number> = {
    "sdk/src/components/ReportBuilder/malloyTree.ts": 23,
-   "server/src/service/package/load/package_load_worker.ts": 3,
+   "server/src/service/package/load/package_load_worker.ts": 2,
    "server/src/service/compile/annotation_size.ts": 8,
    "server/src/service/governance/authorize.ts": 9,
    "server/src/service/governance/caller_joins.ts": 7,

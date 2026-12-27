@@ -62,7 +62,6 @@ const FACADE_SURFACE = [
    "annotationFindingWarnings",
    "applySimulation",
    "askStringsFor",
-   "bindCompiled",
    "binding",
    "boundDataReachesIndex",
    "indexedDataIdentity",
@@ -76,13 +75,10 @@ const FACADE_SURFACE = [
    "freshnessCheckFindings",
    "freshnessCheckWarnings",
    "getBuildPlan",
-   "hasBoundExtractEntries",
    "incrementalPolicyAdvisories",
-   "recordIndexUpstreams",
    "isHostOwned",
    "loadGateText",
    "markHostOwned",
-   "markManifestBound",
    "markManifestSkippedUnderSimulation",
    "markSimulated",
    "materializationDigest",
@@ -97,7 +93,6 @@ const FACADE_SURFACE = [
    "plan",
    "previewServeVerdicts",
    "refusalsPlannedBy",
-   "missingContainers",
    "readContainers",
    "repeatedJoinOneKeyWarnings",
    "scheduleDisarmedReason",
@@ -116,7 +111,6 @@ const FACADE_SURFACE = [
    "verdictWarnings",
    "verdicts",
    "warnings",
-   "wireServingResolvers",
    "withIndexUpstreams",
 ];
 
@@ -131,34 +125,22 @@ describe("the package facade's public surface", () => {
    });
 
    // `Package.materialization()` hands out the plan and binding lifecycles
-   // narrowed to these members. A bind outside `Package` goes through the
-   // facade's `bindCompiled`, which tells its bound-data listeners (index
-   // invalidation); the lifecycle's own `bindCompiled`, `publish`,
-   // `dispose` and the setters a load writes stay out of reach.
+   // narrowed to these members.
    it("hands out only the listed plan and binding members", () => {
       expect([...PLAN_VIEW_MEMBERS]).toEqual([
          "connectionNames",
          "isStale",
-         "lastRefreshFailedTransiently",
          "refresh",
          "whenCurrent",
       ]);
       expect([...BINDING_VIEW_MEMBERS]).toEqual([
          "bindingState",
-         "boundManifestKey",
          "forgetKeyUniqueness",
          "getBuildManifestEntries",
          "getFreshCompilerManifest",
          "hasBoundTableNameManifest",
-         "hasUnreadDatabaseTables",
-         "holdBindingState",
-         "markManifestBindFailed",
          "markServingLive",
-         "markStoreBound",
          "readDatabaseColumns",
-         "recordManifestBound",
-         "releaseBindingState",
-         "servedTableIds",
          "snapshot",
          "widenedTables",
       ]);
@@ -257,7 +239,6 @@ const ENTRY_EXPORTS = [
    "./domain/binding:Snapshot",
    "./domain/binding:WrittenSaves",
    "./plan/addressing:withheldKeysOf",
-   "./plan/addressing:withoutWithheldKeys",
    "./plan/container_warnings:containerWarnings",
    "./plan/container_warnings:containersToRead",
    "./plan/freshness_checks:resolveIndexFreshness",
@@ -266,7 +247,6 @@ const ENTRY_EXPORTS = [
    "./domain/one_plan:plansAnyTable",
    "./text/source_map:sourceChain",
    "./plan_lifecycle:BUILD_PLAN_REFRESH_WAIT_MS",
-   "./plan_lifecycle:reportRefusedLoadPlan",
    "./run/cron_evaluator:CronEvaluator",
    "./run/database_column_read:readTableColumns",
    "./run/ducklake_table_stats:readDuckLakeTableStats",

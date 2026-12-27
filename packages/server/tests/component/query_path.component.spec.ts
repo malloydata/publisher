@@ -555,8 +555,7 @@ describe("the path report over a database rollup", () => {
    });
 });
 
-// A host's manifest bind (Environment.bindManifest) goes through
-// `reloadAllModels`, which leaves the whole unfiltered manifest on each
+// A host's manifest bind leaves the whole unfiltered manifest on each
 // model's Runtime. Malloy reads a run handed no `buildManifest` as "use the
 // Runtime's", so a run that passes none substitutes a table its freshness
 // window should have dropped. `bindDatabaseServeManifest` stores nothing on
@@ -583,7 +582,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
    /**
     * Create each table from `sql` (a sentinel unless it is the plan's own)
-    * and bind them all as a host does, through `reloadAllModels`.
+    * and bind them all as a host does.
     */
    async function bindThroughReload(
       pkg: Package,

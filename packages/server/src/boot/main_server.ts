@@ -570,22 +570,14 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          settings.get("materialization.resumeOnBoot") && !simulationActive(),
    });
    // Under pressure the governor gives memory back before its refusals have
-   // to hold: stop idle load workers, flush, squeeze idle DuckDB instances, and, when it lasts,
-   // unload an idle version no statement or build holds.
-   memoryGovernor?.setReleaser(({ unload }) =>
-      releaseDuckDBMemory(
-         {
-            stopIdleLoadWorkers: async () =>
-               (await currentPackageLoadPool()?.stopIdleWorkers()) ?? 0,
-            flush: flushDuckDBAllocator,
-            squeezeTargets: openSqueezeTargets,
-            unloadCandidates: () => environmentStore.versionUnloadCandidates(),
-            unload: (candidate) =>
-               environmentStore.unloadVersionForMemory(candidate),
-            now: Date.now,
-         },
-         { unload },
-      ),
+   // to hold: stop idle load workers, flush, squeeze idle DuckDB instances.
+   memoryGovernor?.setReleaser(() =>
+      releaseDuckDBMemory({
+         stopIdleLoadWorkers: async () =>
+            (await currentPackageLoadPool()?.stopIdleWorkers()) ?? 0,
+         flush: flushDuckDBAllocator,
+         squeezeTargets: openSqueezeTargets,
+      }),
    );
    // The work the memory governor's stuck rule waits on: while any of it runs,
    // memory may still be in use or about to be freed. A query that begins

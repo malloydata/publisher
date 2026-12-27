@@ -6,6 +6,7 @@
  * published, and a version that is stored answers again once there is one.
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -84,7 +85,7 @@ it.each(["a query", "a reload"])(
       // As after an upgrade: no contract, and nothing is compiled.
       await stand.server.store.deleteVersionContract("env-1", ...KEY);
       stand.held.release(NAME);
-      environment().unloadVersionForMemory(...KEY);
+      unloadVersion(environment(), ...KEY);
       for (const file of fs.readdirSync(stand.directory)) {
          fs.rmSync(path.join(stand.directory, file), { recursive: true });
       }

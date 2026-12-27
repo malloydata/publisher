@@ -545,18 +545,6 @@ function runQueryContext(run: RunScope): QueryContext {
 }
 
 /**
- * Whether the package the run builds serves an older model than its files
- * (its last reload refused them), which a plan derived from those files is
- * not the package's, as for a connection edit's re-derivation. A version's
- * files never change.
- */
-function servesOlderModel(run: RunScope, target: RunTarget): () => boolean {
-   return () =>
-      target.versionId === undefined &&
-      target.environment.getRefusedReloads().has(run.packageName);
-}
-
-/**
  * `pkg`, a version, once its inputs were checked for the run
  * (`MaterializationEnvironment.checkInputsForRun`). A check that fails, or a
  * run stopped while it waits, leaves the refusals found before.
@@ -1458,11 +1446,8 @@ export class MaterializationService {
             : options.sourceNames;
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
-         // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
-         // does a container it refused sources for being created since, so
-         // a host that read the plan after that may instruct them.
+         // edit re-derives it (build_plan_connection_refresh.spec.ts).
          await pkg.whenBuildPlanCurrent();
-         await environment.replanIfContainersAppeared?.(pkg);
          // Never against a plan that failed to derive: after a failed
          // re-derivation the pre-edit plan is gone, and validating against
          // nothing would let stale ledger entries through to the build.
@@ -2963,9 +2948,7 @@ export class MaterializationService {
       target: RunTarget,
    ): Promise<void> {
       try {
-         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
-            isStale: servesOlderModel(run, target),
-         });
+         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs);
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run built that it refused",
@@ -2994,9 +2977,7 @@ export class MaterializationService {
          .map((failure) => failure.sourceEntityId);
       if (dispatched.length === 0) return;
       try {
-         await target.pkg.replanWhereDefinitionChanged?.(dispatched, {
-            isStale: servesOlderModel(run, target),
-         });
+         await target.pkg.replanWhereDefinitionChanged?.(dispatched);
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run found compiling to other addresses",
@@ -3275,8 +3256,7 @@ export class MaterializationService {
       if (state.markedShared && versionId !== undefined) {
          // Every other loaded version is rebound to this run too: each
          // binds only what its own definition built, and serves live what
-         // this run rebuilt from a different one (see
-         // BindingLifecycle.bindCompiled).
+         // this run rebuilt from a different one.
          bound =
             (await this.committer.rebindLoadedVersions(
                environmentName,

@@ -20,7 +20,6 @@
 
 import { decodeContract } from "../../inputs/contract";
 import type {
-   CompileServedCopyResult,
    MakeSavesResult,
    LoadPackageResult,
    SerializedModel,
@@ -280,29 +279,6 @@ function isAuthorSqlEntry(entry: unknown): boolean {
          Array.isArray(inventory[key]),
       )
    );
-}
-
-/**
- * Check a served-copy compile's result envelope: its protocol version, and
- * exactly one of a `modelDef` object or an `error`.
- */
-export function checkCompileServedCopyResult(
-   raw: unknown,
-): CompileServedCopyResult {
-   if (!isRecord(raw)) {
-      throw new PackageLoadProtocolError(
-         `a compile-served-copy-result must be an object, got ${kindOf(raw)}`,
-      );
-   }
-   checkProtocolVersion(raw);
-   const compiled = isRecord(raw.modelDef);
-   const failed = isRecord(raw.error) && typeof raw.error.message === "string";
-   if (compiled === failed || typeof raw.compileDurationMs !== "number") {
-      throw new PackageLoadProtocolError(
-         `a compile-served-copy-result must carry exactly one of a modelDef or an error, and its compileDurationMs`,
-      );
-   }
-   return raw as unknown as CompileServedCopyResult;
 }
 
 export function checkMakeSavesResult(raw: unknown): MakeSavesResult {

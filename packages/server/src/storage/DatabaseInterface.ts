@@ -63,7 +63,7 @@ export interface StoredVersionContract {
 }
 
 /** A contract a version's publish load captured, as `version_contracts` keeps it. */
-export interface CapturedVersionContract {
+interface CapturedVersionContract {
    /** The machine form, JSON. */
    contract: string;
 }

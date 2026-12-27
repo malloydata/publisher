@@ -22,10 +22,7 @@
 
 import type { BoundBuild } from "./domain/types";
 import { outsideQueryPin } from "../extracts/extract_pin";
-import {
-   digestSharedConnections,
-   digestSharedConnectionsOf,
-} from "../connections/connection_digest_peers";
+import { digestSharedConnectionsOf } from "../connections/connection_digest_peers";
 import {
    type ColumnContract,
    compatible,
@@ -74,7 +71,6 @@ import {
    pin,
    type Snapshot,
    underCompilerKeys,
-   withExtracts,
    withoutStoredTables,
 } from "./domain/binding";
 import {
@@ -137,7 +133,7 @@ type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
  * Project wire entries to the `sourceEntityId -> { tableName }` map that
  * hydrates models. Freshness fields gate the serve path per query, not hydration.
  */
-export function toTableNameManifest(
+function toTableNameManifest(
    entries: FreshnessManifest,
 ): BuildManifest["entries"] {
    const out: BuildManifest["entries"] = {};
@@ -381,34 +377,6 @@ interface BindingLifecycleDeps {
    planInstaller?(): ((apply: () => void) => Promise<boolean>) | undefined;
 }
 
-/** A bind's update: see {@link BindingLifecycle.bind}. */
-export interface BindUpdate {
-   database?: FreshnessManifest;
-   databaseAsGiven?: boolean;
-   /**
-    * What {@link BindingLifecycle.readDatabaseColumns} read of `database`'s
-    * tables: each table is then read as its warehouse holds it now. Every
-    * server bind passes it; absent, the tables are read as their builds
-    * wrote them.
-    */
-   observed?: ReadonlyMap<string, ObservedColumns>;
-   /**
-    * The entries in a storage destination: an extract's generations are
-    * bound; any other is declined and never served.
-    */
-   extracts?: Record<string, ManifestEntry>;
-   /** Models a reload just installed: publish to them even when the bindings did not move. */
-   models?: "installed";
-   /**
-    * Models a reload compiled but has not installed: the commit compiles
-    * their served copies over the new tables and calls `install` at the
-    * instant it swaps them in, so no reader meets the new models beside the
-    * tables from before, or the old models beside the new tables. A commit
-    * that fails never calls it.
-    */
-   staged?: StagedModels;
-}
-
 /** See {@link BindUpdate.staged}. */
 interface StagedModels {
    models: Map<string, Model>;
@@ -533,25 +501,8 @@ export class BindingLifecycle implements BoundTables {
     * bind, so the served copy is compiled over them then.
     */
    private lapseTimer: ReturnType<typeof setTimeout> | undefined;
-   /**
-    * Counts every change to what is bound or served from it: each commit
-    * (a bind, a retry's, a rebind after drift), each publish that hands the
-    * models new bindings, and each mark that the package serves live or
-    * failed to bind. {@link manifestRebindUnchanged} reads it to tell that
-    * nothing moved since a manifest bound.
-    */
-   private stateGeneration = 0;
    /** What binds a version that keeps no model in memory: the snapshot is its. */
    private adopted: { snapshot: Snapshot } | undefined;
-   /** What the last manifest bind bound, over which state ({@link recordManifestBound}). */
-   private lastManifestBind:
-      | {
-           key: string;
-           generation: number;
-           models: ReadonlyMap<string, unknown>;
-           buildPlan: unknown;
-        }
-      | undefined;
    /**
     * The database entries the last bind was given and declined, by address,
     * each with its decline's reason code ({@link admitDatabase}): an entry
@@ -559,8 +510,6 @@ export class BindingLifecycle implements BoundTables {
     * given.
     */
    private declinedDatabase: ReadonlyMap<string, string> = new Map();
-   /** The bound manifest's entries its split left out ({@link markManifestBound}). */
-   private manifestHeld: ReadonlyMap<string, string> = new Map();
    /** The database entries the last bind was given, as given. */
    private givenDatabaseEntries: FreshnessManifest | undefined;
    /**
@@ -581,7 +530,7 @@ export class BindingLifecycle implements BoundTables {
       "unbound";
    private manifestEntryCount = 0;
    private boundManifestUri: string | null = null;
-   /** The sha256 of the bound manifest's bytes ({@link markManifestBound}). */
+   /** The sha256 of the bound manifest's bytes. */
    private boundManifestDigest: string | null = null;
    /**
     * The declined bindings already warned of under the plan they were
@@ -623,7 +572,6 @@ export class BindingLifecycle implements BoundTables {
             bound?.snapshot ??
             Object.freeze({ ...EMPTY_SNAPSHOT, mode: this.mode() }),
       };
-      this.stateGeneration++;
       this.adoptDatabase(bound?.admitted ?? {});
       this.extractEntries = bound?.extracts ?? {};
       this.declinedDatabase = new Map([
@@ -690,17 +638,6 @@ export class BindingLifecycle implements BoundTables {
    private heldBindingState:
       | ReturnType<BindingLifecycle["currentBindingState"]>
       | undefined;
-
-   /** Report `state` until {@link releaseBindingState}. */
-   holdBindingState(
-      state: ReturnType<BindingLifecycle["currentBindingState"]>,
-   ): void {
-      this.heldBindingState = state;
-   }
-
-   releaseBindingState(): void {
-      this.heldBindingState = undefined;
-   }
 
    /** {@link bindingState} as the fields hold it now, mid-commit included. */
    private currentBindingState(): {
@@ -975,7 +912,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * The snapshot the models read: {@link snapshot}, except while a bind
-    * commits ({@link bindCompiled}), when it is the one from before the
+    * commits, when it is the one from before the
     * bind, until every model's served copy has compiled over the new one.
     * So a query never meets tables its served copy has not compiled for, and
     * no verdict read after a bind is pending.
@@ -1071,52 +1008,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * The tables queries are served from now, by content address: what a
-    * manifest bind whose read of one fails transiently keeps serving
-    * (`refuseTransientlyUnread`).
-    */
-   servedTableIds(): ReadonlySet<string> {
-      return new Set(
-         this.servedSnapshot().bindings.map((b) => b.virtualHandle),
-      );
-   }
-
-   /**
-    * The key of the manifest the last manifest bind bound
-    * ({@link recordManifestBound}), while it is still bound.
-    */
-   boundManifestKey(): string | undefined {
-      return this.manifestBindingStatus === "bound"
-         ? this.lastManifestBind?.key
-         : undefined;
-   }
-
-   /**
-    * Record that `uri`'s manifest is bound (see the facade's
-    * `markManifestBound`), with the entries it holds that its split left out
-    * of the database tier before any bind saw them (`held`, by address, with
-    * why: `no_table_name`, `unusable_name`, `storage_destination`).
-    */
-   markManifestBound(
-      uri: string,
-      digest?: string,
-      held?: ReadonlyMap<string, string>,
-   ): void {
-      this.boundManifestUri = uri;
-      this.boundManifestDigest = digest ?? null;
-      this.manifestBindingStatus = "bound";
-      this.manifestHeld = held ?? new Map();
-   }
-
-   /**
-    * The entries the bound manifest holds that its split left out of the
-    * database tier ({@link markManifestBound}), by address, with why.
-    */
-   manifestHeldEntries(): ReadonlyMap<string, string> {
-      return this.manifestHeld;
-   }
-
-   /**
     * Record that no manifest is bound and the package serves live: a cleared
     * `manifestLocation` with nothing taking its place. The status otherwise
     * keeps naming a manifest that bound nothing (an empty one) or did not
@@ -1126,95 +1017,7 @@ export class BindingLifecycle implements BoundTables {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.boundManifestDigest = null;
-      this.manifestHeld = new Map();
       this.manifestBindingStatus = "unbound";
-      this.stateGeneration++;
-   }
-
-   /**
-    * Record that what is bound came from this server's own store, which no
-    * manifest names: the status keeps its `bound`, but no longer names a
-    * manifest a bind before it recorded (one refused, say).
-    */
-   markStoreBound(): void {
-      this.boundManifestUri = null;
-      this.boundManifestDigest = null;
-      this.stateGeneration++;
-   }
-
-   /**
-    * Mark that a configured `manifestLocation` could not be fetched/bound, so
-    * the package is serving live despite intending to be materialized-routed.
-    */
-   markManifestBindFailed(): void {
-      this.manifestBindingStatus = "bind_failed";
-      this.stateGeneration++;
-   }
-
-   /**
-    * Record that the manifest `key` names (its location and what it holds,
-    * `Environment.bindManifest`'s) just bound, over the bound state, models
-    * and plan as they stand now.
-    */
-   recordManifestBound(key: string): void {
-      this.lastManifestBind = {
-         key,
-         generation: this.stateGeneration,
-         models: this.owner.models(),
-         buildPlan: this.plan.buildPlan,
-      };
-   }
-
-   /**
-    * Whether binding the manifest `key` names again would change nothing, so
-    * a rebind may skip its reads and its commit: it is the manifest the last
-    * manifest bind bound, it is still bound, and since then nothing else
-    * moved what is bound or served (no commit, no publish, no mark), the
-    * models were not replaced, the plan not derived again, and no table the
-    * bind read is unread or awaiting its retry. Each of those makes a
-    * rebind a full one.
-    */
-   manifestRebindUnchanged(key: string): boolean {
-      const last = this.lastManifestBind;
-      return (
-         last !== undefined &&
-         last.key === key &&
-         last.generation === this.stateGeneration &&
-         last.models === this.owner.models() &&
-         last.buildPlan === this.plan.buildPlan &&
-         this.manifestBindingStatus === "bound" &&
-         this.committing === undefined &&
-         this.readFailed.size === 0 &&
-         !this.hasUnreadDatabaseTables()
-      );
-   }
-
-   /**
-    * Bind a manifest, either half or both, as one commit: every model's
-    * served copy is compiled over the new tables before they are swapped in,
-    * and the models read the tables from before the bind until then. A
-    * query already routing keeps the snapshot it pinned.
-    *
-    * - `database`: the database entries, filtered POSITIVELY against the
-    *   database eligibility (a miss is dropped, not fatal) and quoted for
-    *   their dialects; an empty map reverts that tier to live. With
-    *   `databaseAsGiven`, recorded as given: a reload that recompiled every
-    *   model against them, which relies on the per-query `#(authorize)`
-    *   graft, not on this filter.
-    * - `extracts`: the entries in a storage destination. An extract's
-    *   generations are bound; any other is a table this server does not
-    *   serve, so its source answers live ({@link declineStorageTables}).
-    */
-   async bindCompiled(update: BindUpdate) {
-      // Which connections may share a digest, read before the bind holds an
-      // entry to them (connectionGuard); unread, every one may.
-      await digestSharedConnections(this.owner.malloyConfig?.());
-      await this.commit(
-         () => this.applyBind(update),
-         update.models,
-         update.staged,
-      );
-      this.afterBind(update);
    }
 
    /**
@@ -1258,7 +1061,6 @@ export class BindingLifecycle implements BoundTables {
          bindingState: this.currentBindingState(),
       };
       this.committing = before;
-      this.stateGeneration++;
       const target = () =>
          staged ? staged.models.values() : this.owner.models().values();
       let installed = false;
@@ -1366,7 +1168,6 @@ export class BindingLifecycle implements BoundTables {
       this.publishedBindings = saved.publishedBindings;
       this.declinedDatabase = saved.declinedDatabase;
       this.givenDatabaseEntries = saved.givenDatabase;
-      this.stateGeneration++;
       if (saved.unreadRetry && !this.unreadRetry) this.scheduleUnreadRetry(1);
    }
 
@@ -1484,74 +1285,6 @@ export class BindingLifecycle implements BoundTables {
          }
       }
       return [...bySourceID.values()];
-   }
-
-   /** {@link bindCompiled}'s change of the bound state, before any publish. */
-   private applyBind(update: BindUpdate) {
-      this.stateGeneration++;
-      if (update.database) {
-         // Every bind, a host's (as given) included.
-         noteEntriesWithoutGeneration(update.database, {
-            packageName: this.owner.packageName(),
-            folder: this.owner.packagePath(),
-         });
-         const database = this.withRecordedKeyChecks(update.database);
-         this.givenDatabaseEntries = update.database;
-         this.admittedDuringEdit = this.plan.unboundAddresses.size > 0;
-         if (update.databaseAsGiven) this.declinedDatabase = new Map();
-         this.adoptDatabase(
-            update.databaseAsGiven ? database : this.admitDatabase(database),
-         );
-         this.observedColumns = update.observed;
-         this.cancelUnreadRetry();
-         // A table a query's read failed on that this bind read without the
-         // session broker turning it away is judged by that read: no longer
-         // withdrawn. One turned away stays withdrawn for the unread retry.
-         const read = update.observed;
-         if (read && this.readFailed.size > 0) {
-            const judged = [...this.readFailed].filter((h) => {
-               const o = read.get(h);
-               return o !== undefined && !("unread" in o && o.brokerRefused);
-            });
-            if (judged.length > 0) {
-               this.readFailed = new Set(
-                  [...this.readFailed].filter((h) => !judged.includes(h)),
-               );
-            }
-         }
-      }
-      if (update.extracts) {
-         this.extractEntries = this.declineStorageTables(update.extracts);
-         // An extract generation needs no served copy compiled over it: a
-         // query pinned while an extract-only commit compiles reads the
-         // generations bound now. A commit that moves the database tier
-         // too keeps both from before until it swaps, so no query reads
-         // one tier's new tables beside the other's old ones.
-         if (this.committing && !update.database && !update.staged) {
-            this.committing = withExtracts(
-               this.committing,
-               Object.values(this.extractEntries),
-            );
-         }
-      }
-   }
-
-   /** {@link bindCompiled}'s logs and retries, once the bound state is published. */
-   private afterBind(update: BindUpdate) {
-      if (update.database && update.observed) {
-         this.logObservedOutcome();
-         this.scheduleUnreadRetry(1);
-      }
-   }
-
-   /**
-    * Whether the bound database tables include one the bind could not read
-    * (it answers live): a poll that finds the manifest unchanged binds again
-    * rather than skip, so the table is read once it can be. A bind still
-    * committing counts as unread: its tables are not yet the ones read.
-    */
-   hasUnreadDatabaseTables(): boolean {
-      return this.committing !== undefined || this.knownUnread().length > 0;
    }
 
    /**
@@ -1840,7 +1573,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Read each database table's columns from its warehouse, for a bind of
-    * `entries` ({@link bindCompiled}'s `observed`): one schema read per table, on
+    * `entries`: one schema read per table, on
     * the connection its entry names (else its plan source's). A table whose
     * read fails is answered live at that bind, with a warning.
     */
@@ -1999,19 +1732,10 @@ export class BindingLifecycle implements BoundTables {
     * The database entries the last bind was given and did not bind, by
     * address, with the reason code each was declined for (`refused`,
     * `address_moved`, `connection_mismatch`, `unquotable_name`,
-    * `build_plan_unavailable`). A bind taken as given declines none: its
-    * caller's quoting left them out ({@link givenDatabase}).
+    * `build_plan_unavailable`).
     */
    declinedDatabaseEntries(): ReadonlyMap<string, string> {
       return this.declinedDatabase;
-   }
-
-   /**
-    * The database entries the last bind was given, by identity: a caller
-    * that quoted them knows what its quoting left out.
-    */
-   givenDatabase(): FreshnessManifest | undefined {
-      return this.givenDatabaseEntries;
    }
 
    /**
@@ -2143,7 +1867,6 @@ export class BindingLifecycle implements BoundTables {
     * check answers live until the run binds a new one.
     */
    forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
-      this.stateGeneration++;
       const ids = new Set(sourceEntityIds);
       const database =
          this.databaseEntries && withoutPassedKeysAt(this.databaseEntries, ids);
@@ -2230,40 +1953,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * The extract generations among `entries`. Any other entry in a storage
-    * destination is a table this server does not serve: its source answers
-    * live, as for a table built from another definition, and is counted and
-    * logged once per name under the plan it was judged by.
-    */
-   private declineStorageTables(
-      entries: Record<string, ManifestEntry>,
-   ): Record<string, ManifestEntry> {
-      const extracts: Record<string, ManifestEntry> = {};
-      for (const [id, entry] of Object.entries(entries)) {
-         if (entry.extract !== undefined) {
-            extracts[id] = entry;
-            continue;
-         }
-         // A database entry is bound by the database map, not declined here.
-         if (!entryDestination(entry)) continue;
-         recordSourceDeclined("missing_table");
-         this.logDecline(
-            `storage\u0000${entry.sourceName ?? id}`,
-            "Serving a source live: its stored table is in a storage destination, which only an extract is served from",
-            {
-               packageName: this.owner.packageName(),
-               ...(this.owner.versionId() !== undefined
-                  ? { versionId: this.owner.versionId() }
-                  : {}),
-               ...(entry.sourceName ? { sourceName: entry.sourceName } : {}),
-               sourceEntityId: id,
-            },
-         );
-      }
-      return extracts;
-   }
-
-   /**
     * A declaration's compiled definition, from the package model that holds it
     * as a node of its own (the model that declares or imports it). A model
     * that reaches a source only through a join holds the join, not the
@@ -2339,7 +2028,6 @@ export class BindingLifecycle implements BoundTables {
    publish(models?: "installed"): void {
       const { bindings } = this.snapshot();
       if (bindings === this.publishedBindings && !models) return;
-      this.stateGeneration++;
       this.publishedBindings = bindings;
       const targets = [...this.owner.models().values()];
       for (const model of targets) this.setServedCopyContextOn(model);
@@ -2360,31 +2048,6 @@ export class BindingLifecycle implements BoundTables {
       );
       this.commitChain = run.catch(() => undefined);
       this.scheduleLapse();
-   }
-
-   /**
-    * Hand every loaded model the package directory, connections and plans its
-    * served copy, rollup and persisted-view legs compile with, before any
-    * binding exists. A database rollup is read through the build manifest,
-    * which a bind sets without pushing bindings, so its leg needs this from
-    * load.
-    */
-   pushServedCopyContextToModels(): void {
-      for (const model of this.owner.models().values()) {
-         this.setServedCopyContextOn(model);
-      }
-   }
-
-   /**
-    * Start reading how every loaded model's sources compare strings, to
-    * record with each model's runtime: read admission only looks it up, and
-    * waits a bounded time for a read still running, so a query over a table
-    * bound later never judges it unread. Load does not wait for it (a warehouse catalog
-    * read must not hold a load). Every commit that serves a table reads it
-    * again. Never throws.
-    */
-   async recordStringCapabilitiesAtLoad(): Promise<void> {
-      await this.readCapabilities([...this.owner.models().values()]);
    }
 
    /**

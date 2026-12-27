@@ -43,7 +43,7 @@ export interface DigestPeers {
 }
 
 /** Every connection a peer of every other: what is not known. */
-export const ALL_PEERS: DigestPeers = {
+const ALL_PEERS: DigestPeers = {
    has: () => true,
    unread: () => true,
 };
@@ -194,8 +194,8 @@ export async function digestSharedConnections(
 
 /**
  * `config`'s digest-sharing connections as last read: every connection until
- * they are read, or for a config never recorded. A bind awaits
- * {@link digestSharedConnections} first, so it reads the answer.
+ * they are read, or for a config never recorded, so a bind that comes first
+ * declines what it cannot tell apart. {@link digestSharedConnections} reads them.
  */
 export function digestSharedConnectionsOf(
    config: MalloyConfig | undefined,

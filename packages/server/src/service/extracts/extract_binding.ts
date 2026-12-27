@@ -2078,27 +2078,6 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * What the generation bound for the target `path` names holds now, read
-    * past every schema cache, for the binding check; undefined when none is
-    * bound, so the extract awaits its build. Throws when it cannot be read.
-    */
-   async boundGenerationSchema(
-      path: string,
-   ): Promise<TableSourceDef | undefined> {
-      const target = this.targetOf(path);
-      if (!target || !this.args.destination) return undefined;
-      const read = await this.generationSchema(
-         target,
-         path,
-         await this.destinationConnection(),
-         {},
-         true,
-      );
-      if (read && "error" in read) throw new Error(this.asWritten(read.error));
-      return read?.schema;
-   }
-
-   /**
     * A target's schema: its bound generation's, else a prediction's. Either
     * way its readers compile to its address, which each statement renames
     * to the generation bound then. A refused extract's readers compile too,
@@ -3590,8 +3569,6 @@ export class ExtractBinder {
     * ({@link holdOriginFindings}).
     */
    private describesOnLoad: boolean;
-   /** Whether a check has described the served extracts. */
-   private originsChecked = false;
 
    /**
     * Describe each extract at its origin now (docs/extracts.md,
@@ -3738,7 +3715,6 @@ export class ExtractBinder {
     */
    holdOriginFindings(check: OriginCheck): void {
       this.describesOnLoad = false;
-      this.originsChecked = true;
       this.originsNotRead.clear();
       for (const [address, findings] of check.findings) {
          if (originUnread(findings)) {
@@ -3778,40 +3754,9 @@ export class ExtractBinder {
       );
    }
 
-   /** Whether the package declares extracts no check has described. */
-   originsUnchecked(): boolean {
-      return !this.originsChecked && !!this.adopted?.declarations.length;
-   }
-
    /** Whether the last check left an origin unread. */
    originsUnread(): boolean {
       return this.originsNotRead.size > 0;
-   }
-
-   /** Whether the served scan could not read a source's shape, which only another load reads. */
-   shapesUndecided(): boolean {
-      return this.adopted?.declarations.some((d) => d.shapeUndecided) === true;
-   }
-
-   /** The connections a check of the served extracts reads. */
-   originConnections(): ReadonlySet<string> {
-      return new Set(
-         (this.adopted?.declarations ?? []).flatMap((d) => [
-            d.connection,
-            ...d.readsConnections,
-         ]),
-      );
-   }
-
-   /** What the bound generation of the target `path` names on `name` holds: see {@link ExtractBoundConnection.boundGenerationSchema}. */
-   async boundGenerationSchema(
-      name: string,
-      path: string,
-   ): Promise<TableSourceDef | undefined> {
-      const bound = await this.lookup(name);
-      return bound instanceof ExtractBoundConnection
-         ? bound.boundGenerationSchema(path)
-         : undefined;
    }
 
    /** The package's bound extract entries, once it sets them. */

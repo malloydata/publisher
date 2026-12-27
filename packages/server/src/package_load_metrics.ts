@@ -116,7 +116,7 @@ export function recordPackageLoadPhases(
  *
  * Each is wall-clock time. The main-thread stages yield to the event loop as
  * they go (see `event_loop_yield.ts`), so they include the requests served
- * meanwhile. `Package.reloadAllModels` records none of them.
+ * meanwhile.
  */
 export type PackageLoadPhase =
    | "worker"
