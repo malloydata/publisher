@@ -144,6 +144,26 @@ export function fileForCompiler<M extends BuildManifest>(
    // fills its key first; only a key none of them filled is cleared.
    const claimed = new Set<string>();
    if (reached !== undefined) {
+      // A key two or more sources share is claimed whatever `reached` holds of
+      // it. When no reached source fills it, it stays unfilled, and the
+      // fallback below never files an unreached sibling's table under it: a
+      // render that reads the key reads nothing it did not reach, never the
+      // first declared sibling's table.
+      const siblings = new Map<string, number>();
+      for (const [sourceID, key] of Object.entries(
+         filing.compilerKeyBySourceId,
+      )) {
+         if (
+            key === undefined ||
+            filing.addressBySourceId[sourceID] === undefined
+         ) {
+            continue;
+         }
+         siblings.set(key, (siblings.get(key) ?? 0) + 1);
+      }
+      for (const [key, count] of siblings) {
+         if (count > 1) claimed.add(key);
+      }
       const filled = new Set<string>();
       const preferred = (id: string) => {
          const address = filing.addressBySourceId[id];
