@@ -266,17 +266,18 @@ def from_store(base: str, package: str,
                "version": r.get("version"), "decision": r.get("decision")}
 
 
-def from_rows(lines: Iterable[str], package: str,
-              environment: str | None = None) -> Iterable[dict[str, Any]]:
+def from_rows(lines: Iterable[str], package: str, environment: str | None = None,
+              fill: dict[str, Any] | None = None) -> Iterable[dict[str, Any]]:
     """`from_records` over a JSONL file's lines."""
-    return from_records((json.loads(raw) for raw in lines if raw.strip()), package, environment)
+    return from_records((json.loads(raw) for raw in lines if raw.strip()), package, environment, fill)
 
 
-def from_records(records: Iterable[dict[str, Any]], package: str,
-                 environment: str | None = None) -> Iterable[dict[str, Any]]:
+def from_records(records: Iterable[dict[str, Any]], package: str, environment: str | None = None,
+                 fill: dict[str, Any] | None = None) -> Iterable[dict[str, Any]]:
     """Executed queries as items: a refused or failed one (`refusal`), or one
     naming givens without their values, is a left-out item that keeps its
-    time, so the window counts it."""
+    time, so the window counts it. `fill` (`--given`) gives those values: a
+    run it has every missing one for is kept."""
     for r in records:
         if r.get("package") != package:
             continue
@@ -290,11 +291,14 @@ def from_records(records: Iterable[dict[str, Any]], package: str,
         if why:
             yield {"skip": why, "at": at, "environment": env}
             continue
-        if any((r.get("givens") or {}).get(k) is None for k in r.get("givenKeys") or []):
+        missing = [k for k in r.get("givenKeys") or [] if (r.get("givens") or {}).get(k) is None]
+        filled = {k: fill[k] for k in missing if k in fill} if fill else {}
+        if len(filled) < len(set(missing)):
             yield {"skip": "names givens without their values", "at": at, "environment": env}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
-               "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
+               "givens": {**(r.get("givens") or {}), **filled} or None, "count": int(r.get("count") or 1),
+               **({"given_here": True} if filled else {}),
                "surface": r.get("surface") or None, "environment": r.get("environment") or None,
                "session": r.get("session") or None, "question": r.get("question") or None,
                "caller": r.get("caller") or None,
@@ -446,8 +450,13 @@ def automated_lines(items: list[dict[str, Any]]) -> list[str]:
     """The logged figures with and without the likely automated runs, which questions those are, and what follows."""
     kept = [it for it in items if "skip" not in it]
     auto = [it for it in kept if it.get("group") == LIKELY_TEST]
+    runs = sum(it["count"] for it in kept)
+    unknown = sum(it["count"] for it in kept if not it.get("group") and not it.get("session"))
+    # No session is no evidence either way: never let such a run read as one a person asked.
+    cannot = ([f"likely automated runs: cannot say for {unknown} of the {runs} runs, which name no session"]
+              if unknown else [])
     if not auto:
-        return [f"in the log: {timed_words(kept)}"] if any(it.get("ms") is not None for it in kept) else []
+        return ([f"in the log: {timed_words(kept)}"] if any(it.get("ms") is not None for it in kept) else []) + cannot
     total = lambda of: sum((it.get("ms") or 0) * it["count"] for it in of)  # noqa: E731
     out = [f"in the log, every run: {timed_words(kept)}",
            f"in the log, without likely automated runs: "
@@ -465,7 +474,7 @@ def automated_lines(items: list[dict[str, Any]]) -> list[str]:
     if total(auto) > total(kept) / 2:
         out.append(f"MOST OF THE LOGGED TIME IS LIKELY AUTOMATED ({total(auto) / total(kept):.0%}). Ask the owner; when "
                    f"it is, a cheaper check or a longer interval saves that time with no table")
-    return out
+    return out + cannot
 
 
 RELATIVE = re.compile(r"\b(?:now|today|yesterday|tomorrow|ago|current_(?:date|time|timestamp))\b|"
@@ -531,8 +540,12 @@ def reuse_lines(items: list[dict[str, Any]], lines: list[dict[str, Any]], window
             why[uncounted(it)] = why.get(uncounted(it), 0) + it.get("count", 1)
 
     def said(of: list[dict[str, Any]], w: int) -> str:
-        got = reuse(of, w)
-        return f"{len(got)} of {sum(it.get('count', 1) for it in of)} logged runs, {logged_s(sum(got.values()))}"
+        got, n = reuse(of, w), sum(it.get("count", 1) for it in of)
+        can = sum(it.get("count", 1) for it in of if not uncounted(it))
+        if n and not can:
+            return f"cannot say, since none of the {n} logged runs can be counted"
+        return (f"{len(got)} of " + (f"{n} logged runs" if can == n else f"the {can} runs that can be counted ({n} logged)")
+                + f", {logged_s(sum(got.values()))}")
     out = ["repeated answers (counted in the log): runs of the same query, givens and version that would not reach "
            "the warehouse if an answer were reused for"]
     out += [f"  {w} s: {said(ran, w)}" + (f"; without likely automated runs, {said(people, w)}"
@@ -650,8 +663,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="the window the input covers, in days; `count` is runs over it a day. "
                          "Default: the span of the input's timestamps, at least one day")
     ap.add_argument("--given", action="append", default=[], metavar="NAME=VALUE",
-                    help="a given's value for every line that has no givens, repeatable. Logs keep no given "
-                         "values, so on a model whose sources need one each replayed query is refused without "
+                    help="a given's value for every line that has no givens, or names it without a value, "
+                         "repeatable. Logs keep no given values, so on a model whose sources need one each replayed query is refused without "
                          "this. Name a value a real caller has: the times are that caller's")
     ap.add_argument("--likely-tests", choices=("count", "once"), default="count",
                     help="how to weigh a question the log shows to be a scheduled test: `count` (every run, the "
@@ -697,7 +710,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         with open(a.publisher_log or a.rows, encoding="utf-8", errors="replace") as f:
             items = list(from_publisher_log(f, a.package, a.environment) if a.publisher_log
-                         else from_rows(f, a.package, a.environment))
+                         else from_rows(f, a.package, a.environment, givens))
     # Two packages of one name in two environments are two packages: their
     # queries are not one workload.
     envs = sorted({it["environment"] for it in items if it.get("environment")})
@@ -727,7 +740,9 @@ def main(argv: list[str] | None = None) -> int:
     for w in per_day(out, days or 1.0):
         print(json.dumps(w))
     refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
-    print(f"{len(lines)} distinct queries ({total} runs over {days or 0:g} days"
+    # One query is on a line of its own for each surface and group its runs fall in: it is one query.
+    distinct = len({(w["query"], w["modelPath"], json.dumps(w.get("givens"), sort_keys=True)) for w in lines})
+    print(f"{distinct} distinct queries ({total} runs over {days or 0:g} days"
           + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
           + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
@@ -740,8 +755,8 @@ def main(argv: list[str] | None = None) -> int:
                  else "Each is weighed as one session (--likely-tests once); `runs` keeps every run"), file=sys.stderr)
     print("\n".join(automated_lines(items) + (reuse_lines(items, lines, windows) if windows else [])), file=sys.stderr)
     if givens:
-        print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens; "
-              f"their times are for that caller", file=sys.stderr)
+        print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens or named "
+              f"them without a value; their times are for that caller", file=sys.stderr)
     if not lines and skipped.get("no request body (the log is not at debug level)"):
         print("Fix: restart Publisher with PUBLISHER_LOGGING_LEVEL=debug for the capture window",
               file=sys.stderr)

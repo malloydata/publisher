@@ -146,8 +146,8 @@
                "size": 5752
             },
             "scripts/publisher_rest.py": {
-               "digest": "sha256:b0114bffe5e8dcef5c9c2258fdc02635d0b21c3c601e7540d0f77631a60e992a",
-               "size": 59378
+               "digest": "sha256:f14139e495482c416c6d9d8eb5b520ffec4c99122e203363560f5f4dd9abbab6",
+               "size": 59895
             },
             "scripts/score_retrieval.py": {
                "digest": "sha256:ade9a99882a289cac570b5a22b1ed67c239f0a42ea284af6d3edcfae7ac1387d",
@@ -698,8 +698,8 @@
                "size": 51224
             },
             "scripts/golden_routes.py": {
-               "digest": "sha256:77934f673cf5ea2c9249c3cbed2778c97a9540946e1f7ea89295be108a1e5ab0",
-               "size": 104567
+               "digest": "sha256:a7455962cc75ce2750daeda784fe9c3638620cbf3c9329e5420913e9cf632315",
+               "size": 106943
             },
             "scripts/history_model.py": {
                "digest": "sha256:5015c8524eb418fe111a8584e8e7f2e0415b9110291af3dce7f78fd51629ef39",
@@ -774,8 +774,8 @@
                "size": 31493
             },
             "scripts/record.py": {
-               "digest": "sha256:d437e9e1d46365caedf3a9010e2f18ece21dbe44d3872ec4e9823e4ca0c27e5e",
-               "size": 1009537
+               "digest": "sha256:a3994bb0387b6afc5b670bfa7f7637971dcbc71dd69b74ce243859d23a9b38e8",
+               "size": 1012036
             },
             "scripts/record_io.py": {
                "digest": "sha256:57d55085744975015f5cbd4d93681de753dee44c9633f78f0c7110482b527c9e",
@@ -870,8 +870,8 @@
                "size": 2220
             },
             "scripts/workload_from_logs.py": {
-               "digest": "sha256:1cc148bf0ce4fc273237af900dea354576727b61cfd1e41d582b4a5507441255",
-               "size": 41273
+               "digest": "sha256:39c566ecb45d74921aaf9d18b2373b531683fe615bc4393229fa1e465101f040",
+               "size": 42606
             },
             "templates/eval-run-package/README.md": {
                "digest": "sha256:fca3a970c8bb3b7f0b79024e22153dcd127b942cac16632af3b8af1c10bcf1ec",

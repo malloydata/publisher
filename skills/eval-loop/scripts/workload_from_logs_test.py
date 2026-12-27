@@ -156,6 +156,25 @@ class PerDay(unittest.TestCase):
         self.assertEqual((code, got), (2, []))
         self.assertIn("expected NAME=VALUE", err)
 
+    def test_given_fills_a_given_logged_by_name_alone_and_never_part_of_them(self):
+        rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z", "givenKeys": keys, "givens": had, "surface": of}
+                for keys, had, of in ((["REGION"], None, "ai"), (["REGION", "YEAR"], {"YEAR": 2025}, "ai"),
+                                      (["REGION", "YEAR"], {"YEAR": 2025}, "dashboard"), (["REGION", "PLAN"], None, "ai"))]
+        code, got, err = self.run_main(rows, "--given", "REGION=EU")
+        self.assertEqual((code, [w["givens"] for w in got]),
+                         (0, [{"REGION": "EU"}, {"YEAR": 2025, "REGION": "EU"}, {"YEAR": 2025, "REGION": "EU"}]))
+        self.assertIn("left out 1: names givens without their values", err)
+        self.assertIn("2 distinct queries (3 runs", err)   # one query on two surfaces is one query
+
+    def test_what_the_log_cannot_tell_is_said_and_never_a_zero(self):
+        rows = [{**self.ROW, "at": f"2026-11-01T10:0{i}:00Z", "durationMs": 1000, "givenKeys": ["REGION"]} for i in (0, 1)]
+        _, _, err = self.run_main(rows, "--given", "REGION=EU", "--reuse-windows", "600")
+        self.assertIn("likely automated runs: cannot say for 2 of the 2 runs, which name no session", err)
+        self.assertIn("600 s: cannot say, since none of the 2 logged runs can be counted", err)
+        _, _, err = self.run_main([*rows, *({**r, "givens": {"REGION": "US"}} for r in rows)],
+                                  "--given", "REGION=EU", "--reuse-windows", "600")
+        self.assertIn("600 s: 1 of the 2 runs that can be counted (4 logged), 1.0 s", err)
+
     def test_a_refused_row_is_left_out_and_said(self):
         rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"},
                 {**self.ROW, "query": "run: s -> x", "outcome": "denied_filter", "status": 403},
