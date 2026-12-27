@@ -311,6 +311,9 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.R("reject", "--reason", "other")
         a = record.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         self.assertIn("R definitions", record.end_steps(a, record.State.load(self.out), "done")[0])
+        # R end names it first, once, while the step it needs is open; nothing is recorded.
+        self.assertIn("R definitions comes before R end", self.refused("end"))
+        self.assertEqual(self.state()["step"]["task"], "improve-quality")
         self.R("definitions")
         self.assertIn("a pull request of branch eval/", record.end_steps(a, record.State.load(self.out), "done")[0])
         # What it cost is R definitions' own (a real run called it eval.py optimize's, which never ran).
@@ -319,6 +322,16 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertFalse([k for k in steps if "optimize" in k])
         self.assertEqual(self.text(), "source: s\n// base\n")
         self.assertIn("tries no more", self.refused("candidate", "--targets", "q1", "--title", "t"))
+        self.assertEqual(self.R("end")[0], 0, self.err)
+
+    def test_a_run_may_end_without_its_definitions_and_then_proposes_none(self):
+        """R definitions after R end refused with "no step is open", and its Fix was to begin another run."""
+        self.baseline()
+        self.refused("end")
+        self.assertEqual(self.R("end")[0], 0, self.err)
+        said = self.refused("definitions")
+        self.assertIn("this run has ended", said)
+        self.assertNotIn("R begin", said)
 
     def test_an_edit_made_after_the_last_confirmed_one_is_not_put_on_the_branch(self):
         """The run began on clean files and kept an edit, so the files' other change went out as measured."""

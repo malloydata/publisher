@@ -3381,6 +3381,22 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
           f"by hand; its diff is stored with the change", file=sys.stderr)
 
 
+def definitions_first(a, st: State) -> None:
+    """Refuse the first R end of a finished quality run that left a term nobody defined and never ran R
+    definitions: it needs the open step. The same R end again ends the run without them."""
+    if a.status != "done" or st["step"]["task"] != "improve-quality" or st.get("definitions") \
+            or st.get("definitions_named") or not st.get("baseline_check") or not model_repo(a):
+        return
+    import definitions
+    n = len(definitions.terms_of(sys.modules[__name__], a, st))
+    if n:
+        st["definitions_named"] = True
+        st.save()
+        raise Refused(f"{n} term(s) of this run have no definition, and R definitions comes before R end: it works "
+                      f"in the open step.", "R definitions (one agent call), then R end; or the same R end again, to "
+                                            "end the run without them")
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -3391,6 +3407,7 @@ def cmd_end(a) -> int:
                       f"(at most 40 characters) or 'exit N'.",
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
+    definitions_first(a, st)
     held = sorted(st.get("held") or [])
     # Audited before the step is written, so a golden read is recorded on the
     # step itself: a run with no candidate has no candidate event to carry it,

@@ -634,8 +634,8 @@
                "size": 29910
             },
             "scripts/definitions.py": {
-               "digest": "sha256:e14d500956226566e6facbd5e7324df91f2a49ca48554ca51e3911e5a6432d14",
-               "size": 26346
+               "digest": "sha256:7355167d9acf25e25712c2b0ba1899b006356f79bb4137f6f3ff644ee99e8768",
+               "size": 26815
             },
             "scripts/derive_keys.py": {
                "digest": "sha256:1d1a56e0260f8fca2bcc6b550fe8b1b900d2417af3df3cbbd442d87d6b90784d",
@@ -774,8 +774,8 @@
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:dd8dd54f19172235621f8b4a37574f1b3add2e2896ce4bb555d3dbb2825abe39",
-               "size": 997961
+               "digest": "sha256:b17695a302603492db6263662fb08491ae37bb7f5c240cab839ad0b5eb7fefc6",
+               "size": 998903
             },
             "scripts/record_io.py": {
                "digest": "sha256:57d55085744975015f5cbd4d93681de753dee44c9633f78f0c7110482b527c9e",

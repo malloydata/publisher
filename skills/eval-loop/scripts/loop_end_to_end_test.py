@@ -303,6 +303,8 @@ class ImproveQuality(EndToEnd):
         loop.R("measure")
         cls.checked = loop.R("check")
         cls.decided = loop.R("decide")
+        # One term of the run has no definition: R end names R definitions first, then ends the run without it.
+        loop.R("end", exits=1)
         cls.ended = loop.R("end")
         loop.R("push")
 
