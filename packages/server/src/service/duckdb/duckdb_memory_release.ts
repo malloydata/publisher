@@ -12,7 +12,9 @@
  * until something flushes it. An idle instance gives nothing back on its own.
  * Before DuckDB's own, a pass drops the compiled models that nothing uses: the
  * queries they are kept for are refused while it runs, and the next one reads
- * its model from disk. It also stops the package-load workers that have no job:
+ * its model from disk. Then it collects the garbage (`collectGarbage`): Bun may not
+ * while the server refuses all work, so the refusals could go on for long. It also
+ * stops the package-load workers that have no job:
  * the loads they are kept for are refused while it runs, each holds a JS heap
  * that its idle thread seldom collects, and the next load starts one again.
  * Then two releases, cheapest first:
@@ -600,6 +602,8 @@ interface MemoryReleaseOutcome {
 export interface MemoryReleaseDeps {
    /** Drops the compiled models that nothing uses; answers how many, and the bytes they took. */
    dropIdleModels(): { values: number; bytes: number };
+   /** Collects the garbage, where the runtime does not while nothing runs. */
+   collectGarbage(): void;
    /** Stops the package-load workers with no job; answers how many, once they are gone. */
    stopIdleLoadWorkers(): Promise<number>;
    flush(): Promise<void>;
@@ -607,8 +611,8 @@ export interface MemoryReleaseDeps {
 }
 
 /**
- * One release pass: drop the idle compiled models, stop the idle package-load
- * workers, flush, squeeze the idle unlocked instances.
+ * One release pass: drop the idle compiled models, collect the garbage, stop the
+ * idle package-load workers, flush, squeeze the idle unlocked instances.
  * Counts each release, logs what was released, and never throws.
  */
 export async function releaseDuckDBMemory(
@@ -616,6 +620,9 @@ export async function releaseDuckDBMemory(
 ): Promise<MemoryReleaseOutcome> {
    const droppedModels = deps.dropIdleModels();
    if (droppedModels.values > 0) releases().add(1, { action: "drop_models" });
+   const collecting = performance.now();
+   deps.collectGarbage();
+   const collectionMs = Math.round(performance.now() - collecting);
    let stoppedLoadWorkers = 0;
    try {
       stoppedLoadWorkers = await deps.stopIdleLoadWorkers();
@@ -662,6 +669,7 @@ export async function releaseDuckDBMemory(
    logger.info("Released memory under pressure", {
       droppedModels: droppedModels.values,
       droppedModelBytes: droppedModels.bytes,
+      collectionMs,
       stoppedLoadWorkers,
       flushed,
       squeezedInstances: squeeze.squeezed,

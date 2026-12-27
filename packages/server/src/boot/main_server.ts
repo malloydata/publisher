@@ -43,6 +43,7 @@ import {
 import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
 import { configuredBearerTokens, logListenerAuthState } from "../listener_auth";
 import { getPrometheusMetricsHandler, shutdownSDK } from "./instrumentation";
+import { collectGarbage } from "../heap_used";
 import { logger } from "../logger";
 import {
    assertDuckDBResourceConfig,
@@ -570,11 +571,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          settings.get("materialization.resumeOnBoot") && !simulationActive(),
    });
    // Under pressure the governor gives memory back before its refusals have
-   // to hold: drop idle compiled models, stop idle load workers, flush, squeeze
-   // idle DuckDB instances.
+   // to hold: drop idle compiled models, collect the garbage, stop idle load workers,
+   // flush, squeeze idle DuckDB instances.
    memoryGovernor?.setReleaser(() =>
       releaseDuckDBMemory({
          dropIdleModels: () => versions.dropIdleModels(),
+         collectGarbage,
          stopIdleLoadWorkers: async () =>
             (await currentPackageLoadPool()?.stopIdleWorkers()) ?? 0,
          flush: flushDuckDBAllocator,

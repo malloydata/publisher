@@ -92,6 +92,7 @@ describe("the saved models in memory", () => {
             async () =>
                void (await releaseDuckDBMemory({
                   dropIdleModels,
+                  collectGarbage: () => {},
                   stopIdleLoadWorkers: async () => 0,
                   flush: async () => {},
                   squeezeTargets: () => [],
