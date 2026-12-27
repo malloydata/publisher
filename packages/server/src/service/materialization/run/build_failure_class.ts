@@ -440,8 +440,8 @@ export function strictMissReason(
    const why = perValue
       ? `${upstream} has no table this build can read.${tail}`
       : `${upstream} has no table this build can read (it is not built ` +
-        `yet, or was supplied where this build cannot read it), and a build ` +
-        `never recomputes a persisted upstream from its definition` +
+        `yet, or was supplied where this build cannot read it), and this ` +
+        `build does not recompute a persisted upstream from its definition` +
         (tail ? `.${tail}` : "");
    return prefix + why;
 }
