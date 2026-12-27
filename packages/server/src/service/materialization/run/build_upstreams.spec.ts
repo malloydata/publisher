@@ -6,10 +6,14 @@ import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../domain/types";
 import {
    builtFromOf,
+   chainedPlanFacts,
    manifestExcludingStorage,
    strictMissSourceId,
    upstreamReuseFromManifest,
 } from "./build_upstreams";
+import { persistedReach } from "./source_build";
+import { planPackages } from "../../../test_helpers/materialization_fixture";
+import { buildSQLOf, compilerBuildId } from "../plan/addressing";
 import {
    fileForCompiler,
    resolveUpstream,
@@ -674,5 +678,55 @@ describe("builtFromOf", () => {
             builtAt: "2026-11-01T00:00:00.000Z",
          },
       ]);
+   });
+});
+
+describe("reader reads the table of the source it reaches, not a same-SQL sibling", () => {
+   const packages = planPackages();
+
+   it("reader reads the table of the source it reaches, not a same-SQL sibling", async () => {
+      // `one` and `two` compile to one SQL on one connection, so they share a
+      // compiler key but have two tables. `reader` reads `two` only; its build
+      // must read `two`'s table, never `one`'s.
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+source: orders is duckdb.sql("SELECT 1 AS region, 2 AS v")
+#(materialize) name="one"
+source: one is orders -> { group_by: region; aggregate: t is count() }
+#(materialize) name="two"
+source: two is orders -> { group_by: region; aggregate: t is count() }
+#(materialize) name="reader"
+source: reader is two -> { group_by: region; aggregate: s is t.sum() }
+`,
+      });
+      const byName = (n: string) =>
+         Object.entries(c.tables).find(([, t]) => t.source.name === n)!;
+      const [oneID, one] = byName("one");
+      const [twoID] = byName("two");
+      const [, reader] = byName("reader");
+      const [, two] = byName("two");
+      expect(compilerBuildId(two.source, two.target)).toBe(
+         compilerBuildId(one.source, one.target),
+      );
+      const oneAddress = c.addresses?.[oneID] as string;
+      const twoAddress = c.addresses?.[twoID] as string;
+      expect(oneAddress).not.toBe(twoAddress);
+      const run = new Manifest();
+      run.update(oneAddress, { tableName: "tbl_one" });
+      run.update(twoAddress, { tableName: "tbl_two" });
+      const planFacts = chainedPlanFacts(c);
+      const reach = persistedReach(reader.source, {}, planFacts);
+      expect(reach.reachedIds.has(twoID)).toBe(true);
+      const manifest = fileForCompiler(
+         run.buildManifest,
+         {
+            addressBySourceId: planFacts.addressBySourceId,
+            compilerKeyBySourceId: planFacts.compilerKeyBySourceId,
+         },
+         reach.reachedIds,
+      );
+      const sql = buildSQLOf(reader.source, manifest, reader.target);
+      expect(sql).toContain("tbl_two");
+      expect(sql).not.toContain("tbl_one");
    });
 });
