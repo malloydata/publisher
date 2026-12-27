@@ -110,6 +110,7 @@ import {
 import {
    pinnedExtractEntries,
    pinnedExtractInstant,
+   pinnedManifestUnread,
    pinnedRelations,
 } from "./extract_pin";
 import { constants as fsConstants, promises as fsp } from "fs";
@@ -134,6 +135,7 @@ import {
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
    extractUnavailable,
+   PackageManifestUnavailableError,
    SourceRefusedError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
@@ -2279,6 +2281,10 @@ export class ExtractBoundConnection implements Connection {
             );
          }
          if (state.state === "awaiting_build") {
+            // Built or not, it cannot be told: another server may know.
+            if (pinnedManifestUnread()) {
+               throw new PackageManifestUnavailableError(target.declared);
+            }
             throw this.unavailable(
                "EXTRACT_AWAITING_BUILD",
                target,

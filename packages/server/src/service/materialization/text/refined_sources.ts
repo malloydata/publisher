@@ -165,6 +165,33 @@ function namedByCaller(reads: QueryReads, { map }: DeclarationTexts): string[] {
       .filter((id) => id !== undefined);
 }
 
+/**
+ * The source of the model that `source`, one that a query's own `text` writes,
+ * is written over there, through any others that the text declares: its
+ * `sourceID`. `contents` is the query's own, where every name it can use is.
+ * Undefined for a source that no query writes, and where the text does not show
+ * one name as its base.
+ */
+export function baseWrittenInQuery(
+   source: unknown,
+   text: string,
+   contents: Readonly<Record<string, unknown>>,
+): string | undefined {
+   let at = source as CompiledSource | undefined;
+   for (let hops = 0; at && isCallers(at) && hops < 64; hops++) {
+      const range = at.location?.range;
+      const name = range && writtenBaseName(text, range);
+      at =
+         name !== undefined && Object.hasOwn(contents, name)
+            ? (contents[name] as CompiledSource)
+            : undefined;
+      if (at && !isCallers(at)) {
+         return typeof at.sourceID === "string" ? at.sourceID : undefined;
+      }
+   }
+   return undefined;
+}
+
 /** Whether the text of a query writes `source`, and no file of the package. */
 function isCallers(source: unknown): boolean {
    const url = (source as CompiledSource).location?.url;

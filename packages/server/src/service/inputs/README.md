@@ -35,8 +35,8 @@ What it does not do:
 
 **Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts`, `permit.ts`, `permit_proof.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`,
-`schema_source.ts`, `uncached_schema_read.ts` and `untyped_reads.ts`.
+`duckdb_release_reads.ts`, `embedded_texts.ts`, `permit.ts`, `permit_proof.ts`, `read_inputs.ts`, `release.ts`,
+`schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts` and `untyped_reads.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -104,6 +104,8 @@ The other outside imports below are ratchet entries in
   Used by `package/load/run_binding_check.ts`. The other compiles still take
   a package's connections; those over a contract name
   `READ_LIVE_UNRECORDED`, which goes with the last of them.
+- [`embedded_texts.ts`](./embedded_texts.ts): the columns of an SQL text whose
+  `%{ … }` reads a stored table. Used by `materialization/written_compile.ts`.
 - [`schema_reader.ts`](./schema_reader.ts): the one way to ask a connection for
   a schema, and `withSchemaReads` to answer for one. Used by `controller/`,
   `connections/`, `extracts/`, `materialization/` and `package/load/`. The

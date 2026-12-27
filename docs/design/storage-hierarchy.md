@@ -272,7 +272,8 @@ DuckDB, and on an empty disk.
    a connection that still points where the table was built. A source that the form reads live must be one that may answer
    live. The form's gates must equal those of the file's own model.
 5. **Otherwise the file's own model answers, for the whole query.** The same check runs over every source the query reaches.
-   If one of them may not answer live, the query is refused:
+   An extract has no part in this choice: both models read it from its own copy, and its binding refuses the query when
+   that copy cannot be read. If a source may not answer live, the query is refused:
    - its table is lost or has expired: 503 `STORED_TABLE_UNAVAILABLE`, which names the table and says that a rebuild repairs
      it;
    - the maker left it out of the form because it did not compile: a final refusal with the reason, since a retry cannot
@@ -349,7 +350,8 @@ small model for each model file that reaches it,** made at the bind, before the 
 - every measure that can be computed from the stored parts. For example, `aov is revenue / order_count` where both parts are
   stored;
 - the source under each name that the file gives it. With `source: b is a` and nothing added, a query on `b` reads the rollup
-  of `a`. If `b` adds a field, a `where:`, a time zone, arguments or an access rule, it is an extension.
+  of `a`. If `b` adds a field, a `where:`, a time zone, arguments or an access rule, it is an extension. A file that imports
+  `b` and not `a` answers live, as in 0.30.0.
 
 A query that defines its own measure over stored parts can read the rollup too. A query that needs something else, such as a
 rollup read **through a join or from an extension, answers live.** Nothing is compiled for it.
@@ -488,9 +490,14 @@ form for a file, and saved models for combinations of rollups.
 - **The first start is slow** after an upgrade to 0.31.0, an update of Malloy or DuckDB, or the loss of the disk. Keep the
   store's disk over restarts.
 - **A query reads its stored tables all together or not at all.** When one table of a query expires, its other stored tables
-  are read live for that query too. If one of them may not answer live, such as an extract, the query is refused until the
-  rebuild. In 0.30.0 only the expired table was left out.
+  are read live for that query too. If one of them may not answer live, the query is refused until the rebuild. An extract
+  beside them is still read from its own copy. In 0.30.0 only the expired table was left out.
 - **A rollup read through a join or from an extension** answers live.
+- **Two `.sql()` texts that cannot be told apart** keep every source of their file from its stored table. The columns of a
+  text with a query on a stored source inside it, `%{ x -> { … } }`, are those of the text that the author wrote. Two texts
+  with the same words around such queries, whose queries give a column of the same name but of another type, leave open
+  which text it was. The file then answers live, or refuses for good what says `refuse`. The path and one line in the log
+  give the reason. To revisit: keep each text's own identity through the compile.
 - **A source gets no stored table where no database gives the type of a column that it reads.** The table's address could
   not tell when that type changes, so an old table would go on answering
   ([#3267](https://github.com/malloydata/publisher/issues/3267)). The source answers live, or 409 `load-table-unbuilt`

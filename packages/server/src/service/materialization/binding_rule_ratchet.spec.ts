@@ -298,8 +298,20 @@ const PLAN_READS: Ratchet = {
          "for good: plans the extracts, from the stored plan they are planned beside",
       ],
       "service/materialization/binding_lifecycle.ts": [
-         44,
+         30,
          "the bind matches tables to sources by the plan: compiler keys, connections, columns, freshness, which tables must refuse, and whether anything changed",
+      ],
+      "service/materialization/bind_version.ts": [
+         9,
+         "the bind of a version from its file hands the plan it makes to the one matching of tables to sources (`plan_snapshot.ts`); the count of `binding_lifecycle.ts` falls when the bind of a loaded model goes",
+      ],
+      "service/materialization/written_models.ts": [
+         6,
+         "for good: names the models that a version's bound tables are read through, before a query asks; it runs with the bind, and nothing at a query reads the plan through it",
+      ],
+      "service/materialization/plan_snapshot.ts": [
+         5,
+         "the matching itself, which both binds share: it was counted in `binding_lifecycle.ts`",
       ],
       "service/materialization/package_materialization.ts": [
          40,

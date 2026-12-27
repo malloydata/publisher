@@ -156,6 +156,8 @@ describe("a rollup on a source an index.malloy re-exports", () => {
                sourceName: "orders",
                grain: ["category"],
                outcome: "used",
+               queryKind: "no_view",
+               viewCount: 0,
             },
          ]);
       }

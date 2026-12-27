@@ -121,6 +121,11 @@ export async function compileDeclaringFileVariant(args: {
     */
    alsoRedeclared?: readonly string[];
    /**
+    * The author's model's other names for the source that `sourceID` names, in any
+    * file, which then read what is redeclared too.
+    */
+   otherNames?: ReadonlySet<string>;
+   /**
     * Names the declaration adds to the overlay that the query model must see
     * as well (a generated source a redeclared query names).
     */
@@ -217,10 +222,7 @@ export async function compileDeclaringFileVariant(args: {
    });
    if (typeof declaration !== "string") return declaration;
    const others = copyNames.names.filter((n) => !redeclared.has(n));
-   const importOthers =
-      others.length > 0
-         ? `import { ${others.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(copyName)}\n`
-         : "";
+   const importOthers = importLine(others, copyName);
    // Exported again, so a file that imports the declaring file whole (an
    // `index.malloy` re-exporting its sources) still sees every source and
    // query the author's file declares, not only the redeclared one.
@@ -240,30 +242,9 @@ ${importOthers}
       `${before}${declaration}
 ${exportAll}`,
    );
-   // The query model: the author's model's names, each from the file that
-   // declares it (the redeclared source from its declaring file's overlay).
-   const imports = authorNameImports(
-      modelDef,
-      args.queryModelURL,
-      pathToFileURL(modelFile).href,
-      {
-         // Seen from the overlay instead (see alsoExported).
-         skip: new Set(args.alsoExported ?? []),
-         redirect: {
-            from: overlayKey(declaringURL),
-            to: copyURL.href,
-            keep: redeclared,
-         },
-      },
-   );
-   const extra = (args.alsoExported ?? []).length
-      ? `import { ${(args.alsoExported ?? []).map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(relativeImport(args.queryModelURL, declaringURL.href) ?? "")}\n`
-      : "";
    overlay.set(
       args.queryModelURL.href,
-      `${args.flags}
-${imports}
-${extra}`,
+      queryModelText(args, { declaringURL, copyURL, source, redeclared }),
    );
    let compiled;
    try {
@@ -288,6 +269,60 @@ ${extra}`,
       modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
       runtime: runtime as unknown as GraftRuntime,
    };
+}
+
+/**
+ * The query model: the author's model's names, each from the file that declares it
+ * (the redeclared source from its declaring file's overlay).
+ */
+function queryModelText(
+   args: Parameters<typeof compileDeclaringFileVariant>[0],
+   {
+      declaringURL,
+      copyURL,
+      source,
+      redeclared,
+   }: {
+      declaringURL: URL;
+      copyURL: URL;
+      source: string;
+      redeclared: ReadonlySet<string>;
+   },
+): string {
+   const imports = authorNameImports(
+      args.modelDef,
+      args.queryModelURL,
+      pathToFileURL(compileFile(args.modelPath)).href,
+      {
+         // Seen from the overlay instead (see alsoExported).
+         skip: new Set(args.alsoExported ?? []),
+         ...(args.otherNames && {
+            otherNames: {
+               names: args.otherNames,
+               url: declaringURL.href,
+               source,
+            },
+         }),
+         redirect: {
+            from: overlayKey(declaringURL),
+            to: copyURL.href,
+            keep: redeclared,
+         },
+      },
+   );
+   const extra = importLine(
+      args.alsoExported ?? [],
+      relativeImport(args.queryModelURL, declaringURL.href) ?? "",
+   );
+   return `${args.flags}
+${imports}
+${extra}`;
+}
+
+function importLine(names: readonly string[], file: string): string {
+   return names.length > 0
+      ? `import { ${names.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(file)}\n`
+      : "";
 }
 
 export function lineBreaksIn(text: string): number {

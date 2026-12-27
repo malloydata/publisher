@@ -499,6 +499,8 @@ describe("the path report over a database rollup", () => {
             sourceName: "orders",
             grain: ["category"],
             outcome: "used",
+            queryKind: "no_view",
+            viewCount: 0,
          },
       ]);
    });
@@ -522,6 +524,8 @@ describe("the path report over a database rollup", () => {
             // The rollup leg's reason: the count reads the rollup's rows.
             detail: expect.stringContaining("aggregates the rollup's rows"),
             declineCode: "rollup_count_semantics",
+            queryKind: "query_measure",
+            viewCount: 0,
          },
       ]);
    });
@@ -545,6 +549,8 @@ describe("the path report over a database rollup", () => {
             reason: "GRAIN_TOO_COARSE",
             detail: expect.stringContaining("`amount`"),
             declineCode: "rollup_grain_too_coarse",
+            queryKind: "no_view",
+            viewCount: 0,
          },
       ]);
    });

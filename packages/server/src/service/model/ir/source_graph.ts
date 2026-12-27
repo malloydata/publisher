@@ -27,6 +27,8 @@ import {
    type KeySide,
    type KeyType,
 } from "./key_type";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { declaredNotes } from "./declared_notes";
 
 /**
  * The declared source a struct was created from, via `ModelDef.sourceRegistry`
@@ -434,6 +436,78 @@ export function sourceDelta(ext: unknown, base: unknown): SourceDelta {
       changed,
       added,
    };
+}
+
+/** What of a source says which one it is or where it was written, not what it holds. */
+const NAMING_KEYS: ReadonlySet<string> = new Set([
+   "as",
+   "sourceID",
+   "referenceID",
+   "extends",
+   "location",
+   "annotations",
+   "fields",
+   "filterList",
+]);
+
+/** The routes of notes that change nothing a query answers: documentation and chart tags. */
+const ONLY_SAID: ReadonlySet<string | undefined> = new Set(["", '"', "doc"]);
+
+/**
+ * The `sourceID` of the source that `def` is only another name for (`b is a`,
+ * `b is a extend {}`, over any number of such hops), or undefined. Its own
+ * documentation is no difference. An access rule or any other `#(…)` or `#@` note
+ * of its own is one, as are arguments and parameters, which a query can give.
+ */
+export function sourceRenamed(
+   def: unknown,
+   modelDef: { contents?: Readonly<Record<string, unknown>> },
+): string | undefined {
+   let named: string | undefined;
+   let at = def as Record<string, unknown>;
+   for (let hops = 0; hops < 64; hops++) {
+      const edge = sourceBaseEdge(at, modelDef);
+      const base = edge?.def as Record<string, unknown> | undefined;
+      if (!edge?.sourceID || edge.hop === "query" || !base) break;
+      if (!addsNothing(at, base, modelDef)) break;
+      named = edge.sourceID;
+      at = base;
+   }
+   return named;
+}
+
+/** Whether `def`, built on `base`, holds what it holds and no more, as {@link sourceRenamed} reads it. */
+export function addsNothing(
+   def: Record<string, unknown>,
+   base: Record<string, unknown>,
+   { contents = {} }: { contents?: Readonly<Record<string, unknown>> },
+): boolean {
+   const none = (value: unknown) => Object.keys(value ?? {}).length === 0;
+   if (!none(def.arguments) || !none(def.parameters)) return false;
+   const { addsFilter, changed, added } = sourceDelta(def, base);
+   const count = ({ fields }: Record<string, unknown>) =>
+      Array.isArray(fields) ? fields.length : 0;
+   if (
+      addsFilter ||
+      changed.length > 0 ||
+      added.length > 0 ||
+      count(def) !== count(base)
+   ) {
+      return false;
+   }
+   const same = [...new Set([...Object.keys(def), ...Object.keys(base)])].every(
+      (key) =>
+         NAMING_KEYS.has(key) ||
+         def[key] === base[key] ||
+         (none(def[key]) && none(base[key])) ||
+         JSON.stringify(def[key]) === JSON.stringify(base[key]),
+   );
+   return (
+      same &&
+      declaredNotes(def, contents).every(({ text }) =>
+         ONLY_SAID.has(routeOfNote(text)),
+      )
+   );
 }
 
 /**

@@ -23,6 +23,7 @@ describe("the decline reasons", () => {
          "unquotable_name",
          "connection_mismatch",
          "address_moved",
+         "bind_failed",
          "compile_failed",
          "column_types",
          "no_declaration",
