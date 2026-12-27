@@ -3954,8 +3954,9 @@ def is_option(o: dict[str, Any], name: str) -> bool:
 def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
                    slow: float, band: float, blocked: list[dict[str, Any]] = ()) -> str | None:
     """The key more slow runs share, or the source an access gate blocks that more of them read, than `fastest` speeds
-    up beyond the noise band, in words (shared_keys, access_gates). None when there is none. When `fastest` does
-    not fit the limits, a blocked source is still said and a shared key is not. With no table to propose there is no `fastest`, and nothing is sped up."""
+    up beyond the noise band, in words (shared_keys, access_gates). None when there is none. With no feasible
+    `fastest` it says only that none was picked: another option may still help, and why none was picked is that
+    option's `why_not`. A shared key is then said only when no `fastest` is listed at all."""
     best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
     unfit = not best and any(is_option(o, "fastest") for o in opts)
     if unfit:
@@ -3965,9 +3966,12 @@ def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shar
     sped_up = sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1)
     said = ". ".join(filter(None, (access_gates.beyond_fastest(blocked, sped_up),
                                    shared_keys.beyond_fastest(shared, sped_up, ROW_GRAIN_SHARE)))) or None
-    return said if best or not said else said.replace(
-        "fastest speeds up 0%", "no set of tables that fits the limits speeds up any" if unfit
-        else "no table proposed speeds up any")
+    if best or not said:
+        return said
+    if unfit or any(o.get("tables") for o in opts):
+        return said.replace("fastest speeds up 0% of the slow runs", "the simulation picked no fastest set of tables"
+                            ).replace("% of them ", "% of the slow runs ")
+    return said.replace("fastest speeds up 0%", "no table proposed speeds up any")
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:

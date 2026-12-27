@@ -3066,6 +3066,22 @@ class MinimumGain(unittest.TestCase):
         got, _ = sim.choose(rows, [copy_, roll], {**obj, "min_table_saved_ms_per_day": 1000})
         self.assertEqual(sorted(t["kind"] for t in got), ["materialized", "rollup"])
 
+    def test_no_fastest_set_is_never_read_as_no_option_that_helps(self):
+        # The copy is feasible and makes the one slow query faster, and saves too little a day to earn its place.
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
+        obj = {**SLOWOBJ, "latency_band": 0.1, "stored_scan_rows_per_second": 64e6}
+        opts, preds = sim.options(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj, False)
+        by = {o["option"]: o for o in opts}
+        self.assertFalse(by["fastest"]["feasible"])
+        helps = next(p for p in preds if p["option"] == "materialized-s-all")
+        self.assertTrue(by["materialized-s-all"]["feasible"])
+        self.assertLess(helps["predicted_ms"], 0.9 * helps["before_ms"])
+        gate = [{"source": "s", "inherited": True, "fields": ["area"], "slow_share": 0.5}]
+        said = sim.beyond_fastest(opts, preds, [], 1000.0, 0.1, gate)
+        self.assertTrue(said.startswith("the simulation picked no fastest set of tables, and 50% of the slow runs read "
+                                        "s, where an access gate"), said)
+        self.assertNotIn("speeds up", said)
+
     def test_a_table_earns_by_time_a_day_by_runs_under_the_slow_line_or_by_the_objective(self):
         base = {"feasible": True, "slow_runs_after": 0, "objective_after": 100.0, "saved_ms_per_day": 0.0}
         self.assertFalse(sim.earns({**base, "saved_ms_per_day": 9000.0}, base, SLOWOBJ))

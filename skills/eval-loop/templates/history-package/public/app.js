@@ -1738,10 +1738,10 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
         draw: ([opts], body) => {
           const list = newestOptions(opts)
           const run = arr(opts).filter((o) => isTrue(o.hand_written) && o.workflow_run_id === list[0]?.workflow_run_id && !list.includes(o))
-          const hand = run.filter((o) => o.simulation_id === run[0].simulation_id && o.kind && o.kind !== 'none')
+          const hand = run.filter((o) => o.simulation_id === run[0].simulation_id && o.option !== 'baseline')
           if (!list.length) return hide(body)
           put(body, h('p', { class: 'lead2__say' }, 'Simulated in ', link('run', list[0].workflow_run_id, runName(list[0].workflow_run_id)), '.'), optionsTable(list),
-            hand.length ? part('With a source a person would write', optionsTable(hand)) : null)
+            hand.length ? part('Tables written by hand for a simulation, not among the sets the run proposed', optionsTable(hand)) : null)
         },
       }),
       block({
@@ -3056,13 +3056,13 @@ const FACTS_PENDING = 'Some of this run’s facts are not filled yet: it was rec
 /** What became of a simulated option, and why it was or was not chosen. `beside`: the other options of its simulation;
  * when they are given and none of them was chosen, nothing was chosen over it. */
 function optionOutcome(o, beside = null) {
-  if (isTrue(o.hand_written) && !isTrue(o.chosen)) return o.option === 'baseline' ? 'The model as it is, with no table: what every set of tables is compared with.' : 'Not one of the sets a run chooses from: it needs a source the model does not have, which a person writes. The run wrote it down by hand to predict it.'
   if (isTrue(o.chosen)) return `Chosen by a change: ${writerStatus(o) || 'a change wrote it'}.`
   if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
   const slow = noForecastGain(o)
   if (slow) return `Not chosen: ${slow}`
+  if (isTrue(o.hand_written)) return 'Written by hand for its simulation, not among the sets the run proposed. No change has written it.'
   if (beside && !beside.some((x) => isTrue(x.chosen))) return 'No change has written it.'
   return 'Not chosen: another set of tables was predicted faster, or as fast with fewer tables.'
 }
@@ -3184,8 +3184,9 @@ function queryPage(s) {
           if (!rows.length) return null
           const { mine, byHand } = queryForecasts(pred)
           const faster = (o) => o && isTrue(o.covered) && o.saves_ms > 0
-          const person = faster(byHand[0]) ? [b(`It could, with a source a person writes: ${secsChange(byHand[0].before_ms, byHand[0].predicted_ms)} predicted`), `. ${mine.length ? 'None of the sets of tables the simulator proposed is predicted to make it faster. ' : ''}The source is ${spaced(byHand[0].option_source)}, which the model does not have yet.`] : null
-          if (!mine.length && person) return person
+          const at = rows.at(-1).source_name
+          const hand = faster(byHand[0]) ? [b(`It could, with tables written by hand: ${secsChange(byHand[0].before_ms, byHand[0].predicted_ms)} predicted`), `. ${mine.length ? 'None of the sets of tables the simulator proposed is predicted to make it faster. ' : ''}The tables written by hand are over ${spaced(byHand[0].option_source)}${at && !String(byHand[0].option_source || '').split(',').includes(at) ? `, not ${at}, the source this query runs on, so the query would have to be rewritten` : ''}.`] : null
+          if (!mine.length && hand) return hand
           if (!mine.length) return 'The simulations so far did not store each query’s predicted time.'
           const covering = mine.filter((o) => isTrue(o.covered))
           // Two changes may choose the same set: the one that was kept speaks for it.
@@ -3194,7 +3195,7 @@ function queryPage(s) {
           if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the tables ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'a change'} chose.`]
           if (chosen && best) return [b('Not with the chosen set of tables'), `: no table ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'the change'} chose makes it faster. ${optionWords(best.option)} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
           if (best) return [b(`It could: ${secsChange(best.before_ms, best.predicted_ms)} predicted`), ` with ${optionWords(best.option).replace(/^[A-Z]/, (x) => x.toLowerCase())}, which no change chose.`]
-          if (person) return person
+          if (hand) return hand
           // A query a stored table already answers is not "not faster": say what answers it now (readthrough T-19).
           const now = rows.at(-1)
           if (now?.stored_table) return [b('It already reads a stored table'), `: ${secs(now.median_ms)} at the latest replay. No set of tables simulated is predicted to make it faster than that.`]
@@ -3203,8 +3204,8 @@ function queryPage(s) {
         draw: ([rows, pred, opts], body) => {
           if (!rows.length) return hide(body)
           const { mine, byHand } = queryForecasts(pred)
-          const handPart = byHand.length ? part('With a source a person would write: its predicted time', h('p', { class: 'text text--prose', text: 'The run wrote these tables down by hand to predict them. The model has no such source, and a person has to write it, so they are not among the sets of tables a run chooses from.' }),
-            plainTable(byHand, [{ label: 'Tables', cell: (o) => h('span', { title: o.option, text: optionWords(o.option) }) }, { label: 'The source to write', cell: (o) => spaced(o.option_source) }, { label: 'This query, now → predicted', cell: (o) => secsChange(o.before_ms, o.predicted_ms) ?? '' }], { open: (o) => ['option', o.option_key], limit: 12 })) : null
+          const handPart = byHand.length ? part('With tables written by hand for a simulation, not among the sets the run proposed: its predicted time',
+            plainTable(byHand, [{ label: 'Tables', cell: (o) => h('span', { title: o.option, text: optionWords(o.option) }) }, { label: 'Over these sources', cell: (o) => spaced(o.option_source) }, { label: 'This query, now → predicted', cell: (o) => secsChange(o.before_ms, o.predicted_ms) ?? '' }], { open: (o) => ['option', o.option_key], limit: 12 })) : null
           if (!mine.length && handPart) return put(body, handPart)
           if (!mine.length) {
             const shown = proposedOptions(opts)

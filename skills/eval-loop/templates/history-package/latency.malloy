@@ -256,7 +256,7 @@ source: options is option extend {
   dimension:
     #(doc) A candidate wrote it.
     chosen is candidate_id is not null
-    #(doc) Its tables were written by hand (`simulate --tables`): a source a person would write, not one of the run's own options.
+    #(doc) Its tables were written by hand (`simulate --tables`), so it is not one of the sets the run proposed.
     hand_written is simulation_id ~ r'-hand-tables$'
   measure: option_count is count()
   view: by_option is {

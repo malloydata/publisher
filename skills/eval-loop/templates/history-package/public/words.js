@@ -1509,7 +1509,7 @@ function rollupNote(b, notes) {
   const slug = (n) => [...new Set(n.grain.map((g) => g.trim()))].sort().map((g) => g.replace(/\W/g, '_')).join('_')
   return tail ? rollups.find((n) => n.source === src && slug(n).startsWith(tail)) : undefined
 }
-/** Option rows without those of tables written by hand (`hand_written`, latency.malloy): a person would write their source, so they are no run's choice. All of them when there is no other. */
+/** Option rows without those of tables written by hand (`hand_written`, latency.malloy): the run did not propose them. All of them when there is no other. */
 export const proposedOptions = (rows) => { const own = (rows || []).filter((r) => !isTrue(r.hand_written)); return own.length ? own : rows || [] }
 /**
  * One query's forecasts (option_rows for_row, the newest simulation first), without the model as it is. `mine`: the

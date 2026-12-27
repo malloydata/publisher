@@ -427,11 +427,11 @@ non-production host (`<target>_test`), let the host build, then confirm with
 **Reply:** lead with the largest saving, even when it needs a change to the
 model or to the calling application. Label each number: *counted* (from the
 log), *predicted* (the simulator's) or *measured* (a replay's). Rank each
-source you suggest among the options, as "predicted, a person writes it". With
-no prediction, say so and why, and never say that no table comes close to
-another option, such as reusing answers in the application. Then: this run's
-page in the history app; the goal and limits used;
-each option's p50 and p95 before and after, build time against the budget,
+source you suggest among the options, as "predicted", and say that a person
+writes it when an access gate is why. With no prediction, say so and why, and
+never say that no table comes close to another option, such as reusing answers
+in the application. Then: this run's page in the history app; the goal and
+limits used; each option's p50 and p95 before and after, build time against the budget,
 and why chosen or not; the chosen option's predicted (and, after step 7,
 measured) time per query; the dry run's verdicts; where the annotations are
 for a person to publish; and what could not be known before a build.
