@@ -15258,9 +15258,11 @@ components:
             could not be read on this server just now. From 0.31.0 an extract
             that answered here before gets it too while its managed database
             cannot be reached, although its `/status` state stays `bound`;
-            one that never answered here is `catalog_unreadable` there. The
-            query is fine and the extract is not known to be unbuilt; retry
-            shortly. The refusal is the destination's, not this pod's.
+            one that never answered here is `catalog_unreadable` there. A
+            query on another table of that database can get it too, in a
+            package with an extract there. The query is fine and the extract
+            is not known to be unbuilt; retry shortly. The refusal is the
+            destination's, not this pod's.
 
             INPUT_CHECK_PENDING, on a 503 with `Retry-After: 5`, means the
             query reads a table or a `.sql()` source that no check has
