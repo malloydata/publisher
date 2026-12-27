@@ -262,3 +262,46 @@ it("does not count a stored entry with no generation, which each bind of the ver
       fs.rmSync(at, { recursive: true, force: true });
    }
 });
+
+it("leaves the version as it was, with the manifest that it last bound", async () => {
+   const { server, held } = stand;
+   await server.publish(FILES);
+   await server.build();
+   const { environment } = server;
+   const repo = server.store as ResourceRepository;
+   const [run] = await repo.listMaterializations("env-1", "pkg");
+   const at = fs.mkdtempSync(path.join(os.tmpdir(), "bound-before-"));
+   const manifest = path.join(at, "manifest.json");
+   fs.writeFileSync(
+      manifest,
+      JSON.stringify({ entries: run!.manifest!.entries }),
+   );
+   const bound = () => [
+      ...(environment as unknown as { lastBoundManifests: Map<string, object> })
+         .lastBoundManifests,
+   ];
+   try {
+      const versions = environment.getVersionService()!;
+      await versions.setManifest(...KEY, manifest);
+      const before = { bound: bound(), held: held.get(NAME) };
+      expect(before.bound).toHaveLength(1);
+      for (const added of ["", "\nsource: more is orders"]) {
+         await environment.dryRunInstall(
+            "pkg",
+            async (staging) =>
+               void writePackageFiles(
+                  staging,
+                  { "orders.malloy": FILES["orders.malloy"] + added },
+                  { manifest: { name: "pkg", version: "1.0.0" } },
+               ),
+            { describe: () => undefined },
+         );
+         expect(bound()).toEqual(before.bound);
+         expect(held.get(NAME)).toBe(before.held!);
+      }
+      const { loaded } = (await versions.getLoaded(...KEY))!;
+      expect(await answer(loaded)).toMatchObject({ servedFrom: "database" });
+   } finally {
+      fs.rmSync(at, { recursive: true, force: true });
+   }
+});
