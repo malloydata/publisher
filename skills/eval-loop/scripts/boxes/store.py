@@ -751,14 +751,22 @@ class Store:
 
     # ------------------------------------------------------------ read
     def workload(self, wid: str, goldens_version: str | None = None) -> values.Workload:
-        """The Workload as last pinned, or as pinned with `goldens_version`."""
+        """The Workload as last pinned, or as pinned with `goldens_version`. A version whose items are not all here
+        is passed over (another run may be loading it now): every version of one id has the same items."""
         self.one("workload", "workload", workload_id=wid)
         rows = sorted(self.rows("workload", workload_id=wid), key=lambda x: x.get("at") or "")
-        r = next((x for x in reversed(rows) if goldens_version is None or x.get("goldens_version") == goldens_version), None)
-        if r is None:
+        rows = [x for x in rows if goldens_version is None or x.get("goldens_version") == goldens_version]
+        if not rows:
             raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {goldens_version}.")
-        got = [x for x in self.rows("workload_item", workload_id=wid)
-               if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+        items = self.rows("workload_item", workload_id=wid)
+        for r in reversed(rows):
+            got = [x for x in items if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+            if len(got) >= (r.get("items") or 0):
+                break
+        else:
+            raise SystemExit(f"Refused: no version of workload {wid} has all of its items "
+                             f"({len(got)} of {r['items']} in version {(r['set_sha'] or '')[:12]}).\n"
+                             f"Fix: load the rows its writer stored and did not load, then the same command.")
         return values.read_as(values.Workload(
             set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
             set_dir=r["set_dir"], items_version=r.get("items_version") or "",

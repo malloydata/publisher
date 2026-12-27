@@ -18,7 +18,7 @@ import sys
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 from record_schema import (  # noqa: E402
     KIND_CODE, LOAD_KEYS, MERGED_AWAY, MERGED_INTO, PREFIX, RECORD_SCHEMA_VERSION, ROW_KINDS, SCHEMA, as_kind,
-    as_stored, columns, kind_of, record_tables, table_columns)
+    as_stored, columns, diff_withheld, kind_of, record_tables, table_columns)
 from refusals import NoDuckDB, Refused  # noqa: E402
 
 # A golden's record_json holds its truth rows, uncapped: a long list key goes
@@ -168,7 +168,9 @@ def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: b
     """Write one batch of `table`'s rows. `strict` refuses a row that lacks
     one of the table's columns or has one it does not; otherwise a missing
     column is null, and an unknown one is dropped unless the environment
-    sets REFUSE_UNKNOWN_COLUMNS to 1."""
+    sets REFUSE_UNKNOWN_COLUMNS to 1. A row whose diff a resume left out is
+    never written, whoever writes it (record_schema.diff_withheld)."""
+    rows = [r for r in rows if not diff_withheld(table, r)]
     if not rows:
         return
     # `stored`: the rows are already as their stored table holds them (write_stored).

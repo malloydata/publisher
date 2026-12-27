@@ -12570,6 +12570,10 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.owned("subject", "", base)
         for table in ("workload", "workload_item", "comparison", "comparison_item", "scorecard", "verdict"):
             self.owned(table, "another_run")
+        # That run is still loading a newer version of each set: its header is stored, its items are not yet.
+        record_io.write(self.out, "workload", "loading", [
+            {**{k: v for k, v in r.items() if k != "key"}, "set_sha": "loading", "at": "2030-01-01 00:00:00"}
+            for r in {r["workload_id"]: r for r in record_io.read_rows(self.out, "workload")}.values()])
         self.another_machine()
         self.assertEqual(self.R("show")[0], 0, self.err)
         again = json.loads(self.R("show", "--json")[1])
@@ -12621,13 +12625,13 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             others = [i for i in rows["workload_item"] if i not in its]
             self.assertIn(f"{n} items of workload {w['workload_id']}, version {w['set_sha'][:12]} ({left} are there)",
                           refused({"workload_item": others + its[:left]}))
-        # A Workload of no item is whole; so is an older version of another run, which nothing here reads.
+        # A Workload of no item is whole; and a newer version another run is still loading is not this run's to hold.
         none = [{**r, "items": "0"} if r is w else r for r in rows["workload"]]
         with mock.patch.object(record_io, "read_rows", lambda d, t, **k: none if t == "workload" else
                                [i for i in rows["workload_item"] if i not in its] if t == "workload_item" else real(d, t, **k)):
             record.refuse_missing_values(self.fetched, self.wf, own)
-        old = {**w, "set_sha": "another", "at": "2020-01-01 00:00:00"}
-        with mock.patch.object(record_io, "read_rows", lambda d, t, **k: [*rows["workload"], old] if t == "workload"
+        loading = {**w, "set_sha": "another", "at": "2030-01-01 00:00:00"}
+        with mock.patch.object(record_io, "read_rows", lambda d, t, **k: [*rows["workload"], loading] if t == "workload"
                                else real(d, t, **k)):
             record.refuse_missing_values(self.fetched, self.wf, own)
         cmp = {**rows["comparison"][0], "comparison_id": "cp-x", "base_scorecard_id": "sc-gone"}
@@ -12655,6 +12659,20 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             self.another_machine()
         for t, col in record_schema.RESUME_DIFFS.items():
             self.assertEqual({r[col] for r in record_io.read_rows(self.fetched, t)} - {""}, set(), t)
+        # Its row is never written back: a keyed load would put the empty diff over the stored one. A newer rule and
+        # an edit that undoes it each change a fact of the row, which R writes on the row of any other edit.
+        from boxes import facts
+        plant = self.tmp / "undo.diff"
+        plant.write_text("diff --git a/model/m.malloy b/model/m.malloy\n@@ -1 +1 @@\n-x\n+y\n")
+        with mock.patch.dict(facts.COLUMNS, {"model_edit": [(*c[:3], 99) for c in facts.COLUMNS["model_edit"]]}):
+            self.R("model-edit", "--id", "undo", "--planted", "--workflow", self.wf, "--target", TARGET, "--diff",
+                   str(plant), "--caveat", "c", "--undoes", f"{self.wf}_c1")
+        written = [r for f in self.out.glob("opt_model_edit__*.csv") for r in csv.DictReader(io.StringIO(f.read_text()))]
+        self.assertEqual([(r["edit_id"], bool(r["diff"])) for r in written], [("undo", True)])
+        self.assertIn("propose_rules.undone_by=99", written[0]["fact_rules"])
+        # Whoever writes it: a Subject's row too.
+        record_io.write(self.out, "subject", "x", [{"subject_id": "sb-x", "model_diff": "", "model_diff_sha": "ab12"}])
+        self.assertEqual(record_io.read_rows(self.out, "subject", subject_id="sb-x"), [])
 
     def decided(self) -> dict:
         """The Comparison the last decision read, from its result file."""

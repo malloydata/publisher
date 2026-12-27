@@ -1385,6 +1385,17 @@ RESUME_KIND_OF = {"call_field": "search_target"}
 # The columns of those tables that hold an edit's diff. An edit can state a golden, and that is one reason it is
 # dropped: such a diff is left out of the fetched rows (pull_set.write_answers).
 RESUME_DIFFS = {"model_edit": "diff", "subject": "model_diff"}
+# The column beside each that is set only when there was a diff.
+DIFF_MARKS = {"model_edit": "diff_bytes", "subject": "model_diff_sha"}
+
+
+def diff_withheld(table: str, row: dict) -> bool:
+    """Whether `row` is one whose diff a resume left out. Such a row is only read: a keyed load of it would replace
+    the stored diff with an empty one, so record_io.write never writes it."""
+    return table in RESUME_DIFFS and not row.get(RESUME_DIFFS[table]) \
+        and str(row.get(DIFF_MARKS[table]) or "0") != "0"
+
+
 
 
 def resume_names(table: str, rows: dict[str, list[dict]]) -> dict[tuple[str, str], str]:

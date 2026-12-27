@@ -2637,8 +2637,8 @@ def refuse_missing_values(rows_dir: pathlib.Path, wf: str, own: dict[str, list[d
     holds the run's rows of the tables only it writes. Without this the first verb that reads the value refuses,
     after the state was rebuilt. A replay's Comparison may name a base that was compared and never stored
     (chain.replay_comparison), and nothing reads that base by its id, so what only it names is not asked for.
-    A Workload must come with every item its row counts: each version the run measured or scored, and the newest,
-    which Store.workload reads."""
+    A Workload must come with every item its row counts, in each version the run measured or scored. Another run's
+    version may still be loading: Store.workload passes over it."""
     rows, missing = dict(own), []
     for t in (t for t in RESUME_TABLES if t in RESUME_MUST_HOLD):
         names, own_id = resume_names(t, rows), SCHEMA[t][0][0]
@@ -2648,12 +2648,11 @@ def refuse_missing_values(rows_dir: pathlib.Path, wf: str, own: dict[str, list[d
         rows[t] = [r for r in held if t != "comparison" or r.get("instrument") != "replay"]
     used = {(r.get("workload_id"), r.get(v) or "") for t, v in (("measurement", "set_sha"), ("scorecard", "workload_version"))
             for r in rows[t]}
-    newest = {r["workload_id"]: r for r in sorted(rows["workload"], key=lambda r: r.get("at") or "")}
     items = record_io.read_rows(rows_dir, "workload_item")
     for r in rows["workload"]:
         wid, version = r["workload_id"], r.get("set_sha") or ""
         n = len({i["qid"] for i in items if i["workload_id"] == wid and (i.get("set_sha") or version) == version})
-        if n != int(r.get("items") or 0) and ((wid, version) in used or r is newest[wid]):
+        if n != int(r.get("items") or 0) and (wid, version) in used:
             missing.append(f"{int(r.get('items') or 0)} items of workload {wid}, version {version[:12]} ({n} are there)")
     if missing:
         raise Refused(f"the record of workflow run {wf} names what no row in {rows_dir} holds: {'; '.join(missing)}.",

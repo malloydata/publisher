@@ -598,8 +598,8 @@
                "size": 19983
             },
             "scripts/boxes/store.py": {
-               "digest": "sha256:f009bec5000a82cfad56443b3679441b05f23dbb72db3399fc4dbeba57a6cb56",
-               "size": 60394
+               "digest": "sha256:d4974013058cdbd7417e2dd92db48dcd5eab47b770392507a273e10b63947455",
+               "size": 60953
             },
             "scripts/boxes/trace_fixture.json": {
                "digest": "sha256:f8b53638685116e56af53a9e2dfa39ab51adc93458866e811e630a0a298dbea6",
@@ -770,16 +770,16 @@
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:08d3d69f50bf181d893a32a86d8a02c6b7c7c80caef5e3d23d1ed09bfa409c97",
-               "size": 991488
+               "digest": "sha256:c5d1e1877fda0fe15d03471df801262958b466c7647ef4a26ce1ace222c29574",
+               "size": 991398
             },
             "scripts/record_io.py": {
-               "digest": "sha256:596a2d921ea01cc395ad4ee9c03ab31c145409321b7a709721a0b0a97b60d258",
-               "size": 20241
+               "digest": "sha256:57d55085744975015f5cbd4d93681de753dee44c9633f78f0c7110482b527c9e",
+               "size": 20422
             },
             "scripts/record_schema.py": {
-               "digest": "sha256:bb4b72dcd26203f736c1a33c05d5efa22071a657bf0199c32dad6e6a942a84b9",
-               "size": 107183
+               "digest": "sha256:b9a636a8cc2b030dfd010363391bb1aa5462499906c8e8ab14151391fc59f656",
+               "size": 107697
             },
             "scripts/record_text.py": {
                "digest": "sha256:7643a69a60ffb2fcb62af45be73a4b9bfd8cbd6b4b22cc8ab55bc77aa445be47",
