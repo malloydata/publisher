@@ -101,7 +101,7 @@ simulated time as a table's.
       - **In a package where any file has an access gate**, the dry run, `R
         candidate`, `R predict` and `R measure --confirm` refuse every other
         change to the model: a source, query, field, given, import, export or
-        gate. The import below, a lookup's measures and a rewritten caller's
+        gate. (They pass a doc or `#(index)`, which changes no rows.) The import below, a lookup's measures and a rewritten caller's
         named query are then a person's to write: suggest them in the reply,
         with the table that needs them. Do not commit the edit before the dry
         run, which compares the copy with its last commit. No

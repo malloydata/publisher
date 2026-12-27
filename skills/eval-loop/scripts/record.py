@@ -1547,9 +1547,11 @@ def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: l
     # Its own repair that a person rejected is not one to go on with.
     off = {g["qid"] for g in rows["golden"] if g["qid"] in own and set_store.effective_status(
         {**g, "content_sha": here[g["qid"]][1]}, reviews) == "invalid"}
-    if set_store.pull_note(a.set_dir).get("workflow") != wf:
-        was = {q: (m["case_sha"], m["golden_sha"] or "") for q, m in last.items()}
-        off |= {q for q in {*was, *here} - own if was and here.get(q) != was.get(q)} | repaired - own
+    # A pull for this run put back the golden before each repair of its own that a person rejected.
+    note = set_store.pull_note(a.set_dir)
+    back = set(note.get("rejected") or []) if note.get("workflow") == wf else set()
+    was = {q: (m["case_sha"], m["golden_sha"] or "") for q, m in last.items()}
+    off |= ({q for q in {*was, *here} if was and here.get(q) != was.get(q)} | repaired) - own - back
     if off:
         raise Refused(f"the set at {a.set_dir} is not the one workflow run {wf} measured: {', '.join(sorted(off))} differ(s). "
                       f"A run keeps the questions and goldens it measured, and its own repairs that no person rejected.",

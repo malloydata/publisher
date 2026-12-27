@@ -24,6 +24,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import query_replay as qr  # noqa: E402
+import reconcile_jobs  # noqa: E402
 from boxes.chain import rows_lists  # noqa: E402
 from boxes import decide_rules  # noqa: E402
 from boxes.decide_rules import MIN_DELTA_MS  # noqa: E402
@@ -169,6 +170,42 @@ class Timing(unittest.TestCase):
             row = qr.time_one(q, self.a(), None)
         self.assertEqual((row["median_ms"], row.get("fell_back")), (40, None))
         self.assertIn("NOT TESTED: a key the stored table lacks", qr.fmt_fell_back([q], [row])[0])
+
+    def test_a_fallback_keeps_both_queries_spread_jobs_and_bytes(self):
+        sent = []
+        def server(url, env, pkg, model, query, *a, **k):  # noqa: E306
+            sent.append(query)
+            new = "new" in query
+            return {"rows": [] if new else [{"n": 8}], "error": None, "servedFrom": None, "roundTripMs": 50,
+                    "executionTimeMs": [5, 10, 10, 1000][len(sent) - 1] if new else 900, "queryCostBytes": 7 if new else 5,
+                    "queryCorrelationId": f"c{len(sent)}", "path": {"servedBy": {"kind": "live"}}}
+        q = {"qid": "q", "query": "run: new -> x", "when_empty": "run: old -> x", "modelPath": "m"}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=server):
+            row = qr.time_one(q, self.a(), None)
+        self.assertEqual((row["min_ms"], row["median_ms"], row["max_ms"]), (910, 910, 1900))
+        self.assertEqual((row["correlation_ids"], row["cost_bytes_calls"], row["query_cost_bytes"]),
+                         (["c2", "c3", "c4", "c6", "c7", "c8"], [7, 7, 7, 5, 5, 5], 12))
+        jobs = [{"job_id": f"j{i}", "labels": [{"key": "query_id", "value": f"c{i}"}], "creation_time": "2026-12-01T00:00:00Z",
+                 "total_bytes_processed": 1, "total_bytes_billed": 1} for i in range(1, 9)]
+        got = reconcile_jobs.reconcile([row], jobs)
+        self.assertEqual((got["queries"][0]["reported_bytes"], got["queries"][0]["calls_matched"], got["unmatched_jobs"]),
+                         (36, 6, []))
+
+    def test_the_text_run_when_empty_has_its_own_cutoff_and_a_row_claims_none_it_lacks(self):
+        ts = "2026-12-03T10:00:00Z"
+        for fields, cut in ((["new=day", "old=ts"], True), (["new=day"], False), (["old=ts"], False)):
+            with self.subTest(fields):
+                sent = []
+                def server(url, env, pkg, model, query, *a, **k):  # noqa: E306
+                    sent.append(query)
+                    return {"rows": [] if "new" in query else [{"n": 8}], "error": None, "executionTimeMs": 9, "servedFrom": None,
+                            "queryCostBytes": 5, "roundTripMs": 50, "path": {"servedBy": {"kind": "live"}}}
+                qs = [{"qid": "q", "query": "run: new -> x", "when_empty": "run: old -> x", "modelPath": "m"}]
+                qr.apply_as_of(qs, ts, fields)
+                with unittest.mock.patch.object(qr, "timed_query", side_effect=server):
+                    row = qr.time_one(qs[0], self.a(), None)
+                self.assertEqual({"`ts` <= " in s for s in sent if "old" in s}, {"old=ts" in fields})
+                self.assertEqual((row.get("as_of"), row.get("as_of_not_applied")), (ts, None) if cut else (None, True))
 
     def test_a_query_the_cache_answered_every_time_is_marked_and_not_passed_off_as_timed(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([250, 240, 260, 250],
@@ -1338,6 +1375,15 @@ class Replay(ReplayBase):
             with self.assertRaises(SystemExit) as e:
                 qr.workload(wl, None)
             self.assertIn(said, str(e.exception))
+        # Two lines of one query are one query: they agree on what the caller runs when it is empty.
+        two = '{"query": "run: a -> b"%s}\n{"query": "run: a -> b"%s}\n'
+        old = ', "when_empty": "run: c -> d"'
+        wl.write_text(two % (old, old))
+        self.assertEqual([(q["count"], q["when_empty"]) for q in qr.workload(wl, None)], [(2, "run: c -> d")])
+        for lines in ((old, ""), ("", old)):
+            wl.write_text(two % lines)
+            with self.assertRaisesRegex(SystemExit, "Invalid when_empty on .*:2"):
+                qr.workload(wl, None)
 
     def test_from_and_queries_are_one_or_the_other(self):
         for extra in ([], ["--from", "base", "--queries", "x"]):

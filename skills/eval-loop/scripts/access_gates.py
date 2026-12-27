@@ -1,6 +1,7 @@
 """Access gates and latency: how much of the slow time a source whose gate stops every table holds, and the rule that in
-a package with an access gate a person writes every change to the model's code. An agent's latency edit there adds table
-annotations only: whether another source shows each caller the right rows is not read from its text."""
+a package with an access gate a person writes every change to the model's code. An agent's latency edit there is
+annotations only, none of them about access: whether another source shows each caller the right rows is not read from its
+text. An annotation that is no table's (a doc, an index setting) passes too: it changes no rows."""
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import json
@@ -101,7 +102,7 @@ def refusal(before: dict[str, str] | None, after: dict[str, str]) -> str | None:
     changed = sorted({*rules.code_changed(before, after),
                       *(f for f, t in after.items() if imports(t) - imports(before.get(f, "")))})
     return changed and (
-        f"a person must write this: the package has an access gate, and the edit changes more than table annotations in "
+        f"a person must write this: the package has an access gate, and the edit changes the model's code, or who may read it, in "
         f"{', '.join(changed)}. Nothing here can tell whether each caller would still see only their own rows. Fix: put "
         f"the model back but for #(materialize), #(rollup) and #(extract) on what it already has, and suggest the rest in "
         f"the reply ({SECTION})") or None

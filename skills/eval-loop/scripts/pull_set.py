@@ -218,8 +218,8 @@ def proposals(target: str, stored: dict[str, list[dict]], approved: dict[str, li
               settled: Iterable[str]) -> list[dict]:
     """What waits for a person, the newest last: one {"qid", "changed", "run", "rows": {table: row}, "ids"} for each
     run and question. That is: a repair (known by its note, so a copy of an older approved golden is none), a route's
-    disagreement with the newest golden, a question a person retired, one from the logs that the folder lacks (any
-    other was deleted there), and a person's review of the golden the folder holds. Not one the folder holds, one
+    disagreement with the newest golden, a question a person retired, one the folder lacks that is from the logs or that a
+    person selected again after its retire (any other was deleted there), and a person's review of the golden the folder holds. Not one the folder holds, one
     `settled` names (it was taken in before), or one a person rejected. Each row is as --take-waiting puts it in the
     set: a golden with the status its reviews give it, a case with the folder's split and tags. `changed` names
     fields, never a value."""
@@ -248,7 +248,8 @@ def proposals(target: str, stored: dict[str, list[dict]], approved: dict[str, li
     for q, c in newest["case"].items():
         had = sorted((g for g in mine["golden"] if g["qid"] == q), key=set_store.revision)
         good = [g for g in had if identity(g) not in done]
-        if q not in old and from_logs(set_store.to_case(c, None, [], None)) and identity(c) not in done \
+        again = any(r["qid"] == q and r.get("state") == "retired" and selected_again(r, mine["case"]) for r in mine["case"])
+        if q not in old and (again or from_logs(set_store.to_case(c, None, [], None))) and identity(c) not in done \
                 and (c.get("state") or "selected") == "selected" and (good or not had):
             add(q, c.get("workflow_run_id"), "case", c, identity(c))
             if good:
@@ -273,7 +274,9 @@ def proposals(target: str, stored: dict[str, list[dict]], approved: dict[str, li
             skip = {"golden", "repair", "caseRevision", "goldenRevision", "caseSha", "goldenSha", "questionSha"}
             p["changed"] = [k for k in sorted({*now, *old[q]} - skip) if now.get(k) != old[q].get(k)] + [
                 f"golden {k}" for k in sorted({*a, *b} - {"repair"}) if a.get(k) != b.get(k)] or ["golden derivation"]
-    return sorted(out.values(), key=lambda p: (p["qid"], max(map(set_store.revision, p["rows"].values()))))
+    # By when each was stored: a case and a golden are numbered apart.
+    return sorted(out.values(), key=lambda p: (p["qid"], max(moment(r.get("at")) for r in p["rows"].values()),
+                                               max(map(set_store.revision, p["rows"].values()))))
 
 
 def selected_again(retired: dict, cases: list[dict]) -> bool:

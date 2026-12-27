@@ -254,6 +254,9 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
             raise SystemExit(f"Invalid when_empty on {path}:{n}: expected the query the caller runs when this one returns "
                              f"no rows, got {when_empty!r}. Fix: leave it out when the caller runs none")
         if qid in merged:
+            if merged[qid].get("when_empty") != when_empty:
+                raise SystemExit(f"Invalid when_empty on {path}:{n}: expected the same one on every line of query {qid}, got "
+                                 f"{when_empty!r} after {merged[qid].get('when_empty')!r}. Fix: give each its own qid")
             merged[qid]["count"] += count
         else:
             merged[qid] = {"qid": qid, "tags": r.get("tags") or [], "query": r["query"],
@@ -440,7 +443,8 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
     private field fails ("is private"), as the cold buster does, so a
     one-stage query also carries the extended form, which time_one falls
     back to when the refined one does not run. A query it cannot apply to at
-    all is marked `as_of_not_applied`, and the summary counts those."""
+    all is marked `as_of_not_applied`, and the summary counts those. A query's
+    `when_empty` text is cut off by its own source's field (`when_empty_cut`)."""
     if not ts:
         return
     lit = as_of_literal(ts)
@@ -450,7 +454,8 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
         if not (src.strip() and field.strip()):
             raise SystemExit(f"Invalid --time-field {f!r}: expected SOURCE=FIELD. Fix: --time-field events=event_ts")
         by_source[src.strip()] = quote_path(field.strip())
-    for q in queries:
+    old = {i: {"query": q["when_empty"]} for i, q in enumerate(queries) if q.get("when_empty")}
+    for q in [*queries, *old.values()]:
         m = SOURCE_RUN.match(q["query"])
         field = by_source.get(m.group(2)) if m else None
         if not field:
@@ -463,6 +468,8 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
         q["as_of_forms"] = ([("refine", f"{q['query'].rstrip()} + {{ where: {field} <= {lit} }}")]
                             if "->" not in q["query"][m.end():] else []) + [("extend", extended)]
         q["as_of_form"], q["sent"] = q["as_of_forms"][0]
+    for i, o in old.items():
+        queries[i]["when_empty_cut"] = {k: v for k, v in o.items() if k != "query"}
 
 
 def materialization_mode(mat: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:

@@ -83,7 +83,7 @@ class AccessGates(unittest.TestCase):
         for text in ("source: s is t extend { dimension: authorized_amount is a }\n", "source: s is t extend { where: authorize = 1 }\n",
                      '#(doc) who may authorize a refund, and its access_filter\nsource: s is t\n', "source: s is f(secure)\n"):
             with self.subTest(text):
-                self.assertFalse(access_gates.gated({"m.malloy": text}))
+                self.assertFalse(access_gates.gated({"m.malloy": text, "publisher.json": '{"description": "authorized users"}'}))
         for text in ("source: s is t extend { #(authorize) true\n}\n", "#(authorize) true source: s is t\n", "##(authorize) true\n",
                      "#|(access_filter)\n a = $A\n|#\nsource: s is t\n", "#|\n(authorize) true\n|#\n", "##|<secure>\n|##\n",
                      "source: s is t #( Secure )\n"):

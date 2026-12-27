@@ -2526,6 +2526,15 @@ source: from_joiner is joiner -> { select: org } extend { measure: n is count() 
         self.assertEqual(set(got["extract"]), {"from_filtered", "wide_filtered", "from_locked", "from_joiner"})
         # An inherited lock and its own gate are kept on every read of a stored table.
         self.assertEqual(set(got["stored"]), {"from_filtered", "wide_filtered", "joiner", "from_joiner"})
+        self.assertEqual(got["gates"]["stored"]["wide_filtered"], (["org"], True))
+
+    def test_a_source_that_inherits_a_gate_and_joins_another_is_not_helped_by_declaring_one(self):
+        with (self.repo / "m.malloy").open("a") as f:
+            f.write("source: both is filtered extend { join_one: locked on org = locked.org }\n"
+                    "source: from_both is both extend {}\n")
+        got = sim.gate_refusals(self.repo)
+        self.assertEqual((got["gates"]["stored"]["both"][1], got["gates"]["extract"]["from_both"][1]), (False, False))
+        self.assertIn("it inherits the row filter of filtered, and it joins locked", got["stored"]["both"])
 
     def test_a_name_is_read_in_its_own_file_and_what_that_imports(self):
         """Checked on a server: `orders` and `daily` build, `real` and `daily_a` are refused."""

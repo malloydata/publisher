@@ -426,8 +426,25 @@ class PullTest(unittest.TestCase):
         # Selected again by a person, it waits no more.
         self.pull_on(rows, base, "--take-waiting")
         self.assertNotIn("t-scalar", self.cases("out"))
+        merged = self.tmp / "merged"
+        shutil.copytree(self.tmp / "out", merged)
         rows = self.reviewed(rows, self.tmp / "out", "select", "t-scalar")
         self.assertEqual([w["qid"] for w in self.pull_on(rows, base)[1]["waiting"]], ["t-rows"])
+        # Once the retire is merged, that waits, and --take-waiting puts the question back with its golden.
+        self.assertEqual([w["qid"] for w in self.pull_on(rows, merged)[1]["waiting"]], ["t-scalar"])
+        self.assertEqual(self.pull_on(rows, merged, "--take-waiting")[0]["t-scalar"]["golden"]["value"], {"n": 3})
+
+    def test_the_newest_proposal_is_the_one_stored_last(self):
+        """A rewording with case revision 11 was taken over a golden repaired later, whose revision is 3."""
+        note = {"workflowRun": "w1", "reason": "clearer"}
+        q = next(r for r in self.stored["case"] if r["qid"] == "t-scalar")
+        case = {**q, "revision": 11, "question": "Reworded?", "at": "2026-12-01 10:00:00", "extra_json": json.dumps({"repair": note})}
+        gold = {**self.repaired(self.golden("t-scalar"), 3, '{"n": 9}', "w2"), "at": "2026-12-02T09:00:00Z"}
+        case.pop("content_sha")
+        rows = {**self.stored, "review": [], "case": [*self.stored["case"], record_io.check_row("case", case)],
+                "golden": [*self.stored["golden"], gold]}
+        _, counts = self.pull_on(rows, self.tmp / "src", "--take-waiting")
+        self.assertEqual([[w["run"] for w in counts[k]] for k in ("taken", "waiting")], [["w2"], ["w1"]])
 
     def test_taking_a_repair_keeps_the_folders_split_and_tags(self):
         """--take-waiting moved a question a person had made a working one back to holdout."""
@@ -488,11 +505,23 @@ class PullTest(unittest.TestCase):
         self.assertEqual({q: c.get("golden") for q, c in got.items()}, {q: c.get("golden") for q, c in began.items()})
         said = " ".join(set_store.note_lines(self.tmp / "out"))
         self.assertIn("t-more (added), t-rows (removed), t-scalar (golden changed)", said)
+        def resumes(*repaired):  # noqa: E306
+            a = record.argparse.Namespace(set_dir=self.tmp / "out", target="t", out=self.tmp / "none")
+            record.refuse_another_set(a, "w1", "t", rows["measurement"], rows["set_member"], set(repaired), rows["review"], [])
+        resumes()
+        # With a question gone, or another in, since that pull, it is another set.
+        whole = (self.tmp / "out" / "cases.jsonl").read_text()
+        for change in (lambda c: c.update(qid="t-gone"), lambda c: c.pop("caseSha") and c.update(question="Else?")):
+            self.edit(self.tmp / "out", "t-scalar", change)
+            with self.assertRaisesRegex(SystemExit, "not the one workflow run w1 measured: .*t-scalar"):
+                resumes()
+            (self.tmp / "out" / "cases.jsonl").write_text(whole)
         # Its own repair since is used too, and once a person rejects it the golden before it is.
         fixed = self.repaired(self.golden("t-scalar"), 2, '{"n": 777}', "w1")
         rows["golden"] = [*rows["golden"], fixed]
         got, counts = self.pull_on(rows, base, "--workflow", "w1")
         self.assertEqual((got["t-scalar"]["golden"]["value"], counts["waiting"]), ({"n": 777}, []))
+        resumes("t-scalar")
         again = self.measured("w1", self.tmp / "out", "2026-12-04T00:00:00+00:00")
         rows.update({t: rows[t] + again[t] for t in again}, review=[{
             "target": "t", "qid": "t-gap", "revision": 1, "decision": "reject", "at": "2026-12-03"}, {
@@ -501,6 +530,7 @@ class PullTest(unittest.TestCase):
         got, _ = self.pull_on(rows, base, "--workflow", "w1")
         self.assertEqual((got["t-scalar"]["golden"]["value"], got["t-gap"]["golden"]["status"]), ({"n": 3}, "needs_review"))
         self.assertIn("rejected this run's repair of t-scalar", " ".join(set_store.note_lines(self.tmp / "out")))
+        resumes("t-scalar")
 
     def test_the_folders_routes_and_slices_come_with_it(self):
         base = self.tmp / "src"

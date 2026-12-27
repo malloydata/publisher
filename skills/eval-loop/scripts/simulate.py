@@ -822,7 +822,7 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
       from, or any gate on a source it or one of those joins (docs/materialization.md; server
       materialization_eligibility.ts). A lock it inherits and its own gate are kept on every read.
 
-    `gates` has, by form, the fields the gate reads for each, and whether the source inherits it (or a join brings it).
+    `gates` has, by form, the fields the gate reads for each, and whether the source only inherits it (no join brings one).
     """
     sources = declared_sources(repo)
 
@@ -863,12 +863,12 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
         elif above:
             extract[s] = f"its query reads {up[0][1]}, which joins {said(above)}"
         if row_filter:
-            stored[s] = f"it inherits the row filter of {row_filter[1]}"
+            stored[s] = f"it inherits the row filter of {row_filter[1]}" + (f", and it joins {said(via)}" if via else "")
         elif via:
             stored[s] = f"it joins {said(via)}"
         for form, hit, other in (("extract", gate, above), ("stored", row_filter, via)):
-            of = [x for x in up if gates(x)] if hit else [other] if other else []
-            reads[form][s] = (sorted({f for x in of for f in sources[x]["gate_fields"]}), bool(hit)) if of else None
+            of = [*(x for x in up if hit and gates(x)), *([other] if other else [])]
+            reads[form][s] = (sorted({f for x in of for f in sources[x]["gate_fields"]}), not other) if of else None
     return {"extract": by_name(extract, sources), "stored": by_name(stored, sources),
             "gates": {form: by_name(got, sources) for form, got in reads.items()}}
 
