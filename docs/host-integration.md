@@ -145,6 +145,33 @@ exception. A reader of an extract that answered `load-table-unbuilt` with an `ex
 body is retried once on another replica, which may hold a newer generation
 ([inputs.md](inputs.md#5-serving-and-refusal), "The 409").
 
+## The input contract of a version
+
+From 0.31.0 a server compiles a version against its _input contract_: the written record of the
+tables and columns that the version reads. Every server of a version should check against the same
+one, so the host keeps it. [Inputs](inputs.md#2-contracts) has the whole rule; in short:
+
+1. **Read it once.** After the publish, `GET …/versions/{versionId}/contract` answers `contractFile`,
+   the text to store byte for byte, and `contractHash`, the sha256 of its bytes. A 404 with
+   `missingInputs` means that the contract is not whole yet, not that the version is down.
+2. **Name it on every placement, bind and reload:** `contractLocation`, where the file is, and
+   `contractHash`. The location must be under the environment's package storage or one of the
+   server's [`contractLocationRoots`](configuration.md). A signed `https://` link always needs the
+   hash. A server that already has the file of that hash reads nothing.
+3. **Set `inputs.policy` to `host`** on each server. A break against a contract that the host named
+   then refuses the sources that read the input. A break against one that the server captured itself
+   is only reported, except for a source with an access rule. `require` also refuses every query on a
+   version whose contract the host has not named; use it only once the host names them all.
+   While a return to 0.30.x is possible, set it with the variable `PUBLISHER_INPUTS_POLICY`, which
+   0.30.x ignores; it does not start with the setting in the file or on the command line.
+
+| Answer                              | What to do                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 424 `CONTRACT_UNREADABLE`           | `detail.reason` says why: `not_found`, `hash_mismatch` or `format_unsupported`. Correct the location, the hash or the file. The same request fails on every server. |
+| 424 `CONTRACT_LOCATION_NOT_ALLOWED` | The server's roots do not cover the location. Change the location or the setting.                                                                                   |
+| 424 `CONTRACT_REQUIRED`             | Only under `require`. Ask one other server of the version, once, then name the contract.                                                                            |
+| 503 `CONTRACT_UNAVAILABLE`          | Send the request again after its `Retry-After`.                                                                                                                     |
+
 ## What a host must not do
 
 - **Do not re-place a package elsewhere** in response to `ADMISSION_REFUSED`,
