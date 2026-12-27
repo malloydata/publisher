@@ -15255,17 +15255,19 @@ components:
 
             EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
             the query reads an extract whose storage destination's catalog
-            could not be read on this server just now, and no generation of
-            it was served here before (its `/status` state is
-            `catalog_unreadable`). The query is fine and the extract is not
-            known to be unbuilt; retry shortly. The refusal is the
-            destination's, not this pod's.
+            could not be read on this server just now. From 0.31.0 an extract
+            that answered here before gets it too while its managed database
+            cannot be reached, although its `/status` state stays `bound`;
+            one that never answered here is `catalog_unreadable` there. The
+            query is fine and the extract is not known to be unbuilt; retry
+            shortly. The refusal is the destination's, not this pod's.
 
             INPUT_CHECK_PENDING, on a 503 with `Retry-After: 5`, means the
             query reads a table or a `.sql()` source that no check has
             judged since the version was loaded or its connection was edited,
             and the check it waited for did not finish. Nothing is known to be
-            wrong; retry shortly.
+            wrong; retry shortly. Where the last check was tried and could not
+            read it, `Retry-After` is 60: it is tried again after a minute.
 
             SERVER_STARTING, on a 503 with `Retry-After: 5`, means the server
             has not finished its start. Until then only the health probes,
@@ -19940,7 +19942,8 @@ components:
               holds is not known, so it is never reported as unbuilt. Readers
               fail 503, to retry. A target that served a generation here before
               stays `bound` to it while the catalog cannot be read, with
-              `problem` saying so.
+              `problem` saying so; from 0.31.0 its readers fail 503 too while
+              the managed database cannot be reached.
 
             An open set: read a value you do not know as "not serving".
         physicalTableName:
