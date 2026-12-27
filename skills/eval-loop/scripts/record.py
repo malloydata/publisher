@@ -3513,6 +3513,36 @@ def definitions_first(a, st: State) -> None:
                                             "end the run without them")
 
 
+def unchecked_edits(st: State) -> list[str]:
+    """The kept edits that wait for a confirm check nobody measured (confirm_due). One a confirm check left undecided
+    is not among them: that check was made, and R end says it confirmed nothing."""
+    cf = st.get("confirm") or {}
+    undecided = set(cf.get("cids") or []) if confirm_undecided_words(st) else set()
+    return [cid for cid in confirm_due(st) if cid not in undecided]
+
+
+def check_kept_first(a, st: State) -> None:
+    """Refuse to end a quality run as done while an edit it kept had no confirm check (improve-quality.md, step 3).
+    Any other end is allowed, so a run whose check cannot be made still ends. Not on a void run: nothing it kept
+    stands."""
+    unchecked = unchecked_edits(st) if st["step"]["task"] == "improve-quality" and not st.get("void") else []
+    if not unchecked or loop_rules.step_end(a.status, a.reason or "", False, False, False, False)[0] != "done":
+        return
+    ph = loop_phase(a, st)
+    why = ' --why "<why the search phase ends>"' if ph["phase"] == "search" else ""
+    steps = open_step(a, st, ph["phase"]) or [f"with every kept edit served: R measure{why}, R measure, R check, R decide"]
+    raise Refused(f"{', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only, and no check of every question "
+                  f"measured it, so this run is not done. The step stays open.",
+                  f"{'; '.join(steps)}. Then R end. If that check cannot be made: R end --status stopped --reason "
+                  f"budget_reached (or turn_limit, blocked, or a code of your own)")
+
+
+def screen_words(st: State, ids: list[str]) -> str:
+    """What these kept edits were kept on: search, a focus check, or both."""
+    by = {c.get("selection") for c in st.cands().values() if c["id"] in ids}
+    return " and ".join(w for k, w in (("search", "search"), ("focus", "a focus check")) if k in by) or "search"
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -3523,6 +3553,7 @@ def cmd_end(a) -> int:
                       f"(at most 40 characters) or 'exit N'.",
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
+    check_kept_first(a, st)
     definitions_first(a, st)
     held = sorted(st.get("held") or [])
     # Audited before the step is written, so a golden read is recorded on the
@@ -3930,14 +3961,20 @@ def end_words(st: State, task: str, status: str, reason: str, standing: str = ""
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
         by.setdefault(c.get("last") or "open", []).append(c["id"] + (f": {edit_words(c)}" if edit_words(c) else ""))
     came = "; ".join(f"{k} {len(v)} ({'; '.join(v)})" for k, v in by.items()) or "no candidate"
-    kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
-    pr = "" if not by.get("kept") or kept_pr else f" {confirm_undecided_words(st)}: report them as not confirmed." \
+    unchecked = unchecked_edits(st)
+    kept = [c for c in st.cands().values() if c.get("last") == "kept" and c["id"] not in unchecked]
+    pr = "" if not kept or any(c.get("pr_url") for c in kept) else f" {confirm_undecided_words(st)}: report them as not confirmed." \
         if confirm_undecided_words(st) else (
         " A kept edit has no pull request recorded, so it still needs publishing: open one and run R pr --url <url>, or "
         "report where the edits are.")
     if pr:
         pr += (" The next run on this package will stop until the edit is published or discarded from the draft (a "
                "latency run goes on when only descriptions differ)." if compared else "") + " Say so in your reply."
+    if unchecked:
+        pr += (f" {', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only, answers not checked. Say so in "
+               f"your reply, and open no pull request for it."
+               + (" The next run on this package will stop until it is discarded from the draft." if compared and not kept
+                  else ""))
     flagged = flagged_edits(st)
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
             + f".{' ' + standing if standing else ''} Candidates: {came}.{pr}"

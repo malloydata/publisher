@@ -6092,6 +6092,44 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn(f"# headline: {REPLAY}: found by the first search on every stored try, working questions that have a "
                       f"route: 6 of 10 ({sc0}, model c0ffee) at the start of the run, 9 of 10 ({sc1}, model hash-good) now", self.err)
 
+    def kept_with_a_question_open(self):
+        """A run that kept an edit at the search check, with a question still open. (its id)"""
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertEqual(self.phase()["phase"], "search")
+        return f"{self.state()['workflow']}_c1"
+
+    def test_an_edit_kept_at_search_alone_does_not_end_a_run_done(self):
+        """A run ended done with $13 left and said "open a pull request" for an edit no answer was measured with."""
+        cid = self.kept_with_a_question_open()
+        for argv in ((), ("--status", "stopped", "--reason", "nothing_to_do")):   # which ends as done
+            msg = self.refused("end", *argv)
+            self.assertIn(f"{cid}: kept on search only, and no check of every question measured it", msg)
+            self.assertIn('R measure --why "<why the search phase ends>", R measure, R check, R decide. Then R end', msg)
+            self.assertIn("If that check cannot be made: R end --status stopped --reason budget_reached", msg)
+        self.assertTrue(self.state()["step"])
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        self.assertEqual(self.R("measure", "--why", "the city is in no table")[0], 0)
+        self.assertIn("run b (R measure). Then R end", self.refused("end"))   # half way, what is left of it
+        for verb in ("measure", "check", "decide", "end"):
+            self.assertEqual(self.R(verb)[0], 0, (verb, self.err))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertIn("improve-quality ended done", self.err)
+        self.assertIn("A kept edit has no pull request recorded", self.err)
+        self.assertNotIn("answers not checked", self.err)
+
+    def test_a_run_out_of_budget_ends_with_its_search_kept_edit_said_as_not_checked(self):
+        cid = self.kept_with_a_question_open()
+        with mock.patch.object(record, "compares_published", lambda a: True):
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget_reached")[0], 0)
+        self.assertIn(f"{cid}: kept on search only, answers not checked. Say so in your reply, and open no pull request "
+                      f"for it. The next run on this package will stop until it is discarded from the draft.", self.err)
+        self.assertNotIn("still needs publishing", self.err)
+
     def test_a_question_a_kept_change_aimed_at_and_did_not_fix_is_open_again_and_holds_the_gate_shut(self):
         """Each question the first search did not find is aimed at, left or open. "Aimed at" holds only while
         the change that aims at it is still open. Once that change is decided, kept or dropped, a question
@@ -11754,6 +11792,18 @@ class ServedGuardTest(Base):
         self.assertIn("The next run on this package will stop until the edit is published or discarded from the draft (a "
                       "latency run goes on when only descriptions differ). Say so in your reply.", said)
         self.assertNotIn("will stop", record.end_words(st, "improve-quality", "done", ""))
+        # Kept at search: refused as done until its check is made. One a check left undecided was checked, and a
+        # latency run has no such check.
+        st.update(search_screened=True, step={"task": "improve-quality"})
+        st["candidates"]["1"].update(kind="quality", selection="search")
+        end = record.argparse.Namespace(status="done", reason="", out=self.out, set_dir=self.set)
+        with self.assertRaises(record.Refused):
+            record.check_kept_first(end, st)
+        st["step"]["task"] = "improve-latency"
+        record.check_kept_first(end, st)
+        st["step"]["task"], st["confirm"] = "improve-quality", {"cids": ["w_c1"], "check": 2, "undecided": {"detail": "x"}}
+        record.check_kept_first(end, st)
+        self.assertIn("are not confirmed: confirm check 2 is undecided", record.end_words(st, "improve-quality", "done", ""))
         st["candidates"]["1"]["last"] = "dropped"
         self.assertNotIn("publish", record.end_words(st, "improve-quality", "done", "", after="", compared=True))
         a = record.argparse.Namespace(set_dir=self.set)

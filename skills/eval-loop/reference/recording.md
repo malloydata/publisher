@@ -290,7 +290,9 @@ resume with another one adds it: `0.1.13, 0.1.14`.
 `lowercase_code` of at most 40 characters is stored too. A sentence is
 refused: put it in `--why "<text>"`, which the app shows beside the reason
 (always give it with `blocked`). A command `R` runs stores its own exit
-(`exit N`). Always end a step: one never ended shows as "no end recorded".
+(`exit N`). A quality run that kept an edit with no confirm check cannot end as
+done: `R end` prints the commands that check it, and any other status ends it
+as it is. Always end a step: one never ended shows as "no end recorded".
 
 ## Going on from another machine
 

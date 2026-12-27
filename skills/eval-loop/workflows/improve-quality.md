@@ -432,7 +432,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    measure`, `R check`, `R decide` (its rule: `concepts.md`, "Confirm
    check"). While a question the first search did not find is still open,
    the first `R measure` here is refused unless `--why "<why the search
-   phase ends now>"`; the reason is stored with the kept edit. A drop drops every kept candidate
+   phase ends now>"`. `R end` refuses `done` before this check. A drop drops every kept candidate
    and there is no pull request. When it dropped several, `R decide` says how
    to confirm them again in parts, each part its own confirm check. An INVALID
    confirm check decides nothing: measure again or stop and report. An
