@@ -2454,9 +2454,13 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          const error = await failureOf(
             bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
          );
+         expect(error).toBeInstanceOf(ExtractCatalogUnreadableError);
          const text = `${(error as Error).message}\n${(error as Error).stack ?? ""}`;
-         expect(text).toContain("the check failed");
          expect(/__x|__g[0-9]/.test(text)).toBe(false);
+         // `/status` has the check's own text.
+         const [{ problem }] = await bound.statuses();
+         expect(problem).toContain("the check failed");
+         expect(/__x|__g[0-9]/.test(problem!)).toBe(false);
       } finally {
          destinations = previous;
       }

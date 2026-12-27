@@ -4657,7 +4657,17 @@ export class ExtractBinder {
    private boundToRead(declared: string): Promise<Connection | undefined> {
       const name = declared.split(".")[0];
       return this.lookup(name).catch((error: unknown) => {
-         throw asUnreadableCatalog(error, name);
+         const answered = asUnreadableCatalog(error, name);
+         if (answered !== error) {
+            logger.warn("An extract's managed database could not be opened", {
+               connectionName: name,
+               code: errorCodeOf(error),
+               error:
+                  withheldFatalMessage(error) ??
+                  redactSecrets(errMessage(error)),
+            });
+         }
+         throw answered;
       });
    }
 
