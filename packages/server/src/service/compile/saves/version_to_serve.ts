@@ -92,6 +92,7 @@ function bindingOver(
                entries.map((entry, i) => ({
                   compiled: compiledFileOf(paths[i], entry.saved),
                   facts: served.factsOf(files[i].key),
+                  needsImports: entry.saved.needsImports,
                   shareQueryModel: (materializer) =>
                      entry.model().share(materializer),
                })),

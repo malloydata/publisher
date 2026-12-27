@@ -80,13 +80,16 @@ export async function withModel<R>(
    modelPath: string,
    run: (model: Model | undefined) => R | Promise<R>,
 ): Promise<R> {
-   return withModels(pkg, [modelPath], ([model]) => run(model));
+   return pkg.modelsInUse
+      ? pkg.modelsInUse.useOne(modelPath, run)
+      : withModels(pkg, [modelPath], ([model]) => run(model));
 }
 
 /**
  * {@link withModel} for several files whose models are read against each
  * other. They are all of one load of the package, never some from before a
- * reload and some from after, and all in memory until `run` ends.
+ * reload and some from after, and all in memory until `run` ends, with those of
+ * every file that they import.
  */
 export async function withModels<R>(
    pkg: ReadsModels,

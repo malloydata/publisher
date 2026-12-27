@@ -27,6 +27,8 @@ export interface ModelInUse {
    compiled: CompiledFile;
    /** What this version has worked out about it. It stays when the model leaves memory. */
    facts: ModelFacts;
+   /** Only `false` says that a query needs no model of a file that this one imports. */
+   needsImports?: boolean;
    /** Has queries on `materializer`, which is of this model, use the one query model of it. */
    shareQueryModel(materializer: ModelMaterializer): Promise<void>;
 }

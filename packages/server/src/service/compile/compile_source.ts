@@ -141,7 +141,7 @@ import {
    undescribableParameterDefaults,
 } from "../model/model_info";
 import { overlayKey } from "../core/overlay_key";
-import { withModel } from "../package/load_package";
+import { withModels } from "../package/load_package";
 import { withPackageSandboxUse } from "../duckdb/package_sandbox_use";
 import {
    overlayByUrl,
@@ -394,8 +394,10 @@ async function compileSourceWork(
       // Locked variant: an unversioned compile already holds the package mutex.
       const pkg = versioned ?? (await host.loadPackageLocked(packageName));
       const gatePath = pkg.gateModelPath(modelName);
-      // The whole compile reads this one model, so it runs inside.
-      return withModel(pkg, gatePath, (model) =>
+      // The whole compile reads this one model, so it runs inside. The text may
+      // declare what the saved model does not, and its checks then ask for the
+      // models of the files that it imports.
+      return withModels(pkg, [gatePath], ([model]) =>
          compileOver(versioned, pkg, { model, exact: gatePath === modelName }),
       );
    };

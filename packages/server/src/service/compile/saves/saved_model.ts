@@ -40,6 +40,7 @@ import {
 } from "../../entities/plan";
 import type { FilterDefinition } from "../../governance/filter";
 import { gateGivenSource } from "../../governance/given";
+import { needsImports } from "../../governance/needs_imports";
 import {
    authorSqlInventory,
    type AuthorSqlInventory,
@@ -105,6 +106,8 @@ export interface SavedModel
    /** The columns each entry point's access rule reads. */
    gateUsage: [source: string, paths: string[][]][];
    governsAccess: boolean;
+   /** Whether a query reads the models of the files that this one imports. */
+   needsImports: boolean;
    /** The compiler's own warnings. */
    problems: Model["problems"];
    annotationFindings: ReturnType<typeof modelAnnotationFindings>[number][];
@@ -227,6 +230,13 @@ export async function savedModelOf(
       gateWarnings: checked.warnings,
       gateUsage: [...checked.gateUsage],
       governsAccess: governsAccess(model),
+      needsImports: needsImports([
+         model,
+         ...codeCells.flatMap(({ modelDef, query }) => [
+            modelDef,
+            query?.queryDef,
+         ]),
+      ]),
       problems: file.problems ?? compiled.problems,
       annotationFindings: cells
          ? [

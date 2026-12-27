@@ -7212,7 +7212,9 @@ export class Package implements LoadGatedPackage {
    }
 
    /** Of a version that keeps no model in memory: how `withModel` reads them. Absent: {@link getModel} does. */
-   public get modelsInUse(): Pick<ModelsInUse, "use" | "inUse"> | undefined {
+   public get modelsInUse():
+      | Pick<ModelsInUse, "use" | "useOne" | "inUse">
+      | undefined {
       return this.held;
    }
 
@@ -8389,10 +8391,13 @@ export class Package implements LoadGatedPackage {
    }
 
    public async getModelFileText(modelPath: string): Promise<string> {
-      return this.withModels([modelPath], ([model]) => {
+      const textOf = (model: Model | undefined) => {
          if (!model) throw new Error(`Model not found: ${modelPath}`);
          return model.getFileText(this.packagePath);
-      });
+      };
+      return this.held
+         ? this.held.useOne(modelPath, textOf)
+         : textOf(this.getModel(modelPath));
    }
 
    /**

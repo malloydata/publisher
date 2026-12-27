@@ -281,7 +281,9 @@ DuckDB, and on an empty disk.
 
 1. **Find the version's record.** It is always there.
 2. **Take its binding as it is now.** The query keeps it to its end.
-3. **Get the entries** of the model file and of the files it imports, from memory or from disk.
+3. **Get the entry** of the model file, from memory or from disk. The entries of the files it imports are read too when a
+   check of the query may ask for them: the model holds an access rule, a `#(filter)` or a source with a `where:`, or
+   reads a stored table. The save says so, and one that does not say it reads them all.
 4. **If there is a form for this file,** compile the query's text against it. That shows every source the query reaches. The
    form answers only if each of them passes. A source read from a stored table needs that table bound, fresh and present, on
    a connection that still points where the table was built. A source that the form reads live must be one that may answer

@@ -2,29 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ModelRefusedError, ServiceUnavailableError } from "../../errors";
 import { answerTo, everyQuery } from "../../test_helpers/every_query";
-import { wholeSavesOf } from "../../test_helpers/models_from_saves";
+import { heldPackage, savedPackage } from "../../test_helpers/held_package";
 import { makeVersion, servedVersion } from "../../test_helpers/saved_version";
-import { ModelsInMemory } from "../compile/saves/models_in_memory";
-import { SaveStore } from "../compile/saves/save_store";
-import { VersionFiles } from "../compile/saves/version_file";
-import { VersionRecord } from "../compile/saves/version_record";
 import { toList } from "../compile/saves/version_to_list";
-import { toServe } from "../compile/saves/version_to_serve";
-import { writeVersionFile } from "../compile/saves/whole_saves";
 import { finishFinding } from "../inputs/binding_check";
 import { recordVerdicts } from "../inputs/binding_record";
 import type { InputState } from "../inputs/checker";
 import type { InputContract, VersionContract } from "../inputs/contract";
 import { findingsOf, standingOf } from "../inputs/input_state";
 import type { LiveChecks } from "../inputs/live_checks";
-import { ModelCache } from "../model/model_cache";
 import { withModel } from "./load_package";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "./package";
@@ -51,60 +43,13 @@ function written(name: string, files: Record<string, string>): string {
    return folder;
 }
 
-/** The package in `folder` of the version `record`, whose saves are in `directory`. */
-async function heldPackage(
-   folder: string,
-   directory: string,
-   record: VersionRecord,
-   maxBytes: number,
-   more: Partial<Parameters<typeof Package.ofVersion>[0]> = {},
-) {
-   const cache = new ModelCache({ maxBytes });
-   const pkg = await Package.ofVersion({
-      environmentName: "env",
-      packageName: path.basename(folder),
-      folder,
-      ...more,
-      connections: () => new MalloyConfig({ connections: {} }),
-      version: toServe(
-         record,
-         new ModelsInMemory(new SaveStore(directory), cache),
-         () => async () => {
-            throw new Error("Its saves are whole.");
-         },
-      ),
-   });
-   return { pkg, cache, record };
-}
-
 /** The package in `folder` from its saves, with room for `maxBytes` of models. */
 async function served(
    folder: string,
    maxBytes: number,
    more?: Parameters<typeof heldPackage>[4],
 ) {
-   const environmentName = "env";
-   const packageName = path.basename(folder);
-   const directory = fs.mkdtempSync(path.join(root, "saves-"));
-   const duckdb = new DuckDBConnection("duckdb", ":memory:", folder);
-   const saves = await wholeSavesOf(folder, directory, duckdb);
-   await duckdb.close();
-   const { listing } = await Package.listVersion({
-      environmentName,
-      packageName,
-      folder,
-      ...toList(directory, saves),
-   });
-   const versions = new VersionFiles(directory);
-   const { key } = (await writeVersionFile(versions, {
-      ...saves,
-      contentHash: "content",
-      listing,
-   }))!;
-   const file = await versions.get(key);
-   if (!file.found) throw new Error(file.reason);
-   const record = new VersionRecord();
-   record.compile({ key, version: file.version });
+   const { directory, record } = await savedPackage(folder);
    return heldPackage(folder, directory, record, maxBytes, more);
 }
 

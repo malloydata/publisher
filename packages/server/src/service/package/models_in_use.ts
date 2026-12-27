@@ -39,7 +39,10 @@ class ModelsOfBinding {
    private readonly boundaries: Map<string, QueryBoundaryPolicy>;
    /** By the model in memory, so a `Model` goes when that does. */
    private readonly models = new WeakMap<object, Model>();
-   private readonly inUse = new Map<string, { model: Model; uses: number }>();
+   private readonly inUse = new Map<
+      string,
+      { model: Model; uses: number; needsImports?: boolean }
+   >();
 
    constructor(
       private readonly parts: ModelsInUseParts,
@@ -61,6 +64,11 @@ class ModelsOfBinding {
       return this.inUse.get(path)?.model;
    }
 
+   /** So for a file whose save does not say plainly that it needs none. */
+   needsImports(path: string): boolean {
+      return this.inUse.get(path)?.needsImports !== false;
+   }
+
    async use<R>(
       paths: readonly string[],
       run: () => R | Promise<R>,
@@ -75,15 +83,23 @@ class ModelsOfBinding {
       const readable = paths.filter((path) => !errors.has(path));
       return this.binding.use(readable, async (used) => {
          const held: string[] = [];
-         const hold = (path: string, make: () => Model) => {
+         const hold = (
+            path: string,
+            make: () => Model,
+            needsImports?: boolean,
+         ) => {
             const now = this.inUse.get(path);
             if (now) now.uses++;
-            else this.inUse.set(path, { model: make(), uses: 1 });
+            else this.inUse.set(path, { model: make(), uses: 1, needsImports });
             held.push(path);
          };
          try {
             readable.forEach((path, i) =>
-               hold(path, () => this.modelOf(path, used[i])),
+               hold(
+                  path,
+                  () => this.modelOf(path, used[i]),
+                  used[i].needsImports,
+               ),
             );
             for (const [path, error] of errors) {
                hold(path, () => failed(path, error, this.policy));
@@ -142,22 +158,60 @@ export class ModelsInUse {
       return models;
    }
 
-   /** What `run` answers over the models at `paths`: undefined where there is no such file. */
+   /**
+    * What `run` answers over the models at `paths`: undefined where there is no such file.
+    * Those of the files that they import are in use too.
+    */
    use<R>(
       paths: readonly string[],
       run: (models: (Model | undefined)[]) => R | Promise<R>,
    ): Promise<R> {
+      return this.usingNow((now) =>
+         now.use(this.withImports(paths), () =>
+            run(paths.map((path) => now.get(path))),
+         ),
+      );
+   }
+
+   /**
+    * {@link use} for one file. The files that it imports are read only when a query of it
+    * may need them, so that a large version does not fill the memory with files that
+    * nothing reads.
+    */
+   useOne<R>(
+      path: string,
+      run: (model: Model | undefined) => R | Promise<R>,
+   ): Promise<R> {
+      if (!this.version.paths.includes(path)) {
+         return this.use([path], ([model]) => run(model));
+      }
+      return this.usingNow((now) => {
+         const answer = () => run(now.get(path));
+         return now.use([path], () =>
+            now.needsImports(path) || this.readsStoredTables(path)
+               ? now.use(this.withImports([path]), answer)
+               : answer(),
+         );
+      });
+   }
+
+   private usingNow<R>(read: (now: ModelsOfBinding) => Promise<R>): Promise<R> {
       const { now } = this;
       this.used.set(now, (this.used.get(now) ?? 0) + 1);
-      return now
-         .use(this.withImports(paths), () =>
-            run(paths.map((path) => now.get(path))),
-         )
-         .finally(() => {
-            const left = this.used.get(now)! - 1;
-            if (left > 0) this.used.set(now, left);
-            else this.used.delete(now);
-         });
+      return read(now).finally(() => {
+         const left = this.used.get(now)! - 1;
+         if (left > 0) this.used.set(now, left);
+         else this.used.delete(now);
+      });
+   }
+
+   /**
+    * So where the version does not say which files read one. It names no notebook, which
+    * is answered live and has no copy to serve.
+    */
+   private readsStoredTables(path: string): boolean {
+      const { stored } = this.version;
+      return !stored || "failed" in stored || path in stored.reached;
    }
 
    /**
