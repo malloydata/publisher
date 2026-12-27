@@ -727,6 +727,20 @@ def report_paths(base: str, environment: str, package: str, version: str | None 
     return [r["path"] for r in got or [] if isinstance(r, dict) and r.get("path")]
 
 
+def notebook_text(base: str, environment: str, package: str, path: str) -> str:
+    """What a served `.malloynb` holds, each cell by its type and text: no model route answers for one, and its report
+    does. "" when the server does not give it."""
+    try:
+        got = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                             f"{urllib.parse.quote(package)}/reports/{urllib.parse.quote(path, safe='')}")
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            raise
+        return ""
+    book = got.get("notebook") if isinstance(got, dict) else None
+    return "\n".join(f">>>{c.get('type')}\n{c.get('text')}" for c in (book or {}).get("notebookCells") or [])
+
+
 def skill_sets(base: str, environment: str, package: str) -> dict[str, str] | None:
     """Each skill set a Publisher serves of a package, with the hash of its files. None when it does not say."""
     try:

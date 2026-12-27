@@ -248,6 +248,8 @@ answerer: `R measure` refuses otherwise.
 - **A caveat on a run**, when a reader must know something before trusting
   it (a flaw planted on purpose for a demo): `R begin --caveat "..."`, or
   `R caveat --text "..."` while the run is open. Plain words, never a golden.
+  `R measure` adds one itself when it could not compare a file with the published
+  version, and `R end` prints the caveat for your reply.
 - **A change stored by hand**: `R model-edit` stores one change from the
   model repo (`--base` to `--commit`) or a diff file (`--diff`). Use it for a
   candidate recorded before R stored changes, or a diff you set aside by hand,

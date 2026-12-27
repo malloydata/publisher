@@ -11720,7 +11720,9 @@ class ServedGuardTest(Base):
             for changed in ({"diff": diff.replace("// kept", "// other")}, {"diff": ""}, {"truncated": "true"}):
                 with self.subTest(changed):
                     rows["model_edit"] = [{**edit, **changed}]
-                    self.assertIn("This may be the edit that workflow run old kept", self.refused("measure"))
+                    msg = self.refused("measure")
+                    self.assertIn("This may be the edit that workflow run old kept", msg)
+                    self.assertIn("Or, if it is this run's own edit, open a candidate for it (R candidate)", msg)
             rows["model_edit"] = []
             self.assertIn("(old_c1: its files are not in the record), or someone else's", self.refused("measure"))
             for row in ({**edit, "files": "pkg/other.malloy"}, {**edit, "pr_url": "https://pr/1"}):
@@ -11734,8 +11736,8 @@ class ServedGuardTest(Base):
         st = record.State(workflow="w", candidates={"1": {"id": "w_c1", "last": "kept"}})
         said = record.end_words(st, "improve-quality", "done", "", compared=True)
         self.assertIn("A kept edit has no pull request recorded, so it still needs publishing: open one", said)
-        self.assertIn("The next run on this package will stop until the edit is published or discarded from the draft. "
-                      "Say so in your reply.", said)
+        self.assertIn("The next run on this package will stop until the edit is published or discarded from the draft (a "
+                      "latency run goes on when only descriptions differ). Say so in your reply.", said)
         self.assertNotIn("will stop", record.end_words(st, "improve-quality", "done", ""))
         st["candidates"]["1"]["last"] = "dropped"
         self.assertNotIn("publish", record.end_words(st, "improve-quality", "done", "", after="", compared=True))
@@ -11917,15 +11919,63 @@ class ServedGuardTest(Base):
                     self.assertIn("is not its published version: hidden.malloy differ", self.refused("measure"))
                     draft()
                     editor = False
+                    self.R("caveat", "--text", "Planted flaw")
                     self.assertEqual(self.R("measure")[0], 0)
-                    self.assertIn("compared with its published version in part", self.err)
-                    self.assertIn("were not compared: hidden.malloy", self.err)
+                    part = "compared with the published version in part: hidden.malloy could not be compared"
+                    self.assertIn(part, self.err)
+                    self.assertEqual(self.state()["workflow_row"]["caveat"], f"Planted flaw; {part}")
+                    self.R("end", "--status", "stopped", "--reason", "turn_limit")
+                    self.assertIn(f"Caveat, for your reply: Planted flaw; {part}.", self.err)
                     editor = True
                     continue
                 self.assertEqual(self.R("measure")[0], 0)
                 self.assertIn("only in descriptions, which change no query's time: hidden.malloy", self.err)
                 editor = False
                 self.assertIn("it does not show the text of hidden.malloy", self.refused("measure"))
+
+    def test_an_old_notebook_is_compared_as_a_real_server_gives_it(self):
+        """No model route answers for a .malloynb, so a latency run on an unchanged package that held one was refused."""
+        import history_server
+        history_server.need_server(self)
+        record.publisher_rest.get_json = self._http
+        home = self.tmp.resolve() / "real"
+        draft, live = home / "draft" / TARGET, home / "live" / TARGET
+        (draft / "nb").mkdir(parents=True)
+        book = '>>>markdown\n# Old\n>>>malloy\nimport "../m.malloy"\n>>>malloy\nrun: s -> { aggregate: n }\n'
+        (draft / "publisher.json").write_text(json.dumps({"name": TARGET, "version": "1.0.0"}))
+        (draft / "m.malloy").write_text('source: s is duckdb.sql("select 1 as a") extend { measure: n is count() }\n')
+        (draft / "nb" / "old.malloynb").write_text(book)
+        shutil.copytree(draft, live)
+        subprocess.run(["git", "init", "-q", str(draft)], check=True)
+        server = history_server.Served(home / "server", package=draft)
+        self.addCleanup(server.stop)
+        url = f"http://127.0.0.1:{server.port}"
+        for path, body in (("", {"name": "e"}), ("/e/packages", {"name": TARGET, "location": str(live)})):
+            urllib.request.urlopen(urllib.request.Request(f"{url}/api/v0/environments{path}", json.dumps(body).encode(),
+                                                          {"Content-Type": "application/json"}), timeout=120).close()
+        (self.set / "eval.toml").write_text(
+            f'[model]\nenvironment = "default"\npackage = "{TARGET}"\npublisher = "{url}"\nrepo = "{draft}"\n'
+            f'[published]\npublisher = "{url}"\nenvironment = "e"\n')
+        real, text = record.identity_or_none, record.publisher_rest.notebook_text
+        no_hash = lambda b, e, t: {**(real(b, e, t) or {}), **({"sourceContentSha": None} if e == "e" else {})}  # noqa: E731
+        kept = lambda b, e, t, p: "" if e == "e" else text(b, e, t, p)  # noqa: E731
+        quality, latency = ("begin", "--task", "measure-quality", "--target", TARGET), \
+            ("begin", "--task", "measure-latency", "--target", TARGET)
+        with mock.patch.object(record, "identity_or_none", no_hash):
+            for begin in (quality, latency):
+                self.R(*begin)
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("matches its published version", self.err)
+            (draft / "nb" / "old.malloynb").write_text(book.replace("aggregate: n", "aggregate: n; where: a > 0"))
+            self.assertIn("is not its published version: nb/old.malloynb differ", self.refused("measure"))
+            with mock.patch.object(record.publisher_rest, "notebook_text", kept):   # a host that does not give it
+                self.R(*latency)
+                for _ in range(2):
+                    self.assertEqual(self.R("measure")[0], 0)
+                    self.assertIn("in part: nb/old.malloynb could not be compared", self.err)
+                self.assertEqual(self.state()["workflow_row"]["caveat"].count("could not be compared"), 1)
+            self.R(*quality)      # an answerer reads no notebook
+            self.assertEqual(self.R("measure")[0], 0)
 
     def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
         self.on_published()
