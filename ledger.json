@@ -1,0 +1,150 @@
+{
+  "release": "0.30.2",
+  "previous": "0.30.1",
+  "plan": "this ledger (patch plan). One fix, #3329: a stored source can be built from the wrong table (wrong data). Cut from main at cc769f0c068ff2aba8a38ffd62d51946822882f0, the commit 0.30.1 was released from. People do: the maintainer approves the landing PR's head and says yes to publish; a repository admin lifts hold-release and dispatches the release.",
+  "patchGates": "patch-gate.mjs v0.30.1 against the branch, with no finding; plan level patch, no breaking title and no changeset above patch",
+  "caps": {
+    "fixes": 5
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "cut",
+      "dependsOn": [],
+      "inputs": {
+        "branch": "release/0.30.2",
+        "from": "cc769f0c068ff2aba8a38ffd62d51946822882f0"
+      },
+      "doneCheck": "release/0.30.2 is on origin at the main commit named here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "cc769f0c068ff2aba8a38ffd62d51946822882f0"
+      },
+      "evidence": [
+        "pushed 2026-12-27, at the commit v0.30.1 names"
+      ]
+    },
+    {
+      "id": "fix-3329",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3329,
+        "title": "A stored source is built from the table of the stored source it reads, also when another has the same SQL"
+      },
+      "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.2",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "same_sql_build_reads.spec.ts",
+      "rolloutCheck": "packages with two stored sources of the same SQL and different tables are listed; each stored source that reads one of them has, in its manifest entry's builtFrom, the table of the source it names, or was built again with forceRefresh"
+    },
+    {
+      "id": "branch-green",
+      "dependsOn": [
+        "fix-3329"
+      ],
+      "inputs": {},
+      "doneCheck": "Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "branch-green"
+      ],
+      "inputs": {},
+      "doneCheck": "landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {},
+      "doneCheck": "the three release gate marks pass on the landing commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "comment on #2227 names the commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "the maintainer's yes to publish; 0.30.2 on npm and Docker; hold-release set again",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "the fix's rollout check passed downstream; #3329 is updated with a link to the release",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "sync-release-branch",
+      "dependsOn": [
+        "confirm"
+      ],
+      "inputs": {
+        "minor": "0.31"
+      },
+      "doneCheck": "main merged into release/0.31 through a sync PR",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": [],
+  "waivers": []
+}
