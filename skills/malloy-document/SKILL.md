@@ -55,24 +55,43 @@ dimension:
   store_city is city
 ```
 
-Tag the dimension that holds what people say, not only the code: when users ask about "Packers" and `team_code` stores `GB`, tag the team name as well. A search for "Packers" over the codes alone returns the right field with a wrong value, or none.
+**Index what people say, not a code.** When users ask about "Packers" and `team_code` stores `GB`, tag the team name. An indexed code can return a wrong match: with two-letter country codes indexed, a search for "Canada" returned `US`. Say what the codes mean in the code field's `#(doc)`, and tag it only when people type the code.
 
-A local server reads each `#(index)` dimension's values when it builds its index, and keeps at most 5,000 per dimension, the most frequent. Check a tag worked with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds.
+**A local index keeps at most 5,000 values per dimension**, the ones on the most rows. A search for a value it left out returns a wrong near match or nothing, never an error. So count the values before you tag:
 
-**When the local index cannot read a source, or should read less of it (local development only).** Givens listed in the server's `publisher.config.json` are passed to every value read:
-
-```json
-"retrieval": { "dimensionValues": { "givens": {
-  "storefront": { "REGION": ["West"] }
-} } }
+```malloy
+run: observations -> { aggregate: names is count(species_name) }
 ```
 
-A source whose model filters on a listed given is read with that value, so its values come only from the matching rows. A source that does not use the given is read whole. Reach for it in two cases:
+At 5,000 or fewer, tag the dimension. Over 5,000, use the first of these that fits:
 
-- A source is gated by a given (`#(access_filter) report_id = $REPORT_ID`) or filters on one with no default. With nothing listed, the index skips it and the server log names the setting to add.
-- A source is too large to read on every local build. If its model does not filter on a given yet, add one with a default that keeps every row (`given: REGION :: filter<string> is f''` and `where: region ~ $REGION`), so queries that pass nothing still see every row. Then list the slice you want.
+1. **Tag the name where the facts use it, not on the full lookup table.** Each name is on one row of a lookup table, so "the most rows" picks nothing useful there. One bird taxonomy has 17,064 names: the index kept 5,000 and lost a very common bird. Only 919 of the names occur in the sightings, and a dimension on that source indexed them all. Take the tag off the lookup table.
 
-Write each value the way the data stores it: a value that matches no rows indexes nothing, with no warning. The setting takes a restart, never ships with a package, and hosted Credible ignores it. Full rules: docs/configuration.md, "Narrowing the value index for local development".
+   ```malloy
+   source: observations is duckdb.table('data/observations.parquet') extend {
+     join_one: species on species_code = species.species_code
+     dimension:
+       #(index)
+       #(doc) Common name of the bird that was seen
+       species_name is species.common_name
+   }
+   ```
+
+2. **For local work, index a slice.** Filter the source on a given whose default keeps every row, so other queries do not change: `given: REGION :: filter<string> is f''` and `where: region ~ $REGION`. Then list the slice in the server's own `publisher.config.json`, and restart:
+
+   ```json
+   "retrieval": { "dimensionValues": { "givens": {
+     "storefront": { "REGION": ["West"] }
+   } } }
+   ```
+
+   Each listed value is a read of its own that keeps up to 5,000, and a package may list at most 50 combinations. Write each value the way the data stores it: one that matches no rows indexes nothing, with no warning. This file is never published with a package, so it changes only your local index.
+
+3. **Raise the limit** in the package's `publisher.json`: `"retrieval": { "fcj": { "valueCap": 20000 } }`. Every value more is read from the database and, with an embedding provider, sent to it. Stay under 100,000, the most rows a query may return by default (`query.maxRows`): a longer read fails and indexes nothing.
+
+One read may take 60 seconds, and all the reads of a build 300 seconds.
+
+**Check what the index holds.** The server log line "Built the search index" lists, under `report.values`, the dimensions that were `cut` at the limit, `skipped` (not read, with the reason and often the fix) and `failed` (out of time or the server was busy: read again later). A source gated by a given is skipped until its values are listed as in 2. Then search for a value you know with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds. Full rules: docs/configuration.md, "Dimension value search".
 
 ### Writing Doc Strings for Retrieval
 

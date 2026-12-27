@@ -363,8 +363,17 @@ share of the slow runs. **Only suggest a new source.** A person writes and merge
 it, and a later run may measure it: a mistake there shows a caller rows that are
 not theirs. A gate that comes through a join has no such way out.
 
-Say in the reply which source, its share, the gate's fields, the slow queries
-that would move, and this checklist. **No script checks any of it.**
+**Predict what each suggested source would save.** Write it in a file as in
+step 2 above: `rows` is what it would hold for every caller, not for one
+given's value, `answers` the slow queries that would move, and `build_ms` the
+slowest of them. Then `R exec -- EVAL simulate --set <set> --from <base replay>
+--tables <file>` and `R options --simulation <its folder>`, with no `R
+candidate`. `--tables` replaces the proposals, so compare its line (not
+`fastest`, which leaves it out) with the first simulation's options.
+
+Say in the reply which source, its share, its prediction, the gate's fields,
+the slow queries that would move, and this checklist. **No script checks the
+checklist.**
 
 - The new source has the same gate as the one it replaces, word for word,
   written above `source:`.
@@ -414,7 +423,10 @@ non-production host (`<target>_test`), let the host build, then confirm with
 
 **Reply:** lead with the largest saving, even when it needs a change to the
 model or to the calling application. Label each number: *counted* (from the
-log), *predicted* (the simulator's) or *measured* (a replay's). Then: this run's
+log), *predicted* (the simulator's) or *measured* (a replay's). Rank each
+source you suggest among the options, as "predicted, a person writes it". With
+no prediction, say so and why, and never say that no table comes close to
+another option, such as reusing answers in the application. Then: this run's
 page in the history app; the goal and limits used;
 each option's p50 and p95 before and after, build time against the budget,
 and why chosen or not; the chosen option's predicted (and, after step 7,
