@@ -115,11 +115,7 @@ function compareFigures(old: LoadedRun, cur: LoadedRun): Compared[] {
    const figures = new Set([...after.keys(), ...before.keys()]);
    // A bar whose check ran and that neither side has a figure for is no data,
    // not a pass. Off Linux no memory is read (lib/proc.ts), so none is missing.
-   const ran = new Set(
-      [...old.checks, ...cur.checks]
-         .filter((c) => c.outcome !== "pending")
-         .map((c) => c.id),
-   );
+   const ran = new Set([...old.checks, ...cur.checks].map((c) => c.id));
    for (const [bar] of BASELINE_BARS) {
       if (
          ran.has(bar.split(" ")[0]!) &&
