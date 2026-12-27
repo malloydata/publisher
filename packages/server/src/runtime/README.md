@@ -27,7 +27,7 @@ reference is the `malloy-html-data-apps` skill's
 /api/v0/environments/<env>/packages/<pkg>/models/<path>/query`; `opts`
   takes `environment`, `package`, `sourceName`, `queryName`, `givens`,
   `versionId`, the legacy `filterParams` and `bypassFilters`, and a `meta`
-  object filled with `servedFrom`, `path` and `executionTimeMs`.
+  object filled with `servedFrom`, `path`, `executionTimeMs` and `versionId`.
 - `model(modelPath, opts?)`: the model's sources and their docs.
 - `packageResource(name, opts?)`: `build-plan` or `materializations`.
 - `embed(selector, { src, height?, token? })`: frame a data app in a host
@@ -64,7 +64,8 @@ colour scheme, live reload), each a no-op when it does not apply:
   `/environments/<env>/packages/<pkg>/…` (the Console's viewer) or
   `/apps/<env>/<pkg>/…` (a hosted embed surface).
 - **Version pinning.** A page opened with `?versionId=` keeps querying its
-  own package at that version (`publisher.pin.spec.ts`).
+  own package at that version when the package has it, and otherwise at the
+  latest (`publisher.pin.spec.ts`).
 - **Live reload.** Only on the viewer URL: it subscribes to the package's
   `…/events` Server-Sent Events stream and reloads the page when the model
   or a file it loaded changes (`publisher.liveReload.spec.ts`).

@@ -25,7 +25,7 @@ It does not answer a request; that is [`../search/`](../search/). It does not re
 - **`FcjState`** ([`fcj_state.ts`](fcj_state.ts)): the build state of one `Package` instance. `building` (with progress) → `ready` (holding the `FcjIndex`) or `error` (with `failedAt`). A `ready` state can carry a pending rebuild: `rebuildAt` after failed value reads or a failed rebuild, `valuesDueAt` for live-source values coming due, and `lacked` when a credential file held no key at build time. A failure also keeps a digest of the credentials it ran under (`failedWith`). A request that finds the rebuild due starts it behind the serving index.
 - **`EmbeddingIndexStatus`** ([`embedding_index.ts`](embedding_index.ts)): what the status route reports: `lexical`, `indexing`, `ready` or `error`, with row counts and the engine's own state under `fcj`.
 - **`DocParts`** ([`doc_parts.ts`](doc_parts.ts)): a doc split into `what` (searched), `values`, `rules` and `examples` (shown only to the judge, never embedded).
-- **`IndexedValue`** ([`values_index.ts`](values_index.ts)): a value of an `#(index)` dimension, held in memory, with the partition key it was read under for a gated source.
+- **`IndexedValue`** ([`values_index.ts`](values_index.ts)): a value of an `#(index)` dimension, or one a doc lists (`origin` is `data` or `doc`), held in memory, with the partition key it was read under for a gated source.
 - **`ValueRefresh`** ([`value_refresh.ts`](value_refresh.ts)): when a live-source dimension's values are re-read (its own window, the package window or schedule, else every 24 hours). See [docs/freshness.md](../../../../../docs/freshness.md).
 
 ## Architecture
@@ -41,7 +41,7 @@ vectors -> value vectors -> keyword index
 - [`derived_text.ts`](derived_text.ts) writes each node's search text from its name, doc and surroundings.
 - [`questions.ts`](questions.ts) asks the chat model for three questions per field and view; each is embedded as its own row.
 - [`vectors.ts`](vectors.ts) syncs embedding rows by text hash and holds them in memory as unit vectors.
-- [`values_index.ts`](values_index.ts) reads `#(index)` dimensions through the normal query path (`../search/values.ts`), so every gate applies.
+- [`values_index.ts`](values_index.ts) reads `#(index)` dimensions through the normal query path (`../search/values.ts`), so the gate of the source each value is read through applies.
 - [`keyword.ts`](keyword.ts) builds an in-memory BM25 index; nothing is stored.
 
 Beside that pipeline, [`engine_state.ts`](engine_state.ts) has [`source_summaries.ts`](source_summaries.ts) write a paragraph and a one-line label per source (when the package turns summaries on), and passes the stored ones into the build.
@@ -50,7 +50,7 @@ A step that needs the chat model and cannot get it is skipped and named in the b
 
 Concurrency: [`engine_state.ts`](engine_state.ts) runs every build on the registry's one `SerialQueue`, because the embedding provider's rate limit belongs to the process. The state is held per `Package` in a `WeakMap`; a reload is a new `Package` and gets a new build. A request never waits on a build: it answers `indexing`. A failed build is retried by a request after `PROVIDER_FAILURE_COOLDOWN_MS`, or at once when a credential file changed since that build started.
 
-Persistence: rows go to the catalog database (`publisher.db`). The engine tables are listed in `ENGINE_TABLES` (`doc_parts`, `node_questions`, `catalog_embeddings`, `value_embeddings`, `dimension_value_reads`); the catalog itself lives only in memory; summaries go to `source_summaries`. [`row_diff.ts`](row_diff.ts) writes a table as a diff inside the caller's transaction. LLM output is cached by input, prompt and model hash (`../llm/llm_cache.ts`). [`purge.ts`](purge.ts) deletes all of a package's rows in one transaction, including the tables an earlier release wrote (`entity_embeddings`, `entity_keyphrases`, and `RETIRED_ENGINE_TABLES`, among them `dimension_values`, which holds warehouse values).
+Persistence: rows go to the catalog database (`publisher.db`). The engine tables are listed in `ENGINE_TABLES` (`doc_parts`, `node_questions`, `catalog_embeddings`, `value_embeddings`, `dimension_value_reads`); the catalog itself lives only in memory; summaries go to `source_summaries`. [`row_diff.ts`](row_diff.ts) writes a table as a diff inside the caller's transaction. LLM output is cached by input, prompt and model hash (`../llm/llm_cache.ts`). [`purge.ts`](purge.ts) deletes a package's or an environment's rows in one transaction: from every table in `ENGINE_TABLES`, from `source_summaries`, and from those of `RETIRED_ENGINE_TABLES` (`catalog_nodes`, `catalog_edges`, `dimension_values`) that still exist. It does not touch `entity_embeddings` and `entity_keyphrases`, which nothing writes any more: migration 0033 emptied them.
 
 Dependencies in: [`../model/`](../model/), [`../llm/`](../llm/README.md), `../search/values.ts` and `../search/value_match.ts`, `service/package`, `service/materialization` (freshness), `storage/duckdb`. Dependencies out: [`../search/`](../search/), [`../service.ts`](../service.ts), [`../registry.ts`](../registry.ts), `mcp/tools/search_database_schema_tool.ts`, `test_helpers/`.
 

@@ -44,10 +44,11 @@ does not act on a value; the subsystem that owns the setting does.
    - [`timeouts.ts`](timeouts.ts): `statementTimeoutFor` (`usecases/`) and
      `MAX_STATEMENT_TIMEOUT_MS` (`service/connections/`, `service/sessions/`).
    - [`retrieval_defaults.ts`](retrieval_defaults.ts): the `retrieval` block's
-     defaults, used by `retrieval/`, `retrieval/llm/`, `retrieval/search/`.
+     defaults, used by `settings/retrieval_config.ts`, `retrieval/llm/`
+     and `retrieval/search/`.
    - [`provider_names.ts`](provider_names.ts): `PROVIDER_NAMES`,
      `EMBEDDING_PROVIDER_NAMES`, `defaultOpenAiBaseUrl`, read by
-     `config.ts` and `retrieval/llm/`.
+     `config.ts`, `settings/retrieval_config.ts` and `retrieval/llm/`.
 - [`storage.ts`](storage.ts) also exports `availableCpus`, which the
   `duckdb.threads` default uses, and `cpuLimit` (the CPU this process may use,
   unrounded), read by `service/server_root/resource_sampler.ts`.
@@ -62,8 +63,10 @@ It owns the entries, each a `Setting` built by `setting()` in
 
 A **retired setting** (`RetiredSetting` in [`retired.ts`](retired.ts)) keeps
 the variables, flags and file path it shipped under, and `now`, what happens
-instead. A name still set is warned about at startup and ignored, unless the
-entry says it `becomes` a value of another setting.
+instead. A name still set is warned about at startup and ignored. The exception
+is a switch whose entry says it `becomes` a value of another setting: `false` is
+read as that value, and startup fails when the switch is neither true nor false,
+or is `true` while the other setting holds that value.
 
 ## Architecture
 

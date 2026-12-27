@@ -19,7 +19,7 @@ bun run packages/server/src/mcp/tools/docs_search/build_docs_index.ts <docs-dir>
 
 ## Domain model
 
-The asset's shape: `builtFrom` (the docs path it was built from), `docCount`, `index` (serialized lunr postings over `title`, boosted 4x, and `body`), and `store`, keyed by doc id, with each page's `title`, `path`, `url` and a one-line `excerpt`. Page bodies are not shipped.
+The asset's shape: `builtFrom` (where the docs came from), `docCount`, `index` (serialized lunr postings over `title`, boosted 4x, and `body`), and `store`, keyed by doc id, with each page's `title`, `path`, `url` and a one-line `excerpt`. Page bodies are not shipped.
 
 ## Architecture
 

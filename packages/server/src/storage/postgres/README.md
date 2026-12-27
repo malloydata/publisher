@@ -50,9 +50,11 @@ its last query or ping.
 - **One process per store.** `holdStoreLock()` takes a Postgres advisory lock
   keyed on the schema, on a session held until `close()`. `StorageManager`
   takes it before migrating. From then on every write runs on that session, so
-  none can land after the lock is gone. A lost lock is taken back by the next
-  write or ping. If another process took it meanwhile, this server refuses every
-  write (`StoreLockUnavailableError`) and stays not ready until it is restarted.
+  none can land after the lock is gone. Until the boot calls `opened()`, a
+  lost lock fails the statement and the boot starts over. After that, the next
+  write or ping takes it back; if another process took it meanwhile, this
+  server refuses every write (`StoreLockUnavailableError`) and stays not ready
+  until it is restarted.
 - **Health.** Each statement records whether the server answered.
   `startHealthPing` sends `SELECT 1` on its own interval (5 s by default),
   outside the statement queue. `catalog_health.ts` logs `store_unreachable` /

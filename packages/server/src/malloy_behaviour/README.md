@@ -5,9 +5,10 @@
 Specs that pin Malloy's own behaviour where Publisher depends on it or works
 around it. Each file is one finding, named by its id (`a14_…`, `g_p2_…`,
 `q5_…`). Its header says what Malloy does today, the upstream issue if one
-is filed, and which Publisher code to delete when Malloy changes. When a
-spec here starts failing, Malloy has changed: read the header, delete the
-workaround it names, and delete or update the spec.
+is filed, and what to do in Publisher when Malloy changes. When a
+spec here starts failing, Malloy has changed: read that spec's header and do
+what it says. Some name a workaround to delete, some say to update the pin and
+delete nothing, and some name no code.
 
 The findings cover:
 
@@ -22,9 +23,9 @@ The findings cover:
   wrapping, `malloyToQuery`, `isIntrinsic` (`q4`, `q5`, `q6`, `q16`, `q18`).
 - Persistence: `#@ persist` ignored on a table-shaped source (`f3`).
 
-It does not hold the workarounds themselves; each header names where its
-workaround lives (for example `service/core/` annotation readers,
-`service/model/ir/`, `service/entities/`).
+It does not hold the workarounds themselves; a header names where its
+workaround lives, if there is one (for example `service/core/` annotation
+readers, `service/model/ir/`, `service/entities/`).
 
 ## Interface
 
