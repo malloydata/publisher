@@ -22,7 +22,7 @@ import type {
    PackageName,
    VersionRef,
 } from "../core/identity";
-import type { SourceRefusedError } from "../../errors";
+import type { InputCheckPendingError, SourceRefusedError } from "../../errors";
 import type { ApiConnection } from "../package/model";
 import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -50,6 +50,12 @@ import type {
    ManifestEntry,
    RunManifestLoad,
 } from "./domain/types";
+
+/** Why a build may not read its inputs now; undefined when it may. */
+export type BuildRefusal =
+   | SourceRefusedError
+   | InputCheckPendingError
+   | undefined;
 
 /**
  * What a package version binds now, read live at each call: its database
@@ -148,13 +154,13 @@ export interface MaterializationPackage extends BuildPlanPackage {
       name: string,
       root: unknown,
       modelDef: unknown,
-   ): SourceRefusedError | undefined;
+   ): BuildRefusal | Promise<BuildRefusal>;
    /** Wait, for a few seconds at most, for the check {@link buildRefusal} may be waiting for. */
    firstInputCheck?(signal: AbortSignal | undefined): Promise<boolean>;
    /** {@link buildRefusal}, of an extract's query. */
    extractBuildRefusal?(
       planned: PlannedExtract,
-   ): SourceRefusedError | undefined;
+   ): BuildRefusal | Promise<BuildRefusal>;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its

@@ -15,6 +15,7 @@
  */
 
 import type { RunTargets } from "./target_checkpoints";
+import type { BuildRefusal } from "../host";
 import type { WriteTarget } from "../domain/serving_line";
 import type { ResumedTargets } from "./run_resume";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
@@ -120,7 +121,7 @@ export interface InstructedBuildOptions {
     */
    refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
    /** Why the source's inputs are refused, as the run found them (`MaterializationPackage.buildRefusal`). */
-   buildRefusal?: (source: PersistSource) => SourceRefusedError | undefined;
+   buildRefusal?: (source: PersistSource) => BuildRefusal;
    /**
     * The host instructed this run (orchestrated): a host-supplied upstream
     * entry the build cannot use is refused, not recomputed (see
