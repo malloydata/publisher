@@ -155,6 +155,9 @@ them.
   and key on every given. A reused answer writes no access record.
 - A query that reads `now` or a relative date is flagged (`relative_date`).
 
+A rewritten line may carry `when_empty`, the query its caller runs when this one
+returns no rows: the replay then runs both and adds their times (`fell_back`).
+
 A query that finds no data here has no time: the replay lists it under the
 times, leaves it out of all of them, and says the likely cause, most often a
 given whose value has no rows on this server. It sees two cases. A query that
@@ -386,7 +389,9 @@ wrong coverage or `table_read_ms` before the next simulation. `--against` and
 reports the evidence for one: each key two or more slow queries on a source
 share, by counting it distinct or by grouping by it first and then summarizing
 (`shared_keys` in options.json, and `beyond_fastest` when one covers more of
-the slow runs than `fastest` speeds up). An agent writes the source
+the slow runs than `fastest` speeds up); and each source slow queries read where
+an access gate blocks every table (`blocked_sources`: the gate's fields and the
+source's share of the slow runs). An agent writes the source
 (`../workflows/improve-latency.md`, "A new source for a shared key"), then its
 tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the

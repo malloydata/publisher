@@ -153,6 +153,23 @@ class Timing(unittest.TestCase):
         self.assertEqual((row["median_ms"], row["cached_median_ms"], row["query_cost_bytes"],
                           row["result_cache"]), (850, 250, 2_000_000_000, "repeats"))
 
+    def test_a_rewritten_query_with_no_rows_runs_what_its_caller_would_and_counts_both_times(self):
+        def server(rows_of):
+            return lambda url, env, pkg, model, query, *a, **k: {
+                "rows": rows_of[query.split(" + ")[0]], "error": None, "executionTimeMs": 40 if "new" in query else 900,
+                "servedFrom": None, "queryCostBytes": 5, "roundTripMs": 50, "path": {"servedBy": {"kind": "live"}}}
+        q = {"qid": "q", "query": "run: new -> x", "when_empty": "run: old -> x", "modelPath": "m"}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=server({"run: new -> x": [], "run: old -> x": [{"n": 8}]})):
+            row = qr.time_one(q, self.a(), None)
+        self.assertEqual((row["rows"], row["median_ms"], row["fell_back"], row["query"], row["sql_sha"]),
+                         ([{"n": 8}], 940, True, "run: new -> x", None))
+        self.assertIn("1 of 1 queries with a when_empty returned no rows, so their old text ran too: q",
+                      qr.fmt_fell_back([q], [row])[0])
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=server({"run: new -> x": [{"n": 8}]})):
+            row = qr.time_one(q, self.a(), None)
+        self.assertEqual((row["median_ms"], row.get("fell_back")), (40, None))
+        self.assertIn("NOT TESTED: a key the stored table lacks", qr.fmt_fell_back([q], [row])[0])
+
     def test_a_query_the_cache_answered_every_time_is_marked_and_not_passed_off_as_timed(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([250, 240, 260, 250],
                                                                                    [0, 0, 0, 0])):

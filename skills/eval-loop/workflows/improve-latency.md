@@ -35,8 +35,8 @@ simulated time as a table's.
    <set> --gates`. It reads the model's text and names each source no table can be built over because of
    an access gate, such as a row filter the source inherits. That holds for
    the model as it is written now, not for good, and it prints the shape that
-   is allowed. Do not make that change here. Put it in the reply for
-   a person to approve, with the slow queries it would let a table answer.
+   is allowed. Do not change an existing source for it: "When an access gate
+   blocks the tables" (below) proposes a new one.
    Then replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts
    every such replay (`../reference/latency-concepts.md`, "The band, the
@@ -63,7 +63,9 @@ simulated time as a table's.
 
    Say in the reply which one you used and what it means. When nobody said,
    the default is `lake`: say that you assumed it. The report's `serving =`
-   line has the words.
+   line has the words. `freshness_hours` is the owner's rule too: while the
+   report marks it ASSUMED, ask how old an answer may be, and say in the reply
+   that 24 hours was assumed.
 3. **Loop** until the stop rules end it (`concepts.md`, "Candidate states":
    `R candidate` refuses a fourth candidate without `--max-tries N --why
    "..."`):
@@ -78,10 +80,13 @@ simulated time as a table's.
       less. When `fastest` is the model as it is, say why for each table
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
-      person. When the report also names keys the slow queries share, do "A
-      new source for a shared key" below before you end. The report, `R
-      options` and `R end` say when one covers more of the slow runs than
-      `fastest` speeds up: then do both, or say in the reply that it is open.
+      person. When the report also names keys the slow queries share, or a
+      source whose access gate blocks every table, do "A new source for a
+      shared key" below before you end. The report, `R options` and `R end`
+      say when one covers more of the slow runs than `fastest` speeds up: then
+      do both, or say in the reply that it is open. When the workload's summary
+      shows repeated answers or likely automated runs (`measure-latency.md`),
+      put them in the reply too: neither needs a table.
    3. **Open the candidate** before editing: `R candidate --option fastest
       --title "..." --what "..."`. It is aimed at the queries the option is
       forecast to answer from a stored table; name others with `--targets
@@ -336,13 +341,70 @@ It is never kept by itself. A confirm replay (step 3.7, with `--workload
 the result is undecided with `needs_approval`: propose it with the measured
 numbers.
 
+**When an access gate blocks the tables.** `simulate` names each source slow
+queries read that no table may be built over: the fields its gate reads and its
+share of the slow runs. When the source inherits the gate, a new source can
+declare the gate itself. A gate that comes through a join has no such way out.
+Follow the six steps above, with these differences. The shape:
+
+```malloy
+#(materialize) freshness.window="24h"
+#(access_filter) area in $AREAS
+source: visits_by_area is warehouse.table('p.visits') -> {
+  group_by: area, day
+  aggregate: n is n.sum()
+} extend {
+  measure: total is n.sum()
+}
+```
+
+- **The gate** is the base's, word for word, on the new source and outside the
+  copied `-> { ... }` part. Every field it reads is in that part's `group_by`.
+- **The copied part** has no `all()`, window or `limit`, and reads no given:
+  each works over every caller's rows, and the table is built for no caller.
+- **The table is read inline.** Naming the ungated table as a source would let
+  anyone query it.
+- **Totals are added up again** outside the copied part (`n.sum()` above). A
+  distinct count or an average cannot be.
+
+`simulate --candidate` checks the first three from the text and refuses the
+edit with the fix for each. It cannot check that the numbers are right: the rows
+check (step 5) does.
+
+**A key newer than the last build** has no row in the table, and the caller would
+read that as "no data". So the rewritten caller runs the old query when the new
+source returns no rows. Write it on each rewritten line, as `"when_empty": "<the
+old query>"`: the replay then runs both and counts both times, and `simulate
+--candidate` refuses a rewritten line without it. When the caller cannot do
+this, `R reject --reason other`. Two cases it does not catch:
+
+- An aggregate with no `group_by` returns one row of nulls or zeros, not no
+  rows. Group by the gate's field too, or do not rewrite that query.
+- **A given that holds several values, only some of them new, still returns
+  rows**, without the new ones. Do not rewrite such a query unless its caller
+  can ask for one value at a time. The proposal always says this limit.
+
+**The confirm must ask for a key the table lacks**, and when the workload has a
+line whose given holds several values, one with a new value among them. Put
+these lines in the workload before the base replay. On local DuckDB files, take
+the new key's rows out, build, put them back, then confirm. A wrong answer there
+drops the candidate. In a warehouse you do not write to, the replay prints `NOT
+TESTED: a key the stored table lacks`: say so in the proposal.
+
+**The proposal also says** that the table holds every caller's rows, so whoever
+can read the table itself can read them all; and that a row that changes owner is
+still shown to the old one, and not to the new one, until the next build.
+
 **Offer in the reply:** publish the candidate as a test package on a
 non-production host (`<target>_test`), let the host build, then confirm with
 `R measure --confirm <candidate> --candidate-package <target>_test
 --baseline-package <target>` (`measure-latency.md`). After it is published,
 `measure-latency` with `--confirm <candidate>` measures the real effect.
 
-**Reply:** this run's page in the history app; the goal and limits used;
+**Reply:** lead with the largest saving, even when it needs a change to the
+model or to the calling application. Label each number: *counted* (from the
+log), *predicted* (the simulator's) or *measured* (a replay's). Then: this run's
+page in the history app; the goal and limits used;
 each option's p50 and p95 before and after, build time against the budget,
 and why chosen or not; the chosen option's predicted (and, after step 7,
 measured) time per query; the dry run's verdicts; where the annotations are

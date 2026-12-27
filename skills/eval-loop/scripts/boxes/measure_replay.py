@@ -379,7 +379,19 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     row.update(sql_identity(compiled_sql(a.publisher, a.environment, a.package, q["modelPath"],
                                          q.get("sent") or q["query"], givens=q.get("givens"),
                                          version=version)))
+    if row.get("empty") and q.get("when_empty"):
+        return fell_back(row, time_one({**{k: v for k, v in q.items() if k not in ("when_empty", "sent", "as_of_forms")},
+                                        "query": q["when_empty"]}, a, version, timed_query, compiled_sql))
     return row
+
+
+def fell_back(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+    """The row of a rewritten query that returned no rows, whose caller then runs its old text (a workload line's
+    `when_empty`): the old text's answer, and the time of both. Two queries ran, so it has no one SQL."""
+    times = {} if old.get("median_ms") is None else {
+        k: round(old[k] + new["empty_ms"], 1) for k in ("median_ms", "max_ms", "min_ms")}
+    return {**old, **times, "query": new["query"], "fell_back": True, "call_log": new["call_log"] + old["call_log"],
+            "sql_sha": None, "sql_said": "two queries ran"}
 
 
 def sql_identity(got: tuple[str | None, str | None]) -> dict[str, Any]:

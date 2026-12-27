@@ -1514,6 +1514,11 @@ class RollupMeasures(unittest.TestCase):
         self.assertIn('serving = "either": #(materialize) and #(rollup) tables in the owner', said)
         self.assertIn("#(extract) copies in the managed lake", said)
         self.assertIn('serving = "lake" (ASSUMED: eval.toml does not say)', sim.serving_line({"table_storage": "lake"}))
+        self.assertEqual(sim.freshness_line({"max_staleness_hours": 24, "freshness_set": False}),
+                         "freshness_hours = 24 (ASSUMED: eval.toml does not say): how old a stored answer may be. Ask the "
+                         "owner, and set [performance] freshness_hours")
+        self.assertEqual(sim.freshness_line({"max_staleness_hours": 1.5, "freshness_set": True}),
+                         "freshness_hours = 1.5: how old a stored answer may be")
 
     def test_rollup_distinct_counts_is_on_by_default(self):
         from unittest import mock

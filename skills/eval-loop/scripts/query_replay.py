@@ -213,7 +213,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
     workload built from logs gives runs a day, which can be a fraction), `qid` and `report`
     (the path of the report the query is a tile of, when the log says; a
     query run with a report's path as its model is read as a tile without
-    it, simulate.py's domains check). The same
+    it, simulate.py's domains check). A rewritten query may say what its caller
+    runs when it returns no rows (`when_empty`): both are then timed. The same
     query, givens and model on two lines is one query whose counts add. With no
     `qid` a query is named by a hash of those three, so the same query has the
     same name in tomorrow's file and the two replays compare.
@@ -248,6 +249,10 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         if report is not None and (not isinstance(report, str) or not report.strip()):
             raise SystemExit(f"Invalid report on {path}:{n}: expected the report's path, such as "
                              f'"sales_dashboard.malloy", got {report!r}. Fix: leave it out when unknown')
+        when_empty = r.get("when_empty")
+        if when_empty is not None and (not isinstance(when_empty, str) or not when_empty.strip()):
+            raise SystemExit(f"Invalid when_empty on {path}:{n}: expected the query the caller runs when this one returns "
+                             f"no rows, got {when_empty!r}. Fix: leave it out when the caller runs none")
         if qid in merged:
             merged[qid]["count"] += count
         else:
@@ -256,6 +261,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
                            "source": source_of(r["query"])}
             if report:
                 merged[qid]["report"] = report.strip()
+            if when_empty:
+                merged[qid]["when_empty"] = when_empty
         if surface:
             # One query asked from two surfaces is still one query to time;
             # its runs are kept per surface, so the time splits by them.
@@ -643,6 +650,18 @@ def fmt_empty(rows: list[dict[str, Any]], source_rows: dict[str, int | None]) ->
             f"zeros and nulls, which an aggregate over no data does and so may a true answer, and are timed:",
             *out[:20], *([f"    and {len(out) - 20} more"] if len(out) > 20 else []),
             "    Fix: give the workload values this server has data for (workload_from_logs.py --given NAME=VALUE)"]
+
+
+def fmt_fell_back(queries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[str]:
+    """Whether a query whose caller runs another one on no rows did so here: only a key the table lacks shows it."""
+    asked = [q["qid"] for q in queries if q.get("when_empty")]
+    ran = [r["qid"] for r in rows if r.get("fell_back")]
+    if not asked:
+        return []
+    return [f"  {len(ran)} of {len(asked)} queries with a when_empty returned no rows, so their old text ran too: "
+            f"{', '.join(ran[:8])}" if ran else
+            f"  NOT TESTED: a key the stored table lacks. None of the {len(asked)} queries with a when_empty returned no "
+            f"rows. Fix: add a line whose given names a key newer than the build, and replay the base and this again"]
 
 
 def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) -> list[str]:
@@ -1640,7 +1659,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     for r in rows:
         if r.get("not_measured"):
             print(f"  not measured: {r['qid']}: {r['not_measured']}")
-    for l in fmt_no_givens(rows) + fmt_empty(rows, s["source_rows"]):
+    for l in fmt_no_givens(rows) + fmt_empty(rows, s["source_rows"]) + fmt_fell_back(queries, rows):
         print(l)
     if s.get("extract_data_as_of"):
         print(f"  answered from extracts: the oldest data was as of {s['extract_data_as_of']}")

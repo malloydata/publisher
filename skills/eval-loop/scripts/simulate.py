@@ -129,6 +129,7 @@ import pathlib
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -146,6 +147,7 @@ import domains  # noqa: E402
 import dry_run_bytes  # noqa: E402
 import extracts  # noqa: E402
 import lookups  # noqa: E402
+import gate_shape  # noqa: E402
 import shared_keys  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
@@ -332,6 +334,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "min_table_saved_ms_per_day": get("min_table_saved_ms_per_day"),
             "min_table_gain": get("min_table_gain"),
             "max_staleness_hours": targets["freshness_hours"],
+            "freshness_set": config.freshness_set(cfg),
             "max_build_ms_per_day": get("max_build_ms_per_day"),
             "max_usd_per_day": get("max_usd_per_day"),
             "usd_per_compute_hour": get("usd_per_compute_hour"),
@@ -778,7 +781,9 @@ def declared_sources(repo: pathlib.Path | None) -> dict[Declared, dict[str, Any]
                      if not m.group(4)]
             out[(file, h.group(1))] = {"parent": None if h.group(3) else h.group(2), "joins": joins,
                                        "gates": [g for g, _ in gates.get(h.group(1), [])],
+                                       "gate_text": gates.get(h.group(1), []),
                                        "gate_fields": gate_reads([e for _, e in gates.get(h.group(1), [])]),
+                                       "body": text[h.start(2):heads[i + 1].start() if i + 1 < len(heads) else len(text)],
                                        "reads_given": bool(READS_GIVEN.search(seg))}
 
     def find(file: str, name: str | None, seen: frozenset[str] = frozenset()) -> Declared | None:
@@ -800,6 +805,17 @@ def declared_sources(repo: pathlib.Path | None) -> dict[Declared, dict[str, Any]
     return out
 
 
+def known_sources(repo: pathlib.Path | None, edited: pathlib.Path) -> set[str]:
+    """The names of the sources the model had before the edit: [model] repo's, or, when the edit is made there (the
+    watched package), its last commit's."""
+    if repo and repo.resolve() != edited.resolve():
+        return {n for _, n in declared_sources(repo)}
+    git = lambda *w: subprocess.run(["git", "-C", str(edited), *w], capture_output=True, text=True).stdout  # noqa: E731
+    texts = [git("show", f"HEAD:./{f}") for f in git("ls-tree", "-r", "--name-only", "HEAD", ".").splitlines()
+             if f.endswith(".malloy")]
+    return {h.group(1) for t in texts for h in SOURCE_FROM.finditer(one_per_source(rules.code_only(t)))}
+
+
 def by_name(why: dict[Declared, str], sources: dict[Declared, dict[str, Any]]) -> dict[str, str]:
     """`why` by the source's name alone, which is how a replay names it. Where files share a name, a reason
     stands only when every source of that name has one: a table is never ruled out for another file's source."""
@@ -819,6 +835,8 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
     - `stored` (`#(materialize)`, `#(rollup)`): a row filter it inherits from a source it extends or derives
       from, or any gate on a source it or one of those joins (docs/materialization.md; server
       materialization_eligibility.ts). A lock it inherits and its own gate are kept on every read.
+
+    `gates` has, by form, the fields the gate reads for each, and whether the source inherits it (or a join brings it).
     """
     sources = declared_sources(repo)
 
@@ -848,6 +866,7 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
 
     extract: dict[Declared, str] = {}
     stored: dict[Declared, str] = {}
+    reads: dict[str, dict[Declared, Any]] = {"extract": {}, "stored": {}}
     for s in sources:
         up = chain(s)[1:]
         gate = next((x for x in up if gates(x)), None)
@@ -861,7 +880,11 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
             stored[s] = f"it inherits the row filter of {row_filter[1]}"
         elif via:
             stored[s] = f"it joins {said(via)}"
-    return {"extract": by_name(extract, sources), "stored": by_name(stored, sources)}
+        for form, hit, other in (("extract", gate, above), ("stored", row_filter, via)):
+            of = [x for x in up if gates(x)] if hit else [other] if other else []
+            reads[form][s] = (sorted({f for x in of for f in sources[x]["gate_fields"]}), bool(hit)) if of else None
+    return {"extract": by_name(extract, sources), "stored": by_name(stored, sources),
+            "gates": {form: by_name(got, sources) for form, got in reads.items()}}
 
 
 GATE_SHAPE = {
@@ -880,6 +903,8 @@ def gate_lines(refused: dict[str, dict[str, str]], stored: list[str], extract: l
     out += [f"as the model is written, no extract of {s}: {refused['extract'][s]}, and an extract is built for no "
             f"caller, so Publisher fails the package's load (extract-caller-dependent)"
             for s in extract if s in refused["extract"]]
+    out += [f"the gate on {s} reads {', '.join(refused['gates'][f][s][0]) or 'no field'}"
+            for f, names in (("stored", stored), ("extract", extract)) for s in names if s in refused[f]]
     forms = [f for f, names in (("stored", stored), ("extract", extract)) if set(names) & set(refused[f])]
     return out + [f"what would change it: {GATE_SHAPE[f]}. That changes the model, and a gate left out or changed "
                   f"shows rows to the wrong people: propose it for a person to approve" for f in forms]
@@ -3786,13 +3811,13 @@ def report(sim: dict[str, Any]) -> str:
                     f". A stored copy of {c['source']} alone does not answer it: {c['why_not']}")
             lines.append(f"  {r['qid']}: {r['why']}{said}")
     lines += lookups.lines(sim.get("lookups") or [])
+    lines += gate_shape.lines(sim.get("blocked_sources") or [])
     lines += shared_keys.lines(sim.get("shared_keys") or [], ROW_GRAIN_SHARE)
     for x in sim["options"]:
         if x.get("how_found") and x["option"] in ("fastest", "cheapest"):
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
-    if serving_line(o):
-        lines.insert(1, serving_line(o))
+    lines[1:1] = filter(None, (serving_line(o), freshness_line(o)))
     if calibration(o):
         # Second, after the goal: a forecast on the built-in speeds is read
         # with that in mind, not found at the end.
@@ -3886,16 +3911,19 @@ def is_option(o: dict[str, Any], name: str) -> bool:
 
 
 def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
-                   slow: float, band: float) -> str | None:
-    """The key more slow runs share than `fastest` speeds up beyond the noise band, in words (shared_keys). None when
-    there is none, or no feasible `fastest`."""
+                   slow: float, band: float, blocked: list[dict[str, Any]] = ()) -> str | None:
+    """The key more slow runs share, or the source an access gate blocks that more of them read, than `fastest` speeds
+    up beyond the noise band, in words (shared_keys, gate_shape). None when there is none, or `fastest` is not
+    feasible. With no table to propose there is no `fastest`, and nothing is sped up."""
     best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
-    if not best or not shared:
+    if not best and any(is_option(o, "fastest") for o in opts) or not (shared or blocked):
         return None
     runs = [(p["count"], p["predicted_ms"] < p["before_ms"] * (1 - band)) for p in preds
-            if p["option"] == best["option"] and p["before_ms"] > slow]
-    return shared_keys.beyond_fastest(shared, sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1),
-                                      ROW_GRAIN_SHARE)
+            if best and p["option"] == best["option"] and p["before_ms"] > slow]
+    sped_up = sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1)
+    said = ". ".join(filter(None, (gate_shape.beyond_fastest(blocked, sped_up),
+                                   shared_keys.beyond_fastest(shared, sped_up, ROW_GRAIN_SHARE)))) or None
+    return said if best or not said else said.replace("fastest speeds up 0%", "no table proposed speeds up any")
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
@@ -3944,6 +3972,16 @@ def serving_line(obj: dict[str, Any]) -> str | None:
             + f": {SERVING_MEANS[mode]}"
             + ("" if obj.get("table_storage_set") else ". Ask the owner where tables may live, and set "
                "[performance] serving to warehouse, lake or either"))
+
+
+def freshness_line(obj: dict[str, Any]) -> str | None:
+    """How old stored data may be under these options, and whether the set says it or it is the default."""
+    if "freshness_set" not in obj:
+        return None
+    return (f"freshness_hours = {obj['max_staleness_hours']:g}"
+            + ("" if obj["freshness_set"] else " (ASSUMED: eval.toml does not say)")
+            + ": how old a stored answer may be"
+            + ("" if obj["freshness_set"] else ". Ask the owner, and set [performance] freshness_hours"))
 
 
 def calibration(obj: dict[str, Any]) -> str | None:
@@ -4615,6 +4653,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.gates:
         obj = objective(cfg)
         print(serving_line(obj))
+        print(freshness_line(obj))
         repo = pathlib.Path(cfg.get("model", "repo") or "")
         if not cfg.get("model", "repo") or not repo.is_dir():
             raise SystemExit("--gates reads the model's text, and [model] repo names no folder. Fix: set [model] repo")
@@ -4704,6 +4743,18 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --candidate {a.candidate}: " + " ".join(checked["refused"])
                              + " (an annotation is added when [model] repo does not hold it)")
         legacy = checked["legacy"]
+        gated = gate_shape.check(declared_sources(a.candidate), known_sources(pathlib.Path(repo) if repo else None, a.candidate))
+        if gated["problems"]:
+            raise SystemExit(f"Invalid --candidate {a.candidate}: " + "\n  ".join(["", *gated["problems"]]))
+        sent = ledger.read_jsonl(a.rewritten_workload) if a.rewritten_workload else []
+        if gated["new"] and (qids := gate_shape.no_fallback(gated["new"], sent)):
+            raise SystemExit(f"Invalid --rewritten-workload {a.rewritten_workload}: {', '.join(qids)} read "
+                             f"{' or '.join(gated['new'])}, whose table has no row for a key newer than its last build, so "
+                             f"the caller would be told there is no data. Fix: add \"when_empty\": \"<the old query>\", "
+                             f"which the caller runs when the new one returns no rows")
+        if gated["new"]:
+            print(f"access gate: {', '.join(gated['new'])} declares its base's gate, and groups by the fields it reads "
+                  f"(read from the text; a person still approves it)")
         # Said, not refused: the model may have had it before the edit. R refuses one the edit adds (option_checks).
         never_read = one_row_results(declared_tables(a.candidate)["results"], model_definitions(a.candidate))
     if a.candidate and not local_server(cfg.model_publisher()):
@@ -4810,6 +4861,9 @@ def main(argv: list[str] | None = None) -> int:
         obj.get("slow_query_ms") or SLOW_QUERY_MS)
     if shared and a.count_rows:
         count_shared_keys(cfg, rows, shared, sims / "row-counts.json", obj)
+    behind_gate = [] if a.candidate or a.tables else gate_shape.blocked(
+        rows, obj["gate_refusals"], [f for f, on in zip(("stored", "extract"), proposes(obj)) if on],
+        obj.get("slow_query_ms") or SLOW_QUERY_MS)
     tables, narrow = narrow_copies(tables, rows, obj)
     tables, row_grain = row_grain_rollups(tables)
     # After row_grain_rollups: a lookup's rollup holds one row per key by design.
@@ -4883,9 +4937,11 @@ def main(argv: list[str] | None = None) -> int:
            "lookups": found,
            # Keys several slow queries on one source share: evidence for a new source, never an option (shared_keys.py).
            "shared_keys": shared,
+           # Sources slow queries read that an access gate allows no table over, and the fields it reads (gate_shape.py).
+           "blocked_sources": behind_gate,
            # The one that covers more of the slow runs than `fastest` speeds up, in words: R options and R end say it.
            "beyond_fastest": beyond_fastest(opts, preds, shared, obj.get("slow_query_ms") or SLOW_QUERY_MS,
-                                            obj.get("latency_band") or 0.0),
+                                            obj.get("latency_band") or 0.0, behind_gate),
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,

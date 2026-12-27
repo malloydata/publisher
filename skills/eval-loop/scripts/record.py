@@ -7063,10 +7063,12 @@ def build_words(a, st: State) -> str:
 
 def fastest_unchanged(a, st: State) -> bool:
     """Whether the stored simulation's `fastest` is the model as it is: its
-    row stores no table (kind none)."""
+    row stores no table (kind none), or no table could be proposed (the
+    baseline is its one option)."""
     rows = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf
             and o.get("simulation_id") == st.get("simulation_id")]
-    fastest = [o for o in rows if o.get("option") == "fastest"]
+    fastest = [o for o in rows if o.get("option") == "fastest"] or (
+        rows if {o.get("option") for o in rows} == {"baseline"} else [])
     return bool(fastest) and all((o.get("kind") or "none") == "none" for o in fastest)
 
 
@@ -7167,8 +7169,8 @@ def latency_steps(a, st: State) -> list[str]:
     if fastest_unchanged(a, st):
         return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
                 f"and what would change it, then R end --reason nothing_to_do",
-                f"when the report names keys the slow queries share: propose a new source first ({IL}, \"A new source "
-                f"for a shared key\")"]
+                f"when the report names keys the slow queries share, or a source whose access gate blocks every table: "
+                f"propose a new source first ({IL}, \"A new source for a shared key\")"]
     if not has_fastest(a, st):
         return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
                 f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
@@ -15756,8 +15758,8 @@ def miss_code(why: str | None) -> str | None:
 
 
 def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
-    """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster
-    (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
+    """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster,
+    or a source an access gate allows no table over (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
     try:
         folder = folder or workdir(a) / "simulations" / str(st["simulation_id"])
         sim = json.loads((folder / "options.json").read_text())
