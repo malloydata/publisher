@@ -13,6 +13,7 @@ import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import simulate as sim  # noqa: E402
+import access_gates  # noqa: E402
 
 OBJ = {"objective": "weighted_ms", "max_staleness_hours": 6.0, "max_build_ms_per_day": None,
        "max_usd_per_day": None, "usd_per_compute_hour": 3.0, "usd_per_tb_scanned": None,
@@ -1102,6 +1103,34 @@ class Main(unittest.TestCase):
                     self.assertEqual(sim.main(ask), 0)
                     self.assertIn('Add `import "base.malloy"` in m.malloy', out.getvalue())
 
+    def test_in_a_gated_package_a_table_that_was_there_stays_and_blocks_no_edit(self):
+        """A committed rollup served through other.malloy stopped every later run, and deleting it let one pass."""
+        roll = '#(rollup) grain=["g"]\n'
+        mid = ('import "base.malloy"\n#(access_filter) org = $ORG\nsource: orders is base extend {\n%smeasure: n is count()\n}\n'
+               "source: more is base extend {\n%smeasure: n is count()\n}\nsource: late is orders extend {}\n")
+        def model(name, *rolls):  # noqa: E306
+            d = self.root / name
+            d.mkdir()
+            (d / "base.malloy").write_text("source: base is t extend { where: ok }\n")
+            (d / "mid.malloy").write_text(mid % rolls)
+            return d
+        t = lambda s, *g: {"kind": "rollup", "source": s, "grain": list(g), "measures": ["n"], "tier": "dry-run"}  # noqa: E731
+        before = model("before", "", roll)
+        for name, rolls, table, stays in (
+                ("same", ("", roll), t("more", "g"), True), ("beside", (roll, roll), t("more", "g"), True),
+                ("added", (roll, roll), t("orders", "g"), False), ("inherited", (roll, roll), t("late", "g"), False),
+                ("changed", ("", '#(rollup) grain=["g", "h"]\n'), t("more", "g", "h"), False),
+                ("moved", (roll, ""), t("orders", "g"), False)):
+            with self.subTest(name):
+                d = model(name, *rolls)
+                obj = {"source_filters": sim.source_filters(d), "target_model": "m.malloy", "target_imports": ["mid.malloy"],
+                       "gated_package": True, "edit_tables": sim.edit_tables(*map(access_gates.model_files, (before, d)))}
+                sim.predicted_refusals([table], obj)
+                (p,) = table["predicted_refusals"]
+                self.assertEqual((p["stays"], table.get("verdict")), (stays, None if stays else "refused"))
+                self.assertIn('This was already here, so leave it as it is; a person should add `import "base.malloy"`' if stays
+                              else "leave this table out", p["why"])
+
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
         sims = self.root / "w" / "simulations"
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
@@ -1705,6 +1734,13 @@ class PredictedRefusals(unittest.TestCase):
             self.assertNotRegex(p["why"], r"Publisher \d")
             self.assertNotIn("verdict", t)                      # a prediction, not refused
         self.assertNotIn("predicted_refusals", sp)
+        # A higher file that is not imported is found past one that is.
+        (d / "lower.malloy").write_text('import "feederwatch.malloy"\nsource: lower is observations extend { where: b }\n'
+                                        "source: low is lower extend {}\n")
+        low = {"kind": "rollup", "source": "low", "grain": ["season"]}
+        sim.predicted_refusals([low], {**obj, "source_filters": sim.source_filters(d),
+                                       "target_imports": [*obj["target_imports"], "lower.malloy"]})
+        self.assertEqual([p["fix"] for p in low["predicted_refusals"]], ['import "observations_base.malloy"'])
         # With the import, nothing is predicted.
         (d / "index.malloy").write_text('import "feederwatch.malloy"\nimport "observations_base.malloy"\n')
         obj["target_imports"] = sorted(sim.model_imports(d, "index.malloy"))

@@ -1532,8 +1532,8 @@ def refuse_taken(a) -> None:
 def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: list[dict],
                        repaired: set[str], reviews: list[dict], verdicts: list[dict]) -> None:
     """A resumed run goes on with the questions and goldens it measured last, told by the hashes its set's rows
-    hold, and its own repairs (`repaired`; pull_set.py --workflow writes that set). Any other set is refused here:
-    R decide would refuse it later, with what the run measured lost."""
+    hold, and its own repairs (`repaired`; pull_set.py --workflow writes that set). `verdicts` are the run's own.
+    Any other set is refused here: R decide would refuse it later, with what the run measured lost."""
     import set_store
     from boxes import pin, values
     refuse_taken(a)
@@ -1544,6 +1544,16 @@ def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: l
     held = set_store.read_jsonl(a.set_dir / set_store.NOT_SELECTED)
     own = {c["qid"] for c in cases + held for x in (c, c.get("golden") or {})
            if (x.get("repair") or {}).get("workflowRun") == wf}
+    # Its own repair that a person rejected is not one to go on with.
+    off = {g["qid"] for g in rows["golden"] if g["qid"] in own and set_store.effective_status(
+        {**g, "content_sha": here[g["qid"]][1]}, reviews) == "invalid"}
+    if set_store.pull_note(a.set_dir).get("workflow") != wf:
+        was = {q: (m["case_sha"], m["golden_sha"] or "") for q, m in last.items()}
+        off |= {q for q in {*was, *here} - own if was and here.get(q) != was.get(q)} | repaired - own
+    if off:
+        raise Refused(f"the set at {a.set_dir} is not the one workflow run {wf} measured: {', '.join(sorted(off))} differ(s). "
+                      f"A run keeps the questions and goldens it measured, and its own repairs that no person rejected.",
+                      f"{pull_again(a, '--workflow', wf)}, then the same command")
     # Storage holds a golden's rows file by its path alone; a verdict's golden_sha covers what was in it.
     files = []
     for c in (c for c in cases if (c.get("golden") or {}).get("path") and c["qid"] not in own):
@@ -1557,16 +1567,6 @@ def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: l
         raise Refused(f"the rows of {len(files)} golden(s) are not the ones workflow run {wf} measured: {', '.join(files)}.",
                       f"put each file under {a.set_dir} back as it was when the run began (the history of the approved "
                       f"set's repository has it), then the same command")
-    # Its own repair that a person rejected is not one to go on with.
-    off = {g["qid"] for g in rows["golden"] if g["qid"] in own and set_store.effective_status(
-        {**g, "content_sha": here[g["qid"]][1]}, reviews) == "invalid"}
-    if set_store.pull_note(a.set_dir).get("workflow") != wf:
-        was = {q: (m["case_sha"], m["golden_sha"] or "") for q, m in last.items()}
-        off |= {q for q in {*was, *here} - own if was and here.get(q) != was.get(q)} | repaired - own
-    if off:
-        raise Refused(f"the set at {a.set_dir} is not the one workflow run {wf} measured: {', '.join(sorted(off))} differ(s). "
-                      f"A run keeps the questions and goldens it measured, and its own repairs that no person rejected.",
-                      f"{pull_again(a, '--workflow', wf)}, then the same command")
 
 
 def cmd_show(a) -> int:
@@ -2800,7 +2800,8 @@ def resume(a) -> int:
         refuse_another_set(a, wf, target, R["measurement"], record_io.read_rows(rows_dir, "set_member", target=target),
                            {r["qid"] for r in R["golden"] if r.get("status") == "repaired"},
                            record_io.read_rows(rows_dir, "review", target=target),
-                           record_io.read_rows(rows_dir, "verdict", target=target))
+                           [v for v in record_io.read_rows(rows_dir, "verdict", target=target)
+                            if v.get("measurement_id") in {m["measurement_id"] for m in R["measurement"]}])
     # Every decision is written by one function now (boxes/store.Store.write_decision), and a resume reads
     # what that writer stores: the rule that decided, its version, the round, an undecided confirm check.
     # An older record is never converted: start a new one.
@@ -9392,8 +9393,8 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
                          "queried model cannot reach. Follow the source's `extend` chain, and any source "
                          "it is a query of, to the file whose source declares that where:, and add a bare "
                          "import of that file to the model path the workload queries (in a package with an "
-                         "access gate a person writes that: take the table out, and suggest both). Then open a new "
-                         "candidate with the same tables and the same option, build, and confirm again "
+                         "access gate a person writes that: suggest it, and take out only a table this edit added). "
+                         "Then open a new candidate with the same tables and the same option, build, and confirm again "
                          "(improve-latency.md, step 4).")
         elif reason in INHERITED_FILTER_ADVICE:
             parts.append(head + INHERITED_FILTER_ADVICE[reason])
@@ -14804,6 +14805,11 @@ def cmd_review(a) -> int:
                                                                     int(src[q].get("caseRevision") or 1))},
                            target, wf, at, state=state)
         for state, qids, src in (("retired", retire, measured), ("selected", select, held)) for q in qids])
+    # Over an approved set, a review settles what storage holds: the pull matches it by the golden's hash.
+    if unheld := [q for q in accept + reject if set_store.pull_note(a.set_dir).get("base")
+                  and not measured[q].get("goldenSha")]:
+        print(f"# note: storage has never held the golden of {', '.join(unheld)}, so the review of it changes nothing. "
+              f"Change its status in the approved set, by a pull request.", file=sys.stderr)
     print(f"# {target}: {len(accept)} accepted, {len(reject)} rejected, {len(retire)} retired, "
           f"{len(select)} selected again. Load the CSVs, then pull the set again.", file=sys.stderr)
     return 0

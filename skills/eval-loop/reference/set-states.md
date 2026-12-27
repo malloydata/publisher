@@ -70,7 +70,8 @@ was taken in: commit it with the change.
 To turn one down, pull a copy with `--take-waiting` (another `--out`), then
 `R review --reject <qid>`, `--retire <qid>` for a new question, or
 `--select <qid>` for one retired. `R begin` refuses to measure such a copy:
-nobody has approved what is in it.
+nobody has approved what is in it. A `provisional` golden is not scored and has
+no review: leave it out of the pull request.
 
 With no `--base`, storage is the set's only home: the newest stored golden is
 scored, and the pull says nobody approved it in a pull request.

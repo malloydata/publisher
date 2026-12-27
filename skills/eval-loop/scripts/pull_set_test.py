@@ -345,10 +345,10 @@ class PullTest(unittest.TestCase):
         self.assertEqual(runs(counts["taken"]), [("t-rows", "w2")])
         self.assertEqual(got["t-scalar"]["golden"], self.cases("src")["t-scalar"]["golden"])
 
-    def defined(self, golden, wf):
+    def defined(self, golden, wf, value=9):
         """The row stored of a golden whose undefined term the model now defines, as golden_routes.py writes it."""
         g = golden_rules.undefined_golden([{"term": "active", "source": "nobody"}], [{"reading": "a"}, {"reading": "b"}])
-        g = {**golden_rules.defined_golden(g, [{"term": "active", "field": "measure:s:active"}], {"n": 9}, "run: s -> v"),
+        g = {**golden_rules.defined_golden(g, [{"term": "active", "field": "measure:s:active"}], {"n": value}, "run: s -> v"),
              "status": "verified"}
         r = set_store.golden_row({"qid": golden["qid"], "golden": g, "goldenRevision": 2}, None, "t", wf, "x")
         return record_io.check_row("golden", r)
@@ -365,6 +365,11 @@ class PullTest(unittest.TestCase):
         rows["golden"].append(self.defined(self.golden("t-rows"), "w9"))
         _, counts = self.pull_on(rows, base)
         self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("t-rows", "w9")])
+        # Nor does one value a term's definition gave settle a later run's other value. A note in the folder unsettles none.
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(note="checked"))
+        rows["golden"].append({**self.defined(self.golden("t-scalar"), "w10", 12), "revision": 3})
+        _, counts = self.pull_on(rows, base)
+        self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("t-rows", "w9"), ("t-scalar", "w10")])
 
     def reviewed(self, rows, copy, *decision):
         """`rows` with what R review stores of a decision on the set in `copy`."""

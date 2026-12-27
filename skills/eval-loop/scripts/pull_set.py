@@ -200,11 +200,12 @@ def of_target(rows: dict[str, list[dict]], target: str) -> dict[str, list[dict]]
 
 def identity(row: dict) -> str:
     """What tells one proposal from another, on the golden and the case a repair changed alike, whatever is written on
-    its row since: the question, the run and the reason (the note R leaves), or its content where it has no note. A
-    route's disagreement is told by its content: it keeps the note of the golden it is about."""
+    its row since: the question, the run and the reason (the note R leaves; the value too when the note names no run),
+    or its content where it has no note. A route's disagreement is told by its content: it keeps the note of the golden
+    it is about."""
     note = set_store.repair_note(row) if row.get("needs_review_because") != "disagreed" else {}
     return record_io.content_sha({"q": row["qid"], **(
-        {"run": note.get("workflowRun"), "why": note.get("reason")} if note else
+        {"run": note.get("workflowRun") or {"value": row.get("value_json") or ""}, "why": note.get("reason")} if note else
         {"sha": row.get("content_sha") or record_io.content_sha(row)})})
 
 

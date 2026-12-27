@@ -14,7 +14,9 @@ import config
 import rules
 
 SECTION = 'improve-latency.md, "When an access gate blocks the tables"'
-GATED = re.compile(r"access_filter|authorize|[(\[{<]\s*secure\b", re.I)
+# A gate's tag in any brackets, on a line of its own, after code or as a block. Read from the raw text, so one in a
+# comment counts too: a package read as gated by mistake costs a person's time, and the other way round costs rows.
+GATED = re.compile(r"#+\|?\s*(?:[(\[{<]\s*secure|[(\[{<]?\s*(?:access_filter|authorize))\b", re.I)
 
 
 def blocked(rows: list[dict[str, Any]], refused: dict[str, dict[str, Any]], forms: list[str],

@@ -1002,9 +1002,9 @@ def model_imports(repo: pathlib.Path | None, model_path: str | None) -> set[str]
 
 def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None:
     """The first source up `source`'s derivation chain (not `source` itself)
-    whose definition declares a `where:`, with its file, when the target
-    model (set.json targetModelPath) neither is that file nor imports it
-    directly. Publisher then refuses every query the rollup answers,
+    whose definition declares a `where:` in a file that is not the target
+    model (set.json targetModelPath) and that it does not import directly,
+    with that file. Publisher then refuses every query the rollup answers,
     403 INHERITED_FILTER_UNVERIFIED (#2388), while the dry run says it
     serves; an `import` of that file in the target model is the fix."""
     defs = obj.get("source_filters") or {}
@@ -1014,11 +1014,45 @@ def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None
     parent, seen = (defs.get(source) or {}).get("parent"), {source}
     while parent and parent not in seen and parent in defs:
         d = defs[parent]
-        if d["where"]:
-            return None if d["file"] == target or d["file"] in imports else (parent, d["file"])
+        if d["where"] and d["file"] != target and d["file"] not in imports:
+            return parent, d["file"]
         seen.add(parent)
         parent = d.get("parent")
     return None
+
+
+def edit_tables(before: dict[str, str], after: dict[str, str]) -> dict[str, list[tuple]]:
+    """The rollups and stored results two sets of model files (file -> text) declare: those in `before`, and those the
+    edit `added` or changed. Each is (kind, source, name, grain, its tags); the source is None where it is not known."""
+    def read(files: dict[str, str]) -> collections.Counter:
+        out: collections.Counter = collections.Counter()
+        for text in files.values():
+            for a in rules.table_annotations(text):
+                kind = "rollup" if a["tag"] in ROLLUP_TAGS else "answer" if a["on"] in ("view", "query") else None
+                if kind:
+                    g = GRAIN.search(a["payload"])
+                    grain = tuple(sorted(x.strip().strip("'\"") for x in next(filter(None, g.groups()), "").split(",")
+                                         if x.strip())) if g else ()
+                    out[kind, None if a["on"] == "query" else source_at(text, a["line"]), a["name"], grain,
+                        f"{a['tag']} {' '.join(a['tags'].split())}"] += 1
+        return out
+    was, now = read(before), read(after)
+    return {"before": list(was), "added": list(now - was)}
+
+
+def was_there(t: dict[str, Any], obj: dict[str, Any]) -> bool:
+    """Whether the model had this dry-run table before the edit, as it is now (edit_tables)."""
+    edit = obj.get("edit_tables")
+    if edit is None or t.get("tier") != "dry-run":
+        return False
+    defs, chain, at = obj.get("source_filters") or {}, {None}, t["source"]
+    while at and at not in chain:
+        chain.add(at)
+        at = (defs.get(at) or {}).get("parent")
+    # A rollup is told by its grain, a stored result by its name.
+    mine = {w: [d for d in edit[w] if d[0] == t["kind"] and d[1] in chain] for w in edit}
+    same = lambda d: d[3] == tuple(sorted(t.get("grain") or [])) if t["kind"] == "rollup" else d[2] == t.get("view")  # noqa: E731
+    return not mine["added"] or any(map(same, mine["before"])) and not any(map(same, mine["added"]))
 
 
 def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> None:
@@ -1038,8 +1072,9 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
       `where:` from a file the target model does not import directly
       (inherited_filter). Only a prediction until Publisher #2388 ships, so
       the table is not marked refused; the line names the import to add. In
-      a package with an access gate the import is a person's to write, so the
-      table is marked refused there."""
+      a package with an access gate the import is a person's to write, so a
+      table the edit adds is marked refused there. One that `was_there` may
+      serve another model file, and stays."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     joins = obj.get("joins") or {}
     stored = set(declared) | {t["source"] for t in tables if t.get("kind") == "materialized"}
@@ -1053,9 +1088,11 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
             base, file = hit
             what = "a rollup" if t.get("kind") == "rollup" else "a stored result"
             line = f"`import \"{file}\"` in {obj['target_model']}"
-            todo = (f"The package has an access gate, so leave this table out, and suggest it and {line} together for a "
-                    f"person to write" if obj.get("gated_package") else f"Add `import \"{file}\"` in {obj['target_model']}")
-            if obj.get("gated_package"):
+            stays = bool(obj.get("gated_package")) and was_there(t, obj)
+            todo = (f"This was already here, so leave it as it is; a person should add {line}" if stays else
+                    f"The package has an access gate, so leave this table out, and suggest it and {line} together for a "
+                    f"person to write" if obj.get("gated_package") else f"Add {line}")
+            if obj.get("gated_package") and not stays:
                 t["verdict"] = "refused"
                 t["verdict_message"] = f"predicted refusal (inherited_filter_unverified): {todo}"
             t.setdefault("predicted_refusals", []).append({
@@ -1063,7 +1100,7 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
                 "why": (f"{what} on {t['source']} inherits the where: of {base}, declared in {file}, "
                         f"which {obj['target_model']} does not import; Publisher answers its "
                         f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). {todo}"),
-                "fix": f'import "{file}"', "in": obj["target_model"]})
+                "fix": f'import "{file}"', "in": obj["target_model"], "stays": stays})
         if t.get("kind") != "materialized":
             continue
         notes = []
@@ -4738,9 +4775,11 @@ def main(argv: list[str] | None = None) -> int:
                              + " (an annotation is added when [model] repo does not hold it)")
         legacy = checked["legacy"]
         in_place = not repo or pathlib.Path(repo).resolve() == a.candidate.resolve()
-        if why := access_gates.refusal(access_gates.last_commit(a.candidate) if in_place else
-                                       access_gates.model_files(pathlib.Path(repo)), access_gates.model_files(a.candidate)):
+        before = access_gates.last_commit(a.candidate) if in_place else access_gates.model_files(pathlib.Path(repo))
+        after = access_gates.model_files(a.candidate)
+        if why := access_gates.refusal(before, after):
             raise SystemExit(f"Invalid --candidate {a.candidate}: {why}")
+        obj["edit_tables"] = edit_tables(before or {}, after)
         # Said, not refused: the model may have had it before the edit. R refuses one the edit adds (option_checks).
         never_read = one_row_results(declared_tables(a.candidate)["results"], model_definitions(a.candidate))
     if a.candidate and not local_server(cfg.model_publisher()):
@@ -4796,7 +4835,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"refused the same way: fix it before building"
                   + (" (INHERITED_FILTER_UNVERIFIED with unresolved_declaration: import the "
                      "file that declares the inherited where: in the target model path. In a package with an "
-                     "access gate, take the table out, and suggest both to a person)"
+                     "access gate, a person writes that: take out only a table this edit added)"
                      if x["reason"] == "INHERITED_FILTER_UNVERIFIED"
                      and x["reason_class"] in (None, "unresolved_declaration") else ""),
                   file=sys.stderr)
@@ -4813,7 +4852,7 @@ def main(argv: list[str] | None = None) -> int:
     predicted_refusals(tables, obj)
     if a.candidate and obj["gated_package"] and (left_out := [
             f"{table_name(t)}: {p['why']}" for t in tables for p in t.get("predicted_refusals") or []
-            if p["code"] == "inherited_filter_unverified"]):
+            if p["code"] == "inherited_filter_unverified" and not p["stays"]]):
         raise SystemExit(f"Invalid --candidate {a.candidate}: " + "\n  ".join(["", *left_out]))
     for t in tables:
         if obj.get("refused_fields"):

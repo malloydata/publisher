@@ -441,6 +441,13 @@ source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area ag
   measure: total is n.sum()
 }
 """
+    # A rollup a person committed: it serves through other.malloy, and not through the target, which lacks an import.
+    OTHER = {"visits_base.malloy": "source: visits_base is duckdb.table('data/visits.csv') extend { where: n > 0 }\n",
+             "visits_mid.malloy": 'import "visits_base.malloy"\nsource: visits_mid is visits_base extend {\n'
+                                  '  #(rollup) grain=["site"] freshness.window="24h"\n  measure: seen is n.sum()\n}\n',
+             "other.malloy": 'import "visits_base.malloy"\nimport "visits_mid.malloy"\n'}
+    COUNTS = "  #(doc) Distinct products\n"
+    ROLLUP = '  #(rollup) grain=["category"] freshness.window="24h"\n'
     ROWS = "area,site,n\nEAST,a,1\nEAST,b,2\nWEST,a,4\n"
     OLD, NEW = ("run: %s -> { group_by: area aggregate: total }" % s for s in ("visits_here", "visits_by_area"))
 
@@ -455,9 +462,12 @@ source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area ag
     def workflow(cls, loop: Loop) -> None:
         data, model = loop.model / "data" / "visits.csv", loop.model / "storefront.malloy"
         data.write_text(cls.ROWS + "NORTH,a,8\n")
-        model.write_text("##! experimental.givens\n" + model.read_text() + cls.MODEL)
+        model.write_text('##! experimental.givens\nimport "visits_mid.malloy"\n' + model.read_text() + cls.MODEL)
+        for name, text in cls.OTHER.items():
+            (loop.model / name).write_text(text)
         git = ["git", "-C", str(loop.model), "-c", "user.name=test", "-c", "user.email=test@example.com"]
-        subprocess.run([*git, "commit", "-qam", "gated visits"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "gated visits"], check=True)
         cls.workload(loop, "workload.jsonl", query=cls.OLD)
         with (loop.set / "eval.toml").open("a") as f:
             f.write('\n[performance]\nserving = "warehouse"\nslow_query_ms = 0.01\n')
@@ -468,8 +478,12 @@ source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area ag
         cls.simulated = loop.exec("simulate", "--from", base, "--count-rows")
         cls.said = loop.R("options", "--simulation", loop.work / "simulations" / f"sim-{base.name}")
         cls.ended = loop.R("end", "--reason", "nothing_to_do")
-        as_it_was = loop.content()
-        model.write_text(model.read_text() + cls.EDIT)
+        as_it_was, before = loop.content(), model.read_text()
+        model.write_text(before.replace(cls.COUNTS, cls.ROLLUP + cls.COUNTS))
+        cls.beside = loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model)
+        model.write_text(before)
+        loop.until(lambda sha: sha == as_it_was)
+        model.write_text(before + cls.EDIT)
         loop.until(lambda sha: sha not in (None, as_it_was))
         try:
             loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model, "--count-rows")
@@ -498,6 +512,11 @@ source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area ag
     def test_the_run_is_refused_a_source_of_its_own_and_not_one_a_person_merged(self):
         self.assertIn("a person must write this: the package has an access gate", self.refused)
         self.assertIn("dry run: its tables would serve", self.dry_run)
+
+    def test_a_table_that_was_there_and_lacks_an_import_stops_no_other_edit(self):
+        self.assertIn("a rollup on visits_mid inherits the where: of visits_base", self.beside)
+        self.assertIn('This was already here, so leave it as it is; a person should add `import "visits_base.malloy"`', self.beside)
+        self.assertIn("dry run: its tables would serve", self.beside)
 
     def test_a_merged_source_is_measured_with_the_old_query_behind_it(self):
         self.assertIn("the new text returned the old text's rows for 2 of 2: east, north", self.merged)

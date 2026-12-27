@@ -131,7 +131,8 @@ simulated time as a table's.
         `INHERITED_FILTER_UNVERIFIED`). Simulate prints the line
         (`inherited_filter_unverified`). Outside a package with an
         access gate, this import is the one edit that is not an annotation. In
-        one, the dry run refuses the table: leave it out.
+        one, the dry run refuses a table the edit adds: leave it out. One that
+        was there stays: suggest its import.
       - A stored result on a view or named query the workload already calls
         is `#(materialize)` on that definition. An ad hoc query gets none:
         a stored result serves only a call by name. With `--answers`,
@@ -203,8 +204,8 @@ simulated time as a table's.
       - Dropped for changed rows or a failed query: name each query and its
         error or rows, and who owns it. A 403 `INHERITED_FILTER_UNVERIFIED`
         with `unresolved_declaration` is Publisher refusing the table: add
-        the import from step 4 (in a package with an access gate, leave the
-        table out), open a new candidate with the same option,
+        the import from step 4 (in a package with an access gate, leave out
+        a table the edit added), open a new candidate with the same option,
         build and confirm again. Its other reasons (`redefined_field`,
         `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
       - Kept: write the measured numbers beside the forecast, then calibrate:

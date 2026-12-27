@@ -9974,7 +9974,20 @@ class FirstPinSurvivesResumeTest(Base):
         self.baseline()
         self.resume()
         f.write_text("n\n4\n")
-        self.assertIn("measured: rows.csv (q1)", self.not_resumed(self.state()["workflow"]))
+        wf = self.state()["workflow"]
+        self.assertIn("measured: rows.csv (q1)", self.not_resumed(wf))
+        # The advice of a set that changed too comes first.
+        whole = (self.set / "cases.jsonl").read_text()
+        cases[2]["golden"]["rubric"] = "edited in the repository"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.assertIn(f"measured: {cases[2]['qid']} differ", self.not_resumed(wf))
+        (self.set / "cases.jsonl").write_text(whole)
+        # A later run that measured nothing goes on, whatever file an older run of the target was judged on.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+        later = self.state()["workflow"]
+        self.assertNotEqual(later, wf)
+        (self.out / "state.json").unlink()
+        self.assertEqual(self.R("begin", "--resume", later, "--rows", str(self.out), "--target", TARGET)[0], 0)
 
     def not_resumed(self, wf: str) -> str:
         """R's refusal of a resume of `wf` whose state was lost."""
@@ -13078,6 +13091,18 @@ class ReviewTest(Base):
         self.assertIn("b is not waiting for a review (its golden is verified)",
                       self.refused("review", "--accept", "b", "--reviewer", "pat"))
         self.assertEqual(self.rows("opt_review__") + self.rows("opt_case__"), [])
+
+    def test_a_review_of_a_golden_storage_never_held_says_it_changes_nothing(self):
+        (self.set / "waiting.json").write_text(json.dumps({"base": "/approved", "waiting": []}))
+        note = "storage has never held the golden of a, so"
+        self.review("--reject", "a", "--reviewer", "pat")
+        self.assertIn(note, self.err)
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases[0]["goldenSha"] = "sha"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.R("review", "--reject", "a", "--reviewer", "pat")
+        self.assertIn("1 rejected", self.err)
+        self.assertNotIn(note, self.err)
 
     def test_a_review_names_who_decided(self):
         self.R("begin", "--task", "review-set", "--target", TARGET)

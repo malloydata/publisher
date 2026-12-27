@@ -79,6 +79,17 @@ class AccessGates(unittest.TestCase):
                 self.assertIn("a person must write this", self.why(before + "source: more is s\n", before=before) or "")
                 self.assertIn("a person must write this", self.why(before.replace(tag + "\n", ""), before=before) or "")
 
+    def test_a_word_of_a_gate_that_is_no_tag_gates_nothing(self):
+        for text in ("source: s is t extend { dimension: authorized_amount is a }\n", "source: s is t extend { where: authorize = 1 }\n",
+                     '#(doc) who may authorize a refund, and its access_filter\nsource: s is t\n', "source: s is f(secure)\n"):
+            with self.subTest(text):
+                self.assertFalse(access_gates.gated({"m.malloy": text}))
+        for text in ("source: s is t extend { #(authorize) true\n}\n", "#(authorize) true source: s is t\n", "##(authorize) true\n",
+                     "#|(access_filter)\n a = $A\n|#\nsource: s is t\n", "#|\n(authorize) true\n|#\n", "##|<secure>\n|##\n",
+                     "source: s is t #( Secure )\n"):
+            with self.subTest(text):
+                self.assertTrue(access_gates.gated({"m.malloy": text}))
+
     def test_a_table_on_what_the_model_has_is_allowed_and_so_is_any_edit_with_no_gate(self):
         self.assertIsNone(self.why(BASE.replace("source: visits is", '#(materialize) freshness.window="24h"\nsource: visits is')
                                    .replace("measure: total", '\n  #(rollup) grain=["area"]\n  measure: total')))
