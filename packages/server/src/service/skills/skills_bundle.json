@@ -774,8 +774,8 @@
                "size": 31493
             },
             "scripts/record.py": {
-               "digest": "sha256:99f921dfaae05d0bf62b9ef660361c67c18690e8a1a3323b246f3d760d337c58",
-               "size": 1020207
+               "digest": "sha256:bca8c7c5406c26c9ad13825df1ee47c78c62b9487c3547ed141a258ad7a03d76",
+               "size": 1024056
             },
             "scripts/record_io.py": {
                "digest": "sha256:57d55085744975015f5cbd4d93681de753dee44c9633f78f0c7110482b527c9e",
@@ -870,8 +870,8 @@
                "size": 2220
             },
             "scripts/workload_from_logs.py": {
-               "digest": "sha256:39c566ecb45d74921aaf9d18b2373b531683fe615bc4393229fa1e465101f040",
-               "size": 42606
+               "digest": "sha256:5969b89db069792feb1d904bb0d032a7f2647a6c5d90cdc3788963ea65fa8dec",
+               "size": 42692
             },
             "templates/eval-run-package/README.md": {
                "digest": "sha256:fca3a970c8bb3b7f0b79024e22153dcd127b942cac16632af3b8af1c10bcf1ec",

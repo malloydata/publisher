@@ -166,6 +166,14 @@ class PerDay(unittest.TestCase):
         self.assertIn("left out 1: names givens without their values", err)
         self.assertIn("2 distinct queries (3 runs", err)   # one query on two surfaces is one query
 
+    def test_a_line_that_merges_a_filled_run_with_a_logged_one_counts_as_given(self):
+        rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z", "givenKeys": ["REGION"]} for _ in range(2)]
+        rows[0]["givens"] = {"REGION": "EU"}
+        for order in (rows, rows[::-1]):
+            _, got, err = self.run_main(order, "--given", "REGION=EU")
+            self.assertEqual([w["givens"] for w in got], [{"REGION": "EU"}])
+            self.assertIn("--given REGION was given to 1 of 1 lines", err)
+
     def test_what_the_log_cannot_tell_is_said_and_never_a_zero(self):
         rows = [{**self.ROW, "at": f"2026-11-01T10:0{i}:00Z", "durationMs": 1000, "givenKeys": ["REGION"]} for i in (0, 1)]
         _, _, err = self.run_main(rows, "--given", "REGION=EU", "--reuse-windows", "600")

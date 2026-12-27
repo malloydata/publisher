@@ -2898,6 +2898,21 @@ class ModelChangeTest(ModelRepoBase):
         self.assertIn("is not committed", self.err)
         self.assertIn("git commit", self.err)
 
+    def test_a_diff_stored_by_hand_keeps_the_commits_decide_stored(self):
+        self.candidate()
+        (self.repo / "model" / "m.malloy").write_text("source: s is u\n")
+        self.R("reject", "--reason", "trade")
+        (was,) = self.rows("opt_model_edit__")
+        self.assertTrue(was["base_commit"] and was["branch"])
+        f = self.tmp / "aside.diff"
+        f.write_text("diff --git a/model/m.malloy b/model/m.malloy\n@@ -1 +1 @@\n-x\n+y\n")
+        self.R("model-edit", "--candidate", was["edit_id"], "--diff", str(f), "--commit", "abc")
+        self.R("model-edit", "--candidate", was["edit_id"], "--diff", str(f))
+        now = self.rows("opt_model_edit__")[-1]
+        self.assertEqual({k: now[k] for k in ("base_commit", "branch", "at", "commit")},
+                         {**{k: was[k] for k in ("base_commit", "branch", "at")}, "commit": "abc"})
+        self.assertEqual(now["diff"], f.read_text())
+
     def test_a_rejected_edit_is_stored_too_and_no_repo_stores_nothing(self):
         self.candidate()
         (self.repo / "model" / "m.malloy").write_text("source: s is u\n")
@@ -11893,7 +11908,7 @@ class ServedGuardTest(Base):
         text = (self.set / "eval.toml").read_text().replace("[model]\n", f'[model]\nrepo = "{repo}"\n', 1)
         (self.set / "eval.toml").write_text(text)
         whole = {"m.malloy": self.DRAFT, "hidden.malloy": "#(doc) Off the surface.\nsource: h is d.table('y')"}
-        editor = True
+        editor = on_disk = True
 
         def shown(base, env, package, paths=None, version=None, hidden=False):
             if base == "http://box":
@@ -11906,7 +11921,8 @@ class ServedGuardTest(Base):
             for p, t in whole.items():
                 (repo / p).write_text(changed.get(p.split(".")[0], t))
         with mock.patch.object(record.publisher_rest, "package_models", shown), \
-                mock.patch.object(record, "files_served", lambda *a: None):
+                mock.patch.object(record, "files_served", lambda *a: None), \
+                mock.patch.object(record, "serves_disk", lambda *a: on_disk):
             draft()
             for task in ("measure-quality", "measure-latency"):
                 self.R("begin", "--task", task, "--target", TARGET)
@@ -11932,30 +11948,78 @@ class ServedGuardTest(Base):
                 self.assertIn("only in descriptions, which change no query's time: hidden.malloy", self.err)
                 editor = False
                 self.assertIn("it does not show the text of hidden.malloy", self.refused("measure"))
+                editor, on_disk = True, False
+                draft()
+                msg = self.refused("measure")
+                self.assertIn("http://box does not show the text of hidden.malloy, m.malloy, and nothing says", msg)
 
-    def test_an_old_notebook_is_compared_as_a_real_server_gives_it(self):
-        """No model route answers for a .malloynb, so a latency run on an unchanged package that held one was refused."""
+    def real_servers(self, name, files, other):
+        """A real Publisher: it watches a draft of `files` (its environment `default`), and serves them published (`e`)
+        and `other` published (`o`). (its address, the draft's folder)"""
         import history_server
         history_server.need_server(self)
         record.publisher_rest.get_json = self._http
-        home = self.tmp.resolve() / "real"
-        draft, live = home / "draft" / TARGET, home / "live" / TARGET
-        (draft / "nb").mkdir(parents=True)
-        book = '>>>markdown\n# Old\n>>>malloy\nimport "../m.malloy"\n>>>malloy\nrun: s -> { aggregate: n }\n'
-        (draft / "publisher.json").write_text(json.dumps({"name": TARGET, "version": "1.0.0"}))
-        (draft / "m.malloy").write_text('source: s is duckdb.sql("select 1 as a") extend { measure: n is count() }\n')
-        (draft / "nb" / "old.malloynb").write_text(book)
-        shutil.copytree(draft, live)
-        subprocess.run(["git", "init", "-q", str(draft)], check=True)
+        home = self.tmp.resolve() / name
+        for side, texts in (("draft", files), ("e", files), ("o", other)):
+            for path, text in {"publisher.json": json.dumps({"name": TARGET, "version": "1.0.0"}), **texts}.items():
+                f = home / side / TARGET / path
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+        draft = home / "draft" / TARGET
+        for step in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "m"]):
+            subprocess.run(["git", "-C", str(draft), *step], check=True)
         server = history_server.Served(home / "server", package=draft)
         self.addCleanup(server.stop)
         url = f"http://127.0.0.1:{server.port}"
-        for path, body in (("", {"name": "e"}), ("/e/packages", {"name": TARGET, "location": str(live)})):
-            urllib.request.urlopen(urllib.request.Request(f"{url}/api/v0/environments{path}", json.dumps(body).encode(),
-                                                          {"Content-Type": "application/json"}), timeout=120).close()
+        for env in ("e", "o"):
+            for path, body in (("", {"name": env}),
+                               (f"/{env}/packages", {"name": TARGET, "location": str(home / env / TARGET)})):
+                urllib.request.urlopen(urllib.request.Request(
+                    f"{url}/api/v0/environments{path}", json.dumps(body).encode(),
+                    {"Content-Type": "application/json"}), timeout=120).close()
         (self.set / "eval.toml").write_text(
             f'[model]\nenvironment = "default"\npackage = "{TARGET}"\npublisher = "{url}"\nrepo = "{draft}"\n'
             f'[published]\npublisher = "{url}"\nenvironment = "e"\n')
+        return url, draft
+
+    def test_a_quality_run_sees_a_change_in_a_file_the_index_hides(self):
+        """Both real servers give a hash, the hashes differ, and what differs is in no file they show."""
+        base = '#(doc) Rows.\nsource: b is duckdb.sql("select 1 as a") extend { measure: n is count() }\n'
+        files = {"base.malloy": base, "index.malloy": 'import { b } from "base.malloy"\nexport { b }\n'}
+        toml, part = self.set / "eval.toml", "in part: %s could not be compared"
+        for shows in ("true", "false"):
+            with mock.patch.dict(os.environ, PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=shows):
+                _, draft = self.real_servers(shows, files, files)
+            self.R("begin", "--task", "measure-quality", "--target", TARGET)
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("matches its published version", self.err)
+            with_repo = toml.read_text()
+            for text in (base.replace("count()", "count() + 1"), base.replace("Rows", "All rows")):
+                (draft / "base.malloy").write_text(text)
+                for config, unseen in ((with_repo, "base.malloy"),
+                                       (re.sub("(?m)^repo = .*\n", "", with_repo), "the files its index.malloy hides")):
+                    toml.write_text(with_repo)
+                    self.R("begin", "--task", "measure-quality", "--target", TARGET)
+                    toml.write_text(config)
+                    with self.subTest(shows=shows, text=text, unseen=unseen):
+                        if shows == "true":
+                            self.assertIn("is not its published version: base.malloy differ", self.refused("measure"))
+                            continue
+                        self.assertEqual(self.R("measure")[0], 0)
+                        self.assertIn(part % unseen, self.err)
+                        self.R("caveat", "--text", "Planted flaw.")   # a person's caveat keeps what R could not compare
+                        self.assertEqual(self.state()["workflow_row"]["caveat"],
+                                         "Planted flaw; compared with the published version " + part % unseen)
+                toml.write_text(with_repo)
+
+    def test_an_old_notebook_is_compared_as_a_real_server_gives_it(self):
+        """No model route answers for a .malloynb, so a latency run on an unchanged package that held one was refused."""
+        book = '>>>markdown\n# Old\n>>>malloy\nimport "../m.malloy"\n>>>malloy\nrun: s -> { aggregate: n }\n'
+        story = ('## artifact { layout="linear" tiles=["t"] }\nimport "m.malloy"\n'
+                 "query: t is s -> { aggregate: n%s }\n")
+        whole = {"m.malloy": 'source: s is duckdb.sql("select 1 as a") extend { measure: n is count() }\n',
+                 "nb/old.malloynb": book, "story.malloy": story % ""}
+        url, draft = self.real_servers("real", whole, {**whole, "story.malloy": story % "; where: a > 0"})
         real, text = record.identity_or_none, record.publisher_rest.notebook_text
         no_hash = lambda b, e, t: {**(real(b, e, t) or {}), **({"sourceContentSha": None} if e == "e" else {})}  # noqa: E731
         kept = lambda b, e, t, p: "" if e == "e" else text(b, e, t, p)  # noqa: E731
@@ -11966,6 +12030,9 @@ class ServedGuardTest(Base):
                 self.R(*begin)
                 self.assertEqual(self.R("measure")[0], 0)
                 self.assertIn("matches its published version", self.err)
+            who = argparse.Namespace(set_dir=self.set, out=self.out)
+            holds = lambda env: record.serves_disk(who, record.State.load(self.out), url, env, TARGET)  # noqa: E731
+            self.assertEqual((holds("default"), holds("e")), (True, False))   # one is watched
             (draft / "nb" / "old.malloynb").write_text(book.replace("aggregate: n", "aggregate: n; where: a > 0"))
             self.assertIn("is not its published version: nb/old.malloynb differ", self.refused("measure"))
             with mock.patch.object(record.publisher_rest, "notebook_text", kept):   # a host that does not give it
@@ -11976,6 +12043,15 @@ class ServedGuardTest(Base):
                 self.assertEqual(self.state()["workflow_row"]["caveat"].count("could not be compared"), 1)
             self.R(*quality)      # an answerer reads no notebook
             self.assertEqual(self.R("measure")[0], 0)
+            # A server that does not watch: the folder holds the published report, and it serves another.
+            (draft / "nb" / "old.malloynb").write_text(book)
+            toml = self.set / "eval.toml"
+            toml.write_text(toml.read_text().replace('environment = "default"', 'environment = "o"'))
+            self.R(*latency)
+            self.assertIn("is not its published version: story.malloy differ", self.refused("measure"))
+            toml.write_text(toml.read_text().replace('environment = "o"', 'environment = "e"'))
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("matches its published version", self.err)
 
     def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
         self.on_published()

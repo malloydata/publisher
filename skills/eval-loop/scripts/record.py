@@ -3402,7 +3402,8 @@ def cmd_caveat(a) -> int:
     if not st.get("workflow_row") and not record_io.read_rows(a.out, "workflow", workflow_run_id=wf):
         raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
                       "begin the next run with R begin --caveat \"...\"")
-    row = write_workflow_row(a, st, {"caveat": a.text.strip() or None})
+    kept = re.search("compared with the published version in part: .* could not be compared", run_caveat(a, st))
+    row = write_workflow_row(a, st, {"caveat": with_part(a.text.strip(), kept[0] if kept else "") or None})
     st.save()
     print(f"# caveat {'set' if row['caveat'] else 'cleared'} on workflow {wf}", file=sys.stderr)
     return 0
@@ -4562,19 +4563,53 @@ def not_given(texts: list[dict[str, str]]) -> list[str]:
     return sorted(p for p in {*texts[0]} & {*texts[1]} if p.endswith(".malloynb") and "" in (texts[0][p], texts[1][p]))
 
 
-def published_by_file(sides: list[tuple[str, str]], target: str, models: dict[str, str], repo: pathlib.Path,
-                      latency: bool) -> tuple[list[str], list[str], bool]:
-    """(the files that differ from the published version, the files that could not be compared, whether a latency run
-    may go on because only descriptions differ), for a server that does not say the content hash of what it publishes.
-    `sides` are the servers and their environments, the served one first. By the text of every file, hidden ones too,
-    and for a latency run every report. The served side is read from `repo`, the folder files_served has checked: a
-    server withholds the text of a file that names a source it hides. A `.malloynb` is compared as each serves it.
-    Raises OSError or ValueError when it cannot be told."""
+def serves_disk(a, st: State, base: str, env: str, target: str) -> bool:
+    """Whether the load a server holds is known to be of the files as they are on disk now: it watches them, and its
+    content hash is the one it came back with for them (seen_shas, which files_served fills)."""
+    if watched_environment(base) != env:
+        return False
+    tree, now_ = snapshot_tree(a), identity_or_none(base, env, target) or {}
+    return bool(tree and now_.get("sourceContentSha")) and seen_shas(st).get(tree) == now_["sourceContentSha"]
+
+
+def published_for_answers(a, st: State, sides: list[tuple[str, str]], target: str, models: dict[str, str],
+                          repo: pathlib.Path | None) -> tuple[list[str], list[str]]:
+    """(the model files that differ from the published version, the files that could not be compared), for a quality
+    run: hidden files too, since an answer rests on them, and a description counts. `models` is what the served side
+    shows. Of a file it hides, `repo`'s text is compared, and that it serves that text is checked or said not to be.
+    Raises OSError or ValueError when the published side cannot be read."""
     import config
+    import domains
     import golden_routes
     (base, here), (url, env) = sides
-    if not latency:
-        return (*golden_routes.published_differs(url, env, target, models, repo), False)
+    served, whole = publisher_rest.shown_models(base, here, target)
+    if repo is None:
+        live, both = publisher_rest.shown_models(url, env, target)
+        both = both and whole
+        if not both:
+            served, live = models, publisher_rest.package_models(url, env, target)
+        mine = lambda p: p in models or config.is_model_file(a.set_dir, p)  # noqa: E731
+        return (sorted(p for p in {*served, *live} if mine(p) and served.get(p) != live.get(p)),
+                [] if both or "index.malloy" not in models else ["the files its index.malloy hides"])
+    differ, unseen = golden_routes.published_differs(url, env, target, models, repo)
+    texts = {f.relative_to(repo).as_posix(): f.read_bytes().decode("utf-8", "replace") for f in config.malloy_files(repo)}
+    loose = [p for p, t in texts.items() if not models.get(p) and served.get(p) != t and not domains.ARTIFACT.search(t)]
+    if loose and not serves_disk(a, st, base, here, target):
+        differ += [p for p in loose if served.get(p)]
+        unseen += [p for p in loose if not served.get(p)]
+    return sorted({*differ}), sorted({*unseen} - {*differ})
+
+
+def published_by_file(a, st: State, sides: list[tuple[str, str]], target: str,
+                      repo: pathlib.Path) -> tuple[list[str], list[str], bool]:
+    """(the files that differ from the published version, the files that could not be compared, whether the run may go
+    on because only descriptions differ), for a latency run and a server that gives no content hash of what it publishes.
+    `sides` are the servers and their environments, the served one first. By the text of every file, hidden ones too,
+    and every report, as each server gives it. A server withholds the text of a file that names a
+    source it hides: such a file of the served side is read from `repo` when that is what it serves (serves_disk),
+    and the run is refused otherwise. Raises OSError or ValueError when the published side cannot be read."""
+    import config
+    (base, here), (url, env) = sides
     live, hidden = publisher_rest.shown_models(url, env, target)
     reports = publisher_rest.report_paths(url, env, target)
     if reports is None:
@@ -4582,17 +4617,26 @@ def published_by_file(sides: list[tuple[str, str]], target: str, models: dict[st
     live = package_texts(url, env, target, reports, live, hidden=hidden)
     disk = {f.relative_to(repo).as_posix(): f.read_bytes().decode("utf-8", "replace")
             for f in config.malloy_files(repo)}
-    mine = publisher_rest.report_paths(base, here, target)  # None: it gives no notebook, so `not_given` names each
-    disk = package_texts(base, here, target, [p for p in (reports if mine is None else mine) if p.endswith(".malloynb")],
-                         disk)
-    unseen = [p for p in not_given([live, disk]) if config.is_model_file(repo, p)]
-    differ = sorted(p for p in {*live, *disk} if config.is_model_file(repo, p) and p not in unseen
-                    and live.get(p) != disk.get(p))
+    now_, whole = publisher_rest.shown_models(base, here, target)
+    mine = publisher_rest.report_paths(base, here, target)
+    now_ = package_texts(base, here, target, reports if mine is None else mine, now_, hidden=whole)
+    unshown = sorted(p for p in {*disk, *now_} if p.endswith(".malloy") and config.is_model_file(repo, p)
+                     and not now_.get(p))
+    if unshown:
+        if not serves_disk(a, st, base, here, target):
+            raise Refused(f"cannot compare {target} with its published version: {base} does not show the text of "
+                          f"{some_paths(unshown)}, and nothing says it serves the files in {repo}.",
+                          f"start the model server on that folder with --watch-env {here}, or with "
+                          f"PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true, then measure")
+        now_ = {**{p: t for p, t in now_.items() if p not in unshown}, **{p: disk[p] for p in unshown if p in disk}}
+    unseen = [p for p in not_given([live, now_]) if config.is_model_file(repo, p)]
+    differ = sorted(p for p in {*live, *now_} if config.is_model_file(repo, p) and p not in unseen
+                    and live.get(p) != now_.get(p))
     withheld = [p for p in differ if live.get(p, None if hidden else "") == ""]
     if withheld:
         raise ValueError(f"it does not show the text of {some_paths(withheld)}. A server may show hidden files only to "
                          f"someone who may edit the package")
-    return differ, unseen, propose_rules.only_describes((p, live.get(p), disk.get(p)) for p in differ)
+    return differ, unseen, propose_rules.only_describes((p, live.get(p), now_.get(p)) for p in differ)
 
 
 def unpublished_edit(a, st: State, target: str, differ: list[str]) -> tuple[str, dict[str, dict]] | None:
@@ -4753,16 +4797,17 @@ def served_guards(a, st: State, role: str) -> None:
     latency = "latency" in TASK_KIND.get(st.task(), "")
     repo, unseen, described = model_repo(a), [], None  # described: None until published_by_file has compared
     root, reports = repo or a.set_dir, [None, None]
-    own = lambda p: not latency or config.is_model_file(root, p)  # noqa: E731
+    own = lambda p: config.is_model_file(root, p)  # noqa: E731
     try:
-        if hashes[1] is None and repo:
-            differ, unseen, described = published_by_file(sides, target, models, repo, latency)
+        if not latency:
+            differ, unseen = published_for_answers(a, st, sides, target, models, repo)
+        elif hashes[1] is None and repo:
+            differ, unseen, described = published_by_file(a, st, sides, target, repo)
         else:
             texts = [models, publisher_rest.package_models(data_url, cenv, target)]
-            if latency:
-                reports = [publisher_rest.report_paths(*side, target) for side in sides]
-                if None not in reports:
-                    texts = [package_texts(*side, target, r, x) for side, r, x in zip(sides, reports, texts)]
+            reports = [publisher_rest.report_paths(*side, target) for side in sides]
+            if None not in reports:
+                texts = [package_texts(*side, target, r, x) for side, r, x in zip(sides, reports, texts)]
             unseen = [p for p in not_given(texts) if own(p)]
             differ = sorted(p for p in {*texts[0], *texts[1]} if own(p) and p not in unseen
                             and texts[0].get(p) != texts[1].get(p))
@@ -4792,7 +4837,7 @@ def served_guards(a, st: State, role: str) -> None:
         print(f"# the served {target} was {said}. A server may show hidden files only to someone who may edit the "
               f"package. The run's caveat says it", file=sys.stderr)
         if said not in (had := run_caveat(a, st)):
-            write_workflow_row(a, st, {"caveat": "; ".join(x for x in (had, said) if x)})
+            write_workflow_row(a, st, {"caveat": with_part(had, said)})
             st.save()
     if getattr(a, "described", None):
         print(f"# the served {target} differs from its published version only in descriptions, which change no "
@@ -5615,6 +5660,11 @@ def workflow_row(a, st: State) -> dict:
         return st["workflow_row"]
     got = record_io.read_rows(a.out, "workflow", workflow_run_id=st.wf)
     return {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else {}
+
+
+def with_part(caveat: str, part: str) -> str:
+    """A run's caveat with what R could not compare after it, once."""
+    return "; ".join(x for x in (caveat.rstrip("."), part) if x) if part and part not in caveat else caveat
 
 
 def run_caveat(a, st: State) -> str:
@@ -14180,7 +14230,9 @@ def cmd_model_edit(a) -> int:
     """Store one change to the model's files by hand: a candidate recorded
     before R stored changes, or a change the run did not make, such as a flaw
     planted for a demo (`--planted`, with the run's caveat). The diff comes
-    from the model repo (`--base` to `--commit`), or from `--diff`."""
+    from the model repo (`--base` to `--commit`), or from `--diff`. What the
+    call leaves out stays as the record holds it: `R decide` stored the
+    edit's commits, and a diff file names none."""
     st = State.load(a.out)
     m = re.fullmatch(r"(.+)_c\d+", a.candidate or "")
     wf = a.workflow or (m[1] if m else None) or st.get("workflow")
@@ -14221,10 +14273,13 @@ def cmd_model_edit(a) -> int:
                 datetime.timezone.utc).isoformat(timespec="seconds")
         except ValueError as exc:
             raise Refused(f"--at {a.at!r} is not an ISO time.", "--at 2026-12-09T19:34:02+00:00") from exc
+    had = next(iter(record_io.read_rows(a.out, "model_edit", edit_id=cid)  # a store may hold an older row than --out
+                    or [r for r in stored_rows(a, "model_edit") if r.get("edit_id") == cid][-1:]), {})
     record_io.write(a.out, "model_edit", cid, [change_row(
         edit_id=cid, candidate_id=a.candidate, workflow_run_id=wf, target=target, diff=diff,
-        kind="planted" if a.planted else "candidate", base_commit=a.base, commit=a.commit, branch=a.branch,
-        pr_url=a.pr_url, undoes=a.undoes, caveat=caveat, at=at)])
+        kind="planted" if a.planted else "candidate", caveat=caveat or had.get("caveat"), at=at or had.get("at"),
+        **{k: getattr(a, k.removesuffix("_commit")) or had.get(k)
+           for k in ("base_commit", "commit", "branch", "pr_url", "undoes")})])
     return 0
 
 
@@ -17066,7 +17121,7 @@ def parser() -> argparse.ArgumentParser:
     ch.add_argument("--pr-url", default=None)
     ch.add_argument("--undoes", default=None, metavar="CHANGE", help="the id of a change this one undoes")
     ch.add_argument("--caveat", default=None, help="--planted: the run's caveat; default the open run's")
-    ch.add_argument("--at", default=None, help="when it was made (ISO time); default now")
+    ch.add_argument("--at", default=None, help="when it was made (ISO time); default the stored one, else now")
 
     cv = P("caveat", "set the open workflow run's caveat, shown wherever the run or its candidates appear")
     cv.add_argument("--text", required=True, help="the caveat, in plain words; empty clears it")

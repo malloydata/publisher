@@ -603,6 +603,8 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             sessions.setdefault(key, set()).add(str(it["session"]))
         if key in merged:
             merged[key]["count"] += it["count"]
+            if it.get("given_here"):
+                merged[key]["given_here"] = True
         else:
             # The environment keeps two packages of one name apart; it is not
             # a field the replay reads. A session's id and what was asked in it
