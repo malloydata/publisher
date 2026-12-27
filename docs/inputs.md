@@ -899,9 +899,15 @@ when the broken binding is upstream, the input a build reads:
     refused. Under `freshness.fallback="refuse"`, the opt-out for a source whose live query costs
     too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
     `load-table-unbuilt` before its first build, `load-table-withdrawn` once its table is taken
-    out of serving for drift, an incompatibility or an edit that points its connection elsewhere, and `load-table-expired` past its bound. The declared fallback alone decides: a fallback a host's
-    manifest entry still carries is ignored (on the bind, the stored-answer retry and a covering
-    rollup, view or query alike), as a window or max it carries is. A table
+    out of serving for drift, an incompatibility or an edit that points its connection elsewhere,
+    and `load-table-expired` past its bound. `refuse` holds this way while the build plan has the
+    table, and also when the table has no address or a table it reads could not be read. A source
+    whose declaration is refused for almost any other reason is answered as if it had no
+    `#(materialize)`, normally live, under `refuse` too
+    ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where the fallback applies,
+    only the declared one counts: a fallback a host's manifest entry still carries is ignored (on
+    the bind, the stored-answer retry and a covering rollup, view or query
+    alike), as a window or max it carries is. A table
     several sources share takes the strictest fallback: one that declares `refuse` refuses for all
     of them. A `refuse` rollup, persisted view or named query refuses
     the queries it covers the same way, also when its table has no address: it reads a `virtual()`
