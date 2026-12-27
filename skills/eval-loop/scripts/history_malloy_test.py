@@ -11,6 +11,7 @@ loop keeps two changes at search, and their answer check loses a question.
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import csv
 import dataclasses
@@ -2872,6 +2873,31 @@ class ReadersOfStoredRows(Served):
                 read[how] = r.decided()["items"]
                 shutil.rmtree(r.work / "runs")
             self.assertEqual(read["fetched"], read["store"])
+        finally:
+            r.tearDown()
+            r.doCleanups()
+
+    def test_the_kept_edit_nobody_published_is_found_through_the_publisher_and_in_a_local_store(self):
+        """What a refused baseline names (record.unpublished_edit), by its own queries. "new" only ran a command."""
+        d = TMP / "unpublished-rows"
+        for wf, day, command in (("old", 1, False), ("new", 2, True)):
+            row = {"workflow_run_id": wf, "target": record_test.TARGET, "at": f"2026-12-0{day}T00:00:00+00:00"}
+            record_io.write(d, "step", f"{wf}_s1", [{**row, "seq": 1, "task": "improve-quality", "event": "ended",
+                                                     "kind": record.TASK_KIND["improve-quality"], "command": command}])
+            record_io.write(d, "candidate_event", f"{wf}_c1", [{**row, "candidate_id": f"{wf}_c1", "event": "kept"}])
+            record_io.write(d, "model_edit", f"{wf}_c1", [record.change_row(
+                edit_id=f"{wf}_c1", candidate_id=f"{wf}_c1", workflow_run_id=wf, target=record_test.TARGET,
+                diff="diff --git a/m.malloy b/m.malloy\n@@ -1 +1 @@\n-a\n+b\n")])
+        SERVER.fixtures["unpublished"] = package(d, TMP / "unpublished")
+        r = _R()
+        r.setUp()
+        try:
+            self.fetching(r, "unpublished")
+            a = argparse.Namespace(set_dir=r.set, out=r.out)
+            for store in (None, d):
+                with self.subTest(store=store), mock.patch.object(record, "local_rows_dir", lambda a: store):
+                    wf, edits = record.unpublished_edit(a, record.State(), record_test.TARGET, ["m.malloy"])
+                    self.assertEqual((wf, list(edits), edits["old_c1"]["files"]), ("old", ["old_c1"], "m.malloy"))
         finally:
             r.tearDown()
             r.doCleanups()

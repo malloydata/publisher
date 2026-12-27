@@ -290,7 +290,7 @@ from record_schema import (  # noqa: E402
     HISTORY_INDEX, KEPT_STATES, KIND_CODE, LOAD_KEYS, MERGED_INTO, METRICS, PREFIX, RECORD_SCHEMA_VERSION,
     ROW_KINDS, SCHEMA, SERVE_EVENTS, SERVING_STATES, STEP_REASON_LABEL, TASK_KIND, TASK_LABEL, TEST_LABEL, as_kind,
     as_stored, columns, hosted_database, kind_of, record_tables, stored_table, table_columns,
-    RESUME_MUST_HOLD, RESUME_NAMED, RESUME_TABLES, resume_names)
+    RESUME_MUST_HOLD, RESUME_NAMED, RESUME_TABLES, resume_names, stored_source)
 from record_text import clip  # noqa: E402
 from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
@@ -1512,10 +1512,11 @@ def pull_again(a, *more: str) -> str:
     except (SystemExit, KeyError, OSError, ValueError):
         url = env = None
     source = ["--csv", str(store)] if store else ["--publisher", str(url), "--environment", str(env)] if url and env else []
+    package = cfg.set_meta.get("truthPackage") if url and env and not store else None
     words = ["--target", getattr(a, "target", None) or set_target(a.set_dir) or "<target>", "--out", str(a.set_dir),
-             *(["--base", base] if base else []), *source]
-    return " ".join(["python3 pull_set.py", shlex.join(words), *([] if source else ["--publisher <url> --environment <env>"]),
-                     *more])
+             *(["--base", base] if base else []), *source, *(["--package", package] if package else [])]
+    return " ".join([f"python3 {shlex.quote(str(HERE / 'pull_set.py'))}", shlex.join(words),
+                     *([] if source else ["--publisher <url> --environment <env>"]), *more])
 
 
 def refuse_taken(a) -> None:
@@ -3401,7 +3402,8 @@ def cmd_caveat(a) -> int:
     if not st.get("workflow_row") and not record_io.read_rows(a.out, "workflow", workflow_run_id=wf):
         raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
                       "begin the next run with R begin --caveat \"...\"")
-    row = write_workflow_row(a, st, {"caveat": a.text.strip() or None})
+    kept = re.search("compared with the published version in part: .* could not be compared", run_caveat(a, st))
+    row = write_workflow_row(a, st, {"caveat": with_part(a.text.strip(), kept[0] if kept else "") or None})
     st.save()
     print(f"# caveat {'set' if row['caveat'] else 'cleared'} on workflow {wf}", file=sys.stderr)
     return 0
@@ -3511,6 +3513,54 @@ def definitions_first(a, st: State) -> None:
                                             "end the run without them")
 
 
+def unchecked_edits(st: State) -> list[str]:
+    """The kept edits that wait for a confirm check nobody measured (confirm_due). One a confirm check left undecided
+    is not among them: that check was made, and R end says it confirmed nothing."""
+    cf = st.get("confirm") or {}
+    undecided = set(cf.get("cids") or []) if confirm_undecided_words(st) else set()
+    return [cid for cid in confirm_due(st) if cid not in undecided]
+
+
+def undecided_check(st: State) -> int | None:
+    """The confirm check that measured every kept edit still waiting for one, is VALID, and which no R decide read yet:
+    its answers are paid for, so R decide is what is next and never another measurement. None when there is none."""
+    cf, due = st.get("confirm") or {}, confirm_due(st)
+    ready = due and cf.get("verdict") == "VALID" and not cf.get("decided") and not cf.get("undecided")
+    return int(cf["check"]) if ready and set(due) <= set(cf.get("cids") or []) else None
+
+
+# What R decide costs on a check already measured: the keep rule asks no agent. A held-out question short of tries is
+# rerun (confirm_reruns), and that is paid.
+DECIDE_COST = ("R decide reads the answers already paid for. It pays only when it must rerun held-out questions, and "
+               "R decide --no-auto reruns none")
+
+
+def check_kept_first(a, st: State) -> None:
+    """Refuse to end a quality run as done while an edit it kept had no confirm check (improve-quality.md, step 3).
+    Any other end is allowed, so a run whose check cannot be made still ends. Not on a void run: nothing it kept
+    stands."""
+    unchecked = unchecked_edits(st) if st["step"]["task"] == "improve-quality" and not st.get("void") else []
+    if not unchecked or loop_rules.step_end(a.status, a.reason or "", False, False, False, False)[0] != "done":
+        return
+    ph = loop_phase(a, st)
+    why = ' --why "<why the search phase ends>"' if ph["phase"] == "search" else ""
+    steps = open_step(a, st, ph["phase"]) or [f"with every kept edit served: R measure{why}, R measure, R check, R decide"]
+    n, only = undecided_check(st), f"{', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only"
+    stop = "R end --status stopped --reason budget_reached (or turn_limit, blocked, or a code of your own)"
+    if n:
+        raise Refused(f"{only}. Check {n} measured every question with it and is VALID, but it is not decided, so this "
+                      f"run is not done. The step stays open.",
+                      f"{'; '.join(steps)}. Then R end. {DECIDE_COST}. If it cannot be decided: {stop}")
+    raise Refused(f"{only}, and no check of every question measured it, so this run is not done. The step stays open.",
+                  f"{'; '.join(steps)}. Then R end. If that check cannot be made: {stop}")
+
+
+def screen_words(st: State, ids: list[str]) -> str:
+    """What these kept edits were kept on: search, a focus check, or both."""
+    by = {c.get("selection") for c in st.cands().values() if c["id"] in ids}
+    return " and ".join(w for k, w in (("search", "search"), ("focus", "a focus check")) if k in by) or "search"
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -3521,6 +3571,7 @@ def cmd_end(a) -> int:
                       f"(at most 40 characters) or 'exit N'.",
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
+    check_kept_first(a, st)
     definitions_first(a, st)
     held = sorted(st.get("held") or [])
     # Audited before the step is written, so a golden read is recorded on the
@@ -3569,7 +3620,8 @@ def cmd_end(a) -> int:
     if step["task"] == "improve-quality":
         store_overfit(a, st)
         store_unstable(a, st)
-    print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
+    print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st),
+                    compares_published(a), run_caveat(a, st)), file=sys.stderr)
     if beyond:
         print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
     for line in proposal_lines(a, st) if step["task"] in ("improve-quality", "measure-quality") else []:
@@ -3907,21 +3959,48 @@ def confirm_undecided_words(st: State) -> str:
             f"{u.get('detail') or ''}). No pull request carries them until a confirm check keeps them")
 
 
+def compares_published(a) -> bool:
+    """Whether the set names the server of the published version, which a baseline is compared with (served_guards)."""
+    import config
+    try:
+        return bool(config.load(a.set_dir).data.get("published", {}).get("publisher"))
+    except (Exception, SystemExit):  # noqa: BLE001 -- what R end says never stops it
+        return False
+
+
 def end_words(st: State, task: str, status: str, reason: str, standing: str = "",
-              after: str = "R push, then R publish-recording, then your reply") -> str:
+              after: str = "R push, then R publish-recording, then your reply", compared: bool = False,
+              caveat: str = "") -> str:
     """What `R end` says: how the step ended, where the model stands (standing_words),
-    what its candidates came to, and what to do next."""
+    what its candidates came to, and what to do next. `compared`: whether the next run compares the model served
+    with a published version (`[published]` in eval.toml), and so stops on an edit nobody published. `caveat`: the
+    run's."""
     by: dict[str, list[str]] = {}
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
         by.setdefault(c.get("last") or "open", []).append(c["id"] + (f": {edit_words(c)}" if edit_words(c) else ""))
     came = "; ".join(f"{k} {len(v)} ({'; '.join(v)})" for k, v in by.items()) or "no candidate"
-    kept_pr = [c for c in st.cands().values() if c.get("last") == "kept" and c.get("pr_url")]
-    pr = "" if not by.get("kept") or kept_pr else f" {confirm_undecided_words(st)}: report them as not confirmed." \
+    unchecked = unchecked_edits(st)
+    kept = [c for c in st.cands().values() if c.get("last") == "kept" and c["id"] not in unchecked]
+    pr = "" if not kept or any(c.get("pr_url") for c in kept) else f" {confirm_undecided_words(st)}: report them as not confirmed." \
         if confirm_undecided_words(st) else (
-        " A kept edit has no pull request recorded: open one and run R pr --url <url>, or report where the edits are.")
+        " A kept edit has no pull request recorded, so it still needs publishing: open one and run R pr --url <url>, or "
+        "report where the edits are.")
+    if pr:
+        pr += (" The next run on this package will stop until the edit is published or discarded from the draft (a "
+               "latency run goes on when only descriptions differ)." if compared else "") + " Say so in your reply."
+    if unchecked:
+        n = undecided_check(st)
+        pr += (f" {', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only, "
+               + (f"answers measured (check {n}, VALID) but not decided. R decide still decides it, before R push: "
+                  f"{DECIDE_COST}. "
+                  f"Unless R decide keeps it, say so in your reply, and open no pull request for it." if n else
+                  "answers not checked. Say so in your reply, and open no pull request for it.")
+               + (" The next run on this package will stop until it is discarded from the draft." if compared and not kept
+                  else ""))
     flagged = flagged_edits(st)
     return (f"# {task} ended {status}" + (f" ({STEP_REASON_LABEL.get(reason, reason.replace('_', ' '))})" if reason else "")
             + f".{' ' + standing if standing else ''} Candidates: {came}.{pr}"
+            + (f" Caveat, for your reply: {caveat.rstrip('.')}." if caveat else "")
             + (f" Flagged for a person: {'; '.join(flagged)}." if flagged else "") + f" Next: {after}.")
 
 
@@ -4477,12 +4556,14 @@ def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) ->
 def package_texts(base: str, env: str, target: str, reports: list[str], models: dict[str, str] | None = None,
                   hidden: bool = False) -> dict[str, str]:
     """The text of every file a server answers queries at: its models (`models`, when read already) and its
-    `reports`, which the model list leaves out. "" for one it withholds or does not give (a legacy notebook)."""
+    `reports`, which the model list leaves out. "" for one it withholds or does not give."""
     if models is None:
         models = publisher_rest.package_models(base, env, target, hidden=hidden)
     out = dict(models)
     for path in reports:
-        if path not in out:
+        if path.endswith(".malloynb"):
+            out[path] = publisher_rest.notebook_text(base, env, target, path)
+        elif path not in out:
             try:
                 out.update(publisher_rest.package_models(base, env, target, [path], hidden=hidden))
             except urllib.error.HTTPError as exc:
@@ -4534,6 +4615,172 @@ def only_described(sides: list[tuple[str, str]], target: str, reports: list[list
     if withheld:
         raise cannot_tell(f"a server does not show the text of {some_paths(withheld)}")
     return every if not every or describes(*texts, every) else None
+
+
+def not_given(texts: list[dict[str, str]]) -> list[str]:
+    """The notebooks in both of these that one of the two servers did not give: they cannot be compared."""
+    return sorted(p for p in {*texts[0]} & {*texts[1]} if p.endswith(".malloynb") and "" in (texts[0][p], texts[1][p]))
+
+
+def serves_disk(a, st: State, base: str, env: str, target: str) -> bool:
+    """Whether the load a server holds is known to be of the files as they are on disk now: it watches them, and its
+    content hash is the one it came back with for them (seen_shas, which files_served fills)."""
+    if watched_environment(base) != env:
+        return False
+    tree, now_ = snapshot_tree(a), identity_or_none(base, env, target) or {}
+    return bool(tree and now_.get("sourceContentSha")) and seen_shas(st).get(tree) == now_["sourceContentSha"]
+
+
+def published_for_answers(a, st: State, sides: list[tuple[str, str]], target: str, models: dict[str, str],
+                          repo: pathlib.Path | None) -> tuple[list[str], list[str]]:
+    """(the model files that differ from the published version, the files that could not be compared), for a quality
+    run: hidden files too, since an answer rests on them, and a description counts. `models` is what the served side
+    shows. Of a file it hides, `repo`'s text is compared, and that it serves that text is checked or said not to be.
+    Raises OSError or ValueError when the published side cannot be read."""
+    import config
+    import domains
+    import golden_routes
+    (base, here), (url, env) = sides
+    served, whole = publisher_rest.shown_models(base, here, target)
+    if repo is None:
+        live, both = publisher_rest.shown_models(url, env, target)
+        both = both and whole
+        if not both:
+            served, live = models, publisher_rest.package_models(url, env, target)
+        mine = lambda p: p in models or config.is_model_file(a.set_dir, p)  # noqa: E731
+        return (sorted(p for p in {*served, *live} if mine(p) and served.get(p) != live.get(p)),
+                [] if both or "index.malloy" not in models else ["the files its index.malloy hides"])
+    differ, unseen = golden_routes.published_differs(url, env, target, models, repo)
+    texts = {f.relative_to(repo).as_posix(): f.read_bytes().decode("utf-8", "replace") for f in config.malloy_files(repo)}
+    loose = [p for p, t in texts.items() if not models.get(p) and served.get(p) != t and not domains.ARTIFACT.search(t)]
+    if loose and not serves_disk(a, st, base, here, target):
+        differ += [p for p in loose if served.get(p)]
+        unseen += [p for p in loose if not served.get(p)]
+    return sorted({*differ}), sorted({*unseen} - {*differ})
+
+
+def published_by_file(a, st: State, sides: list[tuple[str, str]], target: str,
+                      repo: pathlib.Path) -> tuple[list[str], list[str], bool]:
+    """(the files that differ from the published version, the files that could not be compared, whether the run may go
+    on because only descriptions differ), for a latency run and a server that gives no content hash of what it publishes.
+    `sides` are the servers and their environments, the served one first. By the text of every file, hidden ones too,
+    and every report, as each server gives it. A server withholds the text of a file that names a
+    source it hides: such a file of the served side is read from `repo` when that is what it serves (serves_disk),
+    and the run is refused otherwise. Raises OSError or ValueError when the published side cannot be read."""
+    import config
+    (base, here), (url, env) = sides
+    live, hidden = publisher_rest.shown_models(url, env, target)
+    reports = publisher_rest.report_paths(url, env, target)
+    if reports is None:
+        raise ValueError("it does not list a package's reports, so one that differs cannot be seen")
+    live = package_texts(url, env, target, reports, live, hidden=hidden)
+    disk = {f.relative_to(repo).as_posix(): f.read_bytes().decode("utf-8", "replace")
+            for f in config.malloy_files(repo)}
+    now_, whole = publisher_rest.shown_models(base, here, target)
+    mine = publisher_rest.report_paths(base, here, target)
+    now_ = package_texts(base, here, target, reports if mine is None else mine, now_, hidden=whole)
+    unshown = sorted(p for p in {*disk, *now_} if p.endswith(".malloy") and config.is_model_file(repo, p)
+                     and not now_.get(p))
+    if unshown:
+        if not serves_disk(a, st, base, here, target):
+            raise Refused(f"cannot compare {target} with its published version: {base} does not show the text of "
+                          f"{some_paths(unshown)}, and nothing says it serves the files in {repo}.",
+                          f"start the model server on that folder with --watch-env {here}, or with "
+                          f"PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true, then measure")
+        now_ = {**{p: t for p, t in now_.items() if p not in unshown}, **{p: disk[p] for p in unshown if p in disk}}
+    unseen = [p for p in not_given([live, now_]) if config.is_model_file(repo, p)]
+    differ = sorted(p for p in {*live, *now_} if config.is_model_file(repo, p) and p not in unseen
+                    and live.get(p) != now_.get(p))
+    withheld = [p for p in differ if live.get(p, None if hidden else "") == ""]
+    if withheld:
+        raise ValueError(f"it does not show the text of {some_paths(withheld)}. A server may show hidden files only to "
+                         f"someone who may edit the package")
+    return differ, unseen, propose_rules.only_describes((p, live.get(p), now_.get(p)) for p in differ)
+
+
+def unpublished_edit(a, st: State, target: str, differ: list[str]) -> tuple[str, dict[str, dict]] | None:
+    """The newest finished run on this package that kept an edit no pull request is recorded for, and each such edit
+    (candidate id -> its model_edit row, {} when none is stored), read from the record. None when there is none, or
+    when its edits are known to change none of the files that `differ`."""
+    import config
+    import pull_set
+    store, cfg = local_rows_dir(a), config.load(a.set_dir)
+    if not store and not cfg.truth_publisher():
+        return None
+    run = None if store else pull_set.rest_runner(
+        cfg.truth_publisher(), cfg.get("truth", "environment"), cfg.set_meta.get("truthPackage") or HISTORY_PACKAGE,
+        HISTORY_INDEX, cfg.get("truth", "version"))
+
+    def read(table: str, **where: str) -> list[dict]:
+        if store:
+            return [r for r in pull_set.from_csv([store], (table,))[table] if all(r.get(k) == v for k, v in where.items())]
+        return pull_set.paged(run, stored_source(table), " and ".join(
+            f"{k} = {pull_set.literal(v)}" for k, v in where.items()), "key")
+    ended = {}
+    for r in read("workflow_event", target=target, from_table="step"):
+        if r.get("event") == "ended" and not truthy(r.get("command")) and r["workflow_run_id"] != st.get("workflow"):
+            ended[r["workflow_run_id"]] = max(ended.get(r["workflow_run_id"], ""), pull_set.moment(r.get("at")))
+    stands: dict[str, dict[str, str]] = {}
+    for r in sorted(read("workflow_event", target=target, from_table="candidate_event"), key=decide_rules.event_order):
+        of = stands.setdefault(r["workflow_run_id"], {})
+        of[r["candidate_id"]] = decide_rules.standing_after(of.get(r["candidate_id"], "open"), r["event"])
+    for wf in sorted(ended, key=ended.get, reverse=True):
+        kept = sorted((c for c, s in stands.get(wf, {}).items() if s == "kept"), key=lambda c: cand_n(c) or 0)
+        rows = {r["candidate_id"]: r for r in read("model_edit", target=target, workflow_run_id=wf)} if kept else {}
+        edits = {c: rows.get(c) or {} for c in kept if not (rows.get(c) or {}).get("pr_url")}
+        if edits:
+            files = [f for r in edits.values() for f in (r.get("files") or "").split(",")]
+            return (wf, edits) if "" in files or any(f == d or f.endswith(f"/{d}") for f in files for d in differ) else None
+    return None
+
+
+def is_that_edit(repo: pathlib.Path, published: dict[str, str], differ: list[str], diffs: list[str]) -> bool:
+    """Whether the published text of the files that `differ`, with these stored diffs applied, is the text in `repo`.
+    The diffs in order, or the last alone: one of an edit made with an earlier one uncommitted holds both."""
+    import tempfile
+    at = (git(repo, "rev-parse", "--show-prefix") or "").strip()
+    changed = {f for d in diffs for f in diff_stats(d)[0] if f.endswith(".malloy")}
+    if not diffs or not all(diffs) or not changed <= {at + p for p in differ}:
+        return False
+    text = lambda f: f.read_bytes() if f.is_file() else None  # noqa: E731
+    for some in (diffs, diffs[-1:]):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = pathlib.Path(tmp).resolve()
+            for p in differ:
+                (top / at / p).parent.mkdir(parents=True, exist_ok=True)
+                if published.get(p):
+                    (top / at / p).write_bytes(published[p].encode())
+            if all(subprocess.run(["git", "apply", *(f"--include={at}{p}" for p in differ), "-"], cwd=top, input=d.encode(),
+                                  capture_output=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(top.parent)}
+                                  ).returncode == 0 for d in some) \
+                    and all(text(top / at / p) == text(repo / p) for p in differ):
+                return True
+    return False
+
+
+def refuse_draft(a, st: State, target: str, differ: list[str], published: tuple[str, str]) -> Refused:
+    """The refusal of a baseline on a draft that is not the published version (at `published`, a server and its
+    environment). It names the edit an earlier run kept and nobody published, when the record holds one."""
+    said = f"the served {target} is not its published version: {', '.join(differ)} differ."
+    try:
+        wf, edits = unpublished_edit(a, st, target, differ) or ("", {})
+        repo = model_repo(a)
+        same = bool(edits and repo) and not any(truthy(r.get("truncated")) for r in edits.values()) and is_that_edit(
+            repo, publisher_rest.shown_models(published[0], published[1], target)[0], differ,
+            [r.get("diff") or "" for r in edits.values()])
+    except (Exception, SystemExit):  # noqa: BLE001 -- a record that cannot be read never hides the refusal itself
+        edits = {}
+    if not edits:
+        return Refused(f"{said} A chat takes over any open draft, so these may be someone else's unmerged edits.",
+                       "put back the published text of those files and reload; or, if they are this run's "
+                       "edit, open a candidate for them (R candidate) and measure it as one")
+    which = "; ".join(f"{c}: {(r.get('files') or 'its files are not in the record').replace(',', ', ')}"
+                      for c, r in edits.items())
+    return Refused(f"{said} This {'is' if same else 'may be'} the edit that workflow run {wf} kept, with no pull request "
+                   f"recorded ({which})" + ("." if same else ", or someone else's unmerged edit."),
+                   "publish that edit, or discard it from the draft (put back the published text of those files and "
+                   "reload); then start again" + ("" if same else ". Or, if it is this run's own edit, open a candidate "
+                   "for it (R candidate) and measure it as one"))
 
 
 def served_guards(a, st: State, role: str) -> None:
@@ -4607,20 +4854,29 @@ def served_guards(a, st: State, role: str) -> None:
     # A replay times the queries of reports too, so for one their text is compared as well. Not a file that is not the
     # model's own: no query of the app reads it.
     latency = "latency" in TASK_KIND.get(st.task(), "")
-    root, reports = model_repo(a) or a.set_dir, [None, None]
-    own = lambda p: not latency or config.is_model_file(root, p)  # noqa: E731
+    repo, unseen, described = model_repo(a), [], None  # described: None until published_by_file has compared
+    root, reports = repo or a.set_dir, [None, None]
+    own = lambda p: config.is_model_file(root, p)  # noqa: E731
     try:
-        texts = [models, publisher_rest.package_models(data_url, cenv, target)]
-        if latency:
+        if not latency:
+            differ, unseen = published_for_answers(a, st, sides, target, models, repo)
+        elif hashes[1] is None and repo:
+            differ, unseen, described = published_by_file(a, st, sides, target, repo)
+        else:
+            texts = [models, publisher_rest.package_models(data_url, cenv, target)]
             reports = [publisher_rest.report_paths(*side, target) for side in sides]
             if None not in reports:
                 texts = [package_texts(*side, target, r, x) for side, r, x in zip(sides, reports, texts)]
+            unseen = [p for p in not_given(texts) if own(p)]
+            differ = sorted(p for p in {*texts[0], *texts[1]} if own(p) and p not in unseen
+                            and texts[0].get(p) != texts[1].get(p))
     except (OSError, ValueError) as exc:
         raise Refused(f"cannot compare {target} with its published version at {data_url} ({exc}).",
                       "check [published] publisher and environment in eval.toml, and export "
                       "EVAL_PUBLISHER_TOKEN if that server needs one (your host's setup says how), then measure")
-    differ = sorted(p for p in {*texts[0], *texts[1]} if own(p) and texts[0].get(p) != texts[1].get(p))
-    if latency and (differ or None not in hashes):
+    if described:
+        a.described = differ
+    elif described is None and latency and (differ or None not in hashes):
         try:
             a.described = only_described(sides, target, reports, texts, differ, own)
         except Refused:
@@ -4634,16 +4890,22 @@ def served_guards(a, st: State, role: str) -> None:
                   f"replay's run.json records both", file=sys.stderr)
             a.described.append("hidden model files, not compared")
             return
-        if a.described:
-            print(f"# the served {target} differs from its published version only in descriptions, which change no "
-                  f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
-            return
         differ = differ or (["files its published surface hides"] if a.described is None else [])
+    if unseen and (getattr(a, "described", None) or not differ):
+        said = f"compared with the published version in part: {some_paths(unseen)} could not be compared"
+        print(f"# the served {target} was {said}. A server may show hidden files only to someone who may edit the "
+              f"package. The run's caveat says it", file=sys.stderr)
+        if said not in (had := run_caveat(a, st)):
+            write_workflow_row(a, st, {"caveat": with_part(had, said)})
+            st.save()
+    if getattr(a, "described", None):
+        print(f"# the served {target} differs from its published version only in descriptions, which change no "
+              f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
+        return
     if differ:
-        raise Refused(f"the served {target} is not its published version: {', '.join(differ)} differ. A chat "
-                      f"takes over any open draft, so these may be someone else's unmerged edits.",
-                      "put back the published text of those files and reload; or, if they are this run's "
-                      "edit, open a candidate for them (R candidate) and measure it as one")
+        raise refuse_draft(a, st, target, differ, sides[1])
+    if unseen:
+        return
     print(matches + (" in every model file: a skill or a file under evals/ differs, which changes no query's time"
                      if latency and None not in hashes else ""), file=sys.stderr)
 
@@ -5451,17 +5713,30 @@ def live_search_mode(a) -> str | None:
         return None
 
 
+def workflow_row(a, st: State) -> dict:
+    """The run's workflow row: the one the state keeps, else the newest stored in --out."""
+    if st.get("workflow_row"):
+        return st["workflow_row"]
+    got = record_io.read_rows(a.out, "workflow", workflow_run_id=st.wf)
+    return {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else {}
+
+
+def with_part(caveat: str, part: str) -> str:
+    """A run's caveat with what R could not compare after it, once."""
+    return "; ".join(x for x in (caveat.rstrip("."), part) if x) if part and part not in caveat else caveat
+
+
+def run_caveat(a, st: State) -> str:
+    return (workflow_row(a, st).get("caveat") or "").strip()
+
+
 def write_workflow_row(a, st: State, cols: dict) -> dict:
     """The run's workflow row written again whole with `cols` changed (`R caveat`, a pinned search mode, `R
     options`' price card): a keyed load keeps a key's last row whole, so a row with only some columns would blank
-    the rest. The row is the one the state keeps, else the newest stored in --out. Each rewrite is a batch of its
+    the rest. Each rewrite is a batch of its
     own, numbered in one sequence (`<wf>_row<n>`), so the newest sorts last whichever command wrote it: the run's
     first batch may be loaded already, and a loaded batch never changes."""
-    row = st.get("workflow_row")
-    if not row:
-        got = record_io.read_rows(a.out, "workflow", workflow_run_id=st.wf)
-        row = {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else \
-            {"workflow_run_id": st.wf, "target": st.get("target")}
+    row = workflow_row(a, st) or {"workflow_run_id": st.wf, "target": st.get("target")}
     st["workflow_row"] = {**row, **cols}
     # Saved on both sides of the number: every column a command saved before this one took its number is in this row.
     st.save()
@@ -7046,15 +7321,16 @@ def stacked_words(ids: list[str]) -> str:
 
 
 def open_step(a, st: State, phase: str) -> list[str]:
-    """The next command of a half-measured check or an open candidate; empty
-    with neither."""
+    """The next command of a half-measured check, an open candidate, or a
+    confirm check measured and not decided; empty with none."""
     p = st.get("pending")
     if p:
         missing = [s for s in ("a", "b") if not p.get(s)]
         return [f"check {p['n']}: " + (f"run {missing[0]} (R measure)" if missing else "R check")]
     oc = st.open_candidate()
     if not oc:
-        return []
+        done = undecided_check(st)
+        return [f"check {done} of the kept edits ({', '.join(confirm_due(st))}), measured and VALID: R decide"] if done else []
     n, c = oc
     nxt = next_rerun(c)
     if nxt:
@@ -14014,7 +14290,9 @@ def cmd_model_edit(a) -> int:
     """Store one change to the model's files by hand: a candidate recorded
     before R stored changes, or a change the run did not make, such as a flaw
     planted for a demo (`--planted`, with the run's caveat). The diff comes
-    from the model repo (`--base` to `--commit`), or from `--diff`."""
+    from the model repo (`--base` to `--commit`), or from `--diff`. What the
+    call leaves out stays as the record holds it: `R decide` stored the
+    edit's commits, and a diff file names none."""
     st = State.load(a.out)
     m = re.fullmatch(r"(.+)_c\d+", a.candidate or "")
     wf = a.workflow or (m[1] if m else None) or st.get("workflow")
@@ -14055,10 +14333,13 @@ def cmd_model_edit(a) -> int:
                 datetime.timezone.utc).isoformat(timespec="seconds")
         except ValueError as exc:
             raise Refused(f"--at {a.at!r} is not an ISO time.", "--at 2026-12-09T19:34:02+00:00") from exc
+    had = next(iter(record_io.read_rows(a.out, "model_edit", edit_id=cid)  # a store may hold an older row than --out
+                    or [r for r in stored_rows(a, "model_edit") if r.get("edit_id") == cid][-1:]), {})
     record_io.write(a.out, "model_edit", cid, [change_row(
         edit_id=cid, candidate_id=a.candidate, workflow_run_id=wf, target=target, diff=diff,
-        kind="planted" if a.planted else "candidate", base_commit=a.base, commit=a.commit, branch=a.branch,
-        pr_url=a.pr_url, undoes=a.undoes, caveat=caveat, at=at)])
+        kind="planted" if a.planted else "candidate", caveat=caveat or had.get("caveat"), at=at or had.get("at"),
+        **{k: getattr(a, k.removesuffix("_commit")) or had.get(k)
+           for k in ("base_commit", "commit", "branch", "pr_url", "undoes")})])
     return 0
 
 
@@ -16900,7 +17181,7 @@ def parser() -> argparse.ArgumentParser:
     ch.add_argument("--pr-url", default=None)
     ch.add_argument("--undoes", default=None, metavar="CHANGE", help="the id of a change this one undoes")
     ch.add_argument("--caveat", default=None, help="--planted: the run's caveat; default the open run's")
-    ch.add_argument("--at", default=None, help="when it was made (ISO time); default now")
+    ch.add_argument("--at", default=None, help="when it was made (ISO time); default the stored one, else now")
 
     cv = P("caveat", "set the open workflow run's caveat, shown wherever the run or its candidates appear")
     cv.add_argument("--text", required=True, help="the caveat, in plain words; empty clears it")

@@ -2898,6 +2898,21 @@ class ModelChangeTest(ModelRepoBase):
         self.assertIn("is not committed", self.err)
         self.assertIn("git commit", self.err)
 
+    def test_a_diff_stored_by_hand_keeps_the_commits_decide_stored(self):
+        self.candidate()
+        (self.repo / "model" / "m.malloy").write_text("source: s is u\n")
+        self.R("reject", "--reason", "trade")
+        (was,) = self.rows("opt_model_edit__")
+        self.assertTrue(was["base_commit"] and was["branch"])
+        f = self.tmp / "aside.diff"
+        f.write_text("diff --git a/model/m.malloy b/model/m.malloy\n@@ -1 +1 @@\n-x\n+y\n")
+        self.R("model-edit", "--candidate", was["edit_id"], "--diff", str(f), "--commit", "abc")
+        self.R("model-edit", "--candidate", was["edit_id"], "--diff", str(f))
+        now = self.rows("opt_model_edit__")[-1]
+        self.assertEqual({k: now[k] for k in ("base_commit", "branch", "at", "commit")},
+                         {**{k: was[k] for k in ("base_commit", "branch", "at")}, "commit": "abc"})
+        self.assertEqual(now["diff"], f.read_text())
+
     def test_a_rejected_edit_is_stored_too_and_no_repo_stores_nothing(self):
         self.candidate()
         (self.repo / "model" / "m.malloy").write_text("source: s is u\n")
@@ -6076,6 +6091,85 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("# headline: answers right on every try, working questions: 10 of 10 (check 1)", self.err)
         self.assertIn(f"# headline: {REPLAY}: found by the first search on every stored try, working questions that have a "
                       f"route: 6 of 10 ({sc0}, model c0ffee) at the start of the run, 9 of 10 ({sc1}, model hash-good) now", self.err)
+
+    def kept_with_a_question_open(self):
+        """A run that kept an edit at the search check, with a question still open. (its id)"""
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertEqual(self.phase()["phase"], "search")
+        return f"{self.state()['workflow']}_c1"
+
+    def test_an_edit_kept_at_search_alone_does_not_end_a_run_done(self):
+        """A run ended done with $13 left and said "open a pull request" for an edit no answer was measured with."""
+        cid = self.kept_with_a_question_open()
+        for argv in ((), ("--status", "stopped", "--reason", "nothing_to_do")):   # which ends as done
+            msg = self.refused("end", *argv)
+            self.assertIn(f"{cid}: kept on search only, and no check of every question measured it", msg)
+            self.assertIn('R measure --why "<why the search phase ends>", R measure, R check, R decide. Then R end', msg)
+            self.assertIn("If that check cannot be made: R end --status stopped --reason budget_reached", msg)
+        self.assertTrue(self.state()["step"])
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        self.assertEqual(self.R("measure", "--why", "the city is in no table")[0], 0)
+        self.assertIn("run b (R measure). Then R end", self.refused("end"))   # half way, what is left of it
+        for verb in ("measure", "check", "decide", "end"):
+            self.assertEqual(self.R(verb)[0], 0, (verb, self.err))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertIn("improve-quality ended done", self.err)
+        self.assertIn("A kept edit has no pull request recorded", self.err)
+        self.assertNotIn("answers not checked", self.err)
+
+    def test_a_confirm_check_measured_and_not_decided_is_next_decided_and_never_measured_again(self):
+        """R end and R show said to measure every question again, and with the budget spent the paid check was lost."""
+        cid = self.kept_with_a_question_open()
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        # When the check's runs started, as a run says it: a resume tells by it that the keep before it is not its decision.
+        at = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        for side in "ab":
+            self.fake.run_meta[f"q-{self.state()['workflow']}-2{side}-k"] = {"started": at}
+        self.R("measure", "--why", "the city is in no table"), self.R("measure"), self.R("check")
+        paid = len(self.answer_runs())
+
+        def says_decide():
+            self.assertEqual(self.first_next(), f"check 2 of the kept edits ({cid}), measured and VALID: R decide")
+            msg = self.refused("end")
+            self.assertIn(f"{cid}: kept on search only. Check 2 measured every question with it and is VALID, but it is "
+                          f"not decided, so this run is not done", msg)
+            self.assertIn(f"Fix: check 2 of the kept edits ({cid}), measured and VALID: R decide. Then R end.", msg)
+            self.assertNotIn("R measure", msg)
+        with self.subTest("as measured"):
+            says_decide()
+        with self.subTest("after a resume"):
+            self.resume()
+            says_decide()
+        with self.subTest("INVALID, or of other edits: measured again, as before"):
+            for change in ({"verdict": "INVALID"}, {"cids": ["other"]}):
+                st = record.State.load(self.out)
+                st["confirm"] = {**st["confirm"], **change}
+                self.assertEqual((record.undecided_check(st), record.open_step(None, st, "answer")), (None, []))
+        with self.subTest("the budget spent"):
+            st = record.State.load(self.out)
+            st["budget_usd"] = 0.01
+            st.save()
+            says_decide()
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget_reached")[0], 0)
+            self.assertIn(f"{cid}: kept on search only, answers measured (check 2, VALID) but not decided. R decide still "
+                          f"decides it", self.err)
+            self.assertNotIn("answers not checked", self.err)
+            self.assertEqual(self.R("decide")[0], 0)   # after the end too, with nothing paid
+            self.assertEqual((self.state()["confirm"]["decided"], len(self.answer_runs())), ("kept", paid))
+
+    def test_a_run_out_of_budget_ends_with_its_search_kept_edit_said_as_not_checked(self):
+        cid = self.kept_with_a_question_open()
+        with mock.patch.object(record, "compares_published", lambda a: True):
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget_reached")[0], 0)
+        self.assertIn(f"{cid}: kept on search only, answers not checked. Say so in your reply, and open no pull request "
+                      f"for it. The next run on this package will stop until it is discarded from the draft.", self.err)
+        self.assertNotIn("still needs publishing", self.err)
 
     def test_a_question_a_kept_change_aimed_at_and_did_not_fix_is_open_again_and_holds_the_gate_shut(self):
         """Each question the first search did not find is aimed at, left or open. "Aimed at" holds only while
@@ -11676,6 +11770,88 @@ class ServedGuardTest(Base):
         self.assertIn("not its published version: m.malloy differ", msg)
         self.assertIn("open a candidate", msg)
 
+    def test_the_refusal_names_the_edit_an_earlier_run_kept_and_nobody_published(self):
+        """Every later run stopped on it, and nothing said whose edit it was."""
+        repo = self.tmp / "repo" / "pkg"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo.parent)], check=True)
+        text = (self.set / "eval.toml").read_text().replace("[model]\n", f'[model]\nrepo = "{repo}"\n', 1)
+        (self.set / "eval.toml").write_text(text + '[truth]\npublisher = "http://truth"\nenvironment = "h"\n')
+        self.on_published()
+        was = self.published[TARGET]["m.malloy"] + "\n"
+        now = was + "// kept\n"
+        self.published[TARGET]["m.malloy"], self.served[TARGET]["m.malloy"] = was, now
+        (repo / "m.malloy").write_text(now)
+        diff = ("diff --git a/pkg/m.malloy b/pkg/m.malloy\n--- a/pkg/m.malloy\n+++ b/pkg/m.malloy\n"
+                "@@ -1 +1,2 @@\n source: s is d.table('x')\n+// kept\n")
+        event = lambda wf, at, what, **k: {"from_table": "candidate_event", "target": TARGET, "workflow_run_id": wf,  # noqa: E731
+                                           "candidate_id": f"{wf}_c1", "event": what, "at": at, "key": f"{wf}{what}", **k}
+        ended = lambda wf, at: {"from_table": "step", "target": TARGET, "workflow_run_id": wf, "event": "ended", "at": at,  # noqa: E731
+                                "command": False, "key": f"{wf}end"}
+        edit = {"candidate_id": "old_c1", "workflow_run_id": "old", "target": TARGET, "files": "pkg/m.malloy", "diff": diff,
+                "key": "old_c1"}
+        # A later run dropped its edit at the confirm check, one opened a pull request, and one never ended.
+        rows = {"workflow_event": [ended("old", "2026-12-01"), event("old", "2026-12-01", "kept"),
+                                   ended("drop", "2026-12-02"), event("drop", "2026-12-02 01:00", "kept"),
+                                   event("drop", "2026-12-02 02:00", "dropped"), ended("pr", "2026-12-03"),
+                                   event("pr", "2026-12-03 01:00", "kept"), event("pr", "2026-12-03 02:00", "pr_opened"),
+                                   event("open", "2026-12-04", "kept")],
+                "model_edit": [edit]}
+
+        def paged(run, source, where, by):
+            table = next(t for t in rows if record.stored_source(t) == source)
+            want = dict(w.split(" = ") for w in where.split(" and "))
+            return [r for r in rows[table] if all(f"'{r[k]}'" == v for k, v in want.items())]
+        import pull_set
+        today = "A chat takes over any open draft, so these may be someone else's unmerged edits."
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        with mock.patch.object(pull_set, "paged", paged), mock.patch.object(record, "files_served", lambda *a: None):
+            msg = self.refused("measure")
+            self.assertIn("m.malloy differ. This is the edit that workflow run old kept, with no pull request recorded "
+                          "(old_c1: pkg/m.malloy).", msg)
+            self.assertIn("Fix: publish that edit, or discard it from the draft (put back the published text of those "
+                          "files and reload); then start again", msg)
+            for changed in ({"diff": diff.replace("// kept", "// other")}, {"diff": ""}, {"truncated": "true"}):
+                with self.subTest(changed):
+                    rows["model_edit"] = [{**edit, **changed}]
+                    msg = self.refused("measure")
+                    self.assertIn("This may be the edit that workflow run old kept", msg)
+                    self.assertIn("Or, if it is this run's own edit, open a candidate for it (R candidate)", msg)
+            rows["model_edit"] = []
+            self.assertIn("(old_c1: its files are not in the record), or someone else's", self.refused("measure"))
+            for row in ({**edit, "files": "pkg/other.malloy"}, {**edit, "pr_url": "https://pr/1"}):
+                rows["model_edit"] = [row]
+                self.assertIn(today, self.refused("measure"))
+        with mock.patch.object(pull_set, "rest_runner", side_effect=SystemExit("no server")), \
+                mock.patch.object(record, "files_served", lambda *a: None):
+            self.assertIn(today, self.refused("measure"))
+
+    def test_an_end_with_a_kept_edit_and_no_pull_request_says_it_must_be_published(self):
+        st = record.State(workflow="w", candidates={"1": {"id": "w_c1", "last": "kept"}})
+        said = record.end_words(st, "improve-quality", "done", "", compared=True)
+        self.assertIn("A kept edit has no pull request recorded, so it still needs publishing: open one", said)
+        self.assertIn("The next run on this package will stop until the edit is published or discarded from the draft (a "
+                      "latency run goes on when only descriptions differ). Say so in your reply.", said)
+        self.assertNotIn("will stop", record.end_words(st, "improve-quality", "done", ""))
+        # Kept at search: refused as done until its check is made. One a check left undecided was checked, and a
+        # latency run has no such check.
+        st.update(search_screened=True, step={"task": "improve-quality"})
+        st["candidates"]["1"].update(kind="quality", selection="search")
+        end = record.argparse.Namespace(status="done", reason="", out=self.out, set_dir=self.set)
+        with self.assertRaises(record.Refused):
+            record.check_kept_first(end, st)
+        st["step"]["task"] = "improve-latency"
+        record.check_kept_first(end, st)
+        st["step"]["task"], st["confirm"] = "improve-quality", {"cids": ["w_c1"], "check": 2, "undecided": {"detail": "x"}}
+        record.check_kept_first(end, st)
+        self.assertIn("are not confirmed: confirm check 2 is undecided", record.end_words(st, "improve-quality", "done", ""))
+        st["candidates"]["1"]["last"] = "dropped"
+        self.assertNotIn("publish", record.end_words(st, "improve-quality", "done", "", after="", compared=True))
+        a = record.argparse.Namespace(set_dir=self.set)
+        self.assertFalse(record.compares_published(a))
+        self.on_published()
+        self.assertTrue(record.compares_published(a))
+
     DRAFT = "#(doc) One row a sale.\nsource: s is d.table('x')"
 
     def replays(self):
@@ -11812,6 +11988,161 @@ class ServedGuardTest(Base):
             self.assertIn("a skill or a file under evals/ differs, which changes no query's time", self.err)
         self.served[TARGET]["new.malloy"] = "source: t is d.table('y')"
         self.assertIn("new.malloy differ", self.refused("measure"))
+
+    def test_a_server_that_says_no_hash_is_compared_by_the_text_of_every_file(self):
+        """A server may withhold the text of a file that names a hidden source, and show hidden files only to someone
+        who may edit the package: the draft is read from its folder, and what nobody could compare is said."""
+        self.on_published()
+        repo = self.tmp / "draft"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        text = (self.set / "eval.toml").read_text().replace("[model]\n", f'[model]\nrepo = "{repo}"\n', 1)
+        (self.set / "eval.toml").write_text(text)
+        whole = {"m.malloy": self.DRAFT, "hidden.malloy": "#(doc) Off the surface.\nsource: h is d.table('y')"}
+        editor = on_disk = True
+
+        def shown(base, env, package, paths=None, version=None, hidden=False):
+            if base == "http://box":
+                return {"m.malloy": ""}
+            if hidden and not editor:
+                raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+            return {p: t for p, t in whole.items() if hidden or p == "m.malloy"}
+
+        def draft(**changed):
+            for p, t in whole.items():
+                (repo / p).write_text(changed.get(p.split(".")[0], t))
+        with mock.patch.object(record.publisher_rest, "package_models", shown), \
+                mock.patch.object(record, "files_served", lambda *a: None), \
+                mock.patch.object(record, "serves_disk", lambda *a: on_disk):
+            draft()
+            for task in ("measure-quality", "measure-latency"):
+                self.R("begin", "--task", task, "--target", TARGET)
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("matches its published version", self.err)
+                draft(hidden="source: h is d.table('y') extend { where: a = 1 }")
+                self.assertIn("is not its published version: hidden.malloy differ", self.refused("measure"))
+                draft(hidden=whole["hidden.malloy"].replace("Off", "Now off"))
+                if task == "measure-quality":
+                    self.assertIn("is not its published version: hidden.malloy differ", self.refused("measure"))
+                    draft()
+                    editor = False
+                    self.R("caveat", "--text", "Planted flaw")
+                    self.assertEqual(self.R("measure")[0], 0)
+                    part = "compared with the published version in part: hidden.malloy could not be compared"
+                    self.assertIn(part, self.err)
+                    self.assertEqual(self.state()["workflow_row"]["caveat"], f"Planted flaw; {part}")
+                    self.R("end", "--status", "stopped", "--reason", "turn_limit")
+                    self.assertIn(f"Caveat, for your reply: Planted flaw; {part}.", self.err)
+                    editor = True
+                    continue
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("only in descriptions, which change no query's time: hidden.malloy", self.err)
+                editor = False
+                self.assertIn("it does not show the text of hidden.malloy", self.refused("measure"))
+                editor, on_disk = True, False
+                draft()
+                msg = self.refused("measure")
+                self.assertIn("http://box does not show the text of hidden.malloy, m.malloy, and nothing says", msg)
+
+    def real_servers(self, name, files, other):
+        """A real Publisher: it watches a draft of `files` (its environment `default`), and serves them published (`e`)
+        and `other` published (`o`). (its address, the draft's folder)"""
+        import history_server
+        history_server.need_server(self)
+        record.publisher_rest.get_json = self._http
+        home = self.tmp.resolve() / name
+        for side, texts in (("draft", files), ("e", files), ("o", other)):
+            for path, text in {"publisher.json": json.dumps({"name": TARGET, "version": "1.0.0"}), **texts}.items():
+                f = home / side / TARGET / path
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text)
+        draft = home / "draft" / TARGET
+        for step in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "m"]):
+            subprocess.run(["git", "-C", str(draft), *step], check=True)
+        server = history_server.Served(home / "server", package=draft)
+        self.addCleanup(server.stop)
+        url = f"http://127.0.0.1:{server.port}"
+        for env in ("e", "o"):
+            for path, body in (("", {"name": env}),
+                               (f"/{env}/packages", {"name": TARGET, "location": str(home / env / TARGET)})):
+                urllib.request.urlopen(urllib.request.Request(
+                    f"{url}/api/v0/environments{path}", json.dumps(body).encode(),
+                    {"Content-Type": "application/json"}), timeout=120).close()
+        (self.set / "eval.toml").write_text(
+            f'[model]\nenvironment = "default"\npackage = "{TARGET}"\npublisher = "{url}"\nrepo = "{draft}"\n'
+            f'[published]\npublisher = "{url}"\nenvironment = "e"\n')
+        return url, draft
+
+    def test_a_quality_run_sees_a_change_in_a_file_the_index_hides(self):
+        """Both real servers give a hash, the hashes differ, and what differs is in no file they show."""
+        base = '#(doc) Rows.\nsource: b is duckdb.sql("select 1 as a") extend { measure: n is count() }\n'
+        files = {"base.malloy": base, "index.malloy": 'import { b } from "base.malloy"\nexport { b }\n'}
+        toml, part = self.set / "eval.toml", "in part: %s could not be compared"
+        for shows in ("true", "false"):
+            with mock.patch.dict(os.environ, PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=shows):
+                _, draft = self.real_servers(shows, files, files)
+            self.R("begin", "--task", "measure-quality", "--target", TARGET)
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("matches its published version", self.err)
+            with_repo = toml.read_text()
+            for text in (base.replace("count()", "count() + 1"), base.replace("Rows", "All rows")):
+                (draft / "base.malloy").write_text(text)
+                for config, unseen in ((with_repo, "base.malloy"),
+                                       (re.sub("(?m)^repo = .*\n", "", with_repo), "the files its index.malloy hides")):
+                    toml.write_text(with_repo)
+                    self.R("begin", "--task", "measure-quality", "--target", TARGET)
+                    toml.write_text(config)
+                    with self.subTest(shows=shows, text=text, unseen=unseen):
+                        if shows == "true":
+                            self.assertIn("is not its published version: base.malloy differ", self.refused("measure"))
+                            continue
+                        self.assertEqual(self.R("measure")[0], 0)
+                        self.assertIn(part % unseen, self.err)
+                        self.R("caveat", "--text", "Planted flaw.")   # a person's caveat keeps what R could not compare
+                        self.assertEqual(self.state()["workflow_row"]["caveat"],
+                                         "Planted flaw; compared with the published version " + part % unseen)
+                toml.write_text(with_repo)
+
+    def test_an_old_notebook_is_compared_as_a_real_server_gives_it(self):
+        """No model route answers for a .malloynb, so a latency run on an unchanged package that held one was refused."""
+        book = '>>>markdown\n# Old\n>>>malloy\nimport "../m.malloy"\n>>>malloy\nrun: s -> { aggregate: n }\n'
+        story = ('## artifact { layout="linear" tiles=["t"] }\nimport "m.malloy"\n'
+                 "query: t is s -> { aggregate: n%s }\n")
+        whole = {"m.malloy": 'source: s is duckdb.sql("select 1 as a") extend { measure: n is count() }\n',
+                 "nb/old.malloynb": book, "story.malloy": story % ""}
+        url, draft = self.real_servers("real", whole, {**whole, "story.malloy": story % "; where: a > 0"})
+        real, text = record.identity_or_none, record.publisher_rest.notebook_text
+        no_hash = lambda b, e, t: {**(real(b, e, t) or {}), **({"sourceContentSha": None} if e == "e" else {})}  # noqa: E731
+        kept = lambda b, e, t, p: "" if e == "e" else text(b, e, t, p)  # noqa: E731
+        quality, latency = ("begin", "--task", "measure-quality", "--target", TARGET), \
+            ("begin", "--task", "measure-latency", "--target", TARGET)
+        with mock.patch.object(record, "identity_or_none", no_hash):
+            for begin in (quality, latency):
+                self.R(*begin)
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("matches its published version", self.err)
+            who = argparse.Namespace(set_dir=self.set, out=self.out)
+            holds = lambda env: record.serves_disk(who, record.State.load(self.out), url, env, TARGET)  # noqa: E731
+            self.assertEqual((holds("default"), holds("e")), (True, False))   # one is watched
+            (draft / "nb" / "old.malloynb").write_text(book.replace("aggregate: n", "aggregate: n; where: a > 0"))
+            self.assertIn("is not its published version: nb/old.malloynb differ", self.refused("measure"))
+            with mock.patch.object(record.publisher_rest, "notebook_text", kept):   # a host that does not give it
+                self.R(*latency)
+                for _ in range(2):
+                    self.assertEqual(self.R("measure")[0], 0)
+                    self.assertIn("in part: nb/old.malloynb could not be compared", self.err)
+                self.assertEqual(self.state()["workflow_row"]["caveat"].count("could not be compared"), 1)
+            self.R(*quality)      # an answerer reads no notebook
+            self.assertEqual(self.R("measure")[0], 0)
+            # A server that does not watch: the folder holds the published report, and it serves another.
+            (draft / "nb" / "old.malloynb").write_text(book)
+            toml = self.set / "eval.toml"
+            toml.write_text(toml.read_text().replace('environment = "default"', 'environment = "o"'))
+            self.R(*latency)
+            self.assertIn("is not its published version: story.malloy differ", self.refused("measure"))
+            toml.write_text(toml.read_text().replace('environment = "o"', 'environment = "e"'))
+            self.assertEqual(self.R("measure")[0], 0)
+            self.assertIn("matches its published version", self.err)
 
     def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
         self.on_published()
@@ -17609,7 +17940,7 @@ class SetIntegrityTest(Base):
         msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("behind the stored rows for 1 question(s): q4 (golden: storage has revision 2, "
                       "the set file 1)", msg)
-        self.assertIn("pull_set.py --target", msg)
+        self.assertIn(f"python3 {record.HERE / 'pull_set.py'} --target", msg)
         self.assertIn("--stale-set", msg)
         self.assertEqual(self.rows("opt_workflow__"), [])     # no run was opened
         self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET,

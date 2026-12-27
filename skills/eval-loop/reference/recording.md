@@ -248,9 +248,12 @@ answerer: `R measure` refuses otherwise.
 - **A caveat on a run**, when a reader must know something before trusting
   it (a flaw planted on purpose for a demo): `R begin --caveat "..."`, or
   `R caveat --text "..."` while the run is open. Plain words, never a golden.
+  `R measure` adds one itself when it could not compare a file with the published
+  version, and `R end` prints the caveat for your reply.
 - **A change stored by hand**: `R model-edit` stores one change from the
   model repo (`--base` to `--commit`) or a diff file (`--diff`). Use it for a
-  candidate recorded before R stored changes (`--candidate <id>`), or for a
+  candidate recorded before R stored changes, or a diff you set aside by hand,
+  which is lost with the machine otherwise (`--candidate <id>`), or for a
   change a reader must see that the run did not make (`--planted --id
   <name>`, with the run's caveat). A candidate that undoes it names it with
   `--undoes <name>`.
@@ -287,7 +290,9 @@ resume with another one adds it: `0.1.13, 0.1.14`.
 `lowercase_code` of at most 40 characters is stored too. A sentence is
 refused: put it in `--why "<text>"`, which the app shows beside the reason
 (always give it with `blocked`). A command `R` runs stores its own exit
-(`exit N`). Always end a step: one never ended shows as "no end recorded".
+(`exit N`). A quality run that kept an edit with no confirm check cannot end as
+done: `R end` prints the commands that check it, and any other status ends it
+as it is. Always end a step: one never ended shows as "no end recorded".
 
 ## Going on from another machine
 

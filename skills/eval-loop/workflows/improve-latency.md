@@ -244,7 +244,9 @@ simulated time as a table's.
    commit), so a kept edit can ship without it. Where your host opens a pull
    request, open it with that body and `R pr --url <url>`; never merge it.
    Where sending the edit publishes it, do not send it: leave it in the copy,
-   skip `R pr`, and put the write-up in the reply. Never build on a host or through a proxy.
+   skip `R pr`, and put the write-up in the reply, with what `R end` says of
+   publishing it. Store a diff you set aside in the record, since a file is lost
+   with the machine: `R model-edit --candidate <id> --diff <file>`, then `R push`. Never build on a host or through a proxy.
 5. `R end` (it gives back the lock), with no `--reason` after a keep:
    `nothing_to_do` is only for a run that ends at step 3.2.
 6. **The history app:** `R publish-recording` after `R end`, even when the

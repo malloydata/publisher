@@ -1129,6 +1129,7 @@ class Main(unittest.TestCase):
                 (p,) = table["predicted_refusals"]
                 self.assertEqual((p["stays"], table.get("verdict")), (stays, None if stays else "refused"))
                 self.assertIn('This was already here, so leave it as it is; a person should add `import "base.malloy"`' if stays
+                              else "put it back as it was, and suggest the change and" if name == "changed"
                               else "leave this table out", p["why"])
 
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
