@@ -18,7 +18,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { packageFromFolder } from "./load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 
 const FIXTURE_DIR = path.resolve(
    __dirname,

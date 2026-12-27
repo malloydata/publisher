@@ -77,7 +77,6 @@ function versionOf(
       packageName,
       job,
       contentHash: folder,
-      warnings: [],
       ...rest,
    };
 }
@@ -120,6 +119,32 @@ describe("the maker of versions", () => {
       // One for the file they share, and one for each version's own.
       expect(saves).toHaveLength(6);
    }, 60_000);
+
+   it("writes the listing that its saves give, and fails only the version whose listing fails", async () => {
+      const directory = path.join(root, "listed");
+      const maker = new VersionMaker(poolOf(1));
+      const [listed, failed] = await Promise.all([
+         maker.make(
+            versionOf("one", directory, {
+               list: async ({ made }) => ({ files: made.length }),
+            }),
+         ),
+         maker.make(
+            versionOf("two", directory, {
+               list: async () => {
+                  throw new Error("no listing");
+               },
+            }),
+         ),
+      ]);
+      expect(await new VersionFiles(directory).get(listed!.key!)).toMatchObject(
+         { version: { listing: { files: 2 } } },
+      );
+      expect(failed).toMatchObject({
+         key: undefined,
+         why: { message: "no listing" },
+      });
+   });
 
    it("compiles a text once for two versions of a package, asked for together", async () => {
       const directory = path.join(root, "shared");

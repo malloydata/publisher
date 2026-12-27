@@ -29,7 +29,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../package/load/package_load_pool";
 import { unrecordedAudit } from "../governance/access_record";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 import { QueryPrivileges } from "./model_query_request";
 

@@ -286,24 +286,20 @@ const PLAN_READS: Ratchet = {
          "for good: reports what a model's annotations plan, and feeds the freshness checks' findings",
       ],
       "service/environment/environment.ts": [
-         5,
-         "which connections a loaded copy's tables are on, to decide what to re-plan and what to keep in memory; and `connectionsMovedSince` (#3106), whether a connection moved during a run, which decides nothing about serving and is to move into `materialization/run/` after 0.30.0",
-      ],
-      "service/environment/refusal_recheck.ts": [
          2,
-         "whether the plan left a source out, to decide a re-check",
+         "which connections a loaded copy's tables are on, to decide what to re-plan; and `connectionsMovedSince` (#3106), whether a connection moved during a run, which decides nothing about serving and is to move into `materialization/run/` after 0.30.0",
       ],
       "service/extracts/extract_stored_upstreams.ts": [
          3,
          "for good: plans the extracts, from the stored plan they are planned beside",
       ],
       "service/materialization/binding_lifecycle.ts": [
-         30,
-         "the bind matches tables to sources by the plan: compiler keys, connections, columns, freshness, which tables must refuse, and whether anything changed",
+         34,
+         "the bind matches tables to sources by the plan: compiler keys, connections, columns, freshness, which tables must refuse, and whether anything changed; 2 name the stored views and queries of a version that keeps no model in memory",
       ],
       "service/materialization/bind_version.ts": [
-         9,
-         "the bind of a version from its file hands the plan it makes to the one matching of tables to sources (`plan_snapshot.ts`); the count of `binding_lifecycle.ts` falls when the bind of a loaded model goes",
+         14,
+         "5 name the tables that a manifest has no entry for; the bind of a version from its file hands the plan it makes to the one matching of tables to sources (`plan_snapshot.ts`); the count of `binding_lifecycle.ts` falls when the bind of a loaded model goes",
       ],
       "service/materialization/written_models.ts": [
          6,
@@ -313,17 +309,21 @@ const PLAN_READS: Ratchet = {
          5,
          "the matching itself, which both binds share: it was counted in `binding_lifecycle.ts`",
       ],
+      "service/start/bind_at_start.ts": [
+         1,
+         "whether the version's stored tables are its own, to ask for its own runs' tables only",
+      ],
       "service/materialization/package_materialization.ts": [
-         40,
-         "rollup addresses and the table catalog that queries read, what an index reads, when to re-plan, and the annotation errors that fail a load; 6 for good: hands out the plan it owns, and checks its freshness declarations at a load",
+         50,
+         "10 are of a version that keeps no model in memory, whose plan its bind made; rollup addresses and the table catalog that queries read, what an index reads, when to re-plan, and the annotation errors that fail a load; 6 for good: hands out the plan it owns, and checks its freshness declarations at a load",
       ],
       "service/materialization/serve/serve_verdict.ts": [
          2,
          "works out each serve verdict from the plan",
       ],
       "service/materialization/serve_verdicts.ts": [
-         24,
-         "works out the serve verdicts from the plan, and the table catalog that queries read",
+         29,
+         "5 read the entry points and stored results that the file of a version lists; works out the serve verdicts from the plan, and the table catalog that queries read",
       ],
       "service/model/model_policy.ts": [2, "hands queries the table catalog"],
       "service/package/load/package_load_worker.ts": [
@@ -332,8 +332,8 @@ const PLAN_READS: Ratchet = {
       ],
       "service/package/model.ts": [3, "hands queries the table catalog"],
       "service/package/package.ts": [
-         27,
-         "a load applies the plan and quotes table names by it, a bind re-plans and decides whether to recompile by it, and /status lists the entries it misses; 7 for good: forwards the plan to its readers, sets it for specs, and gives a run and a load's contract what its plan read",
+         28,
+         "a load applies the plan and quotes table names by it, a bind re-plans and decides whether to recompile by it, /status lists the entries it misses, and which connections its tables are on says whether its sandbox can close while idle; 7 for good: forwards the plan to its readers, sets it for specs, and gives a run and a load's contract what its plan read",
       ],
       "service/query/index_query_guard.ts": [
          1,
@@ -372,10 +372,10 @@ const PLAN_READS: Ratchet = {
          dataInliningWarnings persistRefusalWarnings
          persistencePolicyWarnings databaseTableUnreadWarnings`,
       "service/materialization/serve_verdicts.ts":
-         "withServePaths refusedReadThrough",
+         "withServePaths previewCopies refusedReadThrough",
       "service/materialization/simulated_build.ts": `plannedInstructions simulateTable refusedBeforeRender
          simulateBuildUnmetered`,
-      "service/package/package.ts": "definitionReplanWarnings",
+      "service/package/package.ts": "definitionReplanWarnings copiesAsIfBuilt",
    },
 };
 
@@ -458,10 +458,6 @@ const UNBINDS: Ratchet = {
       "`reportIncompatible` on the model's host and let materialization decide; that call is counted here too, " +
       "so allow it, with why.",
    allowed: {
-      "service/environment/environment.ts": [
-         2,
-         "the environment decides which copies' plans are stale",
-      ],
       "service/model/model_policy.ts": [
          1,
          "for good: hands a query's report to materialization",

@@ -67,7 +67,7 @@ Keeping what versions share in memory, and what each adds:
   the one used longest ago leaves first, and one in use never leaves.
   `use(kept, run, signal)` reads each once for all who ask, and lets them go
   when `run` ends, a read fails or the caller leaves. `serverModelCache` makes the
-  server's one, under `packageLoad.modelCacheMaxBytes`. Nothing serves from it yet.
+  server's one, under `packageLoad.modelCacheMaxBytes`.
 - `model_maps_ratchet.spec.ts` lists every module-level weak map the server
   keeps by a model: such a map holds only what follows from the model.
 

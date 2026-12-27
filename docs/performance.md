@@ -200,8 +200,8 @@ between the `/metrics` scrapes before and after the run: `malloy_package_load_du
 compile / schema-fetch breakdown, `publisher_report_discovery_duration_ms`,
 `publisher_report_read_duration_ms`, `malloy_model_query_duration`, and
 `http_server_request_duration_ms` per route. Use them to cross-check the client timings: client
-minus server is time on the wire and in Express; load duration minus compile is copy, queueing and
-schema fetches. Server counts include warm-up, and their p50/p95 name the histogram bucket the
+minus server is time on the wire and in Express; for a load that compiled, load duration minus
+compile is copy, queueing and schema fetches. Server counts include warm-up, and their p50/p95 name the histogram bucket the
 quantile falls in, because the buckets are too coarse to say more.
 
 Raw files beside the report: per run, `*.summary.json` (k6 `--summary-export`), `*.k6.log`, and

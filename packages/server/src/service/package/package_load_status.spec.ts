@@ -79,10 +79,10 @@ describe("Package.status: serving and loading", () => {
    } {
       const entered = deferred();
       const gate = deferred();
-      const original = Package.create.bind(Package);
+      const original = Package.ofVersion.bind(Package);
       sinon
-         .stub(Package, "create")
-         .callsFake(async (...args: Parameters<typeof Package.create>) => {
+         .stub(Package, "ofVersion")
+         .callsFake(async (...args: Parameters<typeof Package.ofVersion>) => {
             entered.resolve();
             await gate.promise;
             return original(...args);

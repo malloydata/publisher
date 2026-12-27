@@ -367,7 +367,7 @@ describe("archive and unarchive", () => {
       expect(log).toEqual([]);
    });
 
-   it("unarchives a version, which loads again on its next read", async () => {
+   it("loads a version again when it is unarchived, before a request names it", async () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
@@ -377,12 +377,12 @@ describe("archive and unarchive", () => {
       expect(back.archived).toBe(false);
       expect(back.archivedAt).toBeNull();
       // Its destination tables are re-checked before it is back in service.
-      expect(log).toEqual(["recheck 1.0.0 archived"]);
-      expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(false);
+      expect(log).toEqual(["recheck 1.0.0 archived", "load 1.0.0"]);
+      expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(true);
       // Unarchiving a version in service re-checks nothing.
       log = [];
       await svc.setArchived(PKG, "1.0.0", false);
-      expect(log).toEqual([]);
+      expect(log).toEqual(["served 1.0.0"]);
       expect((await svc.getLoaded(PKG, "1.0.0"))!.loaded.versionId).toBe(
          "1.0.0",
       );
@@ -1601,7 +1601,8 @@ describe("a manifest bind that names a contract location and is cancelled", () =
       const gone = new Error("client disconnected");
       const binding = withPackageLoadDeadline(
          PKG,
-         () => svc.setManifest(PKG, "1.0.0", "gs://m/1.json", "c1"),
+         () =>
+            svc.setManifest(PKG, "1.0.0", "gs://m/1.json", { location: "c1" }),
          { disconnect: disconnect.signal, startedAt: performance.now() },
       );
       await loadStarted;
@@ -1671,7 +1672,7 @@ describe("a placement that names a contract location and is cancelled", () => {
                {
                   sourceLocation: dir,
                   promotion: "on-publish",
-                  contractLocation: "c1",
+                  contract: { location: "c1" },
                },
             ),
          { disconnect: disconnect.signal, startedAt: performance.now() },

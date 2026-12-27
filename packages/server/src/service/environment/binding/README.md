@@ -43,12 +43,11 @@ coordinator is a field of `Environment`. Under lint rule R18 a file outside
 bind's entries come from, in one shape, `SourcedEntries {database?, extracts?}`;
 an absent tier is not applied. Its kind is one of `run_store` (what this
 server's runs committed), `run` (one run's own manifest at its commit), `host`
-(a host's build manifest, `manifestLocation`), `replaced` (what the copy a
-reload replaces bound), `simulated` (a simulated build's prediction) or `live`
+(a host's build manifest, `manifestLocation`), `simulated` (a simulated build's prediction) or `live`
 (nothing: both tiers revert to live). `BindingSources` builds the common ones;
 a site may build the rest inline.
 
-**Bind site and policy** ([`bind_policy.ts`](./bind_policy.ts)). Eleven sites,
+**Bind site and policy** ([`bind_policy.ts`](./bind_policy.ts)). Nine sites,
 each a method of `Environment` with the same name (`rebindVersionFromStore`,
 `bindVersionManifest`, `loadRunManifest`, ...). Each row of `BIND_POLICY`
 states its source kind, its guards (`simulationSkip`, `hostManifestSkip`,

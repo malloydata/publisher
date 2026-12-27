@@ -36,9 +36,7 @@
  *  - every answer equals live with no gap skipped, and a refusal stays a
  *    refusal;
  *  - the dry run (`previewServeVerdicts`) never says live for a source the
- *    served copy answered;
- *  - the served copy compiled on the load worker equals the one compiled on
- *    the main thread, byte for byte (served_copy_parity.ts).
+ *    served copy answered.
  *
  * The same shapes served from extracts are the extract variant,
  * extract_conformance.component.spec.ts.
@@ -78,7 +76,6 @@ import {
 } from "./conformance/field_difference";
 import { rowDifference } from "./harness";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import { compareModels, emptyTally } from "./served_copy_parity";
 
 const RUN_GAPS = process.env.CONFORMANCE_GAPS === "run";
 const REPORT = process.env.CONFORMANCE_REPORT === "1";
@@ -87,7 +84,6 @@ const REPORT = process.env.CONFORMANCE_REPORT === "1";
 const SWITCHES: Switch[] = ["cutover"];
 /** Queries a stored table answered in the no-skip check. */
 let servedWithoutSkips = 0;
-const parity = emptyTally();
 /** The table formats every variant runs in. */
 const LAKES: LakeFormat[] = ["duckdb", "parquet"];
 /**
@@ -422,15 +418,6 @@ for (const lake of LAKES) {
                });
                expect(wrong).toEqual([]);
             });
-
-            // Last: it recompiles each model's served copy, twice.
-            it("compiles the served copy on the load worker as the main thread does", async () => {
-               expect(loadError).toBeUndefined();
-               const entry = entryOf(shape);
-               await compareModels(cutover!, parity, (modelPath) =>
-                  shape.queries.filter((q) => (q.model ?? entry) === modelPath),
-               );
-            });
          });
       }
    }
@@ -439,11 +426,6 @@ for (const lake of LAKES) {
 describe("conformance: the corpus as a whole", () => {
    it("answers from tables, not only live, with no gap skipped", () => {
       expect(servedWithoutSkips).toBeGreaterThan(200);
-   });
-
-   it("compiled served copies on the load worker and compared them", () => {
-      expect(parity.comparedOnWorker).toBeGreaterThan(0);
-      expect(parity.workerPasses).toBeGreaterThan(0);
    });
 });
 

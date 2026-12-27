@@ -6,6 +6,12 @@
  * nothing, so that the query path can name it.
  */
 
+/**
+ * What the last check that was tried of a waiting input could not read: a file
+ * of the package, or anything on a connection. Absent while the first runs.
+ */
+export type Unread = "file" | "input";
+
 declare const permitted: unique symbol;
 
 /** Proof that what the SQL reads was judged and may be read. Only permit.ts makes one. */

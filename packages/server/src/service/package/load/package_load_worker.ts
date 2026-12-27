@@ -38,31 +38,15 @@ import {
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { parseMalloynb } from "../../deprecated/malloynb";
-import {
-   agentsNotReadFindings,
-   declaredDeprecatedManifestKeys,
-   type DeprecatedManifestKey,
-} from "../../deprecated/manifest_keys";
-import type { ApiPackageWarning } from "../../governance/classification";
-import * as fs from "fs";
 import * as path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { parentPort, threadId, workerData } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "url";
 
-import {
-   MODEL_FILE_SUFFIX,
-   NOTEBOOK_FILE_SUFFIX,
-   installRecordPath,
-   normalizeModelPath,
-} from "../../../constants";
-import {
-   isReportEligiblePath,
-   readReportTagOfText,
-} from "../../reports/report";
+import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import { HackyDataStylesAccumulator } from "../../model/data_styles";
 import { overlayKey } from "../../core/overlay_key";
-import { ModelCompilationError, PackageManifestError } from "../../../errors";
+import { ModelCompilationError } from "../../../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
 import {
@@ -81,34 +65,17 @@ import { explainUnresolvedTables } from "../../model/unresolved_table_problem";
 import { extractCheckedModel } from "../../model/model_load_checks";
 import { modelInfoOf } from "../../model/model_info";
 import { compileNotebookCells } from "../../model/model_notebook_cell";
-import { boundedDeclaration } from "../../core/package_revision";
+import { servedContentSha } from "./served_content_sha";
 import {
-   readPackageWorkflows,
-   workflowsToWire,
-} from "../../skills/package_workflows";
-import { servedContentSha, type Walked } from "./served_content_sha";
-import {
-   PackageMaterializationConfig,
-   PackageScope,
-   materializationWithQueryMetadata,
-   parsePackageMaterialization,
-   refuseUnknownMaterializationKeys,
-   queryBoundaryActive,
-   assertQueryMetadataStrings,
-   resolveExplores,
-   resolvePackageQueryMetadata,
-   readPackageManifest,
-   resolvePackageScope,
-} from "../../core/package_manifest";
+   readPackageMetadata,
+   walkWorkflows,
+   type WorkflowsJob,
+} from "./package_metadata";
+import { queryBoundaryActive } from "../../core/package_manifest";
 import {
    type ModelEntitiesPlan,
    planModelFileEntities,
 } from "../../entities/plan";
-import {
-   type PackageRetrievalSettings,
-   ignoredRetrievalWarnings,
-   readPackageRetrieval,
-} from "../package_retrieval_settings";
 import {
    confinedPackagePath,
    errMessage,
@@ -192,7 +159,6 @@ import type {
    WorkerPlanFindingsMessage,
    WorkerModelCompiledMessage,
    WorkerUnhandledRejectionMessage,
-   WorkflowsRead,
 } from "./protocol";
 import { type DestinationMove } from "../../materialization/domain/destination_table_path";
 import { answeredElsewhere } from "./answered_elsewhere";
@@ -1149,193 +1115,6 @@ function buildWorkerMalloyConfig(
 // ──────────────────────────────────────────────────────────────────────
 // Filesystem helpers
 // ──────────────────────────────────────────────────────────────────────
-
-/** The install location the server recorded for the package, if any. */
-async function readInstallRecord(
-   packagePath: string,
-): Promise<string | undefined> {
-   try {
-      const raw = await fs.promises.readFile(
-         installRecordPath(
-            path.dirname(packagePath),
-            path.basename(packagePath),
-         ),
-         "utf8",
-      );
-      const record: unknown = JSON.parse(raw);
-      const location =
-         typeof record === "object" && record !== null
-            ? (record as { location?: unknown }).location
-            : undefined;
-      return typeof location === "string" && location !== ""
-         ? location
-         : undefined;
-   } catch {
-      return undefined;
-   }
-}
-
-/**
- * Which declared `explores` entries are reports, read from each file's text
- * before the compile because the manifest is resolved first. Never throws.
- */
-async function declaredReportPaths(
-   packagePath: string,
-   declared: unknown,
-   modelPaths: readonly string[],
-): Promise<Set<string>> {
-   const reports = new Set<string>();
-   if (!Array.isArray(declared)) return reports;
-   const known = new Set(modelPaths);
-   for (const entry of declared) {
-      if (typeof entry !== "string") continue;
-      const modelPath = normalizeModelPath(entry);
-      if (!known.has(modelPath) || !isReportEligiblePath(modelPath)) continue;
-      try {
-         const text = await readPackageURL(
-            packagePath,
-            pathToFileURL(path.join(packagePath, modelPath)),
-         );
-         if (readReportTagOfText(text).status === "report")
-            reports.add(modelPath);
-      } catch {
-         // Unreadable: not a report as far as the advice goes.
-      }
-   }
-   return reports;
-}
-
-/**
- * Parse publisher.json. Takes `modelPaths` because a root `index.malloy`
- * supplies the discovery surface when `explores` is absent (see
- * {@link resolveExplores}).
- */
-async function readPackageMetadata(
-   packagePath: string,
-   modelPaths: readonly string[],
-   readWorkflows: LoadPackageRequest["readWorkflows"],
-): Promise<{
-   name?: string;
-   description?: string;
-   location?: string;
-   explores?: string[];
-   queryableSources?: "declared" | "all";
-   manifestLocation?: string | null;
-   materialization?: PackageMaterializationConfig | null;
-   scope?: PackageScope;
-   manifestWarnings?: string[];
-   deprecatedManifestKeys?: DeprecatedManifestKey[];
-   retrieval?: PackageRetrievalSettings;
-   manifestFindings?: ApiPackageWarning[];
-   workflowsRead?: WorkflowsRead;
-   /** What the walk read that the source content sha covers; the sha itself waits for the compile. */
-   walked?: Walked;
-}> {
-   // A manifest that is not a readable JSON object is a PackageManifestError
-   // (424), not a bare SyntaxError the pool would report as a worker outage.
-   const read = await readPackageManifest(packagePath);
-   if (!("manifest" in read)) throw new PackageManifestError(read.message);
-   const parsed = read.manifest as {
-      name?: string;
-      description?: string;
-      location?: unknown;
-      explores?: string[];
-      queryableSources?: unknown;
-      manifestLocation?: unknown;
-      materialization?: unknown;
-      scope?: unknown;
-      queryMetadata?: unknown;
-      retrieval?: unknown;
-      agents?: unknown;
-      skillSets?: unknown;
-      workflows?: unknown;
-   };
-   // Read before the compile, which answers the main thread's schema fetches
-   // between awaits that a synchronous walk would stall.
-   let workflowsRead: WorkflowsRead | undefined;
-   let walked: Walked | undefined;
-   if (readWorkflows) {
-      const declaration = boundedDeclaration(parsed);
-      const walk = readPackageWorkflows(
-         packagePath,
-         declaration.value,
-         readWorkflows.bundledSkillNames,
-      );
-      workflowsRead = { walk: workflowsToWire(walk) };
-      walked = {
-         walk,
-         ...(declaration.sha !== undefined && {
-            declarationSha: declaration.sha,
-         }),
-      };
-   }
-   // Scope has two homes (canonical `materialization.scope`, deprecated root);
-   // an invalid value or a conflict throws.
-   const scope = resolvePackageScope(parsed.scope, parsed.materialization);
-   // A key under `materialization` nothing reads fails the load (freshness
-   // v1, checks 7 and 8).
-   refuseUnknownMaterializationKeys(parsed.materialization);
-   // Query metadata migrates the other way (canonical root, deprecated
-   // `materialization.queryMetadata`); a conflict only warns.
-   const queryMetadata = resolvePackageQueryMetadata(
-      parsed.queryMetadata,
-      parsed.materialization,
-   );
-   // An explicit `explores`, or the `index.malloy` convention where the
-   // manifest is silent; downstream cannot tell which, and should not.
-   const explores = resolveExplores({
-      declaredExplores: parsed.explores,
-      declaredQueryableSources: parsed.queryableSources,
-      modelPaths,
-      reportPaths: await declaredReportPaths(
-         packagePath,
-         parsed.explores,
-         modelPaths,
-      ),
-   });
-   // A value of the winning home that is not a string fails the load.
-   assertQueryMetadataStrings(queryMetadata.queryMetadata, queryMetadata.home);
-   const manifestWarnings = [
-      ...scope.warnings,
-      ...queryMetadata.warnings,
-      ...explores.warnings,
-      // `retrieval` keys an earlier release read: the package loads, they do nothing.
-      ...ignoredRetrievalWarnings(parsed.retrieval),
-   ];
-   return {
-      name: parsed.name,
-      description: parsed.description,
-      // Only from the server's own record outside the package directory (see
-      // Environment.writePackageManifest), never from package content: a
-      // reload re-fetches from this value, so only the server may set it.
-      location: await readInstallRecord(packagePath),
-      explores: explores.explores,
-      // Fail-safe: anything but an explicit "all" keeps the query boundary.
-      queryableSources: parsed.queryableSources === "all" ? "all" : "declared",
-      // URI of the control-plane build manifest; the main thread binds it.
-      manifestLocation:
-         typeof parsed.manifestLocation === "string"
-            ? parsed.manifestLocation
-            : null,
-      // Persistence policy: `schedule`/`freshness` are for the control plane,
-      // `queryMetadata` for this server.
-      materialization: materializationWithQueryMetadata(
-         parsePackageMaterialization(parsed.materialization),
-         queryMetadata.queryMetadata,
-      ),
-      scope: scope.scope,
-      manifestWarnings:
-         manifestWarnings.length > 0 ? manifestWarnings : undefined,
-      deprecatedManifestKeys: declaredDeprecatedManifestKeys(parsed),
-      // Validated and read here so a bad key or unreadable prompt file fails
-      // the load by name, and a prompt edit takes effect on reload.
-      retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
-      // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: agentsNotReadFindings(parsed),
-      workflowsRead,
-      walked,
-   };
-}
 
 /**
  * Every file in the package, package-relative, sorted. `recursive-readdir`
@@ -2884,12 +2663,15 @@ async function runMakeSaves(
       });
       return response.found;
    };
+   const { workflows } = job as { workflows?: WorkflowsJob };
    try {
       const result: MakeSavesResult = {
          type: "make-saves-result",
          requestId,
          protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
-         answer: await jobContext.run(context, () => runSavesJob(job, read)),
+         answer: workflows
+            ? walkWorkflows(workflows)
+            : await jobContext.run(context, () => runSavesJob(job, read)),
       };
       port.postMessage(result);
    } catch (error) {

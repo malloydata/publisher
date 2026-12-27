@@ -93,8 +93,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
    contractLargeColumns: () => settings.get("contractLargeColumns"),
-   "inputs.recheckSweepSeconds": () =>
-      settings.get("inputs.recheckSweepSeconds"),
+   "inputs.checkIntervalSeconds": () =>
+      settings.get("inputs.checkIntervalSeconds"),
+   "inputs.policy": () => settings.get("inputs.policy"),
    refuseOnDrift: () => inputCheckModeSetting() === "enforce",
    strictPublish: () => strictPublishDefault(),
    contractLocationRoots: () => settings.get("contractLocationRoots"),

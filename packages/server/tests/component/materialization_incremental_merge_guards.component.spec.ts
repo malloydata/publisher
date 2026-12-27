@@ -55,6 +55,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
@@ -184,8 +185,8 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
             servedFrom: string | null;
          }> {
             const pkg = await env!.getPackage(parsePackageName(PKG), false);
-            const ask = (source: string) =>
-               pkg.getModel("m.malloy")!.runQuery(
+            const ask = async (source: string) =>
+               (await heldModel(pkg, "m.malloy"))!.runQuery(
                   unrecordedAudit(),
                   {
                      query:
@@ -541,13 +542,11 @@ source: order_rows is orders -> {
       givens?: Record<string, unknown>,
    ): Promise<{ rows: string; servedFrom: string | null }> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query, ...(givens ? { givens } : {}) } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query, ...(givens ? { givens } : {}) } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: JSON.stringify(result.compactResult),
          servedFrom: result.servedFrom ?? null,
@@ -564,7 +563,7 @@ source: order_rows is orders -> {
    }
 
    async function expectEqualsLive(): Promise<void> {
-      const ask = (source: string) =>
+      const ask = async (source: string) =>
          run(
             `run: ${source} -> { select: id, amt, ` +
                `t is loaded_at::string; order_by: id, t, amt }`,
@@ -704,7 +703,8 @@ source: order_rows is orders -> {
       try {
          const other = await replica.getPackage(parsePackageName(PKG), false);
          const bindRun = (m: Materialization) =>
-            other.reloadAllModels(
+            bindTables(
+               other,
                splitManifestEntries(
                   (m.manifest as { entries: Record<string, never> }).entries,
                   "the run's manifest",

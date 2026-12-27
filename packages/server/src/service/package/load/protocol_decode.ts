@@ -306,7 +306,8 @@ export function checkCompileServedCopyResult(
 }
 
 export function checkMakeSavesResult(raw: unknown): MakeSavesResult {
-   if (!isRecord(raw) || !isRecord(raw.answer)) {
+   // A list, of a job that names what to write.
+   if (!isRecord(raw) || !(isRecord(raw.answer) || Array.isArray(raw.answer))) {
       throw new PackageLoadProtocolError(
          `a make-saves-result must hold an answer`,
       );

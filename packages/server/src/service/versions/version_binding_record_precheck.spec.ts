@@ -159,7 +159,7 @@ describe("a binding record refused before the manifest changes", () => {
          svc.publish(PKG, copyFrom(location), {
             sourceLocation: location,
             promotion: "on-publish",
-            contractLocation: "gs://host/c2.json",
+            contract: { location: "gs://host/c2.json" },
             manifestLocation: "gs://m/2.json",
             bindingRecord: REFUSED,
          }),
@@ -219,7 +219,7 @@ describe("a binding record refused before the manifest changes", () => {
          PKG,
          "1.0.0",
          "gs://m/2.json",
-         C2,
+         { location: C2 },
          NEW_CONTRACT_ONLY,
       );
       // The copy reloaded under the new contract and the manifest served

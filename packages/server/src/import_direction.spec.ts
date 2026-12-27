@@ -784,7 +784,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/environment/binding/binding_coordinator.ts",
-               `import { q } from "../plan_refresh_queue";`,
+               `import { s } from "../status_snapshot";`,
             ),
          ),
       ).toEqual(["R18"]);
@@ -993,7 +993,7 @@ function listTs(dir: string): string[] {
  */
 const ALLOWLIST_SIZE = {
    materialization: 44,
-   serverDomain: 8,
+   serverDomain: 7,
 };
 
 describe("import-direction allowlist", () => {

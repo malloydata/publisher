@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { recordConnectionType } from "../connections/connection_type";
 import {
    describeOutputTypes,
    describesOutput,
@@ -228,13 +229,19 @@ describe("readInputs", () => {
 
 describe("nativeTypes", () => {
    let duckdb: DuckDBConnection;
+   let dir: string;
    beforeAll(async () => {
-      duckdb = new DuckDBConnection("db", ":memory:");
+      // A file, for all connections to `:memory:` in one process share a database.
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "native-types-"));
+      duckdb = new DuckDBConnection("db", path.join(dir, "db.duckdb"));
       await duckdb.runSQL(
          "CREATE TABLE orders (id INTEGER, paid DECIMAL(9,2))",
       );
    });
-   afterAll(() => duckdb.close());
+   afterAll(async () => {
+      await duckdb.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
 
    it("reads a table and a text that DuckDB describes, and finds one gone", async () => {
       const types = nativeTypes(async () => duckdb, describeOutputTypes);
@@ -493,5 +500,32 @@ describe("nativeTypes", () => {
       ]);
       expect(JSON.stringify(read)).toContain("no answer");
       expect(JSON.stringify(read)).not.toContain("hunter2");
+   });
+});
+
+describe("a managed connection's types", () => {
+   it("are described of its own schemas alone, by the names that it has", async () => {
+      const lake = recordConnectionType(
+         { name: "lake", dialectName: "duckdb" } as Connection,
+         "ducklake",
+         { managed: true, schemas: new Set(["main"]) },
+      );
+      const sent: string[] = [];
+      const { output } = nativeTypes(
+         async () => lake,
+         async (_, sql) => {
+            sent.push(sql);
+            return { columns: COLUMNS };
+         },
+         true,
+      );
+      const read = await output("lake", "SELECT id FROM store.main.t");
+      expect(read).toMatchObject({ columns: COLUMNS });
+      for (const refused of ["store.crm.t", "crm.t", "duckdb_tables()"]) {
+         expect(
+            await output("lake", `SELECT * FROM ${refused}`),
+         ).toHaveProperty("failed");
+      }
+      expect(sent).toEqual([`SELECT id FROM "lake"."main"."t"`]);
    });
 });

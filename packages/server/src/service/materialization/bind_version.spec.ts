@@ -18,6 +18,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { contractFor } from "../../test_helpers/contract_fixture";
+import { logger } from "../../logger";
 import * as metrics from "../../materialization_metrics";
 import * as storedFacts from "../address/stored_facts";
 import type { GivenInput } from "../compile/saves/given_schemas";
@@ -114,7 +115,6 @@ beforeAll(async () => {
       const written = await writeVersionFile(versions, {
          ...saves,
          contentHash: "content",
-         warnings: [],
       });
       const file = await versions.get(written!.key);
       if (!file.found) throw new Error(file.reason);
@@ -260,6 +260,50 @@ describe("a version's bind", () => {
          ["stored", addresses.ids],
          ["extract", "copy"],
       ]);
+      expect(bound.outcome.notFound).toHaveLength(1);
+      expect(bound.outcome.notFound[0]).toStartWith("by_category@");
+   });
+
+   it("tells of a table not found only where the manifest names one that it does not know", async () => {
+      const bound = await bind({
+         ...MANIFEST,
+         tables: entriesOf("ids"),
+         extracts: {},
+      });
+      expect(bound.outcome.notFound).toEqual([]);
+   });
+
+   it("logs each table that is not found, with the source and the way out", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         await bind({
+            ...MANIFEST,
+            tables: {
+               other: { tableName: "s.other", connectionName: "duckdb" },
+            },
+            extracts: {},
+         });
+         const calls = warn.mock.calls as unknown as [
+            string,
+            Record<string, string>,
+         ][];
+         const logged = calls.flatMap(([message, fields]) =>
+            message.startsWith("The manifest has no entry") ? [fields] : [],
+         );
+         expect(logged.map(({ sourceName }) => sourceName).sort()).toEqual([
+            "by_category",
+            "ids",
+         ]);
+         expect(logged[0]).toMatchObject({
+            packageName: "pkg",
+            code: "load-table-entry-missing",
+            why: expect.stringContaining(
+               "publish the version again and build it",
+            ),
+         });
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("serves what the row holds when the manifest cannot be read, and keeps the row", async () => {
@@ -488,19 +532,30 @@ describe("a version's bind", () => {
                   .every(({ code }) => code !== undefined),
             ).toBe(true);
             expect(bound.outcome.unread).toHaveLength(unread ?? 0);
-            expect(bound.boundCount).toBe(extracts || unread ? 2 : 1);
+            // A table that is refused counts: the host wrote its entry.
+            expect(bound.boundCount).toBe(
+               extracts || !declined.includes("bind_failed") ? 2 : 1,
+            );
          });
       }
    });
 
-   it("leaves out a table that cannot be read", async () => {
-      const bound = await bind(
-         { ...MANIFEST, tables: entriesOf("by_category", "ids"), extracts: {} },
-         { columns: { ids: { unread: "not_found" } as ObservedColumns } },
-      );
-      expect(bound.serves).toEqual(["by_category"]);
-      expect(bound.outcome.unread).toHaveLength(1);
-   });
+   for (const reason of ["not_found", "catalog_query_failed"] as const) {
+      it(`leaves out a table that cannot be read, also for a missing right: ${reason}`, async () => {
+         const bound = await bind(
+            {
+               ...MANIFEST,
+               tables: entriesOf("by_category", "ids"),
+               extracts: {},
+            },
+            { columns: { ids: { unread: reason } as ObservedColumns } },
+         );
+         expect(bound.serves).toEqual(["by_category"]);
+         expect(bound.outcome.unread).toHaveLength(1);
+         // Not read is not incompatible: a later bind may read it.
+         expect(bound.outcome.incompatible).toEqual([]);
+      });
+   }
 
    it("binds no table of a connection that does not resolve", async () => {
       const bound = await bind(

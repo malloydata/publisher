@@ -30,7 +30,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { NotQueryableError } from "../../errors";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 
 /** The tracked example package, not the gitignored `publisher_data/` copy. */

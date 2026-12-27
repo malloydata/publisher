@@ -62,7 +62,7 @@ import {
 import * as arrayQueryIr from "../model/ir/array_query";
 import type { Model } from "../package/model";
 import { QueryPrivileges } from "./model_query_request";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 
 /** Two people, each with an array of purchases; a purchase has tags. */
@@ -623,7 +623,6 @@ source: open_a is duckdb.table('people') extend {
 }
 `);
          expect(pkg.getModel("m.malloy")).toBeDefined();
-         expect(pkg.formatArrayQueryJoins()).toBe("");
          expect(walk).not.toHaveBeenCalled();
       } finally {
          walk.mockRestore();
@@ -631,7 +630,10 @@ source: open_a is duckdb.table('people') extend {
    });
 
    it("loads a governed package whose array queries read only their elements", async () => {
-      const pkg = await load(`
+      // A governed model is walked, so the spy above sees the gate's calls.
+      const walk = spyOn(arrayQueryIr, "arrayQueryJoins");
+      try {
+         const pkg = await load(`
 #(secure)
 given: ROLES :: string[]
 source: base is duckdb.table('people') extend {
@@ -646,11 +648,7 @@ source: chart is base include { internal: * } extend {
   dimension: spend is purchases -> { aggregate: t is price.sum() }
 }
 `);
-      expect(pkg.getModel("m.malloy")).toBeDefined();
-      // A governed model is walked, so the spy above sees the gate's calls.
-      const walk = spyOn(arrayQueryIr, "arrayQueryJoins");
-      try {
-         expect(pkg.formatArrayQueryJoins()).toBe("");
+         expect(pkg.getModel("m.malloy")).toBeDefined();
          expect(walk).toHaveBeenCalledTimes(1);
       } finally {
          walk.mockRestore();

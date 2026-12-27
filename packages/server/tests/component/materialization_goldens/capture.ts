@@ -16,6 +16,7 @@
  *    findings.
  */
 
+import { runSavesJob } from "../../../src/service/compile/saves/whole_saves";
 import { spyOn } from "bun:test";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import * as fs from "fs";
@@ -131,9 +132,20 @@ export async function recordingOverlays<T>(
       if (taken) into.addAll(args[0].files, args[0].packagePath);
       return taken;
    });
+   // Of the models over the stored tables, which a worker saves: here, on this thread.
+   const saves = PackageLoadPool.prototype.makeSaves;
+   const saving = spyOn(
+      PackageLoadPool.prototype,
+      "makeSaves",
+   ).mockImplementation(function (this: PackageLoadPool, request) {
+      return (request.job as { written?: unknown }).written
+         ? runSavesJob(request.job, request.read)
+         : saves.call(this, request);
+   });
    try {
       return await run();
    } finally {
+      saving.mockRestore();
       spy.mockRestore();
       offThread.mockRestore();
    }

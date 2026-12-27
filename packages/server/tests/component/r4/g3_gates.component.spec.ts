@@ -37,6 +37,7 @@ import {
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference, type Row } from "./harness";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 interface Case {
    name: string;
@@ -441,9 +442,9 @@ for (const tier of [DATABASE, PERSIST]) {
       let loader: Loader;
       let fixture: LoadedFixture;
       const live = new Map<string, Outcome>();
-      const governor = () =>
+      const governor = async () =>
          (
-            fixture.pkg.getModel("m.malloy") as unknown as {
+            (await heldModel(fixture.pkg, "m.malloy")) as unknown as {
                governor: Record<string, unknown>;
             }
          ).governor;
@@ -580,7 +581,7 @@ for (const tier of [DATABASE, PERSIST]) {
 
          it("with the gate's re-proof finding no gate, the served answer is denied, never answered", async () => {
             await patched(
-               governor(),
+               await governor(),
                "probeEntryPointGates",
                () => async () => [],
                async () => {
@@ -600,7 +601,7 @@ for (const tier of [DATABASE, PERSIST]) {
             // As if neither the graft nor its proof ran: what reaches the
             // stored table is the query alone.
             await patched(
-               governor(),
+               await governor(),
                "govern",
                () =>
                   async (

@@ -210,7 +210,7 @@ it("gives a target the columns of its query and its name as declared, whatever i
       const target = given(await capture()).find((i) => i.asked === "orders");
       expect(target).toEqual({
          asked: "orders",
-         path: "orders",
+         path: '"extract target".orders',
          columns: ["id", "amount"],
       });
       expect(built).not.toHaveBeenCalled();
@@ -231,4 +231,30 @@ it("asks the origin nothing once the contract holds it", async () => {
    expect(again.saves.made.map(({ key }) => key)).toEqual(
       saves.made.map(({ key }) => key),
    );
+});
+
+it("puts the SQL text that only an extract's query reads in every key, as a start does from the contract", async () => {
+   const file = path.join(tmp, "of_text.malloy");
+   fs.writeFileSync(
+      file,
+      `#(extract) into="credible.of_text" freshness.window="1h"
+query: text_extract is pg.sql("SELECT 1 AS id, 'a' AS name") -> { select: * }
+`,
+   );
+   try {
+      const paths = [...Object.keys(FILES), "of_text.malloy"];
+      const { contract, saves } = await capture(origin, undefined, paths);
+      const held = decodeContract(JSON.parse(contract!));
+      const texts = held.inputs.flatMap(({ selectStr }) => selectStr ?? []);
+      expect(texts).toEqual(["SELECT 1 AS id, 'a' AS name"]);
+      expect(
+         saves.inputs.flatMap((i) => (i.kind === "sql" ? [i.sql] : [])),
+      ).toEqual(texts);
+      const again = await capture(origin, held, paths);
+      expect(again.saves.made.map(({ key }) => key)).toEqual(
+         saves.made.map(({ key }) => key),
+      );
+   } finally {
+      fs.rmSync(file);
+   }
 });

@@ -10,15 +10,10 @@
  * and until that ends a refused file answers fixed words.
  */
 
-import { redactSecrets } from "../../redaction";
-import type { FindingDraft } from "./binding_check";
 import type { MissingInput } from "./capture";
 
 const FIRST_WAIT_MS = 60_000;
 const LONGEST_WAIT_MS = 24 * 60 * 60_000;
-
-/** An input as a compile asks for it. */
-type Asked = Pick<MissingInput, "connectionName" | "kind" | "asked">;
 
 export class CaptureTries {
    #begun = 0;
@@ -43,6 +38,12 @@ export class CaptureTries {
       return true;
    }
 
+   /** A query may start a try at once: what the last could not read may be there now. */
+   mayBeginNow(): void {
+      this.#begun = 0;
+      this.#next = 0;
+   }
+
    /** A try ended with no whole capture, for want of `missing`. */
    ended(missing: readonly MissingInput[]): void {
       this.#missing = missing;
@@ -52,41 +53,4 @@ export class CaptureTries {
    get missing(): readonly MissingInput[] {
       return this.#missing;
    }
-
-   /**
-    * Why the file `modelPath` is refused, which reads `input`. The message
-    * is for any caller, so it names no table; the operator's detail does, with
-    * no credential that the path holds. The
-    * database's own words are in neither.
-    */
-   refusedFile(modelPath: string, input: Asked): FindingDraft {
-      const { connectionName, kind, asked } = input;
-      const last = this.#missing.find(
-         (m) =>
-            m.connectionName === connectionName &&
-            m.kind === kind &&
-            m.asked === asked,
-      );
-      return {
-         scope: "model",
-         severity: "error",
-         cause: "connection",
-         code: "load-model-refused",
-         location: { sourceName: modelPath },
-         message: `Model file ${modelPath} is refused: ${SAID[last?.reason ?? "not_finished"]}. Publisher will try again.`,
-         why: "The version has no whole contract yet. Once everything it reads can be read, it answers, with no new publish. To try now, reload the package.",
-         detail: {
-            connection: connectionName,
-            ...(kind === "table"
-               ? { table: redactSecrets(asked, "operator") }
-               : {}),
-         },
-      };
-   }
 }
-
-const SAID: Record<MissingInput["reason"], string> = {
-   table_unreadable: "a table that it reads is gone or could not be read",
-   sql_refused: "the database refused a SQL text that it reads",
-   not_finished: "something that it reads could not be read",
-};

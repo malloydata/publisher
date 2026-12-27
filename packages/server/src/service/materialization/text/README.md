@@ -44,6 +44,7 @@ the one exception is `SourceMap` and `sourceChain` from
 | `persist_build_ids.ts` | `buildIdOf`, `persistentStructs`, `scanStruct`                                                                | `plan/index_upstreams.ts`, `serve/admission_lookup.ts`                                                                 |
 | `author_model.ts`      | a compiled author model read for its text: sources by name, declaration and file text                         | `run/source_build.ts`, `serve/bindings.ts`, `serve/served_copy_serve.ts`                                               |
 | `definition_cut.ts`    | `definitionCutAt`: where one definition lies in a file, with its annotations                                  | `inlined_join_text.ts`                                                                                                 |
+| `string_probes.ts`     | `probeQueries`: the queries that select a source's string fields, to be described and never run               | `plan/string_reads.ts`, `serve/source_capability.ts`                                                                   |
 
 ## Domain model
 

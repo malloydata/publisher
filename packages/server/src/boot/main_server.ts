@@ -11,6 +11,7 @@
 // settings, builds every service once and the REST, MCP and admin apps over
 // them; `listen()` on what it returns binds the ports. `startMainServer` does
 // both and installs the SIGTERM handler, which is what server.ts runs.
+import { markStarting } from "../starting";
 import type express from "express";
 import * as fs from "fs";
 import * as http from "http";
@@ -72,7 +73,7 @@ import { RetrievalRegistry } from "../retrieval/registry";
 import { nativePoolSize } from "../service/duckdb/statement_timing";
 import { RetrievalService } from "../retrieval/service";
 import { QueryUseCase } from "../usecases/query";
-import { getModelForQuery } from "../mcp/handler_utils";
+import { QUERY_SETUP_WORDING } from "../mcp/handler_utils";
 import {
    addCommand,
    addCommandWithToken,
@@ -129,6 +130,7 @@ import { locks } from "../service/locks";
 import {
    currentPackageLoadPool,
    getPackageLoadPool,
+   getPackageLoadWorkerCount,
 } from "../service/package/load/package_load_pool";
 import {
    inFlightProbe,
@@ -137,6 +139,7 @@ import {
 import { ResourceSampler } from "../service/server_root/resource_sampler";
 import { RootDiskSampler } from "../storage/root_disk_metrics";
 import { ThemeStore } from "../service/server_root/theme_store";
+import { holdVersions } from "../service/start/server_versions";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
 import {
    CatalogAdmin,
@@ -350,6 +353,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       loadWorkerHeapUsedBytes: () => getPackageLoadPool().workerHeapUsedBytes(),
    });
    const environmentStore = new EnvironmentStore(SERVER_ROOT);
+   const versions = holdVersions(environmentStore, {
+      // Asked for at each call: a server that stops ends its pool.
+      pool: {
+         makeSaves: (request) => getPackageLoadPool().makeSaves(request),
+         oneJobAtATime: () => getPackageLoadPool().oneJobAtATime(),
+      },
+      workers: getPackageLoadWorkerCount(),
+   });
+   onShutdownBegin(() => versions.stop());
    const ADMIN_CATALOGS = ADMIN_CATALOG_CONFIG
       ? new CatalogAdmin(ADMIN_CATALOG_CONFIG, environmentStore)
       : null;
@@ -526,7 +538,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const retrievalRegistry = new RetrievalRegistry({
       querySlots,
       // A gated value lookup words a refused model the way execute_query does.
-      queryModelResolver: getModelForQuery,
+      setupWording: QUERY_SETUP_WORDING,
    });
    const retrieval = new RetrievalService(
       environmentStore,
@@ -703,6 +715,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
    }
    // Every hook is installed: open storage and load the environments.
+   markStarting();
    void environmentStore.start();
 
    // The sweep timer is unref'd, so it never keeps the process alive; the

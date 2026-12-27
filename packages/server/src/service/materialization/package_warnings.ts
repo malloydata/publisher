@@ -18,7 +18,6 @@ import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
 import { CLASSIFICATION_COVERAGE } from "../governance/classification";
-import type { Model } from "../package/model";
 import type {
    PackagePlan,
    RefusalNotices,
@@ -36,7 +35,6 @@ import type {
 } from "./plan/freshness_checks";
 import { DUCKLAKE_DATA_INLINING_ON } from "../connections/types/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
-import type { Binding } from "./domain/binding";
 import type { PlannedExtract } from "./domain/extract_generation";
 import {
    INCREMENTAL_CHECK_FAILED_CODE,
@@ -69,13 +67,11 @@ import {
 import {
    NATIVE_SCHEMA_MISSING_CODE,
    type NativeSchemaNotice,
-   nativeSchemaNotices,
 } from "./serve/native_schema_notices";
 import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
-type Models = ReadonlyMap<string, Model>;
 
 /** The code on the warning for a rollup whose build found its join_one key repeated. */
 const ROLLUP_JOIN_ONE_KEY_REPEATED_CODE = "rollup-join-one-key-repeated";
@@ -926,10 +922,14 @@ export function extractRefusalWarnings(
  * Warnings for a model whose served copy leaves sources unserved: it did not
  * compile, or a source could not be re-rooted. Those sources answer live.
  */
-export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
+export function servedCopyWarnings(
+   problemsOf: Iterable<
+      readonly [modelPath: string, problems: readonly ServedCopyProblem[]]
+   >,
+): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
-   for (const [modelPath, model] of models) {
-      for (const p of model.servedCopyProblems() ?? []) {
+   for (const [modelPath, problems] of problemsOf) {
+      for (const p of problems) {
          const subject = p.sourceName ? { subject: p.sourceName } : {};
          warnings.push({
             model: modelPath,
@@ -959,20 +959,14 @@ export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
  * big-integer column, one per source (by sourceID).
  */
 export function nativeSchemaWarnings(
-   bindings: readonly Binding[],
-   models: Models,
-   materializePlans: Record<string, MaterializePlan>,
+   noticesOf: Iterable<
+      readonly [modelPath: string, notices: readonly NativeSchemaNotice[]]
+   >,
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const seen = new Set<string>();
-   for (const [modelPath, model] of models) {
-      const modelDef = model.getModelDef();
-      if (!modelDef) continue;
-      for (const n of nativeSchemaNotices(
-         bindings,
-         modelDef,
-         materializePlans,
-      )) {
+   for (const [modelPath, notices] of noticesOf) {
+      for (const n of notices) {
          if (seen.has(n.sourceID)) continue;
          seen.add(n.sourceID);
          warnings.push({

@@ -215,8 +215,8 @@ describe("the owner matrix", () => {
          }
       ).storageManager.getRepository();
       const markSpy = spyOn(
-         repository as { markVersionHostOwned(): Promise<void> },
-         "markVersionHostOwned",
+         repository as { bindVersion(): Promise<void> },
+         "bindVersion",
       ).mockImplementation(async () => {
          throw new Error("store busy");
       });
@@ -350,37 +350,17 @@ describe("the owner matrix", () => {
       expect(await observe("sales", target)).toEqual(STANDALONE);
    });
 
-   it("a bind of a version not loaded, deleted while its copy binds before the lock, leaves nothing of the host for the same id published again", async () => {
+   it("a delete asked for while a bind runs leaves nothing of the host for the same id published again", async () => {
       await boot();
       await publish("1.0.0");
       await publish("1.1.0");
-      const org = await server!.environment("org");
-      const versions = org.getVersionService()!;
-      versions.cache.evict("sales", "1.0.0");
-      // The delete lands as the copy loaded ahead of the lock binds the
-      // manifest, before that bind could mark anything.
-      const coordinator = (org as unknown as Record<string, unknown>)
-         .bindingCoordinator as { apply: (...args: unknown[]) => unknown };
-      const apply = coordinator.apply;
-      let deleted = false;
-      coordinator.apply = async function (...args: unknown[]) {
-         if (!deleted && args[1] === "bindManifestUncounted") {
-            deleted = true;
-            await server!.versions.deleteVersion("org", "sales", "1.0.0");
-         }
-         return apply.apply(coordinator, args);
-      };
-      let refused: unknown;
-      try {
-         refused = await versions
-            .setManifest("sales", "1.0.0", manifestFile())
-            .catch((error: unknown) => error);
-      } finally {
-         coordinator.apply = apply;
-      }
+      const versions = (await server!.environment("org")).getVersionService()!;
+      const [bound] = await Promise.allSettled([
+         versions.setManifest("sales", "1.0.0", manifestFile()),
+         server!.versions.deleteVersion("org", "sales", "1.0.0"),
+      ]);
+      expect(bound.status).toBe("fulfilled");
       await server!.settle();
-      expect(deleted).toBe(true);
-      expect(refused).toBeInstanceOf(Error);
       await publish("1.0.0");
       await server!.settle();
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
@@ -434,7 +414,7 @@ describe("the owner matrix", () => {
 describe("the binding's facts, per copy", () => {
    // characterizes current behaviour; SD-P6 (SD-K-D3) changes this (the
    // binding belongs to the VersionSlot; a Copy holds only the snapshot it compiled over).
-   it("a re-check replaces the resident copy, and the new copy carries the binding again", async () => {
+   it("a re-check keeps the copy, and the copy its binding", async () => {
       await boot();
       await publish("1.0.0", manifestFile());
       const org = await server!.environment("org");
@@ -443,11 +423,8 @@ describe("the binding's facts, per copy", () => {
       await org.recheckVersion("sales", "1.0.0", "route");
       await server!.settle();
       const after = versions.cache.peek("sales", "1.0.0")!;
-      expect(after).not.toBe(before);
+      expect(after).toBe(before);
       expect(path.basename(after.getManifestLocation() ?? "")).toBe(
-         "manifest.json",
-      );
-      expect(path.basename(before.getManifestLocation() ?? "")).toBe(
          "manifest.json",
       );
       expect(after.materialization().isHostOwned()).toBe(true);

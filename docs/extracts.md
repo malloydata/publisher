@@ -1348,12 +1348,17 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 **When the origin is asked** (0.30.0). A publish and its dry run describe each extract at its origin
 before they answer, and so does each load of a package with no versions. A load of a version already
 published asks no origin: it starts from what the version's last check found, stored by the extract's
-address, and describes each extract again in the background once it serves, with the
-[binding check](inputs.md#4-the-binding-check). A reload of a published version, a connection edit and
-`POST …/checks` describe them too. An origin a check could not reach keeps what an earlier check
-found, and is asked again until it answers; that it was unreachable is not stored. Until the first
-check of a version ends, a generation bound at its address serves. A finding made after the publish
-never fails a load. A build asks its origin itself.
+address. From 0.31.0 no timer and no start asks one either: a query of the version, of any of its
+sources, starts a check of all its extracts beside itself, and does not wait for it, when none was
+made since the load or since a connection was edited, or when the last one is older than
+[`inputs.checkIntervalSeconds`](configuration.md). `0` turns these checks off. One runs at a time for
+a version. A reload of a published version and `POST …/checks` describe them too, and wait. A check
+that a query started leaves out an extract on Snowflake or Databricks, where a describe can start a
+warehouse that is stopped: that extract keeps what was last found, until a reload, a `POST …/checks`
+or a build asks. An origin a check could not reach keeps what an earlier check found, and the queries
+ask it again once a minute has passed; that it was unreachable is not stored. Until the first check of
+a version ends, a generation bound at its address serves. A finding made after the publish never fails
+a load. A build asks its origin itself.
 
 **The outcome rule.** Every finding has the outcome below, whenever it is made, the same way on a
 standalone server (whose bound generations are its own run store's) and a host (whose are its

@@ -101,7 +101,6 @@ const ALLOWED: Record<string, number> = {
    "server/src/service/reports/notebook_lint.ts": 5,
    "server/src/service/reports/notebook.ts": 24,
    "server/src/service/package/package.ts": 1,
-   "server/src/service/package/raw_table_facts.ts": 1,
    "server/src/service/reports/report_manifest.ts": 2,
    "server/src/service/query/result_records.ts": 1,
    "server/src/service/sessions/sqlserver_sessions.ts": 1,

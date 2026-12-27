@@ -24,7 +24,6 @@ import type {
 } from "../core/identity";
 import type { InputCheckPendingError, SourceRefusedError } from "../../errors";
 import type { ApiConnection } from "../package/model";
-import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
 import type { ExtractDescription } from "../extracts/extract_types";
@@ -148,19 +147,37 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * `modelDef`, may not read its inputs: this server's last check found one
     * that no longer holds what the version needs, or no check has read it
     * yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
-    * refused.
+    * refused. Asked for each source before the run claims a table, with what
+    * its build compiles, and again before the table it built replaces the one
+    * served. It is compiled with a strict manifest, so what a stored source it
+    * reads was built from does not count (`CompiledQuery.build`).
     */
    buildRefusal?(
       name: string,
       root: unknown,
       modelDef: unknown,
    ): BuildRefusal | Promise<BuildRefusal>;
-   /** Wait, for a few seconds at most, for the check {@link buildRefusal} may be waiting for. */
-   firstInputCheck?(signal: AbortSignal | undefined): Promise<boolean>;
-   /** {@link buildRefusal}, of an extract's query. */
+   /**
+    * {@link buildRefusal}, of an extract's query: as `compiled` over stored
+    * tables when it is built from them, else as its model compiled it.
+    */
    extractBuildRefusal?(
       planned: PlannedExtract,
+      compiled?: {
+         query: unknown;
+         modelDef: unknown;
+         tables?: ReadonlySet<string>;
+      },
    ): BuildRefusal | Promise<BuildRefusal>;
+   /**
+    * Why no other extract is built from the copy `table` of the extract into
+    * `target`: its columns differ from those that the version was compiled
+    * over, and that is not only reported.
+    */
+   extractUpstreamRefusal?(upstream: {
+      target: string;
+      table: string;
+   }): Promise<Awaited<BuildRefusal>>;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its
@@ -176,6 +193,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
            connectionName: string | undefined;
            columns: string[];
            reads: ReadonlySet<string>;
+           /** The query as compiled over those tables. */
+           compiled: { query: unknown; modelDef: unknown };
         }
       | {
            notAnswered: string;
@@ -207,6 +226,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * silently serving a check over rows the run rewrote.
     */
    forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void;
+   /**
+    * Whether a model that answers from the tables at these addresses was compiled
+    * on their key checks. It answers nothing once they are forgotten, so a run binds
+    * them again first.
+    */
+   isCompiledOnKeysOf(sourceEntityIds: Iterable<string>): boolean;
    /**
     * The bound tables a bind found incompatible with their contracts, by
     * address, which a standalone run rebuilds in full rather than carry.
@@ -473,7 +498,6 @@ export interface MaterializationEnvironment {
    rebindVersionFromStore(
       packageName: string,
       versionId: string,
-      read: (reader: ServingReader) => Promise<Record<string, ManifestEntry>>,
       options?: { onlyIfMoved?: boolean; keepServingOnTransient?: boolean },
    ): Promise<boolean>;
    /**

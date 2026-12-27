@@ -216,6 +216,11 @@ export async function readTableColumns(args: {
     */
    foldUnquoted?: boolean;
    /**
+    * Read only the columns that the login may query. Postgres lists the others
+    * too, and a table of them alone is then not found.
+    */
+   onlyReadable?: boolean;
+   /**
     * Read each type as the catalog names it, never rewriting a DuckLake
     * 128-bit integer as the DOUBLE its files hold: the read a `storage=`
     * table's contract recorded from its build's `DESCRIBE`.
@@ -270,7 +275,16 @@ export async function readTableColumns(args: {
             ? { transient: true as const }
             : {};
          for (const id of ids) {
-            out.set(id, { unread: "connection_failed", detail, ...transient });
+            out.set(id, {
+               unread: "connection_failed",
+               detail,
+               ...transient,
+               // This server had no session free: it says nothing of the database.
+               ...(sessionBrokerRefusal(err) && {
+                  transient: true as const,
+                  brokerRefused: true as const,
+               }),
+            });
          }
          continue;
       }
@@ -281,7 +295,11 @@ export async function readTableColumns(args: {
          if (parts) tables.push({ key: id, parts });
          else out.set(id, { unread: "unparseable" });
       }
-      const batches = nativeTypeCatalogBatches(tables, dialect);
+      const batches = nativeTypeCatalogBatches(
+         tables,
+         dialect,
+         args.onlyReadable,
+      );
       const batched = new Set(batches.flatMap((b) => b.keys));
       for (const t of tables) {
          if (!batched.has(t.key)) {
@@ -507,11 +525,12 @@ export async function movedSinceBuild(
 /**
  * Why a stored upstream's table cannot be read in place of its source, by
  * class, and in words, for the build's refusal and the log: a column
- * `moved`, the table's columns `unreadable` now, or `types_unrecorded` by
- * its build.
+ * `moved`; the table `unreadable`, as one that is gone is; its columns
+ * `unanswered` by a read that a later one may answer; or `types_unrecorded`
+ * by its build.
  */
 export interface UpstreamMove {
-   kind: "moved" | "unreadable" | "types_unrecorded";
+   kind: "moved" | "unreadable" | "unanswered" | "types_unrecorded";
    reason: string;
 }
 
@@ -535,13 +554,19 @@ function unrecordedTypes(built: {
 
 /** {@link movedSinceBuild} for one table with recorded types, as `read` found it. */
 function movedColumns(
-   built: { nativeSchema?: readonly { name?: string; type?: string }[] },
+   built: MovedTable,
    read: ObservedColumns,
 ): UpstreamMove | undefined {
    if ("unread" in read) {
+      if (read.transient || read.unread === "timed_out") {
+         return {
+            kind: "unanswered",
+            reason: `its columns could not be read (${read.unread})`,
+         };
+      }
       return {
          kind: "unreadable",
-         reason: `its columns could not be read (${read.unread})`,
+         reason: `its table '${built.physicalTableName}' is gone or cannot be read (${read.unread})`,
       };
    }
    const recorded = (built.nativeSchema ?? []).map((c) => ({

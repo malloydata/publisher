@@ -38,6 +38,8 @@ export interface DigestPeers {
     * read: a read later may clear it, so a refusal for it is retryable.
     */
    unread?(connectionName: string): boolean;
+   /** The digest that `connectionName` shares with another. Undefined: none, or it was not read. */
+   shared?(connectionName: string): string | undefined;
 }
 
 /** Every connection a peer of every other: what is not known. */
@@ -95,8 +97,10 @@ export async function digestPeersOf(
          }
       }),
    );
-   const shared = new Set(
-      [...byDigest.values()].filter((n) => n.length > 1).flat(),
+   const shared = new Map(
+      [...byDigest].flatMap(([digest, names]) =>
+         names.length > 1 ? names.map((n) => [n, digest] as const) : [],
+      ),
    );
    // An unread digest may equal one of its own family's, or any
    // fingerprint (a fingerprint is any string, read from config, never
@@ -115,6 +119,7 @@ export async function digestPeersOf(
       peers: {
          has: (n) => shared.has(n) || suspect.has(n),
          unread: (n) => suspect.has(n) && !shared.has(n),
+         shared: (n) => shared.get(n),
       },
       complete,
    };

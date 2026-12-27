@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import type { InputState } from "./checker";
 import type { InputContract } from "./contract";
-import { inputStateOf } from "./input_state";
+import { findingsOf, isToldByChecks, standingOf } from "./input_state";
 
 const AT = (hour: number) => new Date(Date.UTC(2026, 0, 1, hour));
-const OVERDUE_BEFORE = AT(11);
-const NOW = { identity: "one", dialect: "postgres", readerVersion: 1 };
 
 const TABLE: InputContract = {
    connectionName: "wh",
@@ -17,141 +16,132 @@ const TABLE: InputContract = {
    columns: [{ name: "id", type: "number", nativeType: "integer" }],
    schema: { dialect: "postgres" },
 };
-const SQL: InputContract = {
-   ...TABLE,
-   kind: "sql",
-   handle: "sql:s",
-   selectStr: "SELECT 1 AS id",
-   columns: [{ name: "id", type: "number" }],
-};
+const NAME = { connectionName: "wh", handle: "public.orders" };
 
-const seen = {
-   connectionIdentity: "one",
-   readerVersion: 1,
+const BOUND: InputState = {
+   verdict: { state: "bound", widened: [] },
    checkedAt: AT(12),
    lastAttempt: AT(12),
-   catalog: [{ name: "id", nativeType: "integer" }],
 };
-const RELEASE = { publisher: "0.31.0" };
-type Seen = Parameters<typeof inputStateOf>[2];
-const stateOf = (
-   observed: Seen,
-   input = TABLE,
-   now: Parameters<typeof inputStateOf>[3] = NOW,
-   capturedBy: Parameters<typeof inputStateOf>[5] = RELEASE,
-) => inputStateOf(input, ["s"], observed, now, OVERDUE_BEFORE, capturedBy);
+const broken = (
+   finding: Extract<InputState["verdict"], { state: "broken" }>["finding"],
+): InputState => ({ ...BOUND, verdict: { state: "broken", finding } });
+const columns = [{ name: "id", expected: "integer", found: "text" }];
 
-const BOUND: ReturnType<typeof inputStateOf> = {
-   state: "bound",
-   overdue: false,
-   findings: [],
-};
-
-describe("the state of an input", () => {
-   it("is bound, with the time of its last finished check", () => {
-      expect(stateOf(seen)).toEqual({
-         ...BOUND,
+describe("how an input stands", () => {
+   it("has the time of the last check that finished, and whether that is too old", () => {
+      expect(standingOf(TABLE, BOUND)).toEqual({
+         ...NAME,
+         state: "bound",
+         overdue: false,
          checkedAt: "2026-01-01T12:00:00.000Z",
       });
+      expect(standingOf(TABLE, { ...BOUND, overdue: true }).overdue).toBe(true);
    });
 
-   it("is overdue once that check is too old, and never while it waits", () => {
-      const old = { ...seen, checkedAt: AT(10) };
-      expect(stateOf(old).overdue).toBe(true);
-      const moved = stateOf(old, TABLE, { ...NOW, identity: "two" });
-      expect(moved).toEqual({ ...BOUND, state: "waiting" });
-      expect(stateOf(undefined)).toEqual({ ...BOUND, state: "waiting" });
-   });
-
-   it("names the columns of a broken one for the operator, and each source that reads it", () => {
-      const broken = inputStateOf(
-         TABLE,
-         ["s", "t"],
-         {
-            ...seen,
-            changedAt: AT(12),
-            catalog: [{ name: "id", nativeType: "text" }],
-         },
-         NOW,
-         OVERDUE_BEFORE,
-         RELEASE,
-      );
-      expect(broken).toMatchObject({
-         state: "broken",
-         changedAt: "2026-01-01T12:00:00.000Z",
-         columns: [{ name: "id", expected: "integer", found: "text" }],
+   it("has no time while no check has read it", () => {
+      const waiting: InputState = {
+         verdict: { state: "waiting" },
+         changedAt: AT(11),
+      };
+      expect(standingOf(TABLE, waiting)).toEqual({
+         ...NAME,
+         state: "waiting",
+         overdue: false,
       });
-      expect(broken.findings.map((f) => [f.code, f.location])).toEqual([
+   });
+
+   it("names the columns of a broken one, and when they changed", () => {
+      const state = {
+         ...broken({ kind: "columns", columns }),
+         changedAt: AT(9),
+      };
+      expect(standingOf(TABLE, state)).toMatchObject({
+         state: "broken",
+         changedAt: "2026-01-01T09:00:00.000Z",
+         columns,
+      });
+   });
+});
+
+describe("what an operator is told of an input", () => {
+   it("is told once for each source that reads it", () => {
+      const state = broken({ kind: "columns", columns });
+      const found = findingsOf(TABLE, ["s", "t"], state);
+      expect(found.map((f) => [f.code, f.location])).toEqual([
          ["load-type-field-mismatch", { sourceName: "s" }],
          ["load-type-field-mismatch", { sourceName: "t" }],
       ]);
    });
 
-   it("judges a contract by the release that captured it", () => {
-      const input = {
-         ...TABLE,
-         columns: [{ name: "id", type: "sql native", nativeType: "hstore" }],
-         schema: {
-            dialect: "postgres",
-            fields: [{ name: "id", type: "sql native", rawType: "hstore" }],
-         },
-      } as InputContract;
-      const hidden = {
-         ...seen,
-         catalog: [],
-         malloy: [{ name: "id", type: "sql native" }],
-      };
-      expect(stateOf(hidden, input).state).toBe("broken");
-      const before = { publisher: "0.30.0" };
-      expect(stateOf(hidden, input, NOW, before).state).toBe("bound");
-   });
-
-   it("is broken by a removed connection, whatever a check saw", () => {
-      const { state, checkedAt, findings } = stateOf(seen, TABLE, {
-         removed: true,
-      });
-      expect([state, checkedAt]).toEqual(["broken", undefined]);
-      expect(findings).toMatchObject([{ cause: "connection" }]);
-   });
-
-   it("waits for the check of a .sql() text that has no native type, as 0.30.x wrote it", () => {
-      const WAITING = { ...BOUND, state: "waiting" as const };
-      expect(stateOf(undefined, SQL)).toEqual(WAITING);
-      expect(stateOf(seen, SQL, { ...NOW, identity: "two" })).toEqual(WAITING);
-      // A check made for a contract that had one did not read all this one needs.
-      expect(stateOf(seen, SQL).state).toBe("waiting");
-      const read = { ...seen, malloy: [{ name: "id", type: "number" }] };
-      expect(stateOf(read, SQL)).toEqual({
+   it("warns of a column that holds more now, and apart of one that holds less", () => {
+      const found = findingsOf(TABLE, ["s"], {
          ...BOUND,
-         checkedAt: "2026-01-01T12:00:00.000Z",
+         verdict: { state: "bound", widened: ["id"], narrowed: ["amount"] },
       });
+      expect(
+         found.map((f) => [f.code, f.severity, f.detail?.tableColumns]),
+      ).toEqual([
+         ["load-type-field-widened", "warn", ["id"]],
+         ["load-type-field-narrowed", "warn", ["amount"]],
+      ]);
+      expect(findingsOf(TABLE, ["s"], BOUND)).toEqual([]);
    });
 
-   it("is bound for a file of the package, which never changes", () => {
-      const own = { ...TABLE, connectionName: "duckdb" };
-      expect(stateOf(undefined, own)).toEqual(BOUND);
+   it("warns of a type that is spelled otherwise, with both releases, and of one read less exactly", () => {
+      const capturedBy = { publisher: "0.30.0", malloy: "0.0.400" };
+      const found = findingsOf(
+         TABLE,
+         ["s"],
+         {
+            ...BOUND,
+            verdict: {
+               state: "bound",
+               widened: [],
+               remapped: ["id"],
+               imprecise: ["amount"],
+            },
+         },
+         capturedBy,
+      );
+      expect(found).toMatchObject([
+         {
+            code: "load-type-field-remapped",
+            severity: "warn",
+            cause: "contract",
+            detail: { tableColumns: ["id"], capturedBy },
+         },
+         {
+            code: "load-type-field-precision",
+            severity: "warn",
+            cause: "origin",
+            detail: { tableColumns: ["amount"] },
+         },
+      ]);
+      expect(found[0].why).toContain("Captured by Publisher 0.30.0");
    });
-});
 
-describe("what an operator is told of where an input is", () => {
    it("masks a signed link in its path", () => {
       const link = "https://h.example/a.csv?X-Amz-Signature=0123abcd";
-      const { findings } = stateOf(
-         undefined,
+      const found = findingsOf(
          { ...TABLE, handle: link },
-         {
-            removed: true,
-         },
+         ["s"],
+         broken({ kind: "connection_removed" }),
       );
-      expect(findings).toHaveLength(1);
-      expect(JSON.stringify(findings)).toContain("h.example");
-      expect(JSON.stringify(findings)).not.toContain("0123abcd");
+      expect(found).toHaveLength(1);
+      expect(JSON.stringify(found)).toContain("h.example");
+      expect(JSON.stringify(found)).not.toContain("0123abcd");
+   });
+
+   it("has from the checks what a load said of an input", () => {
+      expect(isToldByChecks({ detail: { virtualName: "orders" } })).toBe(true);
+      expect(isToldByChecks({})).toBe(false);
    });
 });
 
 describe("a check that did not finish", () => {
    const tried = (unfinished: string) =>
-      stateOf({ ...seen, lastAttempt: AT(13), unfinished });
+      findingsOf(TABLE, ["s"], { ...BOUND, lastAttempt: AT(13), unfinished });
 
    it.each([
       ['password authentication failed for user "x"', "refused the connection"],
@@ -161,9 +151,8 @@ describe("a check that did not finish", () => {
       ["Access denied for user 'x'@'h' to database 'd'", "did not let"],
       ["connect ECONNREFUSED 10.1.2.3:5432", "could not be reached"],
       ["something odd about orders", "gave an error"],
-   ])("leaves the state and says when and why, of %p", (why, said) => {
-      const { state, checkedAt, findings } = tried(why);
-      expect([state, checkedAt]).toEqual(["bound", "2026-01-01T12:00:00.000Z"]);
+   ])("says when and why, of %p", (why, said) => {
+      const findings = tried(why);
       expect(findings).toMatchObject([
          { code: "load-check-incomplete", severity: "warn" },
       ]);
@@ -178,13 +167,5 @@ describe("a check that did not finish", () => {
       "something odd about hidden_place",
    ])("never quotes the database, of %p", (why) => {
       expect(JSON.stringify(tried(why))).not.toContain("hidden_place");
-   });
-
-   it("is not told once the connection's settings changed", () => {
-      const moved = stateOf({ ...seen, unfinished: "timeout" }, TABLE, {
-         ...NOW,
-         identity: "two",
-      });
-      expect(moved.findings).toEqual([]);
    });
 });

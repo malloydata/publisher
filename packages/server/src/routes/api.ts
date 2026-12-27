@@ -8,7 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
-import { requestContractLocation } from "../service/inputs/contract_location";
+import { requestNamedContract } from "../service/inputs/named_contract";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
@@ -690,18 +690,18 @@ function registerPackageRoutes(
             // A reload's input-contract requests (docs/inputs.md, §2), passed
             // only when asked for.
             const strict = booleanParam(req, "strict");
-            const contractLocation = requestContractLocation(
+            const contract = requestNamedContract(
                req.query.contractLocation,
                req.query.contractHash,
             );
             const get = () =>
-               strict || contractLocation
+               strict || contract
                   ? packageController.getPackage(
                        req.params.environmentName,
                        req.params.packageName,
                        reload,
                        versionRefOf(req),
-                       { strict, contractLocation },
+                       { strict, contract },
                     )
                   : packageController.getPackage(
                        req.params.environmentName,

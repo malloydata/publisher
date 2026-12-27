@@ -153,10 +153,6 @@ const COMPILE_SITES: Record<
       "extends",
       "a model the load worker compiled",
    ],
-   "service/package/package.ts#Package.getDatabaseInfo new ConnectionRuntime": [
-      "compiles",
-      "a package data file's columns",
-   ],
 };
 
 /**
@@ -264,7 +260,9 @@ const READER_SITES: readonly string[] = [
    "controller/connection.controller.ts#ConnectionController.getConnectionSqlSource describeSelect",
    "service/connections/db_utils.ts#withRecordMembers.readFresh readTableSchemas",
    "service/connections/types/bigquery.ts#listTablesForBigQuery describeTable",
-   "service/extracts/extract_binding.ts#ExtractBoundConnection.generationSchema readTablesOn",
+   // An extract's target: predicted from its query, over the contract.
+   "service/compile/saves/version_reads.ts#extractTarget readTableSchemas",
+   "service/extracts/extract_binding.ts#ExtractBoundConnection.copySchema readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.predictedTarget readSqlSchema",
@@ -284,6 +282,8 @@ const READER_SITES: readonly string[] = [
    "service/package/load/package_load_pool.ts#PackageLoadPool.handleSchemaForSql.readSql readSqlSchema",
    "service/package/load/package_load_pool.ts#PackageLoadPool.handleSchemaForTables readTableSchemas",
    "service/package/load/package_load_pool.ts#PackageLoadPool.refetchTables readTableSchemas",
+   // A data file of a package, for its listing.
+   "service/package/raw_table_facts.ts#rawTableFacts readTableSchemas",
 ];
 
 beforeAll(() => {

@@ -216,7 +216,7 @@ describe("renderIndexes", () => {
       const extract = (sourceID: string, address: string) => ({
          ...planned({ [sourceID]: address })[sourceID],
          connectionName: "pg",
-         extract: { address } as never,
+         extract: { address, target: `pg.${address}` } as never,
       });
       const e = entry({
          bound: [],

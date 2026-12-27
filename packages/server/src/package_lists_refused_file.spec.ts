@@ -19,10 +19,10 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "./test_helpers/temp_storage";
+import { heldModel } from "./test_helpers/spec_environment";
 
 const ENV_ID = "env-1";
 const HIDDEN = "internal_margins.malloy";
-const OK = 'source: margins is duckdb.sql("select 1 as a")\n';
 const BROKEN = `source: margins is duckdb.sql("select 1 as a") extend {
    dimension: secret_rate is no_such_field * 0.37
 }
@@ -62,27 +62,28 @@ it("no package list names or quotes a refused file the package hides", async () 
       {
          "index.malloy": 'import { ok } from "good.malloy"\nexport { ok }\n',
          "good.malloy": 'source: ok is duckdb.sql("select 1 as a")\n',
-         [HIDDEN]: OK,
+         [HIDDEN]: BROKEN,
       },
       { manifest: { name: "pkg", version: "1.0.0" } },
    );
    const first = await boot();
-   const { version } = await first
+   // As a host places a version that an earlier release accepted.
+   await first
       .getVersionService()!
       .publish(
          "pkg",
          (stagingPath) =>
             fs.promises.cp(location, stagingPath, { recursive: true }),
-         { sourceLocation: location, promotion: "on-publish" },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            accepted: true,
+         },
       );
-   fs.writeFileSync(
-      path.join(storage.envPath, "pkg", version.dirName, HIDDEN),
-      BROKEN,
-   );
 
    const env = await boot();
    const pkg = await env.getPackage(parsePackageName("pkg"), false);
-   expect(pkg.getModel("good.malloy")).toBeDefined();
+   expect(await heldModel(pkg, "good.malloy")).toBeDefined();
 
    const store = {
       listEnvironments: async () => [{ name: "testEnv" }],

@@ -175,7 +175,7 @@ one fingerprint query, and only `GET …/entities` reads the result
 publishes one `--m0-preset` package `--fingerprint-loads` times under new names (each publish is
 one load), first with no `#(index)` (`plain`), then with the four indexable dimensions of every
 source tagged (`indexed`). It reports, per load, the mean of each phase of
-`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `index_upstreams`, `total`),
+`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `total`, and `index_upstreams` of a build before 0.31.0),
 plus the fingerprinted dimensions and the worker's entities-plan time from the "Package entities
 computed" log line. The `indexed − plain` row is what the fingerprints cost one load. It is a
 measurement for deciding #1727's fix; the harness changes nothing about how loads plan entities.

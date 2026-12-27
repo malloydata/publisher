@@ -64,6 +64,11 @@ export class VersionFacts {
       }
       return facts;
    }
+
+   /** Has `facts`, which may outlive the model, be those of `modelDef`. */
+   keep(modelDef: object, facts: ModelFacts): void {
+      this.models.set(modelDef, facts);
+   }
 }
 
 /** The texts a model was compiled from, by href (`readCompiledTexts`). */

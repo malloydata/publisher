@@ -16,10 +16,10 @@ import { redactLocation } from "../../redaction";
 import {
    asFetchFailure,
    nothingAt,
-   unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+import { unlessAborted } from "../core/unless_aborted";
 import { downloadAndUnzip } from "./zip";
 
 /**

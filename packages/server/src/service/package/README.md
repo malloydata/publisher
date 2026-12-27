@@ -31,7 +31,9 @@ The compile itself runs off the main thread, in [`load/`](./load/README.md).
 ## Interface
 
 **Public files:** `load/package_load_pool.ts`, `load/package_load_worker.ts`,
-`load_package.ts`, `model.ts`, `package.ts` and `stored_address_files.ts`.
+`load_package.ts`, `model.ts`, `package.ts`, `package_load_gates.ts`,
+`stored_address_files.ts`, `stored_address_port.ts`, `version_listing.ts` and
+`version_to_serve.ts`.
 
 Other imports of this directory's files are allowlisted outside imports that
 stood when the rule (R21) was installed.
@@ -117,16 +119,13 @@ stood when the rule (R21) was installed.
 
 ## Architecture
 
-- **Loading.** `Package.create` runs under the load deadline
-  (`sessions/package_load_deadline.ts`) and builds the package's `MalloyConfig`
-  (its connections) on the main thread, since native handles cannot cross a
-  thread. It then hands the compile to the worker pool in [`load/`](./load/README.md)
-  (`getPackageLoadPool().loadPackage`), hydrates each returned model, and
-  runs its named phases: checking the compiled package, quoting bound table
-  names, hydrating models, discovering reports, applying the build plan,
-  reading extracts, the load gates, entities and index upstreams. A failed
-  load closes the package's own connections and, only for a staged install,
-  removes its directory.
+- **Loading.** The versions in [`service/start/`](../start/README.md) capture what
+  a version reads, compile it in the worker pool in [`load/`](./load/README.md)
+  and save its models to disk. `Package.ofVersion` makes the package that
+  answers for one: it lists from the version's listing, compiles nothing, and
+  reads a model from disk only for as long as a request uses it. A package with
+  no version is held the same way, with the files of its folder. The load runs
+  under a deadline (`sessions/package_load_deadline.ts`).
 - **Concurrency.** A copy takes no lock of its own. The environment holds the
   package's `package` lock (unversioned) or the version's `versionSlot` lock
   while it creates, reloads or binds a copy; a served copy is read with no

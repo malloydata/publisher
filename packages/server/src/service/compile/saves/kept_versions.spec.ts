@@ -10,11 +10,14 @@ import { sha256Hex } from "../../address/digest";
 import {
    deleteUnlisted,
    makeKeptVersions,
+   NotMadeError,
    type KeptVersion,
 } from "./kept_versions";
+import { PackageLoadWorkerExitedError } from "../../package/load/package_load_pool";
 import { SaveStore } from "./save_store";
 import { VersionFiles, type VersionFile } from "./version_file";
 import type { VersionMaker, VersionToMake } from "./version_maker";
+import { ContractLacksInputError } from "./version_reads";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "kept-versions-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -29,7 +32,6 @@ const folder = () => path.join(root, `${folders++}`);
 const fileOf = (contentHash: string, texts: string[]): VersionFile => ({
    contentHash,
    compilerOutput: "c",
-   warnings: [],
    files: texts.map((text) => ({
       path: `${text}.malloy`,
       key: sha256Hex(text),
@@ -70,8 +72,19 @@ function makerOf(answer: (versionId: string) => Made | Promise<Made>) {
    return { asked, maker: { make } };
 }
 
+const UNTYPED = {
+   connectionName: "wh",
+   table: "orders",
+   untyped: true as const,
+};
 const made = (versionId: string) =>
-   ({ key: `made ${versionId}`, inputsHash: `in ${versionId}` }) as Made;
+   ({
+      key: `made ${versionId}`,
+      inputsHash: `in ${versionId}`,
+      saves: {
+         askedTables: [UNTYPED, { connectionName: "wh", table: "typed" }],
+      },
+   }) as unknown as Made;
 const failed = (why: Error): Made => ({ key: undefined, why });
 const full = () =>
    failed(
@@ -174,7 +187,7 @@ describe("the versions a start finds", () => {
       });
       expect(outcomes.get(versions[3]!)).toEqual({
          key: "made good",
-         inputsHash: "in good",
+         made: { inputsHash: "in good", untyped: [UNTYPED] },
       });
       expect(JSON.stringify([...outcomes.values()])).not.toContain("/srv");
    });
@@ -210,8 +223,8 @@ describe("the versions a start finds", () => {
       const { maker } = makerOf(async (versionId) =>
          versionId === "new"
             ? ({
+                 ...(await made("new")),
                  key: await save(directory, "new", ["a"]),
-                 inputsHash: "i",
               } as Made)
             : full(),
       );
@@ -251,7 +264,10 @@ describe("the versions a start finds", () => {
       expect(diskFull).toBe(true);
       const left = { key: undefined, reason: expect.stringContaining("full") };
       expect(versions.map((version) => outcomes.get(version))).toEqual([
-         { key: "made one", inputsHash: "in one" },
+         {
+            key: "made one",
+            made: { inputsHash: "in one", untyped: [UNTYPED] },
+         },
          left,
          left,
          { key: there },
@@ -281,5 +297,94 @@ describe("the files nothing lists", () => {
       expect(
          [...(await new SaveStore(directory).list()).keys()].sort(),
       ).toEqual(["a", "b", "c", "form"].map(sha256Hex).sort());
+   });
+
+   it("tells what a contract lacks from what failed", async () => {
+      const missing = [{ kind: "connection" as const, connection: "gone" }];
+      const lacks = kept("p", "lacks", {
+         toMake: async () =>
+            ({
+               contentHash: "lacks",
+               read: () => Promise.reject(new ContractLacksInputError(missing)),
+            }) as unknown as VersionToMake,
+      });
+      const broken = kept("p", "broken");
+      const away = kept("p", "away", {
+         toMake: () =>
+            Promise.reject(
+               new NotMadeError("It is away.", {
+                  cause: new Error("/srv/data"),
+                  triesAgain: true,
+               }),
+            ),
+      });
+      const maker = {
+         // As the worker does: the class of what a read threw is lost.
+         make: async ({ read }: VersionToMake) => {
+            try {
+               await read?.([]);
+            } catch (error) {
+               return failed(new Error((error as Error).message));
+            }
+            return failed(new Error("EIO: /srv/data"));
+         },
+      };
+      const { outcomes } = await makeKeptVersions([lacks, broken, away], {
+         directory: folder(),
+         maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(outcomes.get(lacks)).toEqual({ key: undefined, lacks: missing });
+      expect(outcomes.get(broken)).toEqual({
+         key: undefined,
+         reason: expect.stringContaining("could not be compiled or saved"),
+      });
+      expect(outcomes.get(away)).toEqual({
+         key: undefined,
+         reason: "It is away.",
+         triesAgain: true,
+      });
+   });
+
+   it("tries once more when the worker exits", async () => {
+      for (const exits of [1, 2]) {
+         let calls = 0;
+         const { maker, asked } = makerOf((versionId) =>
+            ++calls <= exits
+               ? failed(new PackageLoadWorkerExitedError("exited"))
+               : made(versionId),
+         );
+         const version = kept("p", "v");
+         const { outcomes } = await makeKeptVersions([version], {
+            directory: folder(),
+            maker,
+            workers: 1,
+            listed: NOTHING,
+         });
+         expect(asked).toHaveLength(2);
+         expect(outcomes.get(version)).toEqual(
+            exits === 1
+               ? {
+                    key: "made v",
+                    made: { inputsHash: "in v", untyped: [UNTYPED] },
+                 }
+               : { key: undefined, reason: expect.stringContaining("exited") },
+         );
+      }
+   });
+
+   it("deletes nothing on a full disk when what is listed is not known", async () => {
+      const directory = folder();
+      await save(directory, "other", ["a"]);
+      const { maker } = makerOf(full);
+      const { diskFull } = await makeKeptVersions([kept("p", "v")], {
+         directory,
+         maker,
+         workers: 1,
+         listed: undefined,
+      });
+      expect(diskFull).toBe(true);
+      expect((await new SaveStore(directory).list()).size).toBe(1);
    });
 });

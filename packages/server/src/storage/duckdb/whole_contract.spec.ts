@@ -189,6 +189,34 @@ describe("a version's whole contract", () => {
       });
    });
 
+   it("is written only over the contract that it was made from", async () => {
+      await publish();
+      const mark = () => repo.getContractMark(...KEY);
+      const keepOver = (over: string) =>
+         repo.keepWholeVersionContract(...KEY, "content-1", FIRST, over);
+      const requestsOver = (over: string) =>
+         repo.putCaptureRequests(...KEY, "content-1", "[1]", over);
+      const none = await mark();
+      await repo.setVersionContractLocation(...KEY, "/roots/c", "content-1");
+      expect(await keepOver(none)).toBeNull();
+      expect(await requestsOver(none)).toBe(false);
+      expect(await whole()).toBeNull();
+      expect(await repo.getCaptureRequests(...KEY)).toBeNull();
+
+      const located = await mark();
+      expect(await requestsOver(located)).toBe(true);
+      const named = { file: "host", hash: "h", location: "/roots/c" };
+      await repo.nameVersionContract(...KEY, "content-1", {
+         ...named,
+         inputsHash: null,
+      });
+      expect(await keepOver(located)).toBeNull();
+      const over = await mark();
+      expect(await requestsOver(over)).toBe(true);
+      expect(await mark()).toBe(over);
+      expect(await keepOver(over)).toEqual(KEPT);
+   });
+
    it("does not bring back a contract that a 0.30.x server wrote over", async () => {
       await publish({ wholeContract: FIRST });
       await db.run(

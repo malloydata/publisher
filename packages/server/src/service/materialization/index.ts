@@ -19,16 +19,54 @@ export {
    BUILD_PLAN_REFRESH_WAIT_MS,
    reportRefusedLoadPlan,
 } from "./plan_lifecycle";
-export type { BindFrom, BoundVersion } from "./bind_version";
-export { bindVersion, warehouseColumns } from "./binding_lifecycle";
+export type {
+   BindFrom,
+   BindReads,
+   BindVersion,
+   BoundVersion,
+   ConnectionNow,
+} from "./bind_version";
+export { addressesNow, boundVersion, withoutPassedKeys } from "./bind_version";
+export {
+   askStringsLogged,
+   bindVersion,
+   noteEntriesWithoutGeneration,
+   logBindOutcome,
+   columnsForBind,
+} from "./binding_lifecycle";
 export { containersToRead, containerWarnings } from "./plan/container_warnings";
-export { type WrittenModel, writtenModelsOf } from "./written_models";
+export {
+   type WrittenModel,
+   withoutThoseOnKeysOf,
+   writtenModelsOf,
+} from "./written_models";
+export {
+   fieldsStoredIn,
+   type PreviewTables,
+   previewTablesOf,
+} from "./preview_tables";
+export type { CopiesAsIfBuilt } from "./serve_verdicts";
 export { withNameProblems } from "./plan/load_gate_text";
 export { plansAnyTable } from "./domain/one_plan";
 export { sourceChain } from "./text/source_map";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
+export {
+   type AskedStrings,
+   keepingLastStrings,
+   type StringAnswer,
+   stringCapabilitiesFrom,
+   stringQuestions,
+   stringsAreRead,
+} from "./serve/string_answers";
 export { addressMoved } from "./domain/binding";
+export type { MaterializationConfigInput } from "./plan/materialization_config_validation";
+export type { Snapshot, WrittenSaves } from "./domain/binding";
+export type { FreshnessManifest } from "./domain/types";
+export type { CopyReport } from "./serve/copy_report";
+export { unknownUpstreams } from "./plan/index_upstreams";
+export { reportAdoptedPlan, reportPlanMade } from "./run/run_telemetry";
+export type { StoredTables } from "./plan/stored_tables";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,

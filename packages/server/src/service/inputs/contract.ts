@@ -85,8 +85,7 @@ export interface ContractColumn {
    nativeType?: string;
    /**
     * The warehouse's own type where its text does not read as a type name:
-    * compared as text only. The compiler is given only types that Publisher can
-    * name.
+    * compared as text, and never given to a compiler, since it would reach SQL.
     */
    nativeText?: string;
 }
@@ -301,8 +300,8 @@ export function buildContract(
             : captured.sql(read.connectionName, read.handle.slice(4));
       if (schema === undefined) continue;
       // A schema a stored contract could not hold (a raw type that does not
-      // read as a type name) is left out: that input compiles live, as one
-      // with no contract does, rather than make the contract unreadable.
+      // read as a type name) is left out, and the contract then says nothing of
+      // that input, rather than make the contract unreadable.
       const shaped = defShape(
          schema,
          read.kind === "sql" ? "sql_select" : "table",
@@ -577,9 +576,8 @@ export interface UncheckedInputType {
 /**
  * A contract refused because a declared input's type holds a column no
  * `type:` text can declare (a `json` column, say): the check file would leave
- * it out, so the contract is refused whole, and the version compiles live,
- * unchecked (`load-input-type-unchecked`, docs/inputs.md, decided
- * 2026-12-12).
+ * it out, so the contract is refused whole, and the version does not load
+ * (424 `CONTRACT_UNREADABLE`, docs/inputs.md).
  */
 export class ContractTypeUncheckedError extends ContractUnreadableError {
    constructor(
@@ -588,6 +586,18 @@ export class ContractTypeUncheckedError extends ContractUnreadableError {
    ) {
       super(message);
    }
+}
+
+/**
+ * What this release cannot check of a contract, by input and column; undefined for
+ * another error. For callers: a declared input's handle is the author's own.
+ */
+export function uncheckedTypeIn(error: unknown): string | undefined {
+   if (!(error instanceof ContractTypeUncheckedError)) return undefined;
+   const { connectionName, handle, fields } = error.unchecked;
+   return `the declared input ${handle} on ${connectionName} has a type that this release cannot check in ${
+      fields.length === 1 ? "its column" : "its columns"
+   } ${fields.join(", ")}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -633,6 +643,13 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
  */
 export class ContractFormatNewerError extends ContractUnreadableError {}
 
+/** A contract of which this release cannot read `skipped`. For the operator: it names tables. */
+export class ContractInputsUnreadableError extends ContractUnreadableError {
+   constructor(readonly skipped: readonly SkippedContractInput[]) {
+      super(skippedInputsText(skipped));
+   }
+}
+
 /** One input of a contract that {@link decodeContractInputs} left out, and why. */
 export interface SkippedContractInput {
    /** Its place in the contract's `inputs`. */
@@ -640,7 +657,20 @@ export interface SkippedContractInput {
    /** Its handle and connection, when the entry names them. */
    handle?: string;
    connectionName?: string;
+   /** Its handle is the author's own (`virtual('h')::T`), not what a table is called. */
+   isDeclared?: true;
+   /** Names no table. */
    why: string;
+}
+
+/**
+ * What a release could not read of a version's contract. The version reads that from
+ * its database. `why`: for callers.
+ */
+export interface UnreadContract {
+   why: string;
+   /** How many of its inputs. Absent: it could read none of the contract. */
+   inputs?: number;
 }
 
 /** A contract decoded input by input: the inputs that decoded, and those left out. */
@@ -790,9 +820,8 @@ function inputProblem(input: unknown, i: number): string | undefined {
 
 /**
  * `raw` decoded input by input (docs/inputs.md, §2): an input this release
- * cannot read is left out, with why, and the rest are kept, so a load
- * compiles the one left out live, unchecked, and holds the rest to their
- * contract. An input named twice is left out each time: neither entry is
+ * cannot read is left out, with why, and the rest are kept. A version with one
+ * left out does not load. An input named twice is left out each time: neither entry is
  * the input's one baseline. Throws {@link ContractUnreadableError} only
  * when the contract as a whole cannot be read: not an object, no
  * `formatVersion`, no `capturedAt` or no `inputs` list;
@@ -840,7 +869,10 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       index: number;
       input: InputContract;
       identity: string;
-      named: { handle?: string; connectionName?: string };
+      named: Pick<
+         SkippedContractInput,
+         "handle" | "connectionName" | "isDeclared"
+      >;
    }[] = [];
    const count = new Map<string, number>();
    for (const [index, input] of (r.inputs as unknown[]).entries()) {
@@ -851,7 +883,11 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
          isRecord(input) &&
          isHandleText(input.handle) &&
          isHandleText(input.connectionName)
-            ? { handle: input.handle, connectionName: input.connectionName }
+            ? {
+                 handle: input.handle,
+                 connectionName: input.connectionName,
+                 ...(input.kind === "virtual" && { isDeclared: true as const }),
+              }
             : {};
       // Counted whenever it reads, malformed or not: an input named twice
       // has no one baseline, so a malformed copy leaves the other out too.
@@ -888,10 +924,7 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
          skipped.push({
             index: k.index,
             ...k.named,
-            why:
-               k.named.handle !== undefined
-                  ? `inputs[${k.index}] names input ${k.named.handle} on ${k.named.connectionName} twice`
-                  : `inputs[${k.index}] names an input twice`,
+            why: `inputs[${k.index}] names an input twice`,
          });
       } else {
          inputs.push(k.input);
@@ -1148,6 +1181,21 @@ export async function readingsThroughContract(
    );
 }
 
+/**
+ * `skipped` as one line for a caller. A table's path, and the text that a `.sql()`
+ * input is named by, are the operator's to see ({@link skippedInputsText}).
+ */
+export const skippedInputsForCallers = (
+   skipped: readonly SkippedContractInput[],
+): string =>
+   skipped
+      .map((s) =>
+         s.handle === undefined || s.isDeclared
+            ? skippedInputsText([s])
+            : `an input on ${s.connectionName} (${s.why})`,
+      )
+      .join("; ");
+
 /** `skipped` as one line, for a finding's `detail.reason` and a log. */
 export function skippedInputsText(
    skipped: readonly SkippedContractInput[],
@@ -1221,21 +1269,17 @@ export interface PackageLoadInputs {
    lastCheck?: InputCheckState;
    /**
     * Why the version's contract could not be read (a recorded location, a
-    * stored contract, the store itself): the load compiles live, checks
-    * nothing, captures none, and reports `load-contract-unreadable`.
+    * stored contract, the store itself), as `load-contract-unreadable` reports it.
     */
    unreadable?: string;
    /**
     * Why a host's version loads with no contract (docs/inputs.md, §2): its
-    * host named no `contractLocation` (`no_location`), or the only contract
-    * here is one this server captured, which a host's version is never held
-    * to (`capture_set_aside`). The load reports `load-contract-absent`.
+    * host named no `contractLocation`. The load reports `load-contract-absent`.
     */
-   contractAbsent?: "no_location" | "capture_set_aside";
+   contractAbsent?: "no_location";
    /**
     * With `contract`, the inputs of the contract this release could not
-    * decode: each compiles live, unchecked, and the load reports
-    * `load-contract-unreadable` naming them; the rest are held to it.
+    * decode, as `load-contract-unreadable` names them. The version does not load.
     */
    skippedInputs?: SkippedContractInput[];
    /**
@@ -1244,14 +1288,6 @@ export interface PackageLoadInputs {
     * so does one not checked yet, with no {@link lastCheck}.
     */
    previousVerdicts?: ReadonlyMap<string, InputVerdict>;
-   /**
-    * A non-strict load of an accepted version with no previous model to keep
-    * serving (a placement, a restart, a manifest bind): a model file that
-    * does not compile is refused, with its importers, and the rest serves;
-    * a failed `index.malloy` refuses the version (docs/inputs.md, §5).
-    * Absent, any compile failure fails the load.
-    */
-   refuseFailedModels?: boolean;
    /**
     * `query` for the re-check a query's warehouse rejection started: its
     * findings carry that phase (docs/inputs.md, §4). Default `load`.

@@ -68,6 +68,7 @@ import {
 import { logger } from "../../../logger";
 import { UnknownConnectionKeys } from "../../address/stored_identity";
 import { connectionStoredIdentity } from "../stored_address_port";
+import { packageLoadTimes } from "../../../package_load_metrics";
 import { recordUnhandledRejection } from "../../../process_safety";
 import {
    databaseFailureClass,
@@ -122,6 +123,7 @@ import type {
    WorkflowsRead,
    WorkerToMainMessage,
 } from "./protocol";
+import type { WalkedWorkflows, WorkflowsJob } from "./package_metadata";
 import {
    checkCompileServedCopyResult,
    checkMakeSavesResult,
@@ -132,7 +134,7 @@ import {
    extractAddressesOf,
    extractBinderOf,
 } from "../../extracts/extract_binding";
-import { unlessAborted } from "../../package_sources/types";
+import { unlessAborted } from "../../core/unless_aborted";
 import {
    boundExtractFiles,
    withGeneratedNamesMapped,
@@ -702,6 +704,9 @@ export function noteJobReadings(
    }
 }
 
+/** The worker exited while it ran the job: out of memory, or a crash. */
+export class PackageLoadWorkerExitedError extends Error {}
+
 export class PackageLoadPool {
    private readonly workers: PoolWorker[] = [];
    private readonly queue: QueuedJob[] = [];
@@ -939,6 +944,30 @@ export class PackageLoadPool {
     * the job has that load's signal and deadline.
     */
    makeSaves(request: MakeSavesJob): Promise<unknown> {
+      const make = () => this.queueSaves(request);
+      return packageLoadTimes()?.time("worker", make) ?? make();
+   }
+
+   /**
+    * Reads the skill sets and workflows that a package declares, on a worker: the
+    * walk is synchronous, and takes seconds for a package at the limits.
+    */
+   walkWorkflows(
+      { packageName, signal }: Pick<MakeSavesJob, "packageName" | "signal">,
+      workflows: WorkflowsJob,
+   ): Promise<WalkedWorkflows> {
+      return this.queueSaves({
+         packagePath: workflows.packagePath,
+         packageName,
+         job: { workflows },
+         read: async () => {
+            throw new Error("A walk of workflows reads no inputs.");
+         },
+         signal,
+      }) as Promise<WalkedWorkflows>;
+   }
+
+   private queueSaves(request: MakeSavesJob): Promise<unknown> {
       if (this.shuttingDown) {
          return Promise.reject(new Error("PackageLoadPool is shutting down"));
       }
@@ -1566,7 +1595,7 @@ export class PackageLoadPool {
          for (const jobId of Array.from(pw.inFlight)) {
             this.failJob(
                jobId,
-               new Error(
+               new PackageLoadWorkerExitedError(
                   `Package-load worker #${id} exited unexpectedly (code=${code})`,
                ),
             );

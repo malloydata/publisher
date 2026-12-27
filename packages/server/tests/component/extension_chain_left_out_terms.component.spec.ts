@@ -43,6 +43,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -335,13 +336,11 @@ class Fixture {
    }
 
    async ask(query: string, givens?: Record<string, unknown>): Promise<Answer> {
-      const result = await this.pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query, ...(givens ? { givens } : {}) } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(this.pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query, ...(givens ? { givens } : {}) } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: JSON.parse(JSON.stringify(result.compactResult)),
          kind: (result.path as { servedBy?: { kind?: string } } | undefined)

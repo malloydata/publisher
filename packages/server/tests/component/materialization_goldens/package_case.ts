@@ -53,6 +53,7 @@ import {
    sqlFingerprint,
 } from "./capture";
 import { Normalizer } from "./normalize";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 /** One query a case runs, live and served. */
 export interface GoldenQuery {
@@ -267,7 +268,7 @@ async function serveOne(
       malloy: q.malloy,
       ...(q.givens ? { givens: Object.keys(q.givens).sort() } : {}),
    };
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    if (!model) return { ...head, error: `${modelPath} did not load` };
    const audit = unrecordedAudit();
    try {

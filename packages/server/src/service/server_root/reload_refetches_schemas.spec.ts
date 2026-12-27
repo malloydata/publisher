@@ -33,6 +33,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const MODELS = {
    // Two models read the same table and the same SQL, so one load asks for
@@ -44,20 +45,24 @@ source: from_sql is warehouse.sql("select * from t")
 `,
 };
 
-function columnsOf(pkg: Package, modelPath: string, source: string): string[] {
-   const def = pkg.getModel(modelPath)?.getModelDef()?.contents[source] as
-      | { fields?: { name: string }[] }
-      | undefined;
+async function columnsOf(
+   pkg: Package,
+   modelPath: string,
+   source: string,
+): Promise<string[]> {
+   const def = (await heldModel(pkg, modelPath))?.getModelDef()?.contents[
+      source
+   ] as { fields?: { name: string }[] } | undefined;
    return (def?.fields ?? []).map((f) => f.name);
 }
 
 /** Every source's columns, so a test sees the table and the SQL agree. */
-function served(pkg: Package): string[][] {
-   return [
+function served(pkg: Package): Promise<string[][]> {
+   return Promise.all([
       columnsOf(pkg, "one.malloy", "from_table"),
       columnsOf(pkg, "one.malloy", "from_sql"),
       columnsOf(pkg, "two.malloy", "also_table"),
-   ];
+   ]);
 }
 
 const all = (columns: string[]) => [columns, columns, columns];
@@ -110,39 +115,37 @@ describe("an explicit refresh refetches table schemas", () => {
 
    it("a REST reload sees a new column, and a watch-mode reload does not", async () => {
       await env.addPackage("pkg");
-      expect(served(await current())).toEqual(all(["a"]));
+      expect(await served(await current())).toEqual(all(["a"]));
 
       await warehouse.runSQL("ALTER TABLE t ADD COLUMN b INTEGER");
       // The watcher's reload: the cached columns stay.
       await env.getPackage(pkgName, true);
-      expect(served(await current())).toEqual(all(["a"]));
+      expect(await served(await current())).toEqual(all(["a"]));
 
       // `GET …/packages/pkg?reload=true`.
       await controller().getPackage("testEnv", "pkg", true);
-      expect(served(await current())).toEqual(all(["a", "b"]));
+      expect(await served(await current())).toEqual(all(["a", "b"]));
 
       // What the refresh fetched is cached again: a later watch-mode reload
       // keeps the new columns.
       await env.getPackage(pkgName, true);
-      expect(served(await current())).toEqual(all(["a", "b"]));
+      expect(await served(await current())).toEqual(all(["a", "b"]));
 
       await warehouse.runSQL("ALTER TABLE t DROP COLUMN a");
       await controller().getPackage("testEnv", "pkg", true);
-      expect(served(await current())).toEqual(all(["b"]));
+      expect(await served(await current())).toEqual(all(["b"]));
    });
 
-   it("a reload after the table is dropped fails, and the watch-mode reload after it does too", async () => {
+   it("a reload after the table is dropped fails, and the model before it serves on through a save", async () => {
       await env.addPackage("pkg");
       await warehouse.runSQL("DROP TABLE t");
 
       await expect(
          controller().getPackage("testEnv", "pkg", true),
       ).rejects.toThrow();
-      // The failed refetch left no cached columns behind, so a watch-mode
-      // reload does not compile against the dropped table's old ones.
-      await expect(env.getPackage(pkgName, true)).rejects.toThrow();
-      // The last good model still serves, as after any failed reload.
-      expect(served(await current())).toEqual(all(["a"]));
+      // A save reads only what it has not read: the table's columns are kept.
+      await env.getPackage(pkgName, true);
+      expect(await served(await current())).toEqual(all(["a"]));
    });
 
    it("MCP reload_package sees a changed column", async () => {
@@ -166,7 +169,7 @@ describe("an explicit refresh refetches table schemas", () => {
          packageName: "pkg",
       });
       expect(result.isError).toBeFalsy();
-      expect(served(await current())).toEqual(all(["a", "b"]));
+      expect(await served(await current())).toEqual(all(["a", "b"]));
    });
 
    it("a publish sees a changed column, from a location and in place", async () => {
@@ -180,17 +183,17 @@ describe("an explicit refresh refetches table schemas", () => {
       await env.installPackage("pkg", (stagingPath) =>
          fs.promises.cp(source, stagingPath, { recursive: true }),
       );
-      expect(served(await current())).toEqual(all(["a", "b"]));
+      expect(await served(await current())).toEqual(all(["a", "b"]));
 
       // A publish of a directory already on disk (`POST …/packages` with no
       // location).
       await warehouse.runSQL("ALTER TABLE t ADD COLUMN c INTEGER");
       await env.unloadPackage("pkg");
       await env.addPackage("pkg", { refreshSchemas: true });
-      expect(served(await current())).toEqual(all(["a", "b", "c"]));
+      expect(await served(await current())).toEqual(all(["a", "b", "c"]));
    });
 
-   it("refreshes a table another package reads too", async () => {
+   it("refreshes the tables of the package that it names, and of no other", async () => {
       writePackageFiles(path.join(envPath, "other"), MODELS, {
          name: "other",
       });
@@ -199,12 +202,17 @@ describe("an explicit refresh refetches table schemas", () => {
       await warehouse.runSQL("ALTER TABLE t ADD COLUMN b INTEGER");
 
       await controller().getPackage("testEnv", "pkg", true);
-      // The other package's served model is not recompiled, but its next
-      // load, even a watch-mode one, reads the refetched columns.
+      // Each package keeps the columns that it read.
       const other = parsePackageName("other");
-      expect(served(await env.getPackage(other, false))).toEqual(all(["a"]));
+      expect(await served(await env.getPackage(other, false))).toEqual(
+         all(["a"]),
+      );
       await env.getPackage(other, true);
-      expect(served(await env.getPackage(other, false))).toEqual(
+      expect(await served(await env.getPackage(other, false))).toEqual(
+         all(["a"]),
+      );
+      await controller().getPackage("testEnv", "other", true);
+      expect(await served(await env.getPackage(other, false))).toEqual(
          all(["a", "b"]),
       );
    });
@@ -259,17 +267,21 @@ describe("publishing a version refetches table schemas", () => {
       return published.loaded;
    }
 
-   it("a request's publish sees a changed column; a configured package's boot publish does not", async () => {
+   it("each publish sees a changed column, a configured package's at boot too", async () => {
       const warehouse = (await env.getMalloyConnection(
          "warehouse",
       )) as unknown as DuckDBConnection;
       await warehouse.runSQL("CREATE TABLE t AS SELECT 1 AS a");
-      expect(served(await publish("1.0.0", false))).toEqual(all(["a"]));
+      expect(await served(await publish("1.0.0", false))).toEqual(all(["a"]));
 
       await warehouse.runSQL("ALTER TABLE t ADD COLUMN b INTEGER");
-      // As the boot publish of a configured package: the cache is kept.
-      expect(served(await publish("1.0.1", false))).toEqual(all(["a"]));
+      // As the boot publish of a configured package.
+      expect(await served(await publish("1.0.1", false))).toEqual(
+         all(["a", "b"]),
+      );
       // As `POST …/packages` publishes (PackageController.publishVersion).
-      expect(served(await publish("1.0.2", true))).toEqual(all(["a", "b"]));
+      expect(await served(await publish("1.0.2", true))).toEqual(
+         all(["a", "b"]),
+      );
    });
 });

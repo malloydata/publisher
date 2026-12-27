@@ -10,6 +10,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import { isDuckDBSqlRefused } from "../../relation_errors";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
    type CheckerParts,
@@ -61,12 +62,45 @@ export class OwnFiles {
    }
 
    /** How each of `files` ({@link isFileToCheck}) stands, after the check it waits for. */
-   beforeQuery(
+   async beforeQuery(
       environmentId: string,
       files: readonly VersionInput[],
       open: OpenConnection,
    ): Promise<InputState[]> {
       this.open = open;
-      return this.checker.beforeQuery(environmentId, files, ALWAYS, new Set());
+      const states = await this.checker.beforeQuery(
+         environmentId,
+         files,
+         ALWAYS,
+         new Set(),
+      );
+      return states.map(withRefusedSql(files));
+   }
+
+   /** How each of `files` stands by the last check; starts none. */
+   states(environmentId: string, files: readonly VersionInput[]): InputState[] {
+      return this.checker
+         .states(environmentId, files)
+         .map(withRefusedSql(files));
    }
 }
+
+/**
+ * A SQL text that DuckDB takes no longer is broken and not only unread: no query of
+ * it can run. It is read again as one that is unread, since the data alone may be why.
+ */
+const withRefusedSql =
+   (files: readonly VersionInput[]) =>
+   (state: InputState, i: number): InputState => {
+      const { unfinished, ...known } = state;
+      const { verdict } = known;
+      return verdict.state === "waiting" &&
+         unfinished !== undefined &&
+         files[i]!.name.kind === "sql" &&
+         isDuckDBSqlRefused(unfinished, true)
+         ? {
+              ...known,
+              verdict: { state: "broken", finding: { kind: "sql_refused" } },
+           }
+         : state;
+   };

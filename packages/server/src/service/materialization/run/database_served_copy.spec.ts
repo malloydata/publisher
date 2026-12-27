@@ -24,6 +24,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * Database `#(materialize)` through real builds and the real router (phase 3
@@ -228,7 +229,7 @@ for (const tier of TIERS)
 
       /** One query served (the switch on) and live (off), on the same package. */
       async function both(query: string) {
-         const model = (await pkg()).getModel("model.malloy");
+         const model = await heldModel(await pkg(), "model.malloy");
          if (!model) throw new Error("model.malloy did not load");
          const runQuery = () =>
             model.runQuery(

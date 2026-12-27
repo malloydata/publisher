@@ -176,12 +176,6 @@ export const UNIMPORTED_EXPORTS = {
 };
 
 const SPEC_ONLY = "imported only by test code, and unused in its own file";
-const MODEL_CACHE =
-   "the query path over saved models, a later change, imports it";
-const SAVES =
-   "the code that compiles and saves models, a later change, imports it";
-const START =
-   "the new start of the server, a later change, calls it before ready";
 
 /**
  * "<path under src/>#<name>": why. An export only test code imports and its
@@ -190,23 +184,13 @@ const START =
  * test_seam.ts). materialization/ is held by layer_rules.spec.ts's H4 instead.
  */
 export const SPEC_ONLY_EXPORTS = {
-   // What asks before a query runs calls it, and comes next.
-   "service/inputs/own_files.ts#OwnFiles": SPEC_ONLY,
-   "service/inputs/own_files.ts#isFileToCheck": SPEC_ONLY,
-   // A model's serving host calls these to ask for a permit, and comes next.
-   "service/inputs/permit.ts#askPermit": SPEC_ONLY,
-   "service/inputs/query_reads.ts#liveReads": SPEC_ONLY,
-   "service/address/connection_identity.ts#connectionIdentity": SPEC_ONLY,
-   "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    // Added before their first caller, the job that compiles a version (0.31.0, row C4).
-   "service/inputs/read_inputs.ts#typesBefore031": SPEC_ONLY,
-   "service/inputs/capture_requests.ts#asPublished": SPEC_ONLY,
-   "service/inputs/capture_requests.ts#completedFileHash": SPEC_ONLY,
    "service/inputs/capture_requests.ts#REQUESTS_OF_NEW_PUBLISH": SPEC_ONLY,
-   "service/compile/saves/version_capture.ts#captureVersion": SPEC_ONLY,
-   "service/inputs/capture_tries.ts#CaptureTries": SPEC_ONLY,
-   "service/inputs/explanation.ts#callerFinding": SPEC_ONLY,
-   "service/inputs/input_state.ts#inputStateOf": SPEC_ONLY,
+   // What a spec's environment is given in place of a server's holder.
+   "service/environment/holder_for_specs.ts#setHolderForSpecs": SPEC_ONLY,
+   // 0.30.x writes it: this release only reads it.
+   // The old load, which a server no longer uses. It goes with the load worker.
+   "service/package/load_package.ts#packageFromFolder": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,
@@ -241,10 +225,6 @@ export const SPEC_ONLY_EXPORTS = {
       SPEC_ONLY,
    "service/address/annotation_key_classes.ts#PERSIST_KEY_CLASSES": SPEC_ONLY,
    "service/address/annotation_key_classes.ts#ROLLUP_KEY_CLASSES": SPEC_ONLY,
-   "service/compile/saves/kept_versions.ts#makeKeptVersions": START,
-   "service/compile/saves/models_in_memory.ts#ModelsInMemory": MODEL_CACHE,
-   "service/compile/saves/version_file.ts#emptySavesIfAsked": SAVES,
-   "service/compile/saves/version_record.ts#VersionRecord": MODEL_CACHE,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_INLINE_PATH":
       SPEC_ONLY,
    "service/connections/connection_public_view.ts#PUBLIC_FIELDS_BY_SCHEMA":
@@ -274,11 +254,10 @@ export const SPEC_ONLY_EXPORTS = {
    "service/governance/gate_dimension.ts#containsNegatedMembership": SPEC_ONLY,
    "service/governance/given_type.ts#givenTypeIsList": SPEC_ONLY,
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
+   "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,
-   "service/model/model_cache.ts#serverModelCache": MODEL_CACHE,
    "service/model/probe_compiler.ts#currentTimeCalls": SPEC_ONLY,
-   "service/model/translator_warm_up.ts#warmUpTranslator": START,
    "service/package/classification_report.ts#classificationFindingsBySource":
       SPEC_ONLY,
    "service/package/model.ts#BigqueryConnection": SPEC_ONLY,
@@ -286,7 +265,6 @@ export const SPEC_ONLY_EXPORTS = {
    "service/package/model.ts#PostgresConnection": SPEC_ONLY,
    "service/package/model.ts#SnowflakeConnection": SPEC_ONLY,
    "service/package/model.ts#TrinoConnection": SPEC_ONLY,
-   "service/package/stored_address_port.ts#configuredStoredIdentity": SPEC_ONLY,
    "service/package_sources/index.ts#CloneProgressReporter": SPEC_ONLY,
    "service/package_sources/index.ts#GIT_CLONE_OPTIONS": SPEC_ONLY,
    "service/package_sources/index.ts#cloneProgressLabel": SPEC_ONLY,

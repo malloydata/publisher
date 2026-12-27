@@ -798,4 +798,30 @@ describe("a query path that asks for a permit", () => {
       expect(error?.finding).toBe(finding);
       expect(error?.sourceName).toBe("orders");
    });
+
+   it("does not name the table of a query that is on a table itself", async () => {
+      const structRef = { type: "table", name: "warehouse:t", as: undefined };
+      const onTable = {
+         liveRunnable: {
+            getPreparedQuery: async () => ({
+               _query: { structRef, pipeline: [] },
+               _modelDef: MODEL_DEF,
+            }),
+         },
+      };
+      for (const answered of [
+         { refused: refusing.findings[0] },
+         { waiting: true },
+      ] as Answered[]) {
+         const { stage } = asking(answered);
+         const error = await stage
+            .assertNotRefused(ctx, onTable as never, LIVE, pinned, {})
+            .then(
+               () => undefined,
+               (e: unknown) => e as SourceRefusedError,
+            );
+         expect(error?.message).toContain("Source query ");
+         expect(error?.message).not.toContain("warehouse:t");
+      }
+   });
 });

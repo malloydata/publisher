@@ -25,7 +25,12 @@ import {
    type WholeSaves,
 } from "./whole_saves";
 import type { GivenInput } from "./given_schemas";
+import { causeOfFile, causeOfInput, refusesEach } from "./publish_causes";
 import { within } from "../../core/deadline";
+import {
+   createEventLoopYielder,
+   type EventLoopYielder,
+} from "../../core/event_loop_yield";
 import { namesExtractAddress } from "../../materialization/domain/extract_generation";
 import {
    type UpstreamSchemaReadings,
@@ -33,15 +38,22 @@ import {
 } from "../../materialization/domain/upstream_schemas";
 import { readKey } from "../../model/ir/column_reads";
 import { requestsText } from "../../inputs/capture_requests";
+import type { ReRootedView } from "../../extracts/extract_scan";
 import type { FindingDraft } from "../../inputs/binding_check";
 import {
    type Capture,
+   contractFrom,
    contractText,
    type MissingInput,
    type NativeTypeReader,
    type RefusedInput,
+   type TextReader,
 } from "../../inputs/capture";
-import { type InputContract, isPseudoColumn } from "../../inputs/contract";
+import {
+   type InputContract,
+   isPseudoColumn,
+   type VersionContract,
+} from "../../inputs/contract";
 import {
    type InputName,
    malloyColumns,
@@ -49,11 +61,18 @@ import {
    textReading,
    withListed,
 } from "../../inputs/read_inputs";
+import {
+   inputRefused,
+   throwIfBusy,
+   NOT_FINISHED,
+} from "../../inputs/missing_inputs";
+import { isFailedRead } from "../../materialization/domain/types";
 import { currentRelease } from "../../inputs/release";
 
 /** What the capture needs of the package's extracts (`ExtractBinder`). */
 interface BoundExtractTexts {
    boundFiles(): Promise<{ modelPath: string; sha256: string }[]>;
+   viewsReRooted(): Promise<ReRootedView[]>;
    rerootedTexts(): Promise<ReadonlyMap<string, string>>;
 }
 
@@ -109,14 +128,18 @@ export async function savesOver(
       extracts &&
       (await inTime((ms) =>
          within(
-            Promise.all([extracts.boundFiles(), extracts.rerootedTexts()]),
+            Promise.all([
+               extracts.boundFiles(),
+               extracts.rerootedTexts(),
+               extracts.viewsReRooted(),
+            ]),
             ms,
             () => undefined,
          ),
       ));
    const read = (wanted: readonly WantedInput[]) =>
       inTime((ms) => capture.read(wanted, ms));
-   const known = await read(capture.sqlInFile);
+   const known = await read(capture.sqlKnown);
    const ran: SavesJob = {
       ...job,
       inputs: known.inputs,
@@ -127,6 +150,7 @@ export async function savesOver(
                modelPath,
                source,
             })),
+            views: bound[2],
          },
       }),
    };
@@ -183,19 +207,27 @@ async function plannedOver(
    readings: UpstreamSchemaReadings,
 ): Promise<WholeSaves> {
    if (!ran.storedTables) return saves;
-   const { inputs, storedTables, askedTables, diagnostics } = savesAnswerOf(
-      await pool.makeSaves({
-         packagePath: ran.folder,
-         job: {
-            ...ran,
-            inputs: withTypes(saves.inputs, readings),
-            connections: saves.connections,
-         } satisfies SavesJob,
-         read: async () => ({ inputs: [], connections: [] }),
-         background,
-      }),
-   );
-   return { ...saves, inputs, storedTables, askedTables, diagnostics };
+   const { inputs, storedTables, askedTables, diagnostics, planMs } =
+      savesAnswerOf(
+         await pool.makeSaves({
+            packagePath: ran.folder,
+            job: {
+               ...ran,
+               inputs: withTypes(saves.inputs, readings),
+               connections: saves.connections,
+            } satisfies SavesJob,
+            read: async () => ({ inputs: [], connections: [] }),
+            background,
+         }),
+      );
+   return {
+      ...saves,
+      inputs,
+      storedTables,
+      askedTables,
+      diagnostics,
+      planMs,
+   };
 }
 
 /** One input as the capture read it, for the checks: it counts as one of them. */
@@ -214,6 +246,9 @@ export interface VersionCapture {
     * whole: `missing` says why, or a file of `saves.made` that has no save.
     */
    contract?: string;
+   /** All that it knows of its inputs, whole or not, and its text. */
+   known: VersionContract;
+   knownText: string;
    /** The contract file it was captured over held everything: that file, word for word, is the contract. */
    fileHeldAll: boolean;
    missing: readonly MissingInput[];
@@ -226,7 +261,8 @@ export interface VersionCapture {
  * Captures a version and makes its saves. A new publish is refused with the
  * findings, and then nothing of it is to be written: a credential in a text
  * refuses it before any file that reads the text compiles. A compile that did not
- * finish refuses it too. A file whose text does not compile does not: it is in
+ * finish refuses it too. One whose database is busy is not judged: that throws, to
+ * be tried again. A file whose text does not compile does not: it is in
  * `saves.made`, and leaves the version without a contract.
  *
  * A published version answers with no contract too, but for the files that have
@@ -261,16 +297,15 @@ export async function captureVersion(
    const { saves } = first;
    const virtual = new Map<string, FindingDraft>();
    const readers = new Map<string, TextReader>();
+   const turns = createEventLoopYielder();
    const models = async function* (): AsyncGenerator<ModelDef> {
       for await (const { path, model } of savedModels(
          job.directory,
          saves.made,
       )) {
-         if (isNewPublish) {
-            for (const source of noteTexts(path, model, readers)) {
-               const finding = virtualSourceRefused(path, source);
-               virtual.set(finding.message, finding);
-            }
+         for (const source of await noteTexts(path, model, readers, turns)) {
+            const finding = virtualSourceRefused(path, source);
+            virtual.set(finding.message, finding);
          }
          yield model;
       }
@@ -282,14 +317,18 @@ export async function captureVersion(
       saves.askedTables.filter(({ table }) => !namesExtractAddress(table)),
       needsTypes,
    );
-   const { inputs, nativeTypes, missing, fileHeldAll, readNow } = found;
-   if (isNewPublish) {
+   const { inputs, nativeTypes, fileHeldAll, readNow } = found;
+   const missing = found.missing.map((input) => {
+      const { connectionName, kind, asked, unnamed } = input;
+      const reader =
+         unnamed && readers.get(readKey(connectionName, kind, asked));
+      return reader ? { ...input, reader } : input;
+   });
+   // What Publisher itself refuses, it refuses of every publish (`captureNew`).
+   if (isNewPublish && !isRefusedOutright({ saves, missing })) {
+      throwIfBusy(missing);
       const refused = [
-         ...missing.map((input) =>
-            input.unnamed
-               ? unnamedColumns(input, input.unnamed, readers)
-               : inputRefused(input),
-         ),
+         ...missing.map(inputRefused),
          ...found.withCredential.map(inputRefused),
          ...connectionsRefused(saves),
          ...saves.made.flatMap(({ path, state }) =>
@@ -301,17 +340,17 @@ export async function captureVersion(
    }
    const isWhole =
       missing.length === 0 && saves.made.every((f) => f.state === "saved");
+   const contractOf = [
+      { inputs, nativeTypes },
+      currentRelease(),
+      { needsTypes, over: capture.file },
+   ] as const;
+   const knownText = contractText(...contractOf);
    return {
       saves: await plannedOver(request, first, nativeTypes),
-      ...(isWhole && !fileHeldAll
-         ? {
-              contract: contractText(
-                 { inputs, nativeTypes },
-                 currentRelease(),
-                 { needsTypes, over: capture.file },
-              ),
-           }
-         : {}),
+      ...(isWhole && !fileHeldAll ? { contract: knownText } : {}),
+      known: contractFrom(...contractOf),
+      knownText,
       fileHeldAll: isWhole && fileHeldAll,
       missing,
       requests: requestsText({
@@ -328,6 +367,19 @@ export async function captureVersion(
       })),
    };
 }
+
+/**
+ * Whether Publisher or the compiler refuses what the version reads, whatever a
+ * database would answer: a text or a path that is not allowed, or a connection
+ * that is not configured.
+ */
+export const isRefusedOutright = ({
+   saves,
+   missing,
+}: Pick<VersionCapture, "saves" | "missing">): boolean =>
+   [...missing.map(causeOfInput), ...saves.made.map(causeOfFile)].some(
+      refusesEach,
+   );
 
 /** `job`, its stored tables planned as those of a version that `needsTypes` are. */
 function plannedAs(
@@ -368,22 +420,19 @@ function readingOf(
    const listed = readings[upstreamTableKey({ connectionName, table: handle })];
    let reading: Reading = { columns };
    if (listed && "columns" in listed) {
-      reading = { columns: withListed(columns, listed.columns) };
+      // One that stands in is not of now.
+      if (!listed.standIn) {
+         reading = { columns: withListed(columns, listed.columns) };
+      }
    } else if (listed?.unread === "not_found" && !listed.refused) {
       reading = { columns, notInCatalog: true };
-   } else if (listed?.detail !== undefined) {
+   } else if (
+      listed?.detail !== undefined &&
+      (listed.refused || !isFailedRead(listed.unread))
+   ) {
       reading = { columns, refused: redactSecrets(listed.detail) };
    }
    return { input: { connectionName, kind: "table", asked: handle }, reading };
-}
-
-/** A definition that reads an SQL text. */
-interface TextReader {
-   path: string;
-   kind: "source" | "query";
-   name: string;
-   /** The lower, the nearer it is to where the text is written. */
-   distance: number;
 }
 
 /**
@@ -393,11 +442,12 @@ interface TextReader {
  * before an imported one, and one over the text itself before one that joins it
  * or is built on another.
  */
-function noteTexts(
+async function noteTexts(
    path: string,
    model: ModelDef,
    readers: Map<string, TextReader>,
-): string[] {
+   turns: EventLoopYielder,
+): Promise<string[]> {
    const virtual = new Set<string>();
    for (const [name, def] of Object.entries(model.contents)) {
       const { location, ...of } = def as {
@@ -429,84 +479,9 @@ function noteTexts(
          for (const child of Object.values(value)) visit(child, true);
       };
       visit(def, false);
+      await turns.maybeYield();
    }
    return [...virtual];
-}
-
-const REFUSED: Record<
-   RefusedInput["reason"],
-   { code: string; said: string; why: string }
-> = {
-   table_unreadable: {
-      code: "load-table-missing",
-      said: "is gone or could not be read",
-      why: "A publish records the columns of every table it reads. Restore the table, or let the connection's login read it, and publish again.",
-   },
-   sql_refused: {
-      code: "load-sql-refused",
-      said: "was refused by its database",
-      why: "A publish records the columns of every SQL text it reads. Change the text, and publish again.",
-   },
-   not_finished: {
-      code: "load-check-incomplete",
-      said: "could not be read in full",
-      why: "A publish records the columns of everything it reads, and the database did not give them this time. Publish again.",
-   },
-};
-
-/** Why an input refuses a new publish: for its author, with credentials masked. */
-function inputRefused({
-   connectionName,
-   kind,
-   asked,
-   reason,
-   detail,
-}: RefusedInput): FindingDraft {
-   const { code, said, why } = REFUSED[reason];
-   const table = redactSecrets(asked, "operator");
-   return {
-      scope: "package",
-      cause: "origin",
-      code,
-      severity: "error",
-      message: `${kind === "table" ? `Table ${JSON.stringify(table)}` : "An SQL text"} on connection ${connectionName} ${said}.`,
-      why: detail === undefined ? why : `${why} ${detail}`,
-      detail: {
-         connection: connectionName,
-         ...(kind === "table" ? { table } : {}),
-      },
-   } as FindingDraft;
-}
-
-/** Why an SQL text with output columns that have no name of their own refuses a new publish. */
-function unnamedColumns(
-   { connectionName: connection, asked }: RefusedInput,
-   columns: NonNullable<RefusedInput["unnamed"]>,
-   readers: ReadonlyMap<string, TextReader>,
-): FindingDraft {
-   const reader = readers.get(readKey(connection, "sql", asked));
-   const said = columns.map(({ position, readAs }) =>
-      readAs === undefined
-         ? String(position)
-         : `${position} (read as ${JSON.stringify(redactSecrets(readAs))})`,
-   );
-   const where = reader
-      ? ` that ${reader.kind} ${reader.name} in ${reader.path} reads`
-      : "";
-   const [some, lack] =
-      columns.length === 1
-         ? ["Output column", "has no name of its own"]
-         : ["Output columns", "have no names of their own"];
-   return {
-      scope: "source",
-      cause: "model_text",
-      code: REFUSED.sql_refused.code,
-      severity: "error",
-      message: `${some} ${said.join(", ")} of the SQL text${where} on connection ${connection} ${lack}.`,
-      why: "Publisher finds each output column again by its name. Add `AS <name>` to the expression in the SQL text, and publish again.",
-      ...(reader ? { location: { sourceName: reader.name } } : {}),
-      detail: { connection },
-   } as FindingDraft;
 }
 
 /** Why files are refused for want of a connection's dialect: it did not open. */
@@ -533,7 +508,7 @@ const notCompiled = (path: string): FindingDraft =>
    ({
       scope: "model",
       cause: "origin",
-      code: REFUSED.not_finished.code,
+      code: NOT_FINISHED.code,
       severity: "error",
       message: `The compile of model file ${path} did not finish.`,
       why: "A publish compiles every model file. Publish again.",
@@ -544,10 +519,10 @@ const connectionRefused = (connection: string, why: string): FindingDraft =>
    ({
       scope: "package",
       cause: "connection",
-      code: REFUSED.not_finished.code,
+      code: NOT_FINISHED.code,
       severity: "error",
       message: `Connection ${connection} could not be opened.`,
-      why: `${REFUSED.not_finished.why} ${why}`,
+      why: `${NOT_FINISHED.why} ${why}`,
       detail: { connection },
    }) as FindingDraft;
 

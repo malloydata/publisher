@@ -63,7 +63,8 @@ import {
    getExtensionFetchPolicy,
 } from "../../config";
 import { externalEnv } from "../../settings";
-import { markSessionSetupFailure } from "../../errors";
+import { BadRequestError, markSessionSetupFailure } from "../../errors";
+import { ownRefusal } from "../core/own_refusal";
 import { logger } from "../../logger";
 import { assertTestSeam } from "../../test_seam";
 import {
@@ -88,6 +89,7 @@ import {
    boundCatalogReads,
    extractReadOutOfScopeMessage,
    managedCatalogMessage,
+   savedTargetRefusal,
    managedTextFact,
    managedTextRefusal,
 } from "../connections/managed_catalog_scope";
@@ -1922,8 +1924,10 @@ async function assertMalloyParts(
                   words[2] === "replace" &&
                   words[3] === "macro")));
       if (!macro) {
-         throw new DuckDBStatementRefusedError(
-            "a statement placed before the query",
+         throw ownRefusal(
+            new DuckDBStatementRefusedError(
+               "a statement placed before the query",
+            ),
          );
       }
    }
@@ -1994,7 +1998,7 @@ export async function assertStatementAllowed(
    const reason =
       refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
       refusedByParser(parsed);
-   if (reason) throw new DuckDBStatementRefusedError(reason);
+   if (reason) throw ownRefusal(new DuckDBStatementRefusedError(reason));
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a
    // build's CTAS of the author's query included, cannot end the statement
@@ -2084,7 +2088,16 @@ export async function authorSqlRefusals(
    }
    for (const { connection, what, sql } of byConnection) {
       const scope = bound.get(connection);
-      if (!scope || what !== "A .table() source") continue;
+      if (!scope) continue;
+      const saved = await savedTargetRefusal(
+         connection,
+         what,
+         sql,
+         scope.targets,
+      );
+      if (saved.refused) refusals.push(`${modelPath}: ${saved.refused}`);
+      if (saved.refused || saved.isTarget) continue;
+      if (what !== "A .table() source") continue;
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
          refusals.push(
@@ -2391,7 +2404,10 @@ export function installDuckDBStatementLockdown(): void {
             (this as { name?: string }).name ?? "duckdb",
             sqlRef.selectStr,
             "locked-down DuckDB connection",
-         );
+         ).catch((error) => {
+            // Not where the parser had no memory to judge it.
+            throw error instanceof BadRequestError ? ownRefusal(error) : error;
+         });
       }
       return fetchSelectSchema.call(this, sqlRef);
    };

@@ -24,6 +24,7 @@ import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "../package/package";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -37,13 +38,11 @@ source: summary is base -> {
 
 /** `summary`'s total `n`: 1 live, 42 from the stored table. */
 async function total(pkg: Package): Promise<number> {
-   const res = await pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query: "run: summary -> { aggregate: t is n.sum() }" },
-         QueryPrivileges.of({ bypassFilters: true }),
-      );
+   const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query: "run: summary -> { aggregate: t is n.sum() }" },
+      QueryPrivileges.of({ bypassFilters: true }),
+   );
    return Number((res.compactResult as unknown as { t: number }[])[0].t);
 }
 
@@ -103,11 +102,8 @@ describe("manifestBindingStatus while a bind commits", () => {
 
    it("reads bound only once queries serve from the bound table", async () => {
       expect(await total(pkg)).toBe(1);
-      const binding = (
-         env as unknown as {
-            bindManifest(pkg: Package, uri: string): Promise<void>;
-         }
-      ).bindManifest(pkg, manifest);
+      const binding = env.updatePackage("pkg", { manifestLocation: manifest });
+      const served = () => env.peekPackage("pkg")!;
       let done = false;
       void binding.finally(() => {
          done = true;
@@ -116,14 +112,18 @@ describe("manifestBindingStatus while a bind commits", () => {
       // answers from the table.
       const answersWhileBound: number[] = [];
       while (!done) {
-         if (pkg.getOperationalFields().manifestBindingStatus === "bound") {
-            answersWhileBound.push(await total(pkg));
+         if (
+            served().getOperationalFields().manifestBindingStatus === "bound"
+         ) {
+            answersWhileBound.push(await total(served()));
          }
          await new Promise((resolve) => setTimeout(resolve, 1));
       }
       await binding;
       expect(answersWhileBound.filter((t) => t !== 42)).toEqual([]);
-      expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
-      expect(await total(pkg)).toBe(42);
+      expect(served().getOperationalFields().manifestBindingStatus).toBe(
+         "bound",
+      );
+      expect(await total(served())).toBe(42);
    });
 });

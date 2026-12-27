@@ -164,11 +164,9 @@ interface EdgedTable {
  * others found beside them, as a real build's manifest holds them all: a
  * persisted source built over another (`pb` over `pc`) is read in its
  * place, so the render falls through to `pc`'s table only while `pb`'s is
- * missing. Same-placement twins it reaches (one compiler key, one place)
- * all keep their edges: a run fills the key with whichever reached twin's
- * entry it files last (`fileForCompiler`), so the build may read any of
- * them, and an edge to each only orders the run and bounds the table's
- * freshness.
+ * missing. Sources of one compiler key that it reaches all keep their edges:
+ * each orders the run and bounds the table's freshness, also where the build
+ * cannot tell which it reads and reads neither's table (`fileForCompiler`).
  */
 export function withReadEdges<T extends EdgedTable>(
    builds: readonly SourceBuild[],

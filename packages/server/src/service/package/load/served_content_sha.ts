@@ -10,11 +10,15 @@ import {
    servedContentShas,
    type PackageWorkflows,
 } from "../../skills/package_workflows";
+import * as path from "path";
+import { pathToFileURL } from "url";
+import { readPackageURL } from "../../../utils";
+import { sha256Hex } from "../../address/digest";
 import { urlKey } from "./job_files";
 
 /** A walk, and the sha of the declaration it read, which the source content sha covers. */
 export interface Walked {
-   walk: PackageWorkflows;
+   walk: Pick<PackageWorkflows, "sets" | "workflows" | "contentShas">;
    declarationSha?: string;
 }
 
@@ -31,6 +35,29 @@ export function servedContentSha(
          ...servedContentShas(walked.walk),
       ]),
       // The declaration is hashed whole, so an edit to a refused set or workflow moves it too.
+      walked.declarationSha,
+   );
+}
+
+/** {@link servedContentSha} of a version that no load has read: the model files at `paths` are read here. */
+export async function contentShaOf(
+   folder: string,
+   paths: readonly string[],
+   walked: Walked,
+): Promise<string> {
+   const shas = new Map<string, string>();
+   for (const modelPath of paths) {
+      let sha = UNREADABLE_SHA;
+      try {
+         const file = pathToFileURL(path.join(folder, modelPath));
+         sha = sha256Hex(await readPackageURL(folder, file));
+      } catch {
+         // As for a load that could not read it.
+      }
+      shas.set(modelPath, sha);
+   }
+   return computeSourceContentSha(
+      new Map([...shas, ...servedContentShas(walked.walk)]),
       walked.declarationSha,
    );
 }

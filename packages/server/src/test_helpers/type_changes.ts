@@ -134,7 +134,9 @@ export class Change {
          out[key] =
             verdict.state === "broken"
                ? "refused"
-               : verdict.widened.length > 0 || verdict.narrowed
+               : verdict.widened.length > 0 ||
+                   verdict.narrowed ||
+                   verdict.remapped
                  ? "warns"
                  : "silent";
       });

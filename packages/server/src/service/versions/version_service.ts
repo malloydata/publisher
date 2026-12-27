@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { NamedContract } from "../inputs/named_contract";
 import type { PackageFetched } from "../package_sources";
 import {
    commitLoad,
@@ -11,6 +12,7 @@ import {
 } from "../sessions/package_load_deadline";
 import type { VersionPromotionMode } from "../../config";
 import {
+   ServiceUnavailableError,
    BadRequestError,
    PackageAdmissionRefusedError,
    PackageLoadTimeoutError,
@@ -30,7 +32,10 @@ import { isHttpsArchiveURL } from "../package_sources/https_archive_source";
 import {
    CapturedVersionContract,
    LastCompile,
+   NewVersion,
    PromoteRule,
+   PublishedContract,
+   VersionBindWrite,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
@@ -57,6 +62,7 @@ import {
 } from "../core/last_compile";
 import { refuseUnderSimulation, simulationActive } from "../core/simulation";
 import { requestedVersionId } from "../core/version_id";
+import { isHostOwner, rowOwner } from "./version_owner";
 import type { BindingRecord } from "../inputs/binding_record";
 
 /** The registry calls the version rules use. */
@@ -72,6 +78,7 @@ export type VersionRegistry = Pick<
    | "hasRunRecordsClearedByPublish"
    | "setLatestVersion"
    | "setVersionArchived"
+   | "bindVersion"
    | "setVersionManifestPath"
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
@@ -83,6 +90,21 @@ export type VersionRegistry = Pick<
    | "deleteVersion"
    | "deletePackageIfNoVersions"
 >;
+
+/** A version that is loaded and bound, and answers nothing yet. One of the two calls ends it. */
+export interface PreparedCopy<P> {
+   loaded: P;
+   /** What the store has to hold of its contract first. */
+   commit: PublishedContract;
+   /** That it names a manifest, and that this could be read. */
+   manifestRead: boolean;
+   /**
+    * `row`: as the store has it now. Never rejects, since the row is written. False:
+    * the version does not answer until a later try has bound it.
+    */
+   hold(row: Version): Promise<boolean>;
+   drop(): void;
+}
 
 /**
  * What the version rules need from the environment that serves the versions:
@@ -119,9 +141,25 @@ export interface VersionHost<P> {
          contractLocation?: string;
          accepted?: boolean;
          aheadOfBind?: boolean;
-         registered?: boolean;
       },
    ): Promise<P>;
+   /**
+    * Loads `row`, which the store may not have yet, beside the copy that answers. A
+    * host that has this holds its versions: {@link loadVersion} then only answers
+    * what is held. Called under the version's lock, and until the copy is held or
+    * dropped the lock is kept.
+    */
+   prepareVersion?(
+      row: Version,
+      options: {
+         /** The store has not its contract yet: that of a publish, or the one its host names. */
+         publish?: { contract?: NamedContract; accepted: boolean };
+         /** Throws a {@link ManifestBindFailedError} when its manifest cannot be read. */
+         needsManifest: boolean;
+      },
+   ): Promise<PreparedCopy<P>>;
+   /** See {@link VersionCacheHooks.isCurrent}: of a host that holds its versions. */
+   isCurrent?(packageName: string, versionId: string, loaded: P): boolean;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
    /**
@@ -165,6 +203,12 @@ export interface VersionHost<P> {
    adoptBoundVersion?(loaded: P): Promise<void>;
    /** Whether `error` is the store refusing such a record. */
    isHostMarkFailure?(error: unknown): boolean;
+   /** What a request answers when the store could not write, for `cause`, that a host owns the version. */
+   hostMarkFailure?(
+      packageName: string,
+      versionId: string,
+      cause: unknown,
+   ): Error;
    /** The downloader for a location, writing into a staging folder. */
    downloaderFor(
       packageName: string,
@@ -318,11 +362,6 @@ export interface VersionHost<P> {
     */
    onVersionCached?(packageName: string, versionId: string, loaded: P): void;
    /**
-    * `loaded` serves the version, and no bind that could still be refused is
-    * running: it was cached outside one, or serves now that one ended.
-    */
-   onVersionSettled?(packageName: string, versionId: string, loaded: P): void;
-   /**
     * A write to the package's version rows or its `latest` settled (or
     * failed). Awaited before the write returns, so what the host reads then
     * is what the write left. Must not throw.
@@ -379,16 +418,6 @@ export interface VersionHost<P> {
     * ({@link RecordedContractLocation.sameContract}).
     */
    adoptContractLocation?(loaded: P, location: string | undefined): void;
-   /**
-    * `loaded`, a copy a bind loaded, will never serve (the bind failed): it
-    * is no longer the version's pending copy, so a binding record pushed
-    * next is checked against the copy served, not this one.
-    */
-   discardUnservedCopy?(
-      packageName: string,
-      versionId: string,
-      loaded: P,
-   ): void;
    /** Forget the contract a publish refused after its load recorded. */
    discardVersionContract?(
       packageName: string,
@@ -406,7 +435,13 @@ export interface VersionHost<P> {
       versionId: string,
       loaded: P,
       record: BindingRecord,
+      /** The version is a host's that named no contract: the record is only reported. */
+      isPassedOver?: boolean,
    ): void;
+   /** Whether the contract of the version's content is one that its host named. */
+   isContractNamed?(
+      row: Pick<Version, "packageName" | "versionId" | "contentHash">,
+   ): Promise<boolean>;
    /**
     * Check the binding record a placement or a manifest bind carries against
     * `loaded`'s contract, applying nothing: throws the 400
@@ -516,7 +551,7 @@ interface PublishOptions<P> {
     * Where the version's host keeps its input contract (docs/inputs.md,
     * §2): the load reads it from there in place of capturing its own.
     */
-   contractLocation?: string;
+   contract?: NamedContract;
    /**
     * The version's binding record, with its generation (docs/inputs.md, §3,
     * I16), applied to the copy the placement serves.
@@ -672,6 +707,8 @@ export class VersionService<P = unknown> {
          release: (packageName, versionId, loaded) =>
             this.requireHost().releaseVersion(packageName, versionId, loaded),
          isVersionFault,
+         isCurrent: (packageName, versionId, loaded) =>
+            this.host?.isCurrent?.(packageName, versionId, loaded) ?? true,
          entered: (loaded) => this.host?.versionFindable?.(loaded),
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
@@ -742,9 +779,6 @@ export class VersionService<P = unknown> {
 
    private noteCached(packageName: string, versionId: string, loaded: P): void {
       this.host?.onVersionCached?.(packageName, versionId, loaded);
-      if (!this.pendingRebinds.has(versionKeyOf(packageName, versionId))) {
-         this.host?.onVersionSettled?.(packageName, versionId, loaded);
-      }
    }
 
    /** The loaded `latest` of a package, without loading or reading anything. */
@@ -1284,6 +1318,7 @@ export class VersionService<P = unknown> {
          const madeFolder =
             first && !(await store.hasPackageFolder(packageName));
          let loaded: P | undefined;
+         let prepared: PreparedCopy<P> | undefined;
          let committed: { version: Version; promoted: boolean };
          // Set when the commit itself lost its connection, and only then.
          let commitOutcomeUnknown = false;
@@ -1311,46 +1346,69 @@ export class VersionService<P = unknown> {
                   : placing(),
             );
             // The request's signed read is armed for this load alone, the one that binds it.
-            loaded = await this.sharingManifestFetches(
-               () =>
-                  host.loadVersion(
+            loaded = await this.sharingManifestFetches(async () => {
+               prepared = await host.prepareVersion?.(
+                  newRow({
+                     environmentId: this.environmentId,
                      packageName,
-                     store.versionPath(packageName, dirName),
-                     {
-                        versionId,
-                        manifestPath: options.manifestLocation || null,
-                        sourceLocation: options.sourceLocation,
-                        hostOwned: false,
-                        contentHash: staged.contentHash,
-                        gitRef: gitRef ?? null,
-                        ...(staged.files
-                           ? { fileManifest: encodeVersionFiles(staged.files) }
-                           : {}),
+                     versionId,
+                     dirName,
+                     contentHash: staged.contentHash,
+                     sourceLocation: options.sourceLocation,
+                     manifestPath: options.manifestLocation || null,
+                     description: staged.description,
+                     gitRef: gitRef ?? null,
+                     ...(staged.files && {
+                        fileManifest: encodeVersionFiles(staged.files),
+                     }),
+                  }),
+                  {
+                     publish: {
+                        contract: options.contract,
+                        accepted: options.accepted === true,
                      },
-                     options.refreshSchemas ||
-                        options.contractLocation ||
-                        options.accepted
-                        ? {
-                             ...(options.refreshSchemas
-                                ? { refreshSchemas: true }
-                                : {}),
-                             ...(options.contractLocation
-                                ? {
-                                     contractLocation: options.contractLocation,
-                                  }
-                                : {}),
-                             ...(options.accepted ? { accepted: true } : {}),
-                          }
-                        : undefined,
-                  ),
-               options.manifestPreread,
-            );
+                     needsManifest: false,
+                  },
+               );
+               if (prepared) return prepared.loaded;
+               return host.loadVersion(
+                  packageName,
+                  store.versionPath(packageName, dirName),
+                  {
+                     versionId,
+                     manifestPath: options.manifestLocation || null,
+                     sourceLocation: options.sourceLocation,
+                     hostOwned: false,
+                     contentHash: staged.contentHash,
+                     gitRef: gitRef ?? null,
+                     ...(staged.files
+                        ? { fileManifest: encodeVersionFiles(staged.files) }
+                        : {}),
+                  },
+                  options.refreshSchemas ||
+                     options.contract?.location ||
+                     options.accepted
+                     ? {
+                          ...(options.refreshSchemas
+                             ? { refreshSchemas: true }
+                             : {}),
+                          ...(options.contract?.location
+                             ? {
+                                  contractLocation: options.contract?.location,
+                               }
+                             : {}),
+                          ...(options.accepted ? { accepted: true } : {}),
+                       }
+                     : undefined,
+               );
+            }, options.manifestPreread);
             if (options.bindingRecord) {
                host.applyBindingRecord?.(
                   packageName,
                   versionId,
                   loaded,
                   options.bindingRecord,
+                  Boolean(options.manifestLocation) && !options.contract,
                );
             }
             let refusal: string | undefined;
@@ -1368,7 +1426,7 @@ export class VersionService<P = unknown> {
             // placement, and one that passes commits.
             commitLoad();
             const captured =
-               options.contractLocation === undefined
+               !prepared && options.contract?.location === undefined
                   ? host.capturedContractOf?.(loaded)
                   : undefined;
             // A package new to this server gets its row in the same
@@ -1402,7 +1460,10 @@ export class VersionService<P = unknown> {
                         : {}),
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
-                     hostOwned: host.hostMarked?.(loaded) ?? false,
+                     hostOwned:
+                        prepared?.manifestRead ??
+                        host.hostMarked?.(loaded) ??
+                        false,
                      ...((lastCompile) => (lastCompile ? { lastCompile } : {}))(
                         host.lastCompileOf?.(loaded),
                      ),
@@ -1411,10 +1472,11 @@ export class VersionService<P = unknown> {
                   promoteOnPublish(versionId, options.promotion),
                   {
                      createPackage: holdingPackageLock,
+                     ...prepared?.commit,
                      // The location the placement names, with the row: a
                      // placement never commits without it (docs/inputs.md, §2).
-                     ...(options.contractLocation !== undefined
-                        ? { contractLocation: options.contractLocation }
+                     ...(!prepared && options.contract?.location !== undefined
+                        ? { contractLocation: options.contract?.location }
                         : {}),
                      // Standalone, the contract the load captured, with the
                      // row: never written after the commit, where a crash or a
@@ -1441,6 +1503,7 @@ export class VersionService<P = unknown> {
                throw commitError;
             }
          } catch (err) {
+            prepared?.drop();
             host.publishRolledBack?.(packageName, versionId);
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
@@ -1499,8 +1562,9 @@ export class VersionService<P = unknown> {
          }
 
          // Its row is in: the folder is no longer an uncommitted placement.
+         const answers = !prepared || (await prepared.hold(committed.version));
          await store.settle(packageName, dirName);
-         this.adopt(packageName, versionId, loaded);
+         if (answers) this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
@@ -1510,6 +1574,10 @@ export class VersionService<P = unknown> {
             await store.dropLegacy(held);
          }
          if (first) host.retireUnversioned(packageName);
+         if (!answers) {
+            host.releaseVersion(packageName, versionId, loaded);
+            throw notBoundNow(packageName, versionId);
+         }
          // The package's own description is one a request set. A package
          // that was unversioned may carry one synced from its old tree's
          // publisher.json: its first version clears it, so the package reads
@@ -1559,13 +1627,14 @@ export class VersionService<P = unknown> {
       // keeps its contract, read at its next load (docs/inputs.md, §2):
       // checked and recorded before anything else, so a location that is
       // refused changes nothing, and put back when the placement fails.
-      const recorded = options.contractLocation
-         ? await host.recordContractLocation?.(
-              packageName,
-              existing,
-              options.contractLocation,
-           )
-         : undefined;
+      const recorded =
+         options.contract?.location && !host.prepareVersion
+            ? await host.recordContractLocation?.(
+                 packageName,
+                 existing,
+                 options.contract?.location,
+              )
+            : undefined;
       const adoption: Adoption<P> = {};
       try {
          return await this.placeExistingLocked(
@@ -1595,13 +1664,15 @@ export class VersionService<P = unknown> {
          // compiled against the one restored as well: it takes its previous
          // location back and serves on.
          const now = this.cache.peek(packageName, versionId);
-         if (adoption.copy !== undefined && now === adoption.copy) {
+         if (host.prepareVersion) {
+            // What answered goes on answering.
+         } else if (adoption.copy !== undefined && now === adoption.copy) {
             host.adoptContractLocation?.(now, adoption.previous);
          } else if (
-            options.contractLocation !== undefined &&
+            options.contract?.location !== undefined &&
             (now === undefined ||
                host.loadedContractLocationOf?.(now) ===
-                  options.contractLocation)
+                  options.contract?.location)
          ) {
             this.cache.evict(packageName, versionId);
          }
@@ -1635,12 +1706,13 @@ export class VersionService<P = unknown> {
       // overtaken, so the load below never joins it. A copy whose contract
       // equals the one at that location is already checked against it: it
       // adopts the location and serves on, with no load.
-      const resident = this.cache.peek(packageName, versionId);
+      let resident = this.cache.peek(packageName, versionId);
       if (
-         options.contractLocation !== undefined &&
+         !host.prepareVersion &&
+         options.contract?.location !== undefined &&
          (resident === undefined ||
             host.loadedContractLocationOf?.(resident) !==
-               options.contractLocation)
+               options.contract?.location)
       ) {
          if (
             resident !== undefined &&
@@ -1649,13 +1721,15 @@ export class VersionService<P = unknown> {
          ) {
             adoption.copy = resident;
             adoption.previous = host.loadedContractLocationOf?.(resident);
-            host.adoptContractLocation(resident, options.contractLocation);
+            host.adoptContractLocation(resident, options.contract?.location);
          } else {
             this.cache.evict(packageName, versionId);
          }
       }
 
       let version = existing;
+      /** The bind wrote all that the request asks for: whether it promoted the version. */
+      let promotedByBind: boolean | undefined;
       // A request's signed read binds even at the URI the row names: its
       // stored URI has lost the signature, so the URI says nothing of the bytes.
       const newManifest =
@@ -1669,9 +1743,33 @@ export class VersionService<P = unknown> {
       const loaded = await this.withCopyEvictedOnFailure(
          packageName,
          versionId,
-         options.contractLocation !== undefined ? resident : NO_RESIDENT,
+         options.contract?.location !== undefined && !host.prepareVersion
+            ? resident
+            : NO_RESIDENT,
          () =>
             this.sharingManifestFetches(async () => {
+               if (host.prepareVersion) {
+                  if (
+                     !newManifest &&
+                     !options.contract?.location &&
+                     !options.bindingRecord
+                  ) {
+                     return this.loadOrRefuse(packageName, versionId);
+                  }
+                  const bound = await this.bindPrepared(existing, {
+                     manifestLocation: newManifest ?? existing.manifestPath,
+                     contract: options.contract,
+                     bindingRecord: options.bindingRecord,
+                     preread: options.manifestPreread,
+                     needsManifest: false,
+                     ofPackage: {
+                        packageDescription: options.description,
+                        isLatestIfNone: options.promotion === "on-publish",
+                     },
+                  });
+                  ({ version, promoted: promotedByBind } = bound);
+                  return (resident = bound.loaded);
+               }
                // A binding record the placement would refuse changes nothing: it
                // is checked against the version's contract before the manifest is
                // written or bound (docs/inputs.md, §3: an invalid record binds
@@ -1785,7 +1883,7 @@ export class VersionService<P = unknown> {
                   // leaves it bound in place.
                   if (
                      newManifest &&
-                     options.contractLocation === undefined &&
+                     options.contract?.location === undefined &&
                      host.holdsCapturedContract?.(loaded) === true
                   ) {
                      return this.loadSettingCaptureAside(
@@ -1799,6 +1897,16 @@ export class VersionService<P = unknown> {
                }, options.manifestPreread);
             }),
       );
+      const answered = async (promoted: boolean) => {
+         if (promoted) {
+            this.latestSeen.set(packageName, versionId);
+            this.noteLatestWritten(packageName, versionId);
+            await host.latestMoved?.(packageName, versionId);
+            host.onVersionLoaded?.(packageName, loaded, true);
+         }
+         return { loaded, version, created: false, promoted };
+      };
+      if (promotedByBind !== undefined) return answered(promotedByBind);
       try {
          // A publish that bound nothing commits here, before its first write.
          commitLoad();
@@ -1810,39 +1918,28 @@ export class VersionService<P = unknown> {
                options.description,
             );
          }
-         let promoted = false;
-         if (options.promotion === "on-publish") {
-            const moved = await this.registry.setLatestVersion(
+         const promoted =
+            options.promotion === "on-publish" &&
+            (await this.registry.setLatestVersion(
                this.environmentId,
                packageName,
                versionId,
                (current) => current === null,
-            );
-            if (moved) {
-               promoted = true;
-               this.latestSeen.set(packageName, versionId);
-               this.noteLatestWritten(packageName, versionId);
-               await host.latestMoved?.(packageName, versionId);
-               host.onVersionLoaded?.(packageName, loaded, true);
-            }
-         }
-         return {
-            loaded,
-            version:
-               (await this.registry.getVersion(
-                  this.environmentId,
-                  packageName,
-                  versionId,
-               )) ?? version,
-            created: false,
-            promoted,
-         };
+            ));
+         const answer = await answered(promoted);
+         version =
+            (await this.registry.getVersion(
+               this.environmentId,
+               packageName,
+               versionId,
+            )) ?? version;
+         return { ...answer, version };
       } catch (error) {
          // The placement failed, and its contract location is put back: a
          // copy it loaded against that location leaves the cache, so the
          // next load checks against the location restored.
          if (
-            options.contractLocation !== undefined &&
+            options.contract?.location !== undefined &&
             loaded !== resident &&
             this.cache.peek(packageName, versionId) === loaded
          ) {
@@ -2092,7 +2189,22 @@ export class VersionService<P = unknown> {
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
       await this.getVersion(packageName, versionId);
-      return this.updateArchivedLocked(packageName, versionId, archived);
+      const updated = await this.updateArchivedLocked(
+         packageName,
+         versionId,
+         archived,
+      );
+      if (!archived) {
+         // No query waits for its compile then. What stops it is in the version's status.
+         await this.cache.get(packageName, versionId).catch((error: unknown) =>
+            logger.warn("An unarchived version could not be loaded", {
+               packageName,
+               versionId,
+               error,
+            }),
+         );
+      }
+      return updated;
    }
 
    /** {@link setArchived}'s write, under the version's lock. */
@@ -2485,8 +2597,8 @@ export class VersionService<P = unknown> {
       packageName: string,
       rawVersion: unknown,
       manifestLocation: string | null,
-      /** Where the version's host keeps its input contract (docs/inputs.md, §2). */
-      contractLocation?: string,
+      /** The version's input contract, where its host keeps it (docs/inputs.md, §2). */
+      contract?: NamedContract,
       /** The version's binding record, with its generation (docs/inputs.md, §3, I16). */
       bindingRecord?: BindingRecord,
       /** The request's read of `manifestLocation`, when its URL carried a credential. */
@@ -2504,6 +2616,19 @@ export class VersionService<P = unknown> {
       // the lock, so what is fetched ahead of it is the bind's own fetch.
       return this.sharingManifestFetches(async () => {
          const key = versionKeyOf(packageName, versionId);
+         if (this.requireHost().prepareVersion) {
+            // So that a slow store holds up nobody who waits for the lock.
+            if (manifestLocation !== null && preread === undefined) {
+               this.requireHost().prefetchManifest?.(manifestLocation);
+            }
+            return this.bindOnRequest(packageName, versionId, () => ({
+               manifestLocation,
+               contract,
+               bindingRecord,
+               preread,
+               needsManifest: manifestLocation !== null,
+            }));
+         }
          const writesBefore = this.versionWrites.get(key) ?? 0;
          // The copy loaded ahead of the lock, until it is handed to the
          // bind or released: whatever stops the bind before then (its wait
@@ -2517,7 +2642,7 @@ export class VersionService<P = unknown> {
                     packageName,
                     before,
                     manifestLocation,
-                    contractLocation,
+                    contract?.location,
                     bindingRecord,
                  )
                : undefined;
@@ -2557,21 +2682,13 @@ export class VersionService<P = unknown> {
                         packageName,
                         versionId,
                         manifestLocation,
-                        contractLocation,
+                        contract?.location,
                         bindingRecord,
                         preloaded,
                         preread,
                      );
                   } finally {
                      this.pendingRebinds.delete(key);
-                     const served = this.cache.peek(packageName, versionId);
-                     if (served) {
-                        this.host?.onVersionSettled?.(
-                           packageName,
-                           versionId,
-                           served,
-                        );
-                     }
                   }
                },
             );
@@ -2675,6 +2792,186 @@ export class VersionService<P = unknown> {
       }
    }
 
+   /**
+    * Gives a version that its host holds another contract, with the manifest that it
+    * has once this holds its lock, which need not be readable now. `contentHash`: the
+    * content that the caller read, for a version of another is refused.
+    */
+   async setContract(
+      {
+         packageName,
+         versionId,
+         contentHash,
+      }: Pick<Version, "packageName" | "versionId" | "contentHash">,
+      contract: NamedContract,
+   ): Promise<void> {
+      await this.sharingManifestFetches(() =>
+         this.bindOnRequest(packageName, versionId, (current) => {
+            if (current.contentHash !== contentHash) {
+               throw new PackageVersionError(
+                  "VERSION_CONFLICT",
+                  `Version ${versionId} of package ${packageName} was published again while this request waited; send it again.`,
+               );
+            }
+            return {
+               manifestLocation: current.manifestPath,
+               contract,
+               bindingRecord: undefined,
+               preread: undefined,
+               needsManifest: false,
+            };
+         }),
+      );
+   }
+
+   /** {@link bindPrepared} for a request: `to` is asked under the version's lock. */
+   private bindOnRequest(
+      packageName: string,
+      versionId: string,
+      to: (current: Version) => Parameters<typeof this.bindPrepared>[1],
+   ): Promise<P> {
+      const key = versionKeyOf(packageName, versionId);
+      return this.withVersionWrite(packageName, versionId, async () => {
+         const current = await this.getVersion(packageName, versionId);
+         const named = to(current);
+         this.pendingRebinds.set(key, current);
+         try {
+            const { loaded } = await withPackageLoadDeadline(
+               packageName,
+               () => this.bindPrepared(current, named),
+               { startedAt: performance.now() },
+            );
+            return loaded;
+         } catch (error) {
+            throw loadTimeoutOf(error) ?? error;
+         } finally {
+            this.pendingRebinds.delete(key);
+         }
+      });
+   }
+
+   /**
+    * Binds `current` to what a host names and serves the copy, for a host that holds
+    * its versions. Nothing changes when it throws. Call it under the version's lock.
+    */
+   private async bindPrepared(
+      current: Version,
+      {
+         manifestLocation,
+         contract,
+         bindingRecord,
+         preread,
+         needsManifest,
+         ofPackage,
+      }: {
+         manifestLocation: string | null;
+         contract: NamedContract | undefined;
+         bindingRecord: BindingRecord | undefined;
+         preread: ManifestPreread | undefined;
+         needsManifest: boolean;
+         /** What else the request writes, all of it with the bind or nothing. */
+         ofPackage?: Pick<
+            VersionBindWrite,
+            "packageDescription" | "isLatestIfNone"
+         >;
+      },
+   ): Promise<{ loaded: P; version: Version; promoted: boolean }> {
+      const host = this.requireHost();
+      const { packageName, versionId, contentHash } = current;
+      if (current.archived) throw versionArchived(packageName, versionId);
+      const row = await this.restoreIfMissing(current);
+      const prepared = await this.sharingManifestFetches(
+         () =>
+            host.prepareVersion!(
+               { ...row, manifestPath: manifestLocation },
+               {
+                  ...(contract && {
+                     publish: { contract, accepted: true },
+                  }),
+                  needsManifest,
+               },
+            ),
+         preread,
+      );
+      const { loaded } = prepared;
+      let bound: Awaited<ReturnType<VersionRegistry["bindVersion"]>>;
+      let isPassedOver = false;
+      try {
+         isPassedOver =
+            bindingRecord !== undefined &&
+            contract === undefined &&
+            (isHostOwner(rowOwner(current)) || current.manifestPath !== null) &&
+            (await host.isContractNamed?.(current)) === false;
+         // One that is refused binds nothing.
+         if (bindingRecord && !isPassedOver) {
+            host.checkBindingRecord?.(
+               packageName,
+               versionId,
+               loaded,
+               bindingRecord,
+            );
+         }
+         commitLoad();
+         bound = await this.registry
+            .bindVersion(
+               this.environmentId,
+               packageName,
+               versionId,
+               contentHash,
+               {
+                  ...prepared.commit,
+                  manifestPath: manifestLocation,
+                  hostOwned: prepared.manifestRead,
+                  ...ofPackage,
+               },
+            )
+            .catch((error: unknown) => {
+               throw (
+                  (prepared.manifestRead &&
+                     host.hostMarkFailure?.(packageName, versionId, error)) ||
+                  error
+               );
+            });
+         if (!bound) {
+            const now = await this.getVersion(packageName, versionId);
+            if (now.archived) throw versionArchived(packageName, versionId);
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               `Version ${versionId} of package ${packageName} changed while it was bound; send the bind again.`,
+            );
+         }
+      } catch (error) {
+         prepared.drop();
+         host.releaseVersion(packageName, versionId, loaded);
+         throw error;
+      }
+      // Before it answers anything: a record refuses some of its sources.
+      if (bindingRecord) {
+         host.applyBindingRecord?.(
+            packageName,
+            versionId,
+            loaded,
+            bindingRecord,
+            isPassedOver,
+         );
+      }
+      if (!(await prepared.hold(bound.version))) {
+         host.releaseVersion(packageName, versionId, loaded);
+         throw notBoundNow(packageName, versionId);
+      }
+      const { previous } = this.cache.replaceIfGeneration(
+         packageName,
+         versionId,
+         loaded,
+         this.cache.generationOf(packageName, versionId),
+      )!;
+      if (previous !== undefined) {
+         host.releaseVersion(packageName, versionId, previous);
+      }
+      this.reportLoaded(packageName, versionId, loaded);
+      return { loaded, ...bound };
+   }
+
    /** A copy {@link loadBeforeBind} loaded that will not serve: released. */
    private discardOffCache(
       packageName: string,
@@ -2682,7 +2979,6 @@ export class VersionService<P = unknown> {
    ): void {
       const host = this.requireHost();
       const { versionId } = preloaded.row;
-      host.discardUnservedCopy?.(packageName, versionId, preloaded.fresh);
       host.releaseVersion(packageName, versionId, preloaded.fresh);
    }
 
@@ -2965,7 +3261,6 @@ export class VersionService<P = unknown> {
             if (keep) {
                this.reportLoaded(packageName, versionId, fresh);
             } else {
-               host.discardUnservedCopy?.(packageName, versionId, fresh);
                host.releaseVersion(packageName, versionId, fresh);
                // Loaded before the lock and never served: nothing cached is
                // this bind's to put back.
@@ -3082,7 +3377,6 @@ export class VersionService<P = unknown> {
          return fresh;
       } catch (error) {
          if (fresh !== undefined) {
-            host.discardUnservedCopy?.(packageName, versionId, fresh);
             host.releaseVersion(packageName, versionId, fresh);
          }
          logger.warn(
@@ -3139,10 +3433,8 @@ export class VersionService<P = unknown> {
          );
       } catch (error) {
          if (produced) {
-            // Never served: no longer the version's pending copy, so a
-            // binding record pushed next is checked against the copy served.
+            // Never served.
             const host = this.requireHost();
-            host.discardUnservedCopy?.(packageName, versionId, produced.value);
             host.releaseVersion(packageName, versionId, produced.value);
          }
          throw error;
@@ -3357,7 +3649,6 @@ export class VersionService<P = unknown> {
          );
       } catch (error) {
          const host = this.requireHost();
-         host.discardUnservedCopy?.(packageName, versionId, fresh);
          host.releaseVersion(packageName, versionId, fresh);
          throw error;
       }
@@ -3476,9 +3767,20 @@ export class VersionService<P = unknown> {
          store.versionPath(packageName, placed.dirName),
          manifestPath === undefined ? placed : { ...placed, manifestPath },
          manifestPath === undefined
-            ? { accepted: true, registered: true }
-            : { accepted: true, registered: true, aheadOfBind: true },
+            ? { accepted: true }
+            : { accepted: true, aheadOfBind: true },
       );
+   }
+
+   /** Where a registered version's folder is, whether it is there or not. */
+   folderPath({ packageName, dirName }: Version): string {
+      return this.requireStore().versionPath(packageName, dirName);
+   }
+
+   /** Where the files of `version` are: fetched again first when they are gone. */
+   async folderOf(version: Version): Promise<string> {
+      const { packageName, dirName } = await this.restoreIfMissing(version);
+      return this.requireStore().versionPath(packageName, dirName);
    }
 
    /**
@@ -3690,6 +3992,28 @@ export class VersionService<P = unknown> {
    }
 }
 
+/** The row of a version that is being published, as its commit writes it. */
+export function newRow(
+   version: Omit<NewVersion, "gitRef"> & Pick<Version, "gitRef">,
+): Version {
+   const now = new Date();
+   return {
+      ...version,
+      hostOwned: false,
+      archived: false,
+      archivedAt: null,
+      promotedAt: null,
+      demotedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+      seq: null,
+      origin: "publish",
+      parentVersion: null,
+      pinned: false,
+   };
+}
+
 /**
  * Whether a newly published version becomes `latest`: under `on-publish`,
  * unless a later version already is (a version that ties by semver
@@ -3729,6 +4053,12 @@ function versionNotFound(packageName: string, versionId: string) {
       `Package ${packageName} has no version ${versionId}.`,
    );
 }
+
+/** Its row is written, but the version does not answer. */
+const notBoundNow = (packageName: string, versionId: string) =>
+   new ServiceUnavailableError(
+      `What version ${versionId} of package ${packageName} binds was recorded, but its stored tables could not be bound now, so the version does not answer. It is tried again when a query names it; or send the same request again.`,
+   );
 
 function versionArchived(packageName: string, versionId: string) {
    return new PackageVersionError(

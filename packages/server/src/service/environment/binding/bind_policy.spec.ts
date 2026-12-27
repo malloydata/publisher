@@ -13,7 +13,6 @@ import * as path from "path";
 import type { BindableCopy } from "./bindable";
 import { BIND_POLICY, type BindPolicy, type BindSite } from "./bind_policy";
 import { BindingCoordinator } from "./binding_coordinator";
-import { BindingSources } from "./binding_sources";
 
 const ENVIRONMENT = fs.readFileSync(
    path.resolve(__dirname, "../environment.ts"),
@@ -105,20 +104,17 @@ describe("BIND_POLICY", () => {
    it("skips in the order simulation, host manifest, owner", () => {
       const owned = coordinator(true);
       const manifest = copy({ versionId: "1.0.0", manifestLocation: "m" });
-      // rebindServeBindingsFromLocalStore checks all three.
-      expect(owned.skip(manifest, "rebindServeBindingsFromLocalStore")).toBe(
+      // rebindPackageFromStore checks all three.
+      expect(owned.skip(manifest, "rebindPackageFromStore")).toBe(
          "host_manifest",
       );
       expect(
-         owned.skip(
-            copy({ versionId: "1.0.0" }),
-            "rebindServeBindingsFromLocalStore",
-         ),
+         owned.skip(copy({ versionId: "1.0.0" }), "rebindPackageFromStore"),
       ).toBe("host_owned");
       expect(
          coordinator(false).skip(
             copy({ versionId: "1.0.0" }),
-            "rebindServeBindingsFromLocalStore",
+            "rebindPackageFromStore",
          ),
       ).toBeUndefined();
    });
@@ -148,7 +144,7 @@ describe("BIND_POLICY", () => {
       const result = await coordinator(false).apply(
          copy({ manifestLocation: "m" }),
          "loadRunManifest",
-         BindingSources.run({}, {}),
+         { kind: "run", entries: { database: {}, extracts: {} } },
       );
       expect(result).toEqual({
          skipped: "host_manifest",
@@ -159,11 +155,10 @@ describe("BIND_POLICY", () => {
 
    it("refuses a source of another kind than the row's, under test", async () => {
       await expect(
-         coordinator(false).apply(
-            copy({}),
-            "loadRunManifest",
-            BindingSources.store({}, {}),
-         ),
+         coordinator(false).apply(copy({}), "loadRunManifest", {
+            kind: "run_store",
+            entries: { database: {}, extracts: {} },
+         }),
       ).rejects.toThrow(/applies run entries, not run_store/);
    });
 });

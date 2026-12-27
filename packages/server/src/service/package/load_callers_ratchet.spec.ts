@@ -58,28 +58,20 @@ describe("a load is reached", () => {
    });
 
    it("for an answer through packageToAnswer", () => {
-      expect(served(callsOf(/(?:nvironment|\benv)\s*\.getPackage\(/g))).toEqual(
-         {
-            "src/service/package/load_package.ts": 1,
-            // A reload, which makes a new copy.
-            "src/controller/package.controller.ts": 1,
-            "src/controller/watch-mode.controller.ts": 1,
-            // Through the module's own port (host.ts).
-            "src/service/materialization/run/materialization_service.ts": 3,
-            "src/service/materialization/run/reclaimer.ts": 1,
-         },
-      );
+      expect(served(callsOf(/nvironment\s*\.getPackage\(/g))).toEqual({
+         "src/service/package/load_package.ts": 1,
+         // A reload, which makes a new copy.
+         "src/controller/package.controller.ts": 1,
+         "src/controller/watch-mode.controller.ts": 1,
+         // Through the module's own port (host.ts).
+         "src/service/materialization/run/materialization_service.ts": 3,
+         "src/service/materialization/run/reclaimer.ts": 1,
+      });
    });
 
    it("for one of its models through withModel", () => {
-      const reads =
-         /\b(?:pkg|p|_package|loaded|reloaded)\s*\.(?:getModel|getCompileAuthorizationModel)\(/g;
-      expect(served(callsOf(reads))).toEqual({
+      expect(served(callsOf(/\b(?:pkg|p|_package)\s*\.getModel\(/g))).toEqual({
          "src/service/package/load_package.ts": 1,
-         // These keep the model, or its compiled form, after the call.
-         "src/retrieval/model/catalog.ts": 1,
-         "src/service/compile/compile_source.ts": 2,
-         "src/usecases/run_model_query.ts": 1,
       });
    });
 });

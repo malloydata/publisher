@@ -28,7 +28,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { packageFromFolder } from "./load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east'),(2,'west')) as t(id, region)")`;

@@ -169,6 +169,51 @@ describe("the columns a change may not touch", () => {
       }
    });
 
+   it("has every column of a table that a query joins to a source it names, which has the expression", async () => {
+      const raw = `##! experimental.sql_functions
+         source: r is wh.table('t') extend { dimension: d is sql_number("1") }
+         ${OTHER}
+         query: q is r -> {
+            extend: { join_one: o on o.a = a }
+            group_by: o.a
+         }`;
+      expect((await compile(raw)).contents.q).toMatchObject({ structRef: "r" });
+      expect((await watched(raw)).u).toEqual(["a", "b"]);
+   });
+
+   it("has every column where an expression is nested too deep to search for raw SQL", async () => {
+      const sum = (terms: number) =>
+         `source: s is wh.table('t') extend {
+            except: c
+            dimension: d is ${Array(terms).fill("a").join(" + ")}
+         }`;
+      expect((await watched(sum(10), OTHER)).t).toEqual(["a", "b"]);
+      expect((await watched(sum(200), OTHER)).t).toEqual(["a", "b", "c"]);
+   });
+
+   it("reads a source as often for 400 queries over it as for one", async () => {
+      const readsWith = async (queries: number) => {
+         const text = `##! experimental.sql_functions
+            source: r is wh.table('t') extend {
+               accept: a
+               dimension: d is sql_number("1")
+            }
+            ${Array.from({ length: queries }, (_, i) => `query: q${i} is r -> { group_by: d${i} is a + ${i} }`).join("\n")}`;
+         const model = await compile(text);
+         let reads = 0;
+         model.contents.r = new Proxy(model.contents.r, {
+            ownKeys(target) {
+               reads++;
+               return Reflect.ownKeys(target);
+            },
+         });
+         const found = await watchedColumns([T], [model]);
+         expect([...found.get(inputKey("wh", "t"))!]).toEqual(T.columns);
+         return reads;
+      };
+      expect(await readsWith(400)).toBe(await readsWith(1));
+   });
+
    it("has every column of a table no model holds", async () => {
       expect((await watched(SLIM)).u).toEqual(["a", "b"]);
    });

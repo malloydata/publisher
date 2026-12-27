@@ -45,6 +45,7 @@ import {
    probeStoredWatermark,
    warehouseDeltaTarget,
 } from "../../src/service/materialization/run/incremental_apply";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -133,7 +134,7 @@ describe.skipIf(!POSTGRES_URL)(
          live: { n: number; total: number };
       }> {
          const pkg = await env.getPackage(parsePackageName(PKG), false);
-         const result = await pkg.getModel("m.malloy")!.runQuery(
+         const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
             unrecordedAudit(),
             {
                query: "run: events -> { aggregate: n is count(), total is amt.sum() }",

@@ -343,8 +343,6 @@ describe("compiler keys in conflict", () => {
          KEYS,
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect([...store.conflicts.keys()]).toEqual(["K"]);
-      expect(store.conflicts.get("K")?.addresses).toEqual(["a1", "a2"]);
       expect(store.file(compilerManifest)?.entries.K).toBeUndefined();
       // Outside a pin, the first in plan order still fills it.
       expect(underCompilerKeys(compilerManifest, KEYS).entries.K).toEqual({
@@ -363,8 +361,6 @@ describe("compiler keys in conflict", () => {
          new Map([["a2", refusing("twin", false)]]),
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect([...store.conflicts.keys()]).toEqual(["K"]);
-      expect(store.conflicts.get("K")?.sourceName).toBe("twin");
       expect(store.file(compilerManifest)?.entries.K).toBeUndefined();
    });
 
@@ -375,7 +371,6 @@ describe("compiler keys in conflict", () => {
          KEYS,
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect(store.conflicts.size).toBe(0);
       expect(store.file(compilerManifest)?.entries.K).toEqual({
          tableName: "t1",
       });
@@ -395,7 +390,6 @@ describe("compiler keys in conflict", () => {
          KEYS,
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect(store.conflicts.size).toBe(0);
       expect(store.file(compilerManifest)?.entries.K).toEqual({
          tableName: "t",
       });
@@ -412,8 +406,11 @@ describe("compiler keys in conflict", () => {
          } as unknown as FreshnessManifest,
          { a2: "K" },
       );
-      const { store } = pin(snapshot, NOW);
-      expect(store.conflicts.get("K")?.addresses).toEqual(["K", "a2"]);
+      const { store, compilerManifest } = pin(snapshot, NOW);
+      // Never a2's, by plan order.
+      expect(store.file(compilerManifest)?.entries.K).toEqual({
+         tableName: "t1",
+      });
    });
 
    it("reads a table past its bound as no table, so no conflict", () => {
@@ -425,7 +422,10 @@ describe("compiler keys in conflict", () => {
          } as unknown as FreshnessManifest,
          KEYS,
       );
-      expect(pin(snapshot, NOW).store.conflicts.size).toBe(0);
+      const { store, compilerManifest } = pin(snapshot, NOW);
+      expect(store.file(compilerManifest)?.entries.K).toEqual({
+         tableName: "t1",
+      });
    });
 });
 

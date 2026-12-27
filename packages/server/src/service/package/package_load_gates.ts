@@ -44,14 +44,16 @@ export interface LoadGatedPackage {
 
 /**
  * Await a package-load worker job, rewrapping a pool-infrastructure failure as
- * a 503.
+ * a 503. One that `signal` stopped rejects with its reason, as it is.
  */
-export async function loadOutcomeOrThrow(
-   job: Promise<LoadPackageOutcome>,
-): Promise<LoadPackageOutcome> {
+export async function loadOutcomeOrThrow<T>(
+   job: Promise<T>,
+   signal?: AbortSignal,
+): Promise<T> {
    try {
       return await job;
    } catch (err: unknown) {
+      if (signal?.aborted) throw err;
       // A pool rejection is an infra failure (shutdown, spawn, crash, RPC
       // timeout) the client should retry. Compile and manifest errors keep
       // their class across the wire and bubble untouched for their 4xx, as

@@ -279,8 +279,98 @@ describe("what an extract build reports", () => {
          ),
       );
       expect(failed.entry).toBeUndefined();
-      expect(failed.failure).toMatchObject({ retryable: true });
-      expect(failed.failure!.reason).toContain("the check has not finished");
+      expect(failed.failure).toMatchObject({
+         code: "source_refused",
+         retryable: true,
+      });
+      expect(failed.failure!.reason).toContain("its check did not finish");
+   });
+
+   it("fails for what the run found at its start, before it looks for the tables it reads", async () => {
+      const failed = await build(
+         {
+            ...planned(),
+            storedUpstreams: [
+               {
+                  sourceEntityId: "a@1",
+                  sourceID: "a@m",
+                  label: "a",
+                  origin: "materialize",
+               },
+            ],
+         },
+         1,
+         context(() => ROWS, {
+            refusedBefore: ({ queryName }) =>
+               new InputCheckPendingError(queryName),
+            storedRead: async () => {
+               throw new Error("a table was looked for");
+            },
+         }),
+      );
+      expect(failed.failure).toMatchObject({
+         code: "source_refused",
+         retryable: true,
+      });
+      expect(failed.failure!.reason).not.toContain("a table was looked for");
+   });
+
+   it("masks a credential in the name of the input that refused it", async () => {
+      const failed = await build(
+         planned(),
+         1,
+         context(() => ROWS, {
+            refusedInput: async ({ queryName }) =>
+               new SourceRefusedError(
+                  queryName,
+                  {
+                     code: "load-type-field-mismatch",
+                     why: "Publish it again.",
+                  } as LoadFinding,
+                  undefined,
+                  false,
+                  {
+                     connectionName: "wh",
+                     handle:
+                        "https://files.example.com/t.parquet?X-Amz-Signature=madeupsignature",
+                  },
+               ),
+         }),
+      );
+      expect(failed.failure!.reason).toContain("files.example.com");
+      expect(failed.failure!.reason).toContain("on connection 'wh'");
+      expect(failed.failure!.reason).not.toContain("madeupsignature");
+   });
+
+   it("claims no generation over an input that changed while it was read", async () => {
+      const first = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(first.failure).toBeUndefined();
+      let asks = 0;
+      const refusedInput = async ({ queryName }: { queryName: string }) =>
+         ++asks === 1 ? undefined : new InputCheckPendingError(queryName);
+      const failed = await build(
+         planned(),
+         2,
+         context(() => ROWS, { refusedInput }),
+      );
+      expect(asks).toBe(2);
+      expect(failed.entry).toBeUndefined();
+      expect(failed.failure).toMatchObject({
+         code: "source_refused",
+         retryable: true,
+      });
+      // The generation was not taken, so the same one builds.
+      const again = await build(
+         planned(),
+         2,
+         context(() => ROWS),
+      );
+      expect(again.failure).toBeUndefined();
+      expect(again.entry.generation).toBe(2);
    });
 
    it("refuses an origin no extract build reads", async () => {

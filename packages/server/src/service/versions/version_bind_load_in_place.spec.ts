@@ -71,7 +71,6 @@ let duringNextLoad: (() => Promise<void>) | undefined;
 /** The next manifest bind throws this. */
 let failNextBind: Error | undefined;
 /** Every copy the service said will never serve. */
-let discarded: Loaded[];
 /** What the host says a refused load stored and keeps. */
 let retainedOnRefusal: string | undefined;
 
@@ -99,9 +98,6 @@ function host(): VersionHost<Loaded> {
          loaded.released = true;
       },
       retainedOnRefusal: () => retainedOnRefusal,
-      discardUnservedCopy: (_packageName, _versionId, loaded) => {
-         discarded.push(loaded);
-      },
       bindVersionManifest: async (loaded, manifestPath) => {
          if (loaded.released) throw new Error("bound a released copy");
          const fail = failNextBind;
@@ -187,7 +183,6 @@ beforeEach(async () => {
    duringNextLoad = undefined;
    failNextLoad = false;
    failNextBind = undefined;
-   discarded = [];
    retainedOnRefusal = undefined;
    armServed();
 });
@@ -203,7 +198,9 @@ describe("a bind that loads a copy in place of the one served", () => {
       await nextServed;
       servedReports = [];
       armServed();
-      const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");
+      const bound = await svc.setManifest(PKG, V, null, {
+         location: "gs://host/other.json",
+      });
       await nextServed;
       // A second report, if one came, would have arrived by now.
       await settled();
@@ -220,7 +217,7 @@ describe("a bind that loads a copy in place of the one served", () => {
          await repo.deleteVersion(ENV_ID, PKG, V);
       };
       await expect(
-         svc.setManifest(PKG, V, null, "gs://host/other.json"),
+         svc.setManifest(PKG, V, null, { location: "gs://host/other.json" }),
       ).rejects.toThrow(/not found|does not exist|no version/i);
       expect(first.released).toBe(true);
       expect(svc.cache.peek(PKG, V)).toBeUndefined();
@@ -234,7 +231,9 @@ describe("a bind that loads a copy in place of the one served", () => {
       duringNextLoad = async () => {
          svc.cache.evict(PKG, V);
       };
-      const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");
+      const bound = await svc.setManifest(PKG, V, null, {
+         location: "gs://host/other.json",
+      });
       expect(first.released).toBe(true);
       expect(svc.cache.peek(PKG, V)).toBe(bound);
       expect(bound.released).toBe(false);
@@ -250,7 +249,7 @@ describe("a bind that loads a copy in place of the one served", () => {
       };
       failNextLoad = true;
       await expect(
-         svc.setManifest(PKG, V, null, "gs://host/other.json"),
+         svc.setManifest(PKG, V, null, { location: "gs://host/other.json" }),
       ).rejects.toThrow(/the load failed/);
       expect(recorded).toBeUndefined();
       const now = svc.cache.peek(PKG, V);
@@ -272,12 +271,9 @@ describe("a bind that adopts the location", () => {
          },
       );
       try {
-         const bound = await svc.setManifest(
-            PKG,
-            V,
-            "gs://m/1.json",
-            "gs://host/same.json",
-         );
+         const bound = await svc.setManifest(PKG, V, "gs://m/1.json", {
+            location: "gs://host/same.json",
+         });
          expect(first.released).toBe(true);
          expect(bound).not.toBe(first);
          expect(svc.cache.peek(PKG, V)).toBe(bound);
@@ -335,7 +331,9 @@ describe("a bind or a re-check whose load runs out of time", () => {
       await expectTimedOutBind(
          svc,
          first,
-         svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
+         svc.setManifest(PKG, V, "gs://m/1.json", {
+            location: "gs://host/other.json",
+         }),
       );
       expect(copies).toHaveLength(2);
    });
@@ -364,13 +362,12 @@ describe("a bind or a re-check whose load runs out of time", () => {
       await expectTimedOutBind(
          svc,
          first,
-         svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
+         svc.setManifest(PKG, V, "gs://m/1.json", {
+            location: "gs://host/other.json",
+         }),
       );
       expect(copies).toHaveLength(2);
       expect(copies[1].released).toBe(true);
-      // No longer the version's pending copy: a binding record pushed next
-      // is checked against the copy served.
-      expect(discarded).toContain(copies[1]);
    });
 
    it("a re-check's load beside the copy served: stopped at its deadline, the copy served serves on", async () => {
@@ -401,7 +398,6 @@ describe("a bind or a re-check whose load runs out of time", () => {
       expect(first.released).toBe(false);
       expect(copies).toHaveLength(2);
       expect(copies[1].released).toBe(true);
-      expect(discarded).toContain(copies[1]);
    });
 
    it("answers 504 when the manifest's recompile of the copy served ran out of time", async () => {

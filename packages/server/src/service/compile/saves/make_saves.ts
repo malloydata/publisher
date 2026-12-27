@@ -24,12 +24,15 @@ import {
 } from "@malloydata/malloy";
 import { fileURLToPath } from "url";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
+import { placeholderGivens } from "../../governance/givens";
 import "../../core/annotations/tag_copies";
 import "../../core/native_type_names";
 import { COMPILER_OUTPUT } from "../../address/compiler_output";
 import { byCodepoint } from "../../core/annotations/annotation_reader";
 import { COMPILE_ROOT, compileFile } from "../../core/compile_root";
-import { errMessage } from "../../../utils";
+import { logger } from "../../../logger";
+import { errMessage, importOutsidePackageProblem } from "../../../utils";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import { importReadOrder } from "../../model/import_order";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
 import {
@@ -50,11 +53,14 @@ import { overlayKey } from "../../core/overlay_key";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
+import type { StringReads } from "../../materialization/domain/string_reads";
 import {
    refusingDeclarations,
    StoredTablesPlanner,
+   stringReadsOf,
    type AskedTable,
    type PlannedFile,
+   type ReachingSource,
 } from "../../materialization/plan/stored_tables";
 import { storedAddressFilesOf } from "../../package/stored_address_files";
 import { PackageFiles, type BoundExtracts } from "./package_files";
@@ -107,6 +113,12 @@ export type MadeSave = {
    key: string | null;
    /** Of a trial: what would be saved, unless the store has it. */
    save?: SavedModel | SavedFailure;
+   /**
+    * Of one that is `refused` for a connection that is not configured: what the
+    * compiler says of it. It names the connections there are, so only an author
+    * hears it, and no file holds it.
+    */
+   unconfigured?: SavedFailure["failed"];
 } & Outcome;
 
 type Outcome =
@@ -128,6 +140,8 @@ export type SavesAnswer =
         askedTables: AskedTable[];
         /** What the plan of the stored tables reports, to be logged. */
         diagnostics: PlanDiagnostic[];
+        /** How long that plan took. */
+        planMs?: number;
      }
    | { missing: MissingInput[] };
 
@@ -157,20 +171,32 @@ export async function makeSaves(
    }
    const made: MadeSave[] = [];
    for (const path of job.paths) made.push(await maker.madeOf(path));
-   const planned =
-      job.storedTables && made.every(({ state }) => state !== "unsaved")
-         ? await maker.planTables(job.storedTables)
-         : { askedTables: [], diagnostics: [] };
+   let planned: Awaited<ReturnType<Maker["planTables"]>> & { planMs?: number } =
+      { askedTables: [], diagnostics: [] };
+   if (job.storedTables && made.every(({ state }) => state !== "unsaved")) {
+      const startedAt = performance.now();
+      planned = await maker.planTables(job.storedTables);
+      planned.planMs = performance.now() - startedAt;
+   }
    if (maker.missing.size > 0) {
       return { missing: [...maker.missing.values()] };
    }
    return { made, dialects: await maker.dialects(), ...planned };
 }
 
+/** Of a model file that is a link out of the package. */
+function outsideOutcome(): Outcome {
+   const { message, problems } = importOutsidePackageProblem();
+   return { state: "failed", failed: { message, status: 424, problems } };
+}
+
 class Maker {
    readonly missing = new Map<string, MissingInput>();
    readonly files: PackageFiles;
-   private readonly outcomes = new Map<string, Outcome>();
+   private readonly outcomes = new Map<
+      string,
+      Outcome & Pick<MadeSave, "unconfigured">
+   >();
    /** What the plan of the stored tables reads: each model file's save. */
    private readonly models = new Map<string, SavedModel>();
    /** What is not written, by key. */
@@ -216,10 +242,14 @@ class Maker {
 
    async madeOf(path: string): Promise<MadeSave> {
       const key = (await this.keys.ofFile(path)) ?? null;
-      const outcome = this.outcomes.get(path) ?? {
-         state: "unsaved",
-         reason: "The package has no such file.",
-      };
+      const outcome =
+         this.outcomes.get(path) ??
+         ((await this.files.leadsOut(path))
+            ? outsideOutcome()
+            : {
+                 state: "unsaved" as const,
+                 reason: "The package has no such file.",
+              });
       const save = this.held.get(key ?? "");
       const made = { path, key, ...(save && { save }), ...outcome };
       if (outcome.state !== "failed" && outcome.state !== "refused") {
@@ -311,7 +341,7 @@ class Maker {
                   const text = await this.files.textAtURL(url);
                   if (text !== undefined) texts.set(fileURLToPath(url), text);
                }
-               return await savedModelOf(
+               const saved = await savedModelOf(
                   materializer,
                   {
                      path,
@@ -333,12 +363,25 @@ class Maker {
                   },
                   cells,
                );
+               return {
+                  ...saved,
+                  problems: this.toldAsWritten(saved.problems),
+               };
             } catch (error) {
-               return await savedFailureOf(error, {
+               const { failed } = await savedFailureOf(error, {
                   texts,
                   textOf: (url) => this.files.textAtURL(url),
                   connections,
                });
+               return {
+                  failed: {
+                     ...failed,
+                     message: this.files.asWritten(failed.message),
+                     ...(failed.problems && {
+                        problems: this.toldAsWritten(failed.problems),
+                     }),
+                  },
+               };
             }
          },
          await this.keys.dialectsHeldBy(path),
@@ -350,7 +393,18 @@ class Maker {
          if (error instanceof InputsNotWholeError) this.lacks(error);
          else if (error instanceof InputsRefusedError) {
             const inputs = [...error.refused];
-            this.outcomes.set(path, { state: "refused", inputs });
+            const failure = error.unconfigured as SavedFailure | undefined;
+            // An author waits for what a trial says.
+            if (failure && this.job.trial) {
+               this.held.set(key, failure);
+               this.done(path, failure);
+               return;
+            }
+            this.outcomes.set(path, {
+               state: "refused",
+               inputs,
+               ...(failure?.failed && { unconfigured: failure.failed }),
+            });
          } else this.unsaved(path, error);
          return;
       }
@@ -371,6 +425,13 @@ class Maker {
          if (ofTheDisk(error)) throw error;
          this.unsaved(path, error);
       }
+   }
+
+   private toldAsWritten<T extends { message: string }>(problems: T[]): T[] {
+      return problems.map((problem) => ({
+         ...problem,
+         message: this.files.asWritten(problem.message),
+      }));
    }
 
    async dialects(): Promise<Dialects> {
@@ -410,7 +471,7 @@ class Maker {
             }
          }
          const { version, ...rest } = job;
-         const storedTables = await planner.finish({
+         const planned = await planner.finish({
             ...rest,
             dialectOf: (name) => this.given.dialects.get(name) ?? "",
             typesOf: typesOf(this.job.inputs),
@@ -427,7 +488,12 @@ class Maker {
                   ...(version?.files ? { files: version.files } : {}),
                }),
          });
-         return { storedTables, askedTables, diagnostics };
+         const strings = await this.stringReads(planner.reaching);
+         return {
+            storedTables: { ...planned, strings },
+            askedTables,
+            diagnostics,
+         };
       } catch (error) {
          if (error instanceof InputsNotWholeError) {
             this.lacks(error);
@@ -444,7 +510,10 @@ class Maker {
          return {
             storedTables: {
                // The version's file is the same wherever the version lies.
-               failed: errMessage(error).replaceAll(this.job.folder, ""),
+               failed: planFailure(error, diagnostics).replaceAll(
+                  this.job.folder,
+                  "",
+               ),
                refusing: [
                   ...new Map(refusing.map((r) => [JSON.stringify(r), r])),
                ]
@@ -455,6 +524,48 @@ class Maker {
             diagnostics,
          };
       }
+   }
+
+   /**
+    * One compile for each source, and one for each field of a source where that fails.
+    * An error in them fails no plan: a source that is left out is one of which it is
+    * not known how it compares strings.
+    */
+   private async stringReads(
+      sources: readonly ReachingSource[],
+   ): Promise<StringReads[]> {
+      const found: StringReads[] = [];
+      for (const [path, save] of this.models) {
+         const own = sources.filter(({ modelPath }) => modelPath === path);
+         if (own.length === 0) continue;
+         const asked = this.given.over(
+            async (connections) => {
+               const { materializer } = this.plannedFile(
+                  path,
+                  save,
+                  connections,
+               );
+               for (const source of own) {
+                  const reads = await stringReadsOf(source, {
+                     load: (query) => materializer.loadQuery(query),
+                     givens: placeholderGivens(save.givens),
+                     mustThrow: ofTheMachine,
+                  });
+                  if (reads) found.push(reads);
+               }
+            },
+            await this.keys.dialectsHeldBy(path),
+         );
+         await asked.catch((error: unknown) => {
+            const isLacking = error instanceof InputsNotWholeError;
+            if (isLacking || ofTheMachine(error)) throw error;
+            logger.warn(
+               "Could not work out how the sources of a file compare strings, so what compares strings on them is not answered from a stored table",
+               { file: path, error },
+            );
+         });
+      }
+      return found.sort((a, b) => byCodepoint(a.sourceID, b.sourceID));
    }
 
    private plannedFile(
@@ -617,4 +728,17 @@ class SavedImports extends CacheManager {
    override async setCachedModelDef(): Promise<boolean> {
       return false;
    }
+}
+
+/** Why no table could be planned, after the path of the model file that it failed on. */
+function planFailure(
+   error: unknown,
+   diagnostics: readonly PlanDiagnostic[],
+): string {
+   const message = withheldFatalMessage(error) ?? errMessage(error);
+   const path = diagnostics.find(({ code }) => code === "plan_failed_on_model")
+      ?.fields.modelPath;
+   return typeof path === "string" && !message.startsWith(`${path}: `)
+      ? `${path}: ${message}`
+      : message;
 }

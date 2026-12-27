@@ -9,7 +9,7 @@ import { MalloyConfig } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
@@ -47,7 +47,8 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
       packagePath: temp.dir,
       connections: new MalloyConfig({ connections: {} }),
       versionId: "1.0.0",
-      ...(inputs ? { inputs } : {}),
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
    });
    loaded.push(pkg);
    return pkg;
@@ -63,8 +64,6 @@ const fieldsOf = (pkg: Package) =>
       }));
 
 describe("model info of a version compiled against its contract", () => {
-   // Under enforce, the mode refusal ships with: in observe mode a changed
-   // input compiles live, as before contracts.
    it("is the capture's, after the warehouse changed, once the contract is enforced", async () => {
       setInputCheckModeForTests("enforce");
       try {

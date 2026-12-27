@@ -46,6 +46,9 @@ Inside `service/package/`, `model.ts`, `package.ts` and
 [`notebook_cell_wire.ts`](./notebook_cell_wire.ts), a leaf kept apart so it
 need not import the whole protocol.
 
+[`package_metadata.ts`](./package_metadata.ts) reads the package manifest, for the
+worker and for `Package.listVersion`.
+
 [`package_load_worker.ts`](./package_load_worker.ts) exports
 `startPackageLoadWorker(runSavesJob)`. Only the entry of a worker thread,
 [`boot/package_load_worker.ts`](../../../boot/package_load_worker.ts), calls it:

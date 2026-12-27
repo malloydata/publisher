@@ -45,7 +45,7 @@ import {
 import { installSettings } from "../../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { Environment } from "../environment/environment";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
@@ -177,7 +177,11 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
             environmentName: "env",
             packageName: "pkg",
             packagePath: tempDir,
-            connections: () => environment.getEnvironmentMalloyConfig(),
+            connections: environment.getEnvironmentMalloyConfig(),
+            configured: {
+               connections: environment.listApiConnections(),
+               destinations: [],
+            },
          });
       } catch (error) {
          return String((error as Error).message);
@@ -272,7 +276,7 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
          environmentName: "env",
          packageName: "pkg",
          packagePath: tempDir,
-         connections: () => environment.getEnvironmentMalloyConfig(),
+         connections: environment.getEnvironmentMalloyConfig(),
       });
 
       await expect(

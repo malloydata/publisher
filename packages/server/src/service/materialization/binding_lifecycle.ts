@@ -42,10 +42,16 @@ import {
    type DryRunFallbackTold,
    refreshStringCapabilities,
 } from "./serve/source_capability";
+import {
+   askStrings,
+   type StringAnswer,
+   type StringQuestion,
+} from "./serve/string_answers";
 import { expiresAt } from "./domain/freshness";
 import { noteDeprecated } from "../../deprecations/deprecation_notes";
 import { type BuildCarrier, buildIdentity } from "./domain/generation";
 import { recordScopeFacts } from "./serve/scope_facts";
+import { findingWording } from "../../finding_wording";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
@@ -64,6 +70,7 @@ import type { MaterializationSummary } from "./materialization_summary";
 import type { Model } from "../package/model";
 import {
    type Binding,
+   EMPTY_SNAPSHOT,
    pin,
    type Snapshot,
    underCompilerKeys,
@@ -223,6 +230,16 @@ export function warehouseColumns(
    };
 }
 
+/** The columns of `entries`, the tables of `sources`, for {@link BindVersion.readColumns}. */
+export function columnsForBind(
+   [entries, sources]: Parameters<BindVersion["readColumns"]>,
+   through: Omit<WarehouseColumnsDeps, "plan">,
+   trigger: TableReadTrigger = "bind",
+): ReturnType<BindVersion["readColumns"]> {
+   const plan = { buildPlan: { graphs: [], sources } };
+   return warehouseColumns({ ...through, plan }).readDatabase(entries, trigger);
+}
+
 /**
  * What a bind's read would observe of each of `ids`' simulated tables:
  * their predicted columns. An address the simulated build did not
@@ -345,6 +362,8 @@ interface BindingLifecycleOwner {
    models(): Map<string, Model>;
    packagePath(): string;
    malloyConfig(): MalloyConfig;
+   /** A read or a build found the tables at `addresses` altered: they are to be bound anew. */
+   incompatibleFound?(addresses: readonly string[]): void;
 }
 
 /** What a {@link BindingLifecycle} reads of the facade beside it. */
@@ -413,6 +432,20 @@ interface BoundState {
    givenDatabase: FreshnessManifest | undefined;
 }
 
+const NOTHING_OBSERVED: PlanSnapshot["outcome"] = {
+   unread: [],
+   contractMissing: [],
+   incompatible: [],
+   widened: [],
+};
+
+const NO_BINDING: BoundVersion["status"] = {
+   manifestBindingStatus: "unbound",
+   manifestEntryCount: 0,
+   boundManifestUri: null,
+   boundManifestDigest: null,
+};
+
 export class BindingLifecycle implements BoundTables {
    /**
     * The database manifest entries bound now, freshness fields and key
@@ -452,12 +485,7 @@ export class BindingLifecycle implements BoundTables {
     */
    private readonly failingSince = new Map<string, number>();
    /** What the last snapshot found of the observation: tables left out, and why. */
-   private observedOutcome: PlanSnapshot["outcome"] = {
-      unread: [],
-      contractMissing: [],
-      incompatible: [],
-      widened: [],
-   };
+   private observedOutcome: PlanSnapshot["outcome"] = NOTHING_OBSERVED;
    /** {@link contractVerdicts}, for the snapshot it was read from. */
    private contractVerdictsMemo:
       | { snapshot: Snapshot; verdicts: ReadonlyMap<string, ContractVerdict> }
@@ -513,6 +541,8 @@ export class BindingLifecycle implements BoundTables {
     * nothing moved since a manifest bound.
     */
    private stateGeneration = 0;
+   /** What binds a version that keeps no model in memory: the snapshot is its. */
+   private adopted: { snapshot: Snapshot } | undefined;
    /** What the last manifest bind bound, over which state ({@link recordManifestBound}). */
    private lastManifestBind:
       | {
@@ -584,6 +614,30 @@ export class BindingLifecycle implements BoundTables {
     */
    readColumnsFrom(source: ObservedColumnsSource): void {
       this.columns = source;
+   }
+
+   /** Has `bound` in place of all that is bound. Nothing is read or compiled for it. */
+   adopt(bound: BoundVersion | undefined): void {
+      this.adopted = {
+         snapshot:
+            bound?.snapshot ??
+            Object.freeze({ ...EMPTY_SNAPSHOT, mode: this.mode() }),
+      };
+      this.stateGeneration++;
+      this.adoptDatabase(bound?.admitted ?? {});
+      this.extractEntries = bound?.extracts ?? {};
+      this.declinedDatabase = new Map([
+         ...(bound?.outcome.declined ?? []).map(
+            ({ address, reason }) => [address, reason] as const,
+         ),
+         ...(bound?.outcome.leftOut ?? []),
+      ]);
+      this.observedOutcome = bound?.outcome ?? NOTHING_OBSERVED;
+      const { status = NO_BINDING } = bound ?? {};
+      this.manifestBindingStatus = status.manifestBindingStatus;
+      this.manifestEntryCount = status.manifestEntryCount;
+      this.boundManifestUri = status.boundManifestUri;
+      this.boundManifestDigest = status.boundManifestDigest;
    }
 
    /** Every bound address: the database entries'. */
@@ -748,6 +802,7 @@ export class BindingLifecycle implements BoundTables {
     * Per replica: each finds drift at its own next bind or failed read.
     */
    onIncompatible(handles: readonly string[]): void {
+      if (this.adopted) return this.owner.incompatibleFound?.(handles);
       // Reported from inside a query (a stored read that failed), and
       // outliving it: the publish and the rebind it starts, and every timer
       // they arm, read the generations bound, never the query's pin.
@@ -937,6 +992,7 @@ export class BindingLifecycle implements BoundTables {
     * do not change, so caches keyed by it survive an unrelated rebind.
     */
    snapshot(): Snapshot {
+      if (this.adopted) return this.adopted.snapshot;
       const plan = this.plan;
       const key = [
          this.readFailed,
@@ -1430,34 +1486,15 @@ export class BindingLifecycle implements BoundTables {
       return [...bySourceID.values()];
    }
 
-   /**
-    * Deprecated in 0.28.0, refusal planned for 0.31.0: a bound stored entry
-    * a build wrote (it names `builtAt` or `builtAddress`) that names no
-    * generation, written before stored generations. Still read, as a build
-    * of its own; counted per entry per bind
-    * (`stored_entry_without_generation`) and logged once per lineage (the
-    * package's files and the entry's address). An entry that names only
-    * its table, as a post-build load binds it, is not one.
-    */
-   private noteEntriesWithoutGeneration(entries: FreshnessManifest): void {
-      for (const [address, entry] of Object.entries(entries)) {
-         if (entry.generation !== undefined) continue;
-         if (entry.builtAt === undefined && entry.builtAddress === undefined) {
-            continue;
-         }
-         noteDeprecated("stored_entry_without_generation", {
-            lineage: [this.owner.packagePath(), address],
-            fields: { packageName: this.owner.packageName(), address },
-         });
-      }
-   }
-
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
          // Every bind, a host's (as given) included.
-         this.noteEntriesWithoutGeneration(update.database);
+         noteEntriesWithoutGeneration(update.database, {
+            packageName: this.owner.packageName(),
+            folder: this.owner.packagePath(),
+         });
          const database = this.withRecordedKeyChecks(update.database);
          this.givenDatabaseEntries = update.database;
          this.admittedDuringEdit = this.plan.unboundAddresses.size > 0;
@@ -1609,7 +1646,7 @@ export class BindingLifecycle implements BoundTables {
                ? {
                     tables: ids.slice(0, GAVE_UP_TABLES_LOGGED).map((id) => ({
                        sourceEntityId: id,
-                       ...this.unreadFields(id),
+                       ...unreadFieldsOf(this.observedColumns, id),
                     })),
                  }
                : {}),
@@ -2031,70 +2068,13 @@ export class BindingLifecycle implements BoundTables {
       return verdicts;
    }
 
-   /**
-    * Log and count what the bind's column read found: tables with no
-    * contract, tables that no longer match theirs, and tables it could not
-    * read. `only`: the tables a retry read again, so a table is counted and
-    * logged once per read of it.
-    */
+   /** {@link logBindOutcome}. `only`: the tables a retry read again. */
    private logObservedOutcome(only?: ReadonlySet<string>): void {
-      const read = (id: string) => only === undefined || only.has(id);
-      for (const id of this.observedOutcome.contractMissing) {
-         if (!read(id)) continue;
-         logger.warn(
-            "A bound table's entry carries no column contract, so it is not served from; its sources answer live until a build rebuilds it in full",
-            {
-               packageName: this.owner.packageName(),
-               sourceEntityId: id,
-               reason: "contract_missing",
-            },
-         );
-      }
-      for (const table of this.observedOutcome.incompatible) {
-         if (!read(table.sourceEntityId)) continue;
-         recordIncompatibleDetected("bind", table.code);
-         logger.warn(
-            "A bound table no longer matches the column contract its build recorded, so it is not served from; its sources answer live until a build rebuilds it",
-            {
-               packageName: this.owner.packageName(),
-               sourceEntityId: table.sourceEntityId,
-               reason: "incompatible",
-               code: table.code,
-               columns: table.columns,
-            },
-         );
-      }
-      for (const miss of this.observedOutcome.unread) {
-         if (!read(miss.sourceEntityId)) continue;
-         logger.warn(
-            miss.kept
-               ? "This server had no free database session to read a bound table's column types at bind; it keeps serving on its column contract, and it is read again"
-               : "Could not read a database table's column types at bind; its sources answer live, and it is read again",
-            {
-               packageName: this.owner.packageName(),
-               sourceEntityId: miss.sourceEntityId,
-               reason: miss.reason,
-               ...this.unreadFields(miss.sourceEntityId),
-            },
-         );
-      }
-   }
-
-   /**
-    * What the bind's read of `sourceEntityId` said, for the log: the read's
-    * own error, its connection's secrets redacted, and whether this
-    * server's session broker turned it away.
-    */
-   private unreadFields(sourceEntityId: string): {
-      detail?: string;
-      brokerRefused?: true;
-   } {
-      const o = this.observedColumns?.get(sourceEntityId);
-      if (!o || !("unread" in o)) return {};
-      return {
-         ...(o.detail !== undefined ? { detail: o.detail } : {}),
-         ...(o.brokerRefused ? { brokerRefused: true as const } : {}),
-      };
+      logBindOutcome(this.observedOutcome, {
+         at: { packageName: this.owner.packageName() },
+         isRead: (id) => only === undefined || only.has(id),
+         observed: this.observedColumns,
+      });
    }
 
    /** The database entries bound now, by identity: a bind replaces them wholesale. */
@@ -2291,6 +2271,8 @@ export class BindingLifecycle implements BoundTables {
     * for the package's life: the served-copy context is compared by identity.
     */
    readonly declarationLookup = (sourceID: string): unknown => {
+      // What is saved over the stored tables needs no declaration.
+      if (this.adopted) return undefined;
       for (const model of this.owner.models().values()) {
          const def = SourceMap.of(model.getModelDef()).node(sourceID)?.def;
          if (def) return def;
@@ -2330,6 +2312,12 @@ export class BindingLifecycle implements BoundTables {
 
    /** Every model's persisted views' generated build sources, by sourceID. */
    persistedViewBuildIDs(): Set<string> {
+      if (this.adopted) {
+         const { persistedViews, persistedQueries } = this.plan;
+         return new Set(
+            Object.keys({ ...persistedViews, ...persistedQueries }),
+         );
+      }
       const ids = new Set<string>();
       for (const model of this.owner.models().values()) {
          for (const b of model.persistedViewBuilds() ?? []) {
@@ -2494,7 +2482,10 @@ export class BindingLifecycle implements BoundTables {
          this.knownUnread()
             .filter((u) => !u.kept)
             .map((u) => {
-               const { detail } = this.unreadFields(u.sourceEntityId);
+               const { detail } = unreadFieldsOf(
+                  this.observedColumns,
+                  u.sourceEntityId,
+               );
                return {
                   ...u,
                   ...tableNameOf(
@@ -2597,6 +2588,118 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       host: HOST_COLLATIONS,
    });
 
+/** {@link askStrings}, logging as {@link readStringCapabilitiesLogged} does. */
+export const askStringsLogged = (
+   questions: readonly StringQuestion[],
+   connection: Connection,
+   signal: AbortSignal,
+): Promise<Map<string, StringAnswer>> =>
+   askStrings(questions, connection, {
+      signal,
+      onUnread: logStringCapabilityUnread,
+      onDryRunFallback: logDryRunFallback,
+      host: HOST_COLLATIONS,
+   });
+
+/**
+ * Deprecated in 0.28.0, refusal planned for 0.31.0: a bound stored entry a
+ * build wrote (it names `builtAt` or `builtAddress`) that names no generation,
+ * written before stored generations. Still read, as a build of its own;
+ * counted per entry per bind (`stored_entry_without_generation`) and logged
+ * once per lineage (the package's files and the entry's address). An entry
+ * that names only its table, as a post-build load binds it, is not one.
+ */
+export function noteEntriesWithoutGeneration(
+   entries: FreshnessManifest,
+   { packageName, folder }: { packageName: string; folder: string },
+): void {
+   for (const [address, entry] of Object.entries(entries)) {
+      if (entry.generation !== undefined) continue;
+      if (entry.builtAt === undefined && entry.builtAddress === undefined) {
+         continue;
+      }
+      noteDeprecated("stored_entry_without_generation", {
+         lineage: [folder, address],
+         fields: { packageName, address },
+      });
+   }
+}
+
+/**
+ * What a bind's read of `sourceEntityId` said, for the log: the read's own
+ * error, its connection's secrets redacted, and whether this server's session
+ * broker turned it away.
+ */
+function unreadFieldsOf(
+   observed: ReadonlyMap<string, ObservedColumns> | undefined,
+   sourceEntityId: string,
+): { detail?: string; brokerRefused?: true } {
+   const o = observed?.get(sourceEntityId);
+   if (!o || !("unread" in o)) return {};
+   return {
+      ...(o.detail !== undefined ? { detail: o.detail } : {}),
+      ...(o.brokerRefused ? { brokerRefused: true as const } : {}),
+   };
+}
+
+/**
+ * Log and count what a bind's column read found: tables with no contract,
+ * tables that no longer match theirs, and tables it could not read. `isRead`:
+ * whether this bind read the table, so one that a retry did not read again is
+ * counted and logged once.
+ */
+export function logBindOutcome(
+   outcome: Pick<
+      PlanSnapshot["outcome"],
+      "contractMissing" | "incompatible" | "unread"
+   >,
+   {
+      at,
+      isRead,
+      observed,
+   }: {
+      at: Readonly<Record<string, string | undefined>>;
+      isRead(sourceEntityId: string): boolean;
+      observed: ReadonlyMap<string, ObservedColumns> | undefined;
+   },
+): void {
+   for (const id of outcome.contractMissing) {
+      if (!isRead(id)) continue;
+      logger.warn(
+         "A bound table's entry carries no column contract, so it is not served from; its sources answer live until a build rebuilds it in full",
+         { ...at, sourceEntityId: id, reason: "contract_missing" },
+      );
+   }
+   for (const table of outcome.incompatible) {
+      if (!isRead(table.sourceEntityId)) continue;
+      recordIncompatibleDetected("bind", table.code);
+      logger.warn(
+         "A bound table no longer matches the column contract its build recorded, so it is not served from; its sources answer live until a build rebuilds it",
+         {
+            ...at,
+            sourceEntityId: table.sourceEntityId,
+            reason: "incompatible",
+            code: table.code,
+            columns: table.columns,
+         },
+      );
+   }
+   for (const { sourceEntityId, reason, kept } of outcome.unread) {
+      if (!isRead(sourceEntityId)) continue;
+      logger.warn(
+         kept
+            ? "This server had no free database session to read a bound table's column types at bind; it keeps serving on its column contract, and it is read again"
+            : "Could not read a database table's column types at bind; its sources answer live, and it is read again",
+         {
+            ...at,
+            sourceEntityId,
+            reason,
+            ...unreadFieldsOf(observed, sourceEntityId),
+         },
+      );
+   }
+}
+
 /** {@link boundVersion}, with what is bound and what is not counted, and why logged. */
 export async function bindVersion(given: BindVersion): Promise<BoundVersion> {
    const bound = await boundVersion(given);
@@ -2614,6 +2717,18 @@ export async function bindVersion(given: BindVersion): Promise<BoundVersion> {
          reason,
          ...(code !== undefined && { code }),
       });
+   }
+   for (const sourceID of bound.outcome.notFound) {
+      const sourceName = bound.plan!.plan!.sources![sourceID]!.name;
+      logger.warn(
+         "The manifest has no entry for a stored table, and has entries that the version does not know",
+         {
+            ...at,
+            sourceName,
+            code: "load-table-entry-missing",
+            why: findingWording("load-table-entry-missing", sourceName).why,
+         },
+      );
    }
    if (bound.planFailed !== undefined) {
       logger.error(

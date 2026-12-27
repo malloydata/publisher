@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Memory pressure gives a package version back, end to end: back-pressure
- * that lasts {@link SUSTAINED_PRESSURE_MS} lets a release pass unload the
- * least recently used idle version that is not its package's `latest`;
- * `/status` then reports it `loaded: false, archived: false`, and the next
- * query to it loads it again and answers. The governor, the release pass and
- * the store are wired as the composition root wires them (main_server.ts),
+ * Memory pressure over versions that the server holds, end to end: a release
+ * pass stops the idle load workers, flushes and squeezes, and unloads no
+ * version, however long the pressure lasts, since a held version has no model
+ * of its own in memory. Each answers as before. The governor, the release pass
+ * and the store are wired as the composition root wires them (main_server.ts),
  * with RSS and every clock injected, so nothing sleeps.
  */
 
@@ -30,6 +29,7 @@ import {
    VersionRef,
 } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { withModel } from "../../src/service/package/load_package";
 import type { Package } from "../../src/service/package/package";
 import { getPackageLoadPool } from "../../src/service/package/load/package_load_pool";
 import {
@@ -139,13 +139,13 @@ async function answer(versionId: string): Promise<unknown[]> {
    ).getPackage(parsePackageName("sales"), false, {
       versionId: VersionRef.parse(versionId),
    });
-   const res = await pkg
-      .getModel("model.malloy")!
-      .runQuery(
+   const res = await withModel(pkg, "model.malloy", (model) =>
+      model!.runQuery(
          unrecordedAudit(),
          { query: "run: numbers -> { select: answer }" },
          QueryPrivileges.of({ bypassFilters: true }),
-      );
+      ),
+   );
    return res.compactResult as unknown as unknown[];
 }
 
@@ -159,11 +159,10 @@ async function entryOf(
    ) as Record<string, unknown> | undefined;
 }
 
-describe("memory pressure unloads an idle version, and the next query loads it", () => {
-   it("unloads the least recently used idle non-latest copy, reports it, and serves it again", async () => {
+describe("memory pressure over versions that the server holds", () => {
+   it("stops the idle workers, and unloads no version", async () => {
       await boot();
       for (const v of ["1.0.0", "2.0.0", "3.0.0"]) await publish(v);
-      // A restart loads only `latest`; the queries below load the others.
       await restart();
       const environment = await org();
       const versions = versionsOf(environment);
@@ -272,39 +271,18 @@ describe("memory pressure unloads an idle version, and the next query loads it",
       governor.tick();
       expect(governor.isBackpressured()).toBe(true);
 
-      // Still sustained, and now both non-`latest` copies are idle: the next
-      // pass unloads exactly the least recently used of them.
+      // Every copy but `latest` has been idle for long: the server holds what
+      // they answer from, so none of them has a model to give back.
       clock = t0 + 30_000 + UNLOAD_IDLE_MS;
       governor.tick();
       await governor.whenReleased();
-      expect(unloads).toEqual(["1.0.0"]);
-
-      // The fresh sample after the unload clears back-pressure.
+      expect(unloads).toEqual([]);
+      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+         expect(await entryOf(v)).toMatchObject({ loaded: true });
+         expect(await answer(v)).toEqual([{ answer: 1 }]);
+      }
+      rss = LOW_RSS;
       governor.tick();
       expect(governor.isBackpressured()).toBe(false);
-
-      // (a) /status: unloaded, still published, and loadable on demand.
-      const unloaded = await entryOf("1.0.0");
-      expect(unloaded).toMatchObject({
-         loaded: false,
-         archived: false,
-         notLoadedReason: "memory_unloaded",
-      });
-      expect(await entryOf("2.0.0")).toMatchObject({ loaded: true });
-      expect(versions.cache.isLoaded("sales", "1.0.0")).toBe(false);
-      expect(versions.cache.isLoaded("sales", "2.0.0")).toBe(true);
-
-      // (b) The next query to it loads it again and answers, on a load worker
-      // started for it.
-      expect(getPackageLoadPool().size).toBe(0);
-      expect(await answer("1.0.0")).toEqual([{ answer: 1 }]);
-      expect(getPackageLoadPool().size).toBe(1);
-      expect(await entryOf("1.0.0")).toMatchObject({ loaded: true });
-      expect(await entryOf("1.0.0")).not.toHaveProperty("notLoadedReason");
-
-      // (c) `latest` was never unloaded.
-      expect(unloads).not.toContain("3.0.0");
-      expect(await entryOf("3.0.0")).toMatchObject({ loaded: true });
-      expect(versions.cache.isLoaded("sales", "3.0.0")).toBe(true);
    });
 });

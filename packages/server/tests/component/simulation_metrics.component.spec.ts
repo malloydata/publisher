@@ -54,6 +54,7 @@ import {
 } from "../../src/test_helpers/metrics_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 /** A pair table, an extension over it, and a `#(materialize)` source. */
 const MODEL = `##! experimental.persistence
@@ -85,10 +86,12 @@ const QUERIES = [
    "run: pe -> { group_by: cust_up; aggregate: n is count(); order_by: cust_up }",
 ];
 
-const ask = (p: Package, query: string) =>
-   p
-      .getModel("model.malloy")!
-      .runQuery(unrecordedAudit(), { query }, QueryPrivileges.of({}));
+const ask = async (p: Package, query: string) =>
+   (await heldModel(p, "model.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query },
+      QueryPrivileges.of({}),
+   );
 
 let harness: MetricsHarness;
 beforeEach(async () => {
@@ -179,16 +182,25 @@ const modelCompiles = (recorded: Record<string, number>): number =>
  */
 const SESSION_BROKER = "publisher_db_session";
 
+/** A query looks at its own reads only where a table, or a simulated one, is bound. */
+const QUERY_WALKS = "publisher_query_walks_total";
+
+/** A package's own DuckDB is opened by the first that needs it: a simulation may be. */
+const SANDBOX_OPENS = "publisher_duckdb_sandbox_opens_total";
+
 /**
  * `recorded` without the series the comparison leaves out: the session
- * broker's ({@link SESSION_BROKER}) and {@link MODEL_COMPILES}, which is
- * compared apart.
+ * broker's ({@link SESSION_BROKER}), {@link QUERY_WALKS}, {@link SANDBOX_OPENS} and
+ * {@link MODEL_COMPILES}, which is compared apart.
  */
 function comparable(recorded: Record<string, number>): Record<string, number> {
    return Object.fromEntries(
       Object.entries(recorded).filter(
          ([key]) =>
-            !key.startsWith(SESSION_BROKER) && !key.startsWith(MODEL_COMPILES),
+            !key.startsWith(SESSION_BROKER) &&
+            !key.startsWith(MODEL_COMPILES) &&
+            !key.startsWith(QUERY_WALKS) &&
+            !key.startsWith(SANDBOX_OPENS),
       ),
    );
 }

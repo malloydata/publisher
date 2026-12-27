@@ -1033,9 +1033,10 @@ def package_identity(base: str, environment: str, package: str) -> dict[str, str
 
     Take these rather than computing your own. `sourceContentSha` is a content
     hash over EVERY model path in the package, so it moves when an imported file
-    moves -- which a sha of the one `--model-path` does not. `servedRevision` is
-    minted per load, so it identifies a load rather than content: two loads of
-    identical bytes have different revisions, and it is a poor pin on its own.
+    moves -- which a sha of the one `--model-path` does not. `servedRevision`
+    also moves with the schemas, the bound tables and an upgrade that compiles
+    again, so it is a poor pin on its own. Before 0.31.0 every load had a new
+    one, also of identical bytes: only compare it for equality.
 
     Measured on a live server: bumping `version` in publisher.json does not move
     `sourceContentSha`, and neither does adding a non-model file to the package

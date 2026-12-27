@@ -1898,7 +1898,6 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             for (const call of [
                "run: md_rolled -> { group_by: account_id; aggregate: total; order_by: account_id }",
                "run: md_far -> { group_by: account_id; aggregate: total is far_total; order_by: account_id }",
-               "run: md_rolled_x -> { group_by: account_id; aggregate: total; order_by: account_id }",
                "run: md_viewed -> by_acct",
             ]) {
                expect([
@@ -1906,6 +1905,18 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   await answered("mixed_db", "mixed.malloy", call),
                ]).toEqual([call, stored]);
             }
+            // A rollup answers nothing on an extension of its source.
+            expect(
+               await answered(
+                  "mixed_db",
+                  "mixed.malloy",
+                  "run: md_rolled_x -> { group_by: account_id; aggregate: total; order_by: account_id }",
+               ),
+            ).toEqual([
+               { account_id: 1, total: 150.35 },
+               { account_id: 2, total: 10 },
+               { account_id: 7, total: 999 },
+            ]);
             expect(
                await answered("mixed_db", "mixed.malloy", "run: md_pq"),
             ).toEqual([

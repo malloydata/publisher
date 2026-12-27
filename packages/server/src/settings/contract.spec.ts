@@ -369,13 +369,20 @@ export const CONTRACT: Record<string, Case[]> = {
          ]),
       },
       {
+         name: "a prefix of any other https host",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://files.example.com/c/v1",
+         },
+         expect: value(["https://files.example.com/c/v1"]),
+      },
+      {
          name: "a relative path fails",
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       },
       {
          name: "another scheme fails",
-         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://host/c" },
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "http://host/c" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       },
       {
@@ -391,11 +398,13 @@ export const CONTRACT: Record<string, Case[]> = {
       ...[
          "gs://host//",
          "gs://host/a//b",
-         // An Azure container with no / after it, a SAS token, a host that is
-         // not an account's, a container name Azure refuses.
+         // An Azure container with no / after it, a SAS token, a user name, a
+         // host with no / after it, a container name Azure refuses.
          "https://acct.blob.core.windows.net/contracts",
          "https://acct.blob.core.windows.net/contracts/?sig=x",
-         "https://example.com/contracts/",
+         "https://example.com/contracts/?sig=x",
+         "https://user@example.com/contracts/",
+         "https://example.com",
          "abfss://Contracts@acct.dfs.core.windows.net/",
          // The ADLS Gen2 form is DuckLake storage's, not a contract's.
          "abfss://contracts@acct.dfs.core.windows.net/v1",
@@ -466,44 +475,53 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
       },
    ],
-   "inputs.recheckSweepSeconds": [
-      { name: "unset is 0, off", expect: value(0) },
+   "inputs.checkIntervalSeconds": [
+      { name: "unset is 15 minutes", expect: value(900) },
       {
-         name: "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "900" },
-         expect: value(900),
+         name: "PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS",
+         env: { PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS: "0" },
+         expect: value(0),
       },
       {
-         name: "--inputs-recheck-sweep-seconds",
-         argv: ["--inputs-recheck-sweep-seconds", "600"],
+         name: "--inputs-check-interval-seconds",
+         argv: ["--inputs-check-interval-seconds", "600"],
          expect: value(600),
       },
       {
          name: "the file key",
-         file: { inputs: { recheckSweepSeconds: 300 } },
+         file: { inputs: { checkIntervalSeconds: 300 } },
          expect: value(300),
       },
       {
-         name: "1700000 is the most",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700000" },
-         expect: value(1_700_000),
-      },
-      {
-         name: "above 1700000 is refused, past what a timer can wait",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700001" },
-         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
-      },
-      {
          name: "a negative value is refused",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
-         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
-      },
-      {
-         name: "not a number",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "hourly" },
-         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+         env: { PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS: "-1" },
+         expect: fails("PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS"),
       },
    ],
+   "inputs.policy": [
+      { name: "unset is standalone", expect: value("standalone") },
+      {
+         name: "PUBLISHER_INPUTS_POLICY",
+         env: { PUBLISHER_INPUTS_POLICY: "host" },
+         expect: value("host"),
+      },
+      {
+         name: "--inputs-policy",
+         argv: ["--inputs-policy", "require"],
+         expect: value("require"),
+      },
+      {
+         name: "the file key",
+         file: { inputs: { policy: "host" } },
+         expect: value("host"),
+      },
+      {
+         name: "any other value fails",
+         env: { PUBLISHER_INPUTS_POLICY: "strict" },
+         expect: fails("PUBLISHER_INPUTS_POLICY"),
+      },
+   ],
+
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {

@@ -8,7 +8,8 @@
  * network. If it ever does, such an input needs checks of its own.
  */
 
-import { afterAll, beforeAll, expect, it } from "bun:test";
+import { afterAll, beforeAll, expect, it, spyOn } from "bun:test";
+import { logger } from "../../logger";
 import { loadFixture } from "../../test_helpers/conformance/package_runner";
 
 let requests = 0;
@@ -25,24 +26,37 @@ beforeAll(() => {
 });
 afterAll(() => web.stop(true));
 
-/** Load a package whose one source is `source`, beside a file of its own. */
-async function load(source: string): Promise<void> {
-   const loaded = await loadFixture({
-      "m.malloy": `source: s is ${source}\n`,
-      "rows.csv": "id\n1\n",
-   });
-   await loaded.dispose();
+/**
+ * What a package whose one source is `source`, beside a file of its own, logs of
+ * what it could not read.
+ */
+async function unreadBy(source: string): Promise<string> {
+   const warn = spyOn(logger, "warn");
+   try {
+      const loaded = await loadFixture({
+         "m.malloy": `source: s is ${source}\n`,
+         "rows.csv": "id\n1\n",
+      });
+      await loaded.dispose();
+      return JSON.stringify(
+         warn.mock.calls.filter(([said]) =>
+            String(said).includes("could not be read"),
+         ),
+      );
+   } finally {
+      warn.mockRestore();
+   }
 }
 
-it("loads a package that reads its own file, and none that reads a remote one", async () => {
-   await load("duckdb.table('rows.csv')");
+it("reads the package's own file, and no remote one", async () => {
+   expect(await unreadBy("duckdb.table('rows.csv')")).toBe("[]");
    const http = `http://127.0.0.1:${web.port}/rows.csv`;
    for (const source of [
       `duckdb.table('${http}')`,
       `duckdb.sql("""SELECT * FROM read_csv('${http}')""")`,
       "duckdb.table('s3://no-such-bucket/rows.parquet')",
    ]) {
-      await expect(load(source)).rejects.toThrow("Cannot access file");
+      expect(await unreadBy(source)).toContain("Cannot access file");
    }
    expect(requests).toBe(0);
 }, 120_000);

@@ -23,7 +23,7 @@ import {
 } from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { packageFromFolder } from "../../package/load_package";
+import { packageFromFolder } from "../../../test_helpers/package_from_folder";
 import type { Package } from "../../package/package";
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','A',10.0),(2,'west','B',20.0)) as t(id, region, category, amount)")`;

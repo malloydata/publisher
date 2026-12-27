@@ -188,7 +188,6 @@ describe("captureVersion", () => {
          writeVersionFile(new VersionFiles(directory), {
             ...saves,
             contentHash: "c",
-            warnings: [],
          });
       const written = await write(first);
       expect(written).toBeDefined();
@@ -219,6 +218,12 @@ describe("captureVersion", () => {
             { name: "amount", type: "number", nativeType: "DECIMAL(12,2)" },
             { name: "hidden", type: "number", nativeType: "INTEGER" },
          ],
+      });
+      // A text has both words too: Malloy's and those of the describe.
+      expect(
+         readings.find(({ input }) => input.kind === "sql")!.reading,
+      ).toMatchObject({
+         columns: [{ name: "id", type: "number", nativeType: "INTEGER" }],
       });
       expect(table.startedAt >= before).toBe(true);
       expect(readings.map(({ input }) => input.asked).sort()).toEqual([
@@ -257,6 +262,7 @@ describe("captureVersion", () => {
             expect(await verdictOf(result, found, "duckdb")).toEqual({
                state: "bound",
                widened: [],
+               ...("refused" in answer && { unread: true }),
             });
          }
       }

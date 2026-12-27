@@ -37,6 +37,7 @@ import {
    startRestE2E,
 } from "../../harness/rest_e2e";
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ENVIRONMENTS = ["compile-root-a", "compile-root-b"];
 const VERSIONS = ["1.0.0", "2.0.0"];
@@ -262,7 +263,7 @@ afterAll(async () => {
  * query source a random name on every compile, so each is numbered instead, in
  * the order it is met.
  */
-function compiled(copy: Copy): Record<string, string> {
+async function compiled(copy: Copy): Promise<Record<string, string>> {
    const numbered = (text: string) => {
       const names = new Map<string, string>();
       return text.replace(/QuerySource-[0-9a-f-]{36}/g, (name) => {
@@ -270,28 +271,31 @@ function compiled(copy: Copy): Record<string, string> {
          return names.get(name)!;
       });
    };
-   return Object.fromEntries(
-      Object.keys(MODELS).map((modelPath) => {
-         const modelDef = copy.pkg.getModel(modelPath)?.getModelDef();
+   const texts = await Promise.all(
+      Object.keys(MODELS).map(async (modelPath): Promise<[string, string]> => {
+         const modelDef = (await heldModel(copy.pkg, modelPath))?.getModelDef();
          if (!modelDef) throw new Error(`${modelPath} has no compiled model`);
          return [modelPath, numbered(JSON.stringify(modelDef))];
       }),
    );
+   return Object.fromEntries(texts);
 }
 
 describe("what one package's files compile to", () => {
-   it("differs between folders and versions in nothing but the folder's name", () => {
+   it("differs between folders and versions in nothing but the folder's name", async () => {
       expect(new Set(copies.map((c) => c.folder)).size).toBe(4);
-      const [first, ...others] = copies.map((copy) =>
-         Object.values(compiled(copy)).map((text) =>
-            text.replaceAll(pathToFileURL(copy.folder).href, "<folder>"),
+      const [first, ...others] = await Promise.all(
+         copies.map(async (copy) =>
+            Object.values(await compiled(copy)).map((text) =>
+               text.replaceAll(pathToFileURL(copy.folder).href, "<folder>"),
+            ),
          ),
       );
       for (const other of others) expect(other).toEqual(first);
    });
 
-   it("is the same in every folder and version", () => {
-      const [first, ...others] = copies.map(compiled);
+   it("is the same in every folder and version", async () => {
+      const [first, ...others] = await Promise.all(copies.map(compiled));
       for (const [i, other] of others.entries()) {
          const { environment, version } = copies[i + 1];
          const differ = Object.keys(MODELS).filter(

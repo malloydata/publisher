@@ -91,27 +91,6 @@ export function awaitsCheck(verdict: InputVerdict): boolean {
    );
 }
 
-/**
- * Whether `after` refuses a handle `before` did not: what a query-started
- * re-check must find to count as drift, not the query's own mistake. A
- * version that already held a refusal, re-checked to the same refusals,
- * found nothing new (docs/inputs.md, §4, "At query time").
- */
-export function refusesAnyNew(
-   before: ReadonlyMap<string, InputVerdict> | undefined,
-   after: ReadonlyMap<string, InputVerdict> | undefined,
-): boolean {
-   for (const [key, verdict] of after ?? []) {
-      if (
-         verdict.verdict === "refused" &&
-         before?.get(key)?.verdict !== "refused"
-      ) {
-         return true;
-      }
-   }
-   return false;
-}
-
 /** One thing an extract's describe found at its origin (docs/extracts.md, "Findings"). */
 interface OriginCheckFinding {
    code: string;

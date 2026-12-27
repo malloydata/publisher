@@ -983,6 +983,7 @@ export interface MakeSavesRequest {
    type: "make-saves";
    requestId: string;
    packagePath: string;
+   /** With `workflows`, a walk of the package's skills and workflows in its place (package_metadata.ts). */
    job: unknown;
 }
 

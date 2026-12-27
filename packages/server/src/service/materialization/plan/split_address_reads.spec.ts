@@ -13,7 +13,7 @@ import { Manifest } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { builtFromOf } from "../run/build_upstreams";
-import { movedUpstreamsRead } from "../run/source_build";
+import { upstreamsRead } from "../run/source_build";
 import { fileForCompiler, pinBuild } from "../domain/build_resolution";
 import type { ManifestEntry } from "../domain/types";
 import { buildSQLOf, compilerBuildId } from "./addressing";
@@ -51,7 +51,7 @@ describe("a downstream over two tables of one compiler key", () => {
       ).toEqual([]);
    });
 
-   it("builds a #(materialize) source over the join from one table, deterministically", async () => {
+   it("builds a #(materialize) source over the join from neither table, and over one source from its own", async () => {
       const { c } = await packages.plan({
          "m.malloy": `${SPLIT}#(materialize)
 source: jm is a extend { join_one: b with k }
@@ -74,13 +74,12 @@ source: jm is a extend { join_one: b with k }
          addressBySourceId: { [aID]: aAddress, [bID]: bAddress },
          compilerKeyBySourceId: { [aID]: key, [bID]: key },
       };
-      const first = [aID, bID].sort()[0] === aID ? "tbl_a" : "tbl_b";
-      const other = first === "tbl_a" ? "tbl_b" : "tbl_a";
-      for (const reached of [new Set([aID, bID]), new Set([bID, aID])]) {
-         const manifest = fileForCompiler(run.buildManifest, facts, reached);
-         const sql = buildSQLOf(jm.source, manifest, jm.target);
-         expect(sql).toContain(first);
-         expect(sql).not.toContain(other);
+      const read = (reached: string[]) => {
+         const sql = buildSQLOf(
+            jm.source,
+            fileForCompiler(run.buildManifest, facts, new Set(reached)),
+            jm.target,
+         );
          // Provenance names the table read, and only it.
          const entry = (address: string, table: string) =>
             ({
@@ -97,75 +96,18 @@ source: jm is a extend { join_one: b with k }
             },
             undefined,
          );
-         expect(builtFrom?.map((r) => r.physicalTableName)).toEqual([first]);
-      }
-   });
-
-   it("reads the included table when the first sibling is excluded, and the full render agrees", async () => {
-      // A build excludes the first sibling's entry (its table is in a
-      // storage destination, say): the build reads the other. Its stored
-      // upstream check renders over the full manifest, preferring what the
-      // build's own manifest holds, so both renders read the same table and
-      // nothing reads as inlined.
-      const { c } = await packages.plan({
-         "m.malloy": `${SPLIT}#(materialize)
-source: jm is a extend { join_one: b with k }
-`,
-      });
-      const byName = (n: string) =>
-         Object.entries(c.tables).find(([, t]) => t.source.name === n)!;
-      const [aID, a] = byName("a");
-      const [bID] = byName("b");
-      const [, jm] = byName("jm");
-      const key = compilerBuildId(a.source, a.target);
-      const address = { [aID]: c.addresses?.[aID], [bID]: c.addresses?.[bID] };
-      const [firstID, otherID] = [aID, bID].sort();
-      const table = (id: string) => (id === aID ? "tbl_a" : "tbl_b");
-      const full = new Manifest();
-      full.update(address[aID] as string, { tableName: "tbl_a" });
-      full.update(address[bID] as string, { tableName: "tbl_b" });
-      const reduced = new Manifest();
-      reduced.update(address[otherID] as string, {
-         tableName: table(otherID),
-      });
-      const facts = {
-         addressBySourceId: address as Record<string, string>,
-         compilerKeyBySourceId: { [aID]: key, [bID]: key },
+         return (builtFrom ?? []).map((r) => r.physicalTableName);
       };
-      const reached = new Set([aID, bID]);
-      const build = buildSQLOf(
-         jm.source,
-         fileForCompiler(reduced.buildManifest, facts, reached),
-         jm.target,
-      );
-      expect(build).toContain(table(otherID));
-      expect(build).not.toContain(table(firstID));
-      const compared = buildSQLOf(
-         jm.source,
-         fileForCompiler(
-            full.buildManifest,
-            facts,
-            reached,
-            new Set(Object.keys(reduced.buildManifest.entries)),
-         ),
-         jm.target,
-      );
-      expect(compared).toBe(build);
-      // Unpreferred, the full render reads the excluded first sibling.
-      expect(
-         buildSQLOf(
-            jm.source,
-            fileForCompiler(full.buildManifest, facts, reached),
-            jm.target,
-         ),
-      ).toContain(table(firstID));
+      expect(read([aID, bID])).toEqual([]);
+      expect(read([bID, aID])).toEqual([]);
+      expect(read([aID])).toEqual(["tbl_a"]);
+      expect(read([bID])).toEqual(["tbl_b"]);
    });
 
-   it("counts a moved sibling as read only when the build would read its table", async () => {
+   it("counts a moved sibling as read only when the build reaches it alone", async () => {
       // The first sibling's table moved since its build, so its entry is
-      // left out; the build reads the other sibling's table for the shared
-      // key, and the moved one is not read, so nothing is refused. With no
-      // sibling to read instead, the moved table is the one read.
+      // left out. A build that reaches both reads neither's table, so nothing
+      // is refused. One that reaches only the first would read the moved one.
       const { c } = await packages.plan({
          "m.malloy": `${SPLIT}#(materialize)
 source: jm is a extend { join_one: b with k }
@@ -189,14 +131,13 @@ source: jm is a extend { join_one: b with k }
          addressBySourceId: address,
          compilerKeyBySourceId: { [aID]: key, [bID]: key },
       };
-      const reached = new Set([aID, bID]);
       const moved = new Map([
          [address[firstID], { name: firstID.split("@")[0] }],
       ]) as never;
       // `entries` are the siblings the build's pin binds; the other is
       // refused (its table is in a storage destination) and the moved one
       // is refused as moved.
-      const readWith = (entries: string[]) => {
+      const readWith = (entries: string[], reached: string[]) => {
          const pin = pinBuild(
             Object.fromEntries(
                [aID, bID].map((id) => [
@@ -212,15 +153,19 @@ source: jm is a extend { join_one: b with k }
             facts,
             moved,
          );
-         return movedUpstreamsRead(
+         return upstreamsRead(
             jm.source,
             full.buildManifest,
             pin,
-            reached,
+            new Set(reached),
             moved,
          );
       };
-      expect([...readWith([otherID]).keys()]).toEqual([]);
-      expect([...readWith([]).keys()]).toEqual([address[firstID]]);
+      expect([...readWith([otherID], [aID, bID]).keys()]).toEqual([]);
+      expect([...readWith([], [aID, bID]).keys()]).toEqual([]);
+      expect([...readWith([otherID], [otherID]).keys()]).toEqual([]);
+      expect([...readWith([otherID], [firstID]).keys()]).toEqual([
+         address[firstID],
+      ]);
    });
 });

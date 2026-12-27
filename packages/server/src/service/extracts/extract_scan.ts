@@ -97,6 +97,7 @@ import {
    type StorageFile,
    type StorageNote,
    type StorageRewriteContext,
+   type StorageSourceFile,
 } from "./storage_rewrite";
 import { sha256Hex } from "../address/digest";
 import { compileURL, diskFile, isCompileFile } from "../core/compile_root";
@@ -460,6 +461,20 @@ export function declaresExtract(text: string): boolean {
    const notes = noteOpenersIn(text);
    return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
 }
+
+/** What `text` imports, as it writes them: read from its plain quoted strings, never parsed. */
+export const importedIn = (text: string): string[] =>
+   [...text.matchAll(IMPORT_STRING)].flatMap(([, quoted]) => {
+      try {
+         return [stringValue(quoted)];
+      } catch {
+         return [];
+      }
+   });
+
+/** {@link declaresExtract}, or perhaps the retired `storage=`, which a scan refuses. */
+export const mayDeclareExtract = (text: string): boolean =>
+   declaresExtract(text) || MAY_DECLARE_STORAGE.test(text);
 
 /**
  * The opening text of every note Malloy reads in `text` (a line note whole,
@@ -1169,6 +1184,22 @@ function notebookCells(text: string, file: string): string[] {
    }
 }
 
+/** What the scan asks of the environment for `storage=` declarations and copied sources. */
+export interface StorageScanContext extends StorageRewriteContext {
+   /**
+    * Each listed source's root in its file's compiled model, the files read
+    * as they are before the rewrite through `read`; for a file that does
+    * not compile, why. A declaration whose file is not compiled fails the
+    * load: whether it converts is never decided from its text. `written` is
+    * what the package declares as it is before the rewrite.
+    */
+   sourceRoots?(
+      files: readonly StorageSourceFile[],
+      read: (url: string) => Promise<string | undefined>,
+      written: ExtractScan,
+   ): Promise<SourceRoots>;
+}
+
 /** What the scan reads: the package's files, with any in-memory replacements. */
 interface ExtractScanInput {
    packagePath: string;
@@ -1182,7 +1213,7 @@ interface ExtractScanInput {
     * write over the managed connections it names, and copy each hand-written
     * `#(extract)` source as a query (storage_rewrite.ts).
     */
-   storage?: StorageRewriteContext;
+   storage?: StorageScanContext;
 }
 
 /**
@@ -1306,6 +1337,13 @@ export async function scanExtracts(
       if (text !== undefined) statementsAt(abs, text);
    }
 
+   const packageWindow = await packageWindowOf(root);
+   const declared = () =>
+      declarationsOf(
+         [...parsed.values()].filter((s): s is FileStatements => !!s),
+         packageWindow,
+      );
+
    // The retired storage= declarations, each refused with its rewrite. A
    // hand-written #(extract) source not written as a query is copied as one
    // when the compiler roots it on a query or a .sql() read.
@@ -1326,16 +1364,20 @@ export async function scanExtracts(
       // are before the copy.
       const roots: SourceRoots =
          declaring.length > 0 && input.storage.sourceRoots
-            ? await input.storage.sourceRoots(declaring, async (url) => {
-                 try {
-                    const abs = path.resolve(diskFile(root, url));
-                    return abs.startsWith(root + path.sep)
-                       ? await read(abs)
-                       : undefined;
-                 } catch {
-                    return undefined;
-                 }
-              })
+            ? await input.storage.sourceRoots(
+                 declaring,
+                 async (url) => {
+                    try {
+                       const abs = path.resolve(diskFile(root, url));
+                       return abs.startsWith(root + path.sep)
+                          ? await read(abs)
+                          : undefined;
+                    } catch {
+                       return undefined;
+                    }
+                 },
+                 declared(),
+              )
             : new Map();
       storage = retiredStorageFindings(
          files.map((f) => f.storage),
@@ -1361,10 +1403,7 @@ export async function scanExtracts(
       originals.set(modelPath, before.file.text);
       parsed.set(abs, statementsOf(file));
    }
-   const scan = declarationsOf(
-      [...parsed.values()].filter((s): s is FileStatements => !!s),
-      await packageWindowOf(root),
-   );
+   const scan = declared();
    for (const u of queryRooted?.undecided ?? []) {
       const d = scan.declarations.find(
          (x) =>
@@ -2219,14 +2258,36 @@ export function withGeneratedNamesMapped(
    scan: Pick<ExtractScan, "declarations">,
    text: string,
 ): string {
+   return withViewsNamed(viewsReRooted(scan), text);
+}
+
+/** A generated query, and the view its author wrote, `<source>.<view>`. */
+export interface ReRootedView {
+   generated: string;
+   view: string;
+}
+
+export function viewsReRooted({
+   declarations,
+}: Pick<ExtractScan, "declarations">): ReRootedView[] {
+   return declarations.flatMap(({ generatedQuery, sourceName, viewName }) =>
+      generatedQuery && sourceName && viewName
+         ? [{ generated: generatedQuery, view: `${sourceName}.${viewName}` }]
+         : [],
+   );
+}
+
+/** `text` with each generated query of `views` named as its author names the view. */
+export function withViewsNamed(
+   views: readonly ReRootedView[],
+   text: string,
+): string {
    if (!text.includes(GENERATED_PREFIX)) return text;
    let out = text;
-   const views = scan.declarations
-      .filter((d) => d.generatedQuery && d.sourceName && d.viewName)
-      .sort((a, b) => b.generatedQuery!.length - a.generatedQuery!.length);
-   for (const d of views) {
-      const name = d.generatedQuery!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const view = `${d.sourceName}.${d.viewName}`;
+   for (const { generated, view } of views.toSorted(
+      (a, b) => b.generated.length - a.generated.length,
+   )) {
+      const name = generated.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       // A replacer function, so a name holding `$&` or `$1` is written as is.
       out = out.replace(
          new RegExp(`\`?(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])\`?`, "g"),

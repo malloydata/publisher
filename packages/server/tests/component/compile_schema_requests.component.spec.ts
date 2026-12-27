@@ -4,19 +4,22 @@
 /**
  * Every schema the compiles of one published version ask its connection for,
  * by the kind of compile (docs/inputs.md). A publish captures the schemas in
- * the version's contract; what a later compile still asks for is pinned in
- * {@link ASKED_AFTER_CAPTURE}, and that list only shrinks. All of it is in
- * the contract, so each entry can go.
+ * the version's contract; what a later compile asks for is pinned in
+ * {@link ASKED_AFTER_CAPTURE}: compile_model alone, with which an author checks a
+ * file or a package against the tables as they are now.
  *
  * `asked` is what a compiler asks the connection, `read` what then reaches
  * the driver: a schema cache may answer in between, for as long as it lasts.
  * The load worker's own cache, which would answer before either is counted,
- * is off here ({@link contractServer}).
+ * is off here ({@link heldServer}).
  *
  * Not counted: what the load worker asks its own DuckDB, a package's data
- * files. Not run: extracts, inputs whose type the model declares, and
- * compile_model at append scope on a file that did not compile, which still
- * compiles its text again and asks for what it reads.
+ * files; a request on any connection but `warehouse`; and a schema read as
+ * plain SQL (a DESCRIBE, a query of the catalog). A check of the inputs that
+ * reads that way leaves the last test's list, though it still reads. Not run:
+ * extracts, inputs whose type the model declares, and compile_model at append
+ * scope on a file that did not compile, which still compiles its text again and
+ * asks for what it reads.
  */
 
 import {
@@ -28,11 +31,13 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import type { VersionContract } from "../../src/service/inputs/contract";
-import {
-   type ContractServer,
-   contractServer,
-} from "../../src/test_helpers/contract_server";
+import { withModel } from "../../src/service/package/load_package";
+import type { ContractServer } from "../../src/test_helpers/contract_server";
 import { answerTo } from "../../src/test_helpers/every_query";
+import {
+   type HeldServer,
+   heldServer,
+} from "../../src/test_helpers/held_server";
 import {
    logSchemaRequests,
    type SchemaRequestLog,
@@ -50,10 +55,14 @@ source: orders is warehouse.table('orders') extend {
    #(rollup) grain=["region"]
    measure: total is amount.sum()
    measure: n is count()
+   #(materialize)
+   view: by_day is { group_by: ordered_on; aggregate: n }
 }
 source: by_sql is warehouse.sql("${SQL}")
 #(materialize)
 source: kept is orders -> { group_by: region; aggregate: n }
+#(materialize)
+query: asked is orders -> { group_by: customer_id; aggregate: total }
 `;
 
 const FILES = {
@@ -88,8 +97,9 @@ const ASKED_AFTER_CAPTURE: Record<string, Record<string, number>> = {
    "compile_model, package": every(OFTEN),
    "a build": {},
    "a query a stored source answers": {},
-   // Its variant of the declaring file compiles twice: for its names, then whole.
-   "a query a rollup answers": every(2),
+   "a query a rollup answers": {},
+   "a query a stored view answers": {},
+   "a query a stored query answers": {},
 };
 
 /** The contract's inputs, as the requests that read them. */
@@ -103,25 +113,26 @@ const requestsFor = (contract: VersionContract): string[] =>
       .sort();
 
 describe("the schemas a version's compiles ask for", () => {
+   let stand: HeldServer;
    let server: ContractServer;
    let log: SchemaRequestLog;
    let captured: string[];
 
    beforeAll(async () => {
-      server = await contractServer();
+      stand = await heldServer();
+      ({ server } = stand);
       log = logSchemaRequests("warehouse");
       await log.during("a publish", () => server.publish(FILES));
       captured = requestsFor(await server.contract());
    });
    afterAll(async () => {
       log?.restore();
-      await server?.close();
+      await stand?.close();
    });
 
    const ask = async (path: string, query: string) => {
-      const answer = await answerTo(
-         (await server.loaded()).getModel(path)!,
-         query,
+      const answer = await withModel(await server.loaded(), path, (model) =>
+         answerTo(model!, query),
       );
       expect(answer).toHaveProperty("rows");
       return answer as { servedFrom: string | null };
@@ -154,6 +165,14 @@ describe("the schemas a version's compiles ask for", () => {
                )
             ).servedFrom,
          ).toBe("database"),
+      "a query a stored view answers": async () =>
+         expect(
+            (await ask("m.malloy", "run: orders -> by_day")).servedFrom,
+         ).toBe("database"),
+      "a query a stored query answers": async () =>
+         expect((await ask("m.malloy", "run: asked")).servedFrom).toBe(
+            "database",
+         ),
    };
 
    it("are in the contract, all that its publish asked for", () => {
@@ -181,16 +200,16 @@ describe("the schemas a version's compiles ask for", () => {
          );
          expect({ kind, other: other.length }).toEqual({
             kind,
-            other: kind === "a build" ? 2 : 0,
+            other: kind === "a build" ? 4 : 0,
          });
       }
+      expect(log.stray()).toEqual({ asked: {}, read: {} });
    });
 
-   it("reach the database after the capture only for the check of the inputs", () => {
+   it("reach the database for no kind, while the connection keeps what the capture read", () => {
       const reading = Object.keys(KINDS).filter((kind) =>
          Object.keys(log.of(kind).read).some((r) => captured.includes(r)),
       );
-      // Neither asked for one above: the check reads them itself.
-      expect(reading).toEqual(["a load from the contract", "a build"]);
+      expect(reading).toEqual([]);
    });
 });

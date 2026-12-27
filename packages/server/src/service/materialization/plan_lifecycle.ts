@@ -531,6 +531,22 @@ export class PlanLifecycle {
    }
 
    /**
+    * Has `plan` in force, which a bind made of what the version's file knows.
+    * `failed`: why its stored tables could not be planned, with SQL and names in it.
+    * Whoever shows it says what a caller may read.
+    */
+   adopt(plan: PackagePlan<PackageAnnotationFinding> | null, failed?: string) {
+      const record = plan && this.recordOf(plan);
+      this.lastFailure = failed;
+      this.state = {
+         current: record,
+         lastGood: record,
+         serving: record,
+         failed: failed !== undefined,
+      };
+   }
+
+   /**
     * The record of `workerPlan` (deriving it on this thread when the worker
     * left it), or undefined when it failed. Reports the derivation's
     * refusals, skipped digests and duration, or its failure.

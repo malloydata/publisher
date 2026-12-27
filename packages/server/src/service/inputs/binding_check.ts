@@ -436,16 +436,29 @@ function missingWhy(
    missing: readonly string[],
    capturedBy: ContractRelease | undefined,
 ): string | undefined {
-   const { dialect } = (input.schema ?? {}) as { dialect?: unknown };
-   if (dialect !== "duckdb" || input.selectStr === undefined) return undefined;
-   const unnamed = ranDuckdb1(capturedBy)
-      ? missing.map(unnamedColumnNote).find(Boolean)
-      : undefined;
-   const notes = [fewerColumnsNote(input.selectStr), unnamed].filter(Boolean);
+   const notes = missingNotes(input, missing, capturedBy);
    return notes.length
       ? [findingWording("load-type-field-missing", "").why, ...notes].join(" ")
       : undefined;
 }
+
+/** How the author of DuckDB SQL that lost the columns `missing` may cure it. */
+export function missingNotes(
+   { schema, selectStr }: InputContract,
+   missing: readonly string[],
+   capturedBy: ContractRelease | undefined,
+): string[] {
+   const { dialect } = (schema ?? {}) as { dialect?: unknown };
+   if (dialect !== "duckdb" || selectStr === undefined) return [];
+   const unnamed = ranDuckdb1(capturedBy)
+      ? missing.map(unnamedColumnNote).find(Boolean)
+      : undefined;
+   return [fewerColumnsNote(selectStr), unnamed].flatMap((note) => note ?? []);
+}
+
+/** Why a column reads as another spelling of its type, with the release on either side. */
+export const remappedWhy = (capturedBy: ContractRelease | undefined): string =>
+   `${findingWording("load-type-field-remapped", "").why} Captured by ${releaseText(capturedBy)}; read by ${releaseText(currentRelease())}.`;
 
 /** A draft per `sources` reading the input, one per code. */
 function drafts(
@@ -563,6 +576,53 @@ export function fewerOfOneName(
       fewer.has(isCaseBlind ? name.toLowerCase() : name),
    );
 }
+
+/** Why a stored copy is not read, and what helps. */
+const COPY_DIFFERS =
+   "The columns of its stored copy differ from the contract of this version. Build it again: its readers answer once a build has passed.";
+
+/**
+ * What is found of an extract's copy with the columns of `schema`, when it does
+ * not hold those that its readers were compiled over. The columns are named to
+ * the operator alone.
+ */
+export function copyRefusal(
+   declared: string,
+   compiled: object,
+   schema: unknown,
+) {
+   const expected: InputContract = {
+      connectionName: declared.split(".")[0],
+      handle: declared,
+      kind: "table",
+      origin: "inferred",
+      columns: columnsOfSchema(compiled),
+      schema: compiled as InputContract["schema"],
+   };
+   const found = checkInferred(
+      expected,
+      { schema: targetAsPredicted(expected, schema) },
+      [declared],
+      [],
+   ).find(({ severity }) => severity === "error");
+   return (
+      found && {
+         code: found.code,
+         message: COPY_DIFFERS,
+         detail: `${found.message} ${found.why}`,
+      }
+   );
+}
+
+/** The columns of a compiled relation, as a contract holds them. */
+const columnsOfSchema = (schema: unknown): ContractColumn[] =>
+   fieldsOf(schema).flatMap(
+      (field) =>
+         contractColumnOf(
+            field as Parameters<typeof contractColumnOf>[0],
+            undefined,
+         ) ?? [],
+   );
 
 /**
  * The findings of an inferred contract's input against what the check read
@@ -746,7 +806,7 @@ export function checkInferred(
       ...(remapped.length
          ? drafts(input, sources, "load-type-field-remapped", "warn", {
               columns: remapped,
-              why: `${findingWording("load-type-field-remapped", "").why} Captured by ${releaseText(capturedBy)}; read by ${releaseText(currentRelease())}.`,
+              why: remappedWhy(capturedBy),
               capturedBy,
            })
          : []),
@@ -794,14 +854,14 @@ export function virtualTypeConflict(read: {
 
 /**
  * `load-contract-unreadable` (docs/inputs.md, decided 2026-12-12): the
- * version's contract could not be read, so it compiles live and nothing is
- * checked. A warning: it refuses nothing.
+ * version's contract could not be read, so it is held to what its tables hold
+ * at the load. A warning: it refuses nothing.
  */
 export function contractUnreadable(
    why: string,
    /**
     * How many of its inputs could not be read, when the rest of the
-    * contract was: those compile live, and the rest are checked.
+    * contract was: those are held to what their tables hold now.
     */
    skippedInputs?: number,
 ): FindingDraft {
@@ -815,20 +875,17 @@ export function contractUnreadable(
          ? { message: words.message, why: words.why }
          : {
               message: `${skippedInputs === 1 ? "One input" : `${skippedInputs} inputs`} of the version's input contract could not be read.`,
-              why: "This release could not read part of the contract stored for the version, or kept by its host (a newer format, say). Each input it could not read compiles against its table as it is and is not checked; every other input is checked against the contract as usual. Name a contract this release reads, or serve the version on the release that wrote it.",
+              why: "This release could not read part of the contract stored for the version, or kept by its host. No model that answers reads those inputs, and every other input is checked as usual. Name a contract this release reads, or serve the version on the release that wrote it.",
            }),
       detail: { reason: why },
    } as FindingDraft;
 }
 
 /**
- * `load-contract-absent` (docs/inputs.md, §2): a host's version loaded with
- * no contract of its host's, so it compiles live, unchecked. A warning, on
- * every load until the host names one.
+ * `load-contract-absent` (docs/inputs.md, §2): the version has no whole
+ * contract yet. A warning, until a later try has read what it lacks.
  */
-export function contractAbsent(
-   reason: "no_location" | "capture_set_aside",
-): FindingDraft {
+export function contractAbsent(reason: "no_location"): FindingDraft {
    const words = findingWording("load-contract-absent", "");
    return {
       scope: "package",
@@ -1104,11 +1161,12 @@ export function checkReadInput(
  * kind among them (a case-only rename). So beside a captured `id`, a live
  * `Id` is added.
  */
-function columnsAdded(
+export function columnsAdded(
    input: InputContract,
-   liveColumns: readonly ContractColumn[],
+   liveColumns: readonly { name: string }[],
 ): string[] {
-   if (input.schema === undefined) return [];
+   const { fields } = (input.schema ?? {}) as { fields?: unknown };
+   if (!Array.isArray(fields)) return [];
    const captured = fieldsOf(input.schema)
       .map((f) => f.name)
       .filter((n): n is string => typeof n === "string");
@@ -1171,6 +1229,12 @@ export function checkDeclaredPrecision(
         })
       : [];
 }
+
+/** Malloy's codes for a table that does not fit a declared type. */
+export const USER_TYPE_CODES = [
+   "user-type-field-missing",
+   "user-type-type-mismatch",
+] as const;
 
 /** What a declared contract's check-file problem is, as a finding code. */
 export function declaredProblemCode(malloyCode: string | undefined): string {
@@ -1301,8 +1365,7 @@ export function finishFinding(
 export type UnservedTableCode =
    | "load-table-expired"
    | "load-table-unbuilt"
-   | "load-table-withdrawn"
-   | "load-table-key-conflict";
+   | "load-table-withdrawn";
 
 /**
  * The `load-table-expired` finding for `sourceName`, whose stored table (or
@@ -1317,8 +1380,7 @@ export function tableExpiredFinding(
    /**
     * `load-table-unbuilt` for a `refuse` table before its first build,
     * `load-table-withdrawn` for one taken out for drift or an
-    * incompatibility, `load-table-key-conflict` for a build key two
-    * manifest entries claim.
+    * incompatibility.
     */
    code: UnservedTableCode = "load-table-expired",
 ): LoadFinding {

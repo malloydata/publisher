@@ -20,7 +20,13 @@ import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { withQueryMetadataOn } from "../../../test_helpers/materialization_service_harness";
 import { recordConnectionType } from "../../connections/connection_type";
 import { installDuckDBStatementGate } from "../../duckdb/duckdb_statement_gate";
-import { describeExtractColumns } from "../../extracts/describe_extract";
+import {
+   describeExtractColumns,
+   describeOutputTypes,
+} from "../../extracts/describe_extract";
+import type { VersionContract } from "../../inputs/contract";
+import { LiveChecks } from "../../inputs/live_checks";
+import { InputObservations } from "../../inputs/observations";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
@@ -186,6 +192,70 @@ describe("a staged incremental build under a text-rendering read", () => {
          expect(rows[0]).toEqual({ w: after, t: type });
       });
    }
+});
+
+it("checks its inputs again inside its transaction, on the origin that it just read", async () => {
+   await duck.runSQL("CREATE TABLE t (id INTEGER, w BIGINT)");
+   await duck.runSQL("INSERT INTO t VALUES (1, 9)");
+   const version = { environmentId: "e", packageName: "p", versionId: "1" };
+   const checks = new LiveChecks({
+      observations: await InputObservations.open({
+         listInputObservations: async () => [],
+         putInputObservations: async () => {},
+      }),
+      connections: () => ({
+         settings: () => ({
+            config: { name: "duck", type: "duckdb" } as never,
+            editedAt: new Date(0),
+         }),
+         open: async () => duck,
+      }),
+      describe: describeOutputTypes,
+      intervalMs: () => 900_000,
+   });
+   checks.hold(version, {
+      inputs: [
+         {
+            connectionName: "duck",
+            handle: "t",
+            kind: "table",
+            origin: "inferred",
+            columns: [{ name: "w", type: "number", nativeType: "BIGINT" }],
+            schema: { dialect: "duckdb" },
+         },
+      ],
+   } as unknown as VersionContract);
+   const form = {
+      query: {
+         structRef: { type: "table", connection: "duck", tablePath: "t" },
+         pipeline: [],
+      },
+      contents: {},
+      givens: undefined,
+   };
+   const answers: string[] = [];
+   const ctx = {
+      ...context(["id", "w"]),
+      refusedInput: async () => {
+         const answer = await checks.permitToBuild({
+            version,
+            loadedAt: new Date(0),
+            connectionOf: async () => duck,
+            isStored: () => false,
+            forms: { built: form, written: form },
+         });
+         answers.push(Object.keys(answer)[0]);
+         return "permit" in answer ? undefined : new Error("changed");
+      },
+   };
+   expect(
+      (await build(planned("t", "number"), 1, ctx)).failure,
+   ).toBeUndefined();
+   expect(answers).toEqual(["permit", "permit"]);
+   await duck.runSQL("ALTER TABLE t ALTER w TYPE VARCHAR");
+   const { failure } = await build(planned("t", "number"), 2, ctx);
+   expect(failure).toBeDefined();
+   expect(answers).toEqual(["permit", "permit", "refused"]);
 });
 
 describe("a staged build's check columns", () => {

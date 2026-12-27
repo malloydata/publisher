@@ -54,8 +54,6 @@ export type BindingSourceKind =
    | "run"
    /** A host's build manifest (`manifestLocation`). */
    | "host"
-   /** What the copy a reload replaces bound. */
-   | "replaced"
    /** A simulated build's predicted tables. */
    | "simulated"
    /** Nothing: both tiers revert to live. */
@@ -63,8 +61,6 @@ export type BindingSourceKind =
 
 /** Every site that moves what a loaded copy serves. */
 export type BindSite =
-   | "rebindServeBindingsFromLocalStore"
-   | "rebindFromReplaced"
    | "simulateAndBind"
    | "rebindVersionFromStore"
    | "bindLocalStoreOrLive"
@@ -115,29 +111,6 @@ const NO_GUARDS = {
  * except where a row says why not (`bind_policy.spec.ts`).
  */
 export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
-   // A load's bind of what this server's store holds for the copy. Under
-   // simulation it binds the simulation instead; the plan was derived by
-   // the load itself, so it is not checked again.
-   rebindServeBindingsFromLocalStore: {
-      ...NO_GUARDS,
-      atomicTiers: true,
-      source: "run_store",
-      simulationSkip: true,
-      hostManifestSkip: true,
-      ownerCheck: true,
-      database: "bind",
-      extracts: "non_empty",
-   },
-   // An unversioned reload's bind of what the copy it replaces bound.
-   rebindFromReplaced: {
-      ...NO_GUARDS,
-      atomicTiers: true,
-      source: "replaced",
-      simulationSkip: true,
-      hostManifestSkip: true,
-      database: "bind",
-      extracts: "non_empty",
-   },
    // A watched package's simulated build. The caller binds it only to a
    // copy no host manifest binds.
    simulateAndBind: {

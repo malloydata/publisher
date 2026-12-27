@@ -167,6 +167,7 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | What the release adds to those keys, `publisher-compiler-output/1`, `publisher-version-output/1` and `publisher-written-output/1` (`address/compiler_output.ts`)                | `digest`                                           |
 | A version's inputs hash, `publisher-compile-inputs/1`, and key, `publisher-compiled-version/1` (the same module) | `digest`, the key over primitive 2                 |
 | `publisher-served-revision/1` (the same module); nothing sends it yet                                            | `digest`                                           |
+| What a bind asks a database about its strings, `stringQuestion/1` (`materialization/serve/string_answers.ts`); in memory only | `digest` |
 | LoadFinding `id` (`inputs/binding_check.ts`)                                                                     | `short(sha256Hex(canonicalJson(...)), 16)`         |
 | Extract-bound connection digest, `extract:` (`extracts/extract_binding.ts`)                                      | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | Extract package files (`packageFilesIdentity`, `hashOf`)                                                         | `sha256Stream`, file entries                       |
@@ -247,8 +248,9 @@ A hash on this list keeps its own shape. The reason is also a one-line comment a
 **Malloy's**, not ours: BuildID (`makeDigest(connDigest, sql)`), `sourceID` (`name@url`) and `modelID`. The
 connection digests that feed BuildID stay `makeDigest`.
 
-**Minted, not derived:** the boot id, event ids, statement ids, the server id, build nonces, `servedRevision` and
-`correlationId` are random and not hashes.
+**Minted, not derived:** the boot id, event ids, statement ids, the server id, build nonces and
+`correlationId` are random and not hashes. `servedRevision` was one of them before 0.31.0; it is now derived from the
+version's key and the digest of its bound tables, so equal content behind equal tables has one value.
 
 ## What the ratchet counts
 

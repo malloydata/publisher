@@ -55,6 +55,21 @@ describe("VersionCache", () => {
       expect(loads).toEqual(["p@1.0.0"]);
    });
 
+   it("loads a version again once its copy may not answer any more", async () => {
+      const released: Loaded[] = [];
+      let current = 0;
+      const cache = new VersionCache<Loaded>({
+         load: async () => ({ id: String(++current) }),
+         release: (_pkg, _v, loaded) => void released.push(loaded),
+         isCurrent: (_pkg, _v, { id }) => id === String(current),
+      });
+      const first = await cache.get("p", "1.0.0");
+      expect(await cache.get("p", "1.0.0")).toBe(first);
+      current++;
+      expect(await cache.get("p", "1.0.0")).toEqual({ id: "3" });
+      expect(released).toEqual([first]);
+   });
+
    it("loads different versions in parallel, each served on its own", async () => {
       const { cache, loads, open } = harness();
       const one = cache.get("p", "1.0.0");

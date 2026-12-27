@@ -18,6 +18,7 @@ import {
    invalidBooleanMessage,
    parseBooleanParam,
 } from "../../query_param_utils";
+import { startEnded } from "../../starting";
 import { assertTestSeam } from "../../test_seam";
 export type OperationalState =
    components["schemas"]["ServerStatus"]["operationalState"];
@@ -116,6 +117,7 @@ export function getOperationalState(): OperationalState {
 }
 
 export function markReady(): void {
+   startEnded();
    if (operationalState !== "draining") {
       operationalState = "serving";
       ready = true;
@@ -381,15 +383,6 @@ export async function performGracefulShutdownAfterDrain(
       stopRetention();
    } catch (_error) {
       /* do nothing: stopping a timer never fails a shutdown */
-   }
-
-   try {
-      // No build-plan retry may fire against an environment while the process
-      // exits. Lazy-imported to keep the environment out of this module's graph.
-      const { Environment } = await import("../environment/environment");
-      Environment.cancelAllPlanRefreshes();
-   } catch (_error) {
-      /* do nothing: cancelling retries never fails a shutdown */
    }
 
    try {

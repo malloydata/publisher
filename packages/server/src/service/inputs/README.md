@@ -33,10 +33,12 @@ What it does not do:
 
 ## Interface
 
-**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `check_file.ts`, `check_state.ts`,
+**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts`, `embedded_texts.ts`, `permit.ts`, `permit_proof.ts`, `read_inputs.ts`, `release.ts`,
-`schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts` and `untyped_reads.ts`.
+`duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
+`missing_inputs.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
+`named_contract.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`,
+`untyped_reads.ts` and `version_permits.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -45,6 +47,13 @@ The other outside imports below are ratchet entries in
   `buildContract`, `decodeContract`, `contractForms`, `contractsMalloyText`.
   Used by `environment/`, `package/` (including `load/`) and
   `controller/version.controller.ts`.
+- [`kept_contract.ts`](./kept_contract.ts) and
+  [`missing_inputs.ts`](./missing_inputs.ts): what `GET …/contract` answers,
+  the file that the store keeps or what the version still waits for. Used by
+  `environment/` and `controller/version.controller.ts`.
+- [`named_contract.ts`](./named_contract.ts): reads the contract that a host
+  names by location and hash. [`policy.ts`](./policy.ts): what `inputs.policy`
+  makes of a verdict.
 - [`binding_check.ts`](./binding_check.ts): `checkInferred`,
   `checkReadInput`, the `LoadFinding` constructors, `inputCheckMode`. Used by
   `package/` (including `load/`), `environment/`, `query/model_serving.ts`,
@@ -63,10 +72,21 @@ The other outside imports below are ratchet entries in
 - [`binding_record.ts`](./binding_record.ts): `parseBindingRecord`,
   `recordVerdicts`. Used by `controller/` (package and version),
   `environment/`, and `versions/version_service.ts` (the type).
+- [`build_checks.ts`](./build_checks.ts): the checker as a step of a build asks
+  it, with a check that begins at the step.
 - [`permit.ts`](./permit.ts): `askPermit`, leave to run SQL that reads live
   inputs, or why there is none. [`query_reads.ts`](./query_reads.ts) says what
   a compiled query reads.
   `query/model_serving.ts` asks through its host.
+- [`version_permits.ts`](./version_permits.ts): the permits of one version, and
+  what a query's caller or a run's report hears without one. `package/package.ts`
+  asks through it.
+- [`live_checks.ts`](./live_checks.ts): the server's one checker, over every
+  environment's connections and the contracts of the versions it holds
+  ([`held_inputs.ts`](./held_inputs.ts)). It answers permits, checks a version
+  on request, and says how its inputs stand.
+- [`input_state.ts`](./input_state.ts): what an operator is told of an input, from
+  the checker's state: its row in `GET …/inputs`, and its findings. Pure.
 - [`contract_location.ts`](./contract_location.ts): allowed locations and
   `readContractLocation`. Used by `controller/`, `routes/` and
   `environment/`.
@@ -122,7 +142,7 @@ The other outside imports below are ratchet entries in
   waiting or broken out. Called by `checker.ts` and `input_state.ts`.
 - [`observations.ts`](./observations.ts): `InputObservations`, what checks found of
   each input, read from memory and kept over a restart. Read and written by
-  `checker.ts`; nothing opens it yet.
+  `checker.ts`; `start/live_checks.ts` opens it.
 - [`read_inputs.ts`](./read_inputs.ts): `readInputs`, what many inputs hold now,
   by one read outside any compile: their columns, or gone, or not finished; and
   `nativeTypes`, the read of the types themselves. Called for `checker.ts`.
@@ -154,7 +174,7 @@ The other outside imports below are ratchet entries in
   broken, in two parts: `operatorFinding`, with the connection, table and
   columns; `callerFinding`, with the source's fields that the caller may list,
   or only the source, and a column's type only where the caller may list that
-  column. Pure. Nothing calls it yet.
+  column. Pure.
 - [`affected_fields.ts`](./affected_fields.ts): which of those fields read a
   column.
 - [`native_relation.ts`](./native_relation.ts): how two native types of one
@@ -208,7 +228,7 @@ each check, and a change of one refuses the input though the rest was not read.
 - **Finding** (`LoadFinding`, [`binding_check.ts`](./binding_check.ts)): a
   check's result per input, codes in inputs.md Appendix A. The mode is
   `enforce` (an error finding refuses the input) or `observe` (only
-  reported), from the `refuseOnDrift` setting.
+  reported, but for a source with an access rule), from the `refuseOnDrift` setting.
 - **Verdict** ([`verdict.ts`](./verdict.ts), `InputVerdict`): `bound` or
   `refused`, with a `BindingReason` (`fixture`, `provider`, `environment`,
   `runtime-default`, `refused`, `healed`) and the findings that refused it.
@@ -223,13 +243,11 @@ each check, and a change of one refuses the input though the rest was not read.
 
 **Lifecycle.** Captured at publish (strict by default, from the
 `strictPublish` setting or a request's `strict`: an error finding rejects
-the version). A load of a published version starts from what its last check
-found, and is checked in the background once it serves; so is each version
-that reads a connection an edit changed, and a reload checks before it
-answers. Re-checked on a timer while a check has not finished or a refusal
-a missing table made stands, and when a query's warehouse rejection
-suggests drift (`refusesAnyNew` decides whether a re-check found anything
-new). Healed when a check passes or a host's record says so.
+the version). Checked while queries and builds use it
+([`live_checks.ts`](./live_checks.ts)): on the first query after a load or an
+edit of a connection, by age, beside a query the database rejects, before each
+step of a build, and on request. No timer starts a check. Healed when a check
+passes or a host's record says so.
 
 ## Architecture
 

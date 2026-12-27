@@ -24,7 +24,7 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 import { InputChecker } from "./checker";
 import type { PackageLoadInputs, VersionContract } from "./contract";
@@ -56,7 +56,8 @@ async function load(
       packagePath: packageDir,
       connections: environmentConfig(),
       versionId: "1.0.0",
-      ...(inputs ? { inputs } : {}),
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
    });
    loaded.push(pkg);
    return pkg;
@@ -194,7 +195,7 @@ describe("the checker", () => {
       for (const one of opened) await one.close();
    });
 
-   /** Versions that an older release published: one with a contract, one with none. */
+   /** A version that an older release published. */
    const VERSIONS: [string, (c: VersionContract) => PackageLoadInputs][] = [
       [
          "a contract of 0.30.0",
@@ -202,10 +203,6 @@ describe("the checker", () => {
             contract: { ...contract, capturedBy: { publisher: "0.30.0" } },
             check: "later",
          }),
-      ],
-      [
-         "no contract",
-         () => ({ capture: false, contractAbsent: "no_location" }),
       ],
    ];
    const READINGS: Reading[] = [

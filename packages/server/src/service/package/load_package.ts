@@ -5,8 +5,8 @@
  * How the rest of the server reaches a package and its models:
  * {@link packageFromFolder} loads one from its folder,
  * {@link packageToAnswer} gives the one a request reads, and
- * {@link withModel} one of its models. `service/materialization/` asks its
- * host for a package instead (host.ts).
+ * {@link withModel} one of its models ({@link withModels}, several).
+ * `service/materialization/` asks its host for a package instead (host.ts).
  */
 
 import type { PackageName, VersionRef } from "../core/identity";
@@ -68,15 +68,32 @@ export function packageToAnswer(
    return environment.getPackage(packageName, false, version);
 }
 
+type ReadsModels = Pick<Package, "getModel" | "modelsInUse">;
+
 /**
  * What `run` makes of the model at `modelPath`, undefined when the package
  * has no such file. The model is read only inside `run`: what is needed of it
  * later, `run` returns.
  */
 export async function withModel<R>(
-   pkg: Pick<Package, "getModel">,
+   pkg: ReadsModels,
    modelPath: string,
    run: (model: Model | undefined) => R | Promise<R>,
 ): Promise<R> {
-   return run(pkg.getModel(modelPath));
+   return withModels(pkg, [modelPath], ([model]) => run(model));
+}
+
+/**
+ * {@link withModel} for several files whose models are read against each
+ * other. They are all of one load of the package, never some from before a
+ * reload and some from after, and all in memory until `run` ends.
+ */
+export async function withModels<R>(
+   pkg: ReadsModels,
+   modelPaths: readonly string[],
+   run: (models: (Model | undefined)[]) => R | Promise<R>,
+): Promise<R> {
+   return pkg.modelsInUse
+      ? pkg.modelsInUse.use(modelPaths, run)
+      : run(modelPaths.map((modelPath) => pkg.getModel(modelPath)));
 }

@@ -64,6 +64,11 @@ interface VersionCacheHooks<T> {
     */
    isVersionFault?(error: unknown): boolean;
    /**
+    * Whether `loaded` may answer still. Asked at each {@link VersionCache.get};
+    * one that may not is evicted, and the version is loaded again.
+    */
+   isCurrent?(packageName: string, versionId: string, loaded: T): boolean;
+   /**
     * The version's slot, whose phase this cache moves and whose cause it
     * reports (docs/design/server-domain.md §1.5): the environment's, on the
     * package's node. Without it the cache keeps slots of its own.
@@ -202,8 +207,11 @@ export class VersionCache<T> {
       const k = key(packageName, versionId);
       const ready = this.loaded.get(k);
       if (ready !== undefined) {
-         this.lastUsed.set(k, this.now());
-         return ready;
+         if (this.hooks.isCurrent?.(packageName, versionId, ready) ?? true) {
+            this.lastUsed.set(k, this.now());
+            return ready;
+         }
+         this.evict(packageName, versionId);
       }
       const inFlight = this.loading.get(k);
       if (inFlight) return this.waitFor(inFlight);
