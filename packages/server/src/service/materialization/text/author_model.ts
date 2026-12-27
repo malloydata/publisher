@@ -107,6 +107,33 @@ function authorModelReachContext(
    return { contents, sourceNameById };
 }
 
+/**
+ * `context` with each source of the model that shares its name with another
+ * one too, by its sourceID: the files generated for a model's stored sources
+ * can each declare the same source again.
+ */
+export function withEverySource(
+   context: Pick<AuthorModelLiftContext, "contents" | "sourceNameById">,
+   modelDef: unknown,
+): Pick<AuthorModelLiftContext, "contents" | "sourceNameById"> {
+   const { sourceRegistry } = (modelDef ?? {}) as {
+      sourceRegistry?: Record<
+         string,
+         { entry?: DerivedSourceDef & { sourceID?: unknown; type?: unknown } }
+      >;
+   };
+   const contents = { ...context.contents };
+   const sourceNameById = new Map(context.sourceNameById);
+   for (const { entry } of Object.values(sourceRegistry ?? {})) {
+      const id = entry?.sourceID;
+      if (!entry || typeof id !== "string" || sourceNameById.has(id)) continue;
+      if (entry.type === "source_registry_reference") continue;
+      contents[id] = entry;
+      sourceNameById.set(id, id);
+   }
+   return { contents, sourceNameById };
+}
+
 function buildAuthorModelLiftContext(
    modelDef: unknown,
    readFile: (url: string) => string | undefined,
