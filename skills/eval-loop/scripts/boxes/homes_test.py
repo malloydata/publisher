@@ -106,7 +106,7 @@ HOMES = {
                       "search_reach", "unreached", "reach_refusal", "UNREACHED_WORDS", "ANSWER_KINDS",
                       "attested_sources", "attested_how", "attested_conventions", "CONVENTION_SOURCE",
                       "UNDONE_BY_VERSION", "undone_by",
-                      "OPTION_WRITER_VERSION", "option_writers", "shown_simulation"],
+                      "OPTION_WRITER_VERSION", "option_writers", "HAND_TABLES", "hand_written", "shown_simulation"],
     "compare_rules": ["STABLE_BASE_TRIES", "REGRESSION_FAILS", "REGRESSION_TRIES", "stable_pass",
                       "passed_every_try", "regression", "went_neither", "set_aside", "SERIES_READINGS", "OVERFIT_WORDS",
                       "series_reading", "NO_READING_WORDS", "series_line", "right_every_try", "question_change",

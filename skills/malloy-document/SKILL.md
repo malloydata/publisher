@@ -55,7 +55,7 @@ dimension:
   store_city is city
 ```
 
-**Index what people say, not a code.** When users ask about "Packers" and `team_code` stores `GB`, tag the team name. An indexed code can return a wrong match: with two-letter country codes indexed, a search for "Canada" returned `US`. When the data stores only codes, add a dimension that spells them out and tag that one: `pick 'Ontario' when 'CA-ON'`, and so on, with `else` the code. In one test over state codes, "New York" returned `US-NY` and about ten unrelated codes; over names, each place returned only itself. Say what the codes mean in the code field's `#(doc)`, and tag it only when people type the code.
+**Index what people say, not a code.** When users ask about "Packers" and `team_code` stores `GB`, tag the team name. An indexed code can return a wrong match: with two-letter country codes indexed, a search for "Canada" returned `US`. When the data stores only codes, add a dimension that spells them out and tag that one: `state_name is code ? pick 'Ontario' when 'CA-ON' pick 'New York' when 'US-NY' else code`. In one test over state codes, "New York" returned `US-NY` and about ten unrelated codes; over names, each place returned only itself. Say what the codes mean in the code field's `#(doc)`, and tag it only when people type the code.
 
 **A local index keeps at most 5,000 values per dimension**, the ones on the most rows. A search for a value it left out returns a wrong near match or nothing, never an error. So count the values before you tag:
 

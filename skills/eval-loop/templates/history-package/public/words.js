@@ -1509,8 +1509,21 @@ function rollupNote(b, notes) {
   const slug = (n) => [...new Set(n.grain.map((g) => g.trim()))].sort().map((g) => g.replace(/\W/g, '_')).join('_')
   return tail ? rollups.find((n) => n.source === src && slug(n).startsWith(tail)) : undefined
 }
-/** Option rows without those of tables written by hand (`simulate --tables`, whose folder's name ends so): they are no run's choice. All of them when a run has no other. */
-export const proposedOptions = (rows) => { const own = (rows || []).filter((r) => !String(r.simulation_id ?? '').endsWith('-hand-tables')); return own.length ? own : rows || [] }
+/** Option rows without those of tables written by hand (`hand_written`, latency.malloy): a person would write their source, so they are no run's choice. All of them when there is no other. */
+export const proposedOptions = (rows) => { const own = (rows || []).filter((r) => !isTrue(r.hand_written)); return own.length ? own : rows || [] }
+/**
+ * One query's forecasts (option_rows for_row, the newest simulation first), without the model as it is. `mine`: the
+ * newest simulation of the run's own tables, and any set written by hand that a change wrote. `byHand`: the sets
+ * written by hand in the same run that no change wrote and that would answer the query, fastest first, a time not forecast last.
+ */
+export function queryForecasts(rows) {
+  const all = (rows || []).filter((o) => o.option !== 'baseline')
+  const own = (rows || []).filter((o) => !isTrue(o.hand_written))
+  const run = (own[0] || (rows || [])[0])?.workflow_run_id
+  const hand = all.filter((o) => isTrue(o.hand_written) && o.workflow_run_id === run)
+  return { mine: all.filter((o) => (isTrue(o.hand_written) ? isTrue(o.chosen) && o.workflow_run_id === run : o.simulation_id === own[0]?.simulation_id)),
+    byHand: hand.filter((o) => !isTrue(o.chosen) && isTrue(o.covered) && o.simulation_id === hand[0].simulation_id).sort((a, z) => (a.predicted_ms ?? Infinity) - (z.predicted_ms ?? Infinity) || 0) }
+}
 /**
  * The rows of the newest simulation only, one per source: two simulations of one workflow run share its start time, so
  * the simulation's own replay number (`sim-<replay label>`, whose label ends in -<n>) breaks the tie.
@@ -1518,7 +1531,7 @@ export const proposedOptions = (rows) => { const own = (rows || []).filter((r) =
 export function newestSimulation(rows) {
   const n = (r) => Number(/-(\d+)$/.exec(String(r.simulation_id ?? ''))?.[1] ?? 0)
   const key = (r) => [String(r.simulated_at ?? ''), n(r)]
-  const newest = proposedOptions(rows).reduce((best, r) => { const [t, k] = key(r); return !best || t > best[0] || (t === best[0] && k > best[1]) ? [t, k, r.simulation_id] : best }, null)
+  const newest = (rows || []).reduce((best, r) => { const [t, k] = key(r); return !best || t > best[0] || (t === best[0] && k > best[1]) ? [t, k, r.simulation_id] : best }, null)
   return newest ? rows.filter((r) => r.simulation_id === newest[2]) : []
 }
 /**

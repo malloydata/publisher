@@ -2093,11 +2093,25 @@ test('the targets by source keep the newest simulation, one row a source', async
   const rows = [{ domain: 'checklists', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'checklists', simulation_id: 'sim-l-w_x-5', simulated_at: 't' },
     { domain: 'sites', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'sites', simulation_id: 'sim-l-w_x-5', simulated_at: 't' }]
   assert.deepEqual(newestSimulation(rows).map((r) => [r.domain, r.simulation_id]), [['checklists', 'sim-l-w_x-5'], ['sites', 'sim-l-w_x-5']])
-  // Tables written by hand are simulated later, and are not what the run chooses from.
-  const hand = { domain: 'sites', simulation_id: 'sim-l-w_x-5-hand-tables', simulated_at: 'u' }
-  assert.deepEqual(newestSimulation([hand, ...rows]).map((r) => r.simulation_id), ['sim-l-w_x-5', 'sim-l-w_x-5'])
-  assert.deepEqual(newestSimulation([hand]), [hand])
   assert.deepEqual(newestSimulation([]), [])
+})
+
+test('a query reads the forecasts of the newest simulation the run chooses from, and a source written by hand beside them', async () => {
+  const { queryForecasts, proposedOptions } = await import('./words.js')
+  const row = (simulation_id, option, more = {}) => ({ workflow_run_id: 'w', simulation_id, option, covered: true, predicted_ms: 5, hand_written: simulation_id.endsWith('-hand-tables'), ...more })
+  const hand = [row('sim-2-hand-tables', 'baseline', { covered: false }), row('sim-2-hand-tables', 'unknown', { predicted_ms: null }), row('sim-2-hand-tables', 'slow', { predicted_ms: 9 }), row('sim-2-hand-tables', 'quick'), row('sim-2-hand-tables', 'other', { covered: false })]
+  const own = [row('sim-2', 'baseline', { covered: false }), row('sim-2', 'fastest'), row('sim-1', 'fastest')]
+  const names = (rows) => { const { mine, byHand } = queryForecasts(rows); return [mine, byHand].map((l) => l.map((o) => `${o.simulation_id} ${o.option}`)) }
+  const listed = ['sim-2-hand-tables quick', 'sim-2-hand-tables slow', 'sim-2-hand-tables unknown']
+  assert.deepEqual(names([...hand, ...own]), [['sim-2 fastest'], listed])
+  // A change wrote one: it counts with the run's own. With no simulation of the run's own, it is still by hand.
+  assert.deepEqual(names([{ ...hand[3], chosen: true }, ...own])[0], ['sim-2-hand-tables quick', 'sim-2 fastest'])
+  assert.deepEqual(names(hand), [[], listed])
+  // An older run's are not beside a newer run's.
+  assert.deepEqual(names([...own, { ...hand[3], workflow_run_id: 'v' }])[1], [])
+  assert.deepEqual(names([]), [[], []])
+  assert.deepEqual(proposedOptions([...hand, ...own]), own)
+  assert.deepEqual(proposedOptions(hand), hand)
 })
 
 test('a query a confirm left out of the comparison is listed with why, from its stored status', () => {

@@ -151,7 +151,7 @@ import shared_keys  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
-from boxes import decide_rules, diagnose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules, propose_rules  # noqa: E402
 
 OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
@@ -232,20 +232,17 @@ def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list
     return [n for _, n in sorted(out, reverse=True)]
 
 
-HAND = "-hand-tables"
-
-
 def sim_label(from_run: str, candidate: bool = False, label: str = "", hand: bool = False) -> str:
     """The simulation's label, and so its folder's name: `label`, or `sim-` and the
     replay's own name, never the path it was given by (an absolute --from
     made the folder a path under simulations/). A `--candidate` run ends in
     `-candidate`: it simulates the same replay, and under the baseline's
     name it overwrote the options.json that `R options` had recorded. A
-    `--tables` run (`hand`) ends in HAND for the same reason, under a label
+    `--tables` run (`hand`) ends in HAND_TABLES for the same reason, under a label
     of its own too: the ending is how record.py and the app know that its
     options are not the run's to choose from."""
     out = label or f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
-    return out + HAND if hand and not out.endswith(HAND) else out
+    return out + propose_rules.HAND_TABLES if hand and not propose_rules.hand_written(out) else out
 
 
 CONNECTION_READ = re.compile(r"\b([A-Za-z_]\w*)\.(?:table|sql)\s*\(")
@@ -3957,17 +3954,20 @@ def is_option(o: dict[str, Any], name: str) -> bool:
 def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
                    slow: float, band: float, blocked: list[dict[str, Any]] = ()) -> str | None:
     """The key more slow runs share, or the source an access gate blocks that more of them read, than `fastest` speeds
-    up beyond the noise band, in words (shared_keys, access_gates). None when there is none, or `fastest` is not
-    feasible. With no table to propose there is no `fastest`, and nothing is sped up."""
+    up beyond the noise band, in words (shared_keys, access_gates). None when there is none. When `fastest` does
+    not fit the limits, a blocked source is still said and a shared key is not. With no table to propose there is no `fastest`, and nothing is sped up."""
     best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
-    if not best and any(is_option(o, "fastest") for o in opts) or not (shared or blocked):
-        return None
+    unfit = not best and any(is_option(o, "fastest") for o in opts)
+    if unfit:
+        shared = []
     runs = [(p["count"], p["predicted_ms"] < p["before_ms"] * (1 - band)) for p in preds
             if best and p["option"] == best["option"] and p["before_ms"] > slow]
     sped_up = sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1)
     said = ". ".join(filter(None, (access_gates.beyond_fastest(blocked, sped_up),
                                    shared_keys.beyond_fastest(shared, sped_up, ROW_GRAIN_SHARE)))) or None
-    return said if best or not said else said.replace("fastest speeds up 0%", "no table proposed speeds up any")
+    return said if best or not said else said.replace(
+        "fastest speeds up 0%", "no set of tables that fits the limits speeds up any" if unfit
+        else "no table proposed speeds up any")
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:

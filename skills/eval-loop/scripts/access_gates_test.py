@@ -126,6 +126,9 @@ class AccessGates(unittest.TestCase):
         self.assertIn("fastest speeds up 30% of the slow runs, and 60% of them read visits_here", said)
         self.assertIn("(it reads area)", said)
         self.assertIn('"When an access gate blocks the tables"', said)
+        # A fastest that does not fit the limits speeds nothing up, and the gate still blocks the source.
+        self.assertIn("no set of tables that fits the limits speeds up any of the slow runs, and 60% of them read visits_here",
+                      sim.beyond_fastest([{"option": "fastest", "feasible": False}], [], [], 1000.0, .1, found))
         self.assertIsNone(access_gates.beyond_fastest(found, .6))
         self.assertIsNone(access_gates.beyond_fastest(found[1:], 0), "a joined gate cannot be declared on a new source")
 

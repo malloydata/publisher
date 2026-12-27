@@ -1207,10 +1207,21 @@ def option_writers(candidates: Iterable[dict[str, Any]]) -> dict[tuple[str, str]
                 "candidates": len(cs)} for k, cs in by.items()}
 
 
+# How the name of a simulation of tables an agent wrote by hand ends (`simulate --tables`, simulate.sim_label). Its
+# options are not the run's to choose from. templates/history-package/latency.malloy reads the same ending (hand_written).
+HAND_TABLES = "-hand-tables"
+
+
+def hand_written(simulation: str | None) -> bool:
+    """Whether a simulation scored tables an agent wrote by hand, by its name."""
+    return str(simulation or "").endswith(HAND_TABLES)
+
+
 def shown_simulation(simulations: Iterable[dict[str, Any]], candidates: Iterable[dict[str, Any]]) -> str | None:
     """The simulation one target's domain pages show: the one whose option
     its newest kept latency change wrote, else its newest simulation
-    (`simulated_at`, then its id). None with no simulation."""
+    (`simulated_at`, then its id) that is not of tables written by hand,
+    when there is another. None with no simulation."""
     writer: dict[str, str] = {}
     for c in candidates:
         if c.get("kind") == "latency" and c.get("kept") and c.get("simulation_id"):
@@ -1218,5 +1229,6 @@ def shown_simulation(simulations: Iterable[dict[str, Any]], candidates: Iterable
     sims = list(simulations)
     if not sims:
         return None
+    sims = [s for s in sims if s["simulation_id"] in writer or not hand_written(s["simulation_id"])] or sims
     return max(sims, key=lambda s: (writer.get(s["simulation_id"], ""), str(s.get("simulated_at") or ""),
                                     s["simulation_id"]))["simulation_id"]

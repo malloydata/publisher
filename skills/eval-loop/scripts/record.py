@@ -3247,7 +3247,7 @@ def rebuild_replays(st: State, R: dict[str, list[dict]], events: dict[str, dict[
         st["confirm_n"] = confirm_n
     if R.get("option"):
         ran_ = [r.get("simulation_id") or "" for r in R["option"]]
-        proposed = [s for s in ran_ if not hand_tables(s)]
+        proposed = [s for s in ran_ if not propose_rules.hand_written(s)]
         if proposed:
             st["simulation_id"], st["options_at"] = proposed[-1], base_n
     for c in st.cands().values():
@@ -11089,7 +11089,7 @@ def cmd_candidate(a) -> int:
         ours = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf and o.get("option")]
         known = sorted({o["option"] for o in ours if o.get("simulation_id") == option_simulation(a, st)})
         by_hand = "" if a.simulation else next(
-            (o["simulation_id"] for o in reversed(ours) if o["option"] == a.option and hand_tables(o["simulation_id"])), "")
+            (o["simulation_id"] for o in reversed(ours) if o["option"] == a.option and propose_rules.hand_written(o["simulation_id"])), "")
         if a.option not in known:
             raise Refused(f"--option {a.option} is not an option of this workflow run's stored simulation"
                           + (f" ({option_simulation(a, st)}: {', '.join(known[:12])})" if known else
@@ -16327,12 +16327,6 @@ def miss_code(why: str | None) -> str | None:
     return m[1] if m else None
 
 
-def hand_tables(simulation: str | None) -> bool:
-    """Whether a simulation scored tables an agent wrote (`simulate --tables`), by its name (simulate.sim_label)."""
-    import simulate
-    return str(simulation or "").endswith(simulate.HAND)
-
-
 def option_simulation(a, st: State) -> str:
     """The simulation `R candidate --option` names an option of: --simulation, else the run's."""
     return a.simulation.name if getattr(a, "simulation", None) else st.get("simulation_id") or ""
@@ -16342,7 +16336,7 @@ def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
     """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster,
     or a source an access gate allows no table over (simulate.beyond_fastest). Empty when it says nothing, its folder is gone, or the run opened a
     candidate for a source written by hand, which is what it asks for."""
-    if any(hand_tables(c.get("simulation")) for c in st.cands().values()):
+    if any(propose_rules.hand_written(c.get("simulation")) for c in st.cands().values()):
         return ""
     try:
         folder = folder or workdir(a) / "simulations" / str(st["simulation_id"])
@@ -16366,7 +16360,7 @@ def cmd_options(a) -> int:
         raise Refused(f"no options in {src}: the simulation wrote none.",
                       "R exec -- EVAL simulate --from <replay> again and read its report")
     st.take("option_n")
-    by_hand = hand_tables(a.simulation.name)
+    by_hand = propose_rules.hand_written(a.simulation.name)
     if not by_hand:
         st["simulation_id"] = a.simulation.name
         # The base replay these options were chosen beside (latency_steps).
