@@ -20,7 +20,7 @@ what you may do.
 
 ## Model
 
-**Model:** Opus 5.5 (`claude-opus-5-5`), full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
+**Model:** Opus, full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
 lower tier does not count and is run again.
 
 ## Trigger and input
@@ -53,12 +53,23 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    read its "Red first" section, then run that test yourself in a scratch worktree, at the base
    commit, where it must fail, and at the head, where it must pass. Record both runs (command and
    result) in your report; a fix with no "Red first" section, or whose test passes at the base, is a
-   blocking finding.
+   blocking finding. A security fix shows a neutral test there, where one exists, and
+   keeps the revealing test and both its runs in its private advisory
+   ([the rule](../../../docs/release-process.md#2-build-the-release-branch)): run that test from there,
+   and report its runs, and any finding about it or about a missing neutral test, privately, never on
+   the PR.
 2. **The full review** reads the whole change, walks every item of REVIEW.md's checklist for every
    changed file, and raises every finding in that one review. Also check what the process asks of
    a PR: the upgrade-guide row and changeset for anything user-visible, the plan's Consumers row
    for a wire, reason-value, message or default change, the `cross-platform` label for processes,
    signals, file paths, links or locks ([For PR authors](../../../docs/release-process.md#for-pr-authors)).
+   For an annotation- or API-surface change into a release branch, say whether the PR matches a plan
+   the maintainer approved, naming the plan's row. Read the plan as merged on `main`, never as this PR
+   edits it; a patch's plan does not count. A breaking change outside it, or
+   any other change [the maintainer is asked about](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks)
+   that nobody asked about, is a blocking finding until the maintainer answers. The merge script cannot
+   see a design choice that shapes how the system works, so name any that was not agreed. When the body has a
+   `Design approved:` line, read that comment and say whether the PR is what it approves.
    For any change to stored state (`publisher.db` tables, columns, enum or status strings;
    materialization and extract state; manifests; files under `publisher_data`; stored codes), ask
    whether the previous release can read what this one writes; if not, the change must be staged
@@ -66,14 +77,18 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    (REVIEW.md item 5, "Rollback safety").
 3. **A delta review** reads only the commits since the head you last reviewed. It checks each
    earlier finding against the code now, and comments only on changed lines, with no nits.
+   **A batch** of PRs that share files gets one review, of its range-diffs and conflict resolutions,
+   and one run of the checks
+   ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
-   wrong, which a person decides. A round counts unless every changed line is docs, comments or
+   wrong, which a person decides. A patch's fix stops after
+   [two failed rounds](../../../docs/release-process.md#4-patch-releases). A round counts unless every changed line is docs, comments or
    specs, or you name each code change and why it only narrows behavior (it fails closed). A change
    to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
    delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;
-   a `no` lists the code changes it relies on. A security-path PR and a PR that loosens a gate still
-   go to the maintainer at the end, however their rounds count.
+   a `no` lists the code changes it relies on. A PR that loosens a gate still
+   goes to the maintainer at the end, however its rounds count.
 
 ## Report
 
@@ -89,12 +104,14 @@ self-reported): in a scratch worktree of the head you reviewed (`git worktree ad
 touched files, and the specs for what changed (not the full suites, which run on the branch). Run
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
-own spec; the specs importing a changed module, one hop out) and prints the result block,
+own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers; the specs that read a changed file from disk) and prints the result block,
 `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+A spec file that ran no test prints as `spec:<path>=skipped`: say in your report why it skipped and what covers it, and if only a local database was missing, start it and run again.
 The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Only the maintainer's main session posts it on the PR, as the end of your verdict's
 comment, as it alone posts approvals; you never post it, and neither does the agent that started
-you. It is the one marker `merge-when-green.mjs` needs to merge it, with no human approval. On a
+you. It is the one marker `merge-when-green.mjs` needs to merge it, unless
+[the maintainer is asked](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks). On a
 release-branch PR, posting the marker and marking the PR ready (`gh pr ready <pr>`) are one step,
 so a marked PR is never left as a draft.
 Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
@@ -103,9 +120,19 @@ again at the pinned sha, so a block with a check missing, added or not passed ho
 touches a security path needs the `security-review` skill's marker as well, from a different agent
 ([Security paths](../../../docs/release-process.md#security-paths)).
 
+For a PR that edits a file under `docs/plans/`, read each edit against
+[Plan edits](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks). When every one only
+records, end the marker with ` plan: records-only` (after the checks, before `-->`) and say why in your
+report. Otherwise leave the field out and name the row that changes, so the maintainer is asked.
+
+For a breaking PR whose body has `Design approved:` lines, end the marker with
+` design: <comment id>,<comment id>` (after `plan:`, one id per linked comment) only when the PR is what
+those comments approve. Otherwise leave the field out and say what differs, so the maintainer is asked.
+
 Never edit a comment that carries a marker to update it: post a new comment with the new block. The
-newest marker naming the head decides, and with the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`)
-an edited comment counts for nothing, so an edited block is ignored, not updated.
+newest marker naming the head decides. An edited comment counts for nothing on a PR of ours into `main`,
+for `plan:` and `design:` anywhere, and everywhere with the agent Apps on
+(`PUBLISHER_AGENT_IDENTITY=apps`), so an edited block is ignored, not updated.
 
 ## When a review misses
 
@@ -142,8 +169,8 @@ a staged rollout, is what earns a role more trust (decided 2026-12-20).
 ## Decide, ask, never
 
 - **Decide:** whether a finding is real, its label, and whether a delta is trivial.
-- **Ask** (in the report, for the coordinator's digest): a finding that turns on public behavior,
-  public API shape, a removal, a security property or a consumer contract. Rules:
+- **Ask** (in the report, for the coordinator's digest): a finding that turns on something
+  the maintainer is asked about. Rules:
   [What the agent decides, and what it asks](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks).
 - **Never:** fix the code yourself, approve or merge, review a PR you wrote or helped write, or
   carry a conclusion from the author into your review.

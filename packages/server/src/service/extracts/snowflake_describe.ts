@@ -68,11 +68,10 @@ import {
 export type {
    SnowflakeDescribeSession,
    SnowflakeResultColumn,
-   SnowflakeStatementResult,
 } from "../connections/types/snowflake_session";
 
 /** A type as {@link snowflakeRowTypeText} writes it (`NUMBER(12,2)`, `TIMESTAMP_NTZ(9)`), split. */
-export interface SnowflakeTypeText {
+interface SnowflakeTypeText {
    /** The type's name, upper-cased: `NUMBER`, `TIMESTAMP_NTZ`, `VARCHAR`. */
    readonly base: string;
    /** Its parenthesized arguments, split at the top level: `["12", "2"]`. */

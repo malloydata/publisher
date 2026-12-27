@@ -483,7 +483,7 @@ describe("EXTERNALS", () => {
 
    it("no external entry the server imports reaches a package that is never shipped", async () => {
       const specifiers = externalSpecifiers();
-      expect(specifiers.has("@malloydata/db-duckdb")).toBe(true);
+      expect(specifiers.has("@malloydata/db-bigquery")).toBe(true);
       const reached = await Promise.all(
          [...specifiers].map(async ([specifier, importer]) => ({
             specifier,

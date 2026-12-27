@@ -85,7 +85,7 @@ source: inv is duckdb.sql("select 1 as id, 1 as cust_id, 'i' as rf") extend {
 }
 `;
 
-export interface DbmetaStub {
+interface DbmetaStub {
    table?: string;
    columns?: Record<string, string>;
 }

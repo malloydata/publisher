@@ -58,8 +58,9 @@ Change the model or the measuring instrument in one step, never both.
   or a targeted run on a slice is enough.
 - **The instrument holds still**: the golden, the judge and its prompt, the
   answerer model, its turn cap, effort and skills. Move one of those with the
-  model and the result measures neither. A golden repair mid-improve ends that
-  comparison: measure a new baseline rather than quote a delta across it.
+  model and the result measures neither. When a golden is repaired during an
+  improve run, that question is set aside and the rest are still compared
+  (`keep-rule.md`, "What is counted"). Never quote a delta that counts it.
 - **Name the answerer.** The same set can read very differently on two
   answerer models. No claim about "the agent" means anything until both arms
   name the same answerer.

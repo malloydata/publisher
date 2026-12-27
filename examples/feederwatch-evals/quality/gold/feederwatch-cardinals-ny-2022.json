@@ -17,5 +17,264 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:29:59Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "3c9a00ab33db772b",
+  "query": "run: observations -> { where: species.species_level_code = 'norcar', state_province = 'US-NY', season = 2022 aggregate: birds_counted }\n-> { select: `value` is `birds_counted` }",
+  "costUsd": 0.27051820000000004,
+  "verdict": "confirmed",
+  "why": "The query sums valid Northern Cardinal counts for US-NY in season 2022 (November 2022 to April 2023), which is what the question asks under the stated definitions. The 48,425 total holds up against checks for duplicate rows, species codes, state spelling, dates, nulls and outliers.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: state_province = \"US-NY\", species_code = \"norcar\", observation_date >= @2022-10-01 and observation_date < @2023-07-01 group_by: season, mon is observation_date.month aggregate: b is bird_count.sum(), n is count(), c is count(checklist_id) }",
+    "shows": "Filtering by calendar dates instead of season gives only season 2022 rows from November 2022 to April 2023; the six months sum to 48,425, with one row per checklist in each month.",
+    "rows": [
+     {
+      "season": 2022,
+      "mon": "2023-04-01T00:00:00.000Z",
+      "b": 5392,
+      "n": 2337,
+      "c": 2337
+     },
+     {
+      "season": 2022,
+      "mon": "2023-03-01T00:00:00.000Z",
+      "b": 9034,
+      "n": 2782,
+      "c": 2782
+     },
+     {
+      "season": 2022,
+      "mon": "2023-02-01T00:00:00.000Z",
+      "b": 9865,
+      "n": 2667,
+      "c": 2667
+     },
+     {
+      "season": 2022,
+      "mon": "2023-01-01T00:00:00.000Z",
+      "b": 9905,
+      "n": 2817,
+      "c": 2817
+     },
+     {
+      "season": 2022,
+      "mon": "2022-12-01T00:00:00.000Z",
+      "b": 8699,
+      "n": 2822,
+      "c": 2822
+     },
+     {
+      "season": 2022,
+      "mon": "2022-11-01T00:00:00.000Z",
+      "b": 5530,
+      "n": 2345,
+      "c": 2345
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"US-NY\", species_code = \"norcar\", season = 2022 group_by: site_id, observation_date aggregate: n is count(), b is bird_count.sum(), mx is bird_count.max() } -> { aggregate: site_days is count(), dup is count() {where: n > 1}, b2 is b.sum(), deduped is mx.sum() }",
+    "shows": "Only 3 of 15,767 site-days have more than one row, and they account for just 9 birds, so no join is inflating the total.",
+    "rows": [
+     {
+      "site_days": 15767,
+      "dup": 3,
+      "b2": 48425,
+      "deduped": 48416
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = 'US-NY', species_code = 'norcar', season = 2022 group_by: site_id, observation_date aggregate: n is count(), c is count(checklist_id), lo is bird_count.min(), hi is bird_count.max() having: n > 1 }",
+    "shows": "Those 3 repeated site-days are separate checklists with different IDs, and the model says birds seen on two checklists count twice.",
+    "rows": [
+     {
+      "site_id": "L3166131",
+      "observation_date": "2023-03-04T00:00:00.000Z",
+      "n": 2,
+      "c": 2,
+      "lo": 3,
+      "hi": 3
+     },
+     {
+      "site_id": "L12864491",
+      "observation_date": "2023-02-09T00:00:00.000Z",
+      "n": 2,
+      "c": 2,
+      "lo": 4,
+      "hi": 4
+     },
+     {
+      "site_id": "L21408069",
+      "observation_date": "2022-11-13T00:00:00.000Z",
+      "n": 2,
+      "c": 2,
+      "lo": 2,
+      "hi": 2
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"US-NY\", species_code = \"norcar\", season = 2022 group_by: bird_count aggregate: n is count() }",
+    "shows": "Counts per checklist run from 1 to 30, with no nulls and no impossible outliers.",
+    "rows": [
+     {
+      "bird_count": 2,
+      "n": 5857
+     },
+     {
+      "bird_count": 1,
+      "n": 3863
+     },
+     {
+      "bird_count": 3,
+      "n": 1822
+     },
+     {
+      "bird_count": 4,
+      "n": 1410
+     },
+     {
+      "bird_count": 5,
+      "n": 744
+     },
+     {
+      "bird_count": 6,
+      "n": 603
+     },
+     {
+      "bird_count": 7,
+      "n": 381
+     },
+     {
+      "bird_count": 8,
+      "n": 321
+     },
+     {
+      "bird_count": 10,
+      "n": 200
+     },
+     {
+      "bird_count": 9,
+      "n": 159
+     },
+     {
+      "bird_count": 12,
+      "n": 100
+     },
+     {
+      "bird_count": 11,
+      "n": 84
+     },
+     {
+      "bird_count": 14,
+      "n": 58
+     },
+     {
+      "bird_count": 15,
+      "n": 36
+     },
+     {
+      "bird_count": 13,
+      "n": 32
+     },
+     {
+      "bird_count": 16,
+      "n": 28
+     },
+     {
+      "bird_count": 18,
+      "n": 19
+     },
+     {
+      "bird_count": 17,
+      "n": 17
+     },
+     {
+      "bird_count": 20,
+      "n": 16
+     },
+     {
+      "bird_count": 19,
+      "n": 7
+     },
+     {
+      "bird_count": 26,
+      "n": 3
+     },
+     {
+      "bird_count": 21,
+      "n": 3
+     },
+     {
+      "bird_count": 22,
+      "n": 3
+     },
+     {
+      "bird_count": 24,
+      "n": 2
+     },
+     {
+      "bird_count": 30,
+      "n": 1
+     },
+     {
+      "bird_count": 29,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: species_level_code = 'norcar' or common_name ~ '%Northern Cardinal%' group_by: species_code, common_name, species_level_code aggregate: n is count() }",
+    "shows": "Only two codes roll up to Northern Cardinal, norcar and its subspecies group norcar1, and the species-level filter covers both.",
+    "rows": [
+     {
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "species_level_code": "norcar",
+      "n": 1
+     },
+     {
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "species_level_code": "norcar",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022, species.common_name ~ '%Northern Cardinal%', state_province ~ '%NY%' or state_province ~ '%XX%' or state_province is null or state_province = 'US-' group_by: state_province, species_code aggregate: b is bird_count.sum(), n is count(), ids is count(checklist_id) }",
+    "shows": "Matching on common name instead of code also gives 48,425 birds on 15,770 distinct checklists for US-NY, which is the only New York spelling; 'XX-' rows are unknown locations and are rightly left out.",
+    "rows": [
+     {
+      "state_province": "US-NY",
+      "species_code": "norcar",
+      "b": 48425,
+      "n": 15770,
+      "ids": 15770
+     },
+     {
+      "state_province": "XX-",
+      "species_code": "norcar",
+      "b": 123,
+      "n": 71,
+      "ids": 71
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

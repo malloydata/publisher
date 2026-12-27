@@ -82,22 +82,13 @@ class Help(unittest.TestCase):
         # It once needed --set first, so no script's flags were reachable.
         import contextlib
         import io
-        for verb in (["run"], ["replay"], ["serve"], ["serve", "truth"], ["check"], ["history"], ["runs"]):
+        for verb in (["run"], ["replay"], ["serve"], ["serve", "truth"], ["check"], ["runs"]):
             with self.subTest(verb=verb):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
                     entry.main([*verb, "--help"])
                 self.assertEqual(e.exception.code, 0)
                 self.assertIn("--set", out.getvalue())
-
-
-    def test_hosted_history_says_it_comes_from_the_host_s_skill(self):
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = entry.main(["hosted-history", "--set", "x"])
-        self.assertEqual(code, 2)
-        self.assertIn("hosted history comes from your host's skill", err.getvalue())
-        self.assertIn("eval.py ingest", err.getvalue())
 
 
 

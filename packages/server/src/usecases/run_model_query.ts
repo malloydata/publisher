@@ -20,6 +20,7 @@ import type { Model } from "../service/package/model";
 import { QueryPrivileges } from "../service/query/model_query_request";
 import type { Package } from "../service/package/package";
 import type { ModelQueryMetadataInput } from "../service/connections/query_metadata";
+import { assertResultTagCopies } from "../service/core/annotations/tag_copies";
 import { filterPublisherOwnedRenderLogs } from "../service/reports/report_manifest";
 import {
    type EnvironmentName,
@@ -36,7 +37,7 @@ import { statementTimeoutFor } from "../settings/registry/timeouts";
  * Loaded packages bypass the package-load admission gate, so this is the only
  * guard for query traffic on a hot pod.
  */
-export async function admitQueryEnvironment(
+async function admitQueryEnvironment(
    environmentStore: PackageLookup,
    environmentName: EnvironmentName,
 ): Promise<Environment> {
@@ -85,7 +86,7 @@ export async function resolveQueryModel(
    };
 }
 
-export interface ModelQueryRequest {
+interface ModelQueryRequest {
    sourceName?: string;
    queryName?: string;
    query?: string;
@@ -126,6 +127,8 @@ export async function runModelQuery(
                abortSignal,
                queryMetadataInput: request.queryMetadataInput,
                responseShape: request.shape,
+               // REST sends no zones, so none are worked out for it.
+               columnTimezones: request.surface === "mcp",
             },
             QueryPrivileges.of({
                bypassFilters: request.bypassFilters,
@@ -146,6 +149,7 @@ export async function runModelQuery(
    );
    // Render-tag validation reads the FULL Malloy result: the tags live in its
    // schema annotations, which the flat rows do not carry.
+   assertResultTagCopies(outcome.result);
    const renderLogs = filterPublisherOwnedRenderLogs(
       validateRenderTags(outcome.result),
       pkg.getModel(modelPath)?.carriesReportTag() ?? false,

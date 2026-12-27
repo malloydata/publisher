@@ -78,7 +78,7 @@ export function withAvailable<T>(
 }
 
 /** One step down the ladder of views a reply is cut to: what it keeps, and the least it can weigh. */
-export interface Rung {
+interface Rung {
    /** Named in the note of the next step, as "the <view> view would be N characters". */
    view: string;
    /** A floor on the reply's size, such as the JSON of the sets it carries; over the limit, the rung is skipped unmeasured. */

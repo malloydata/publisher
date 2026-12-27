@@ -5,7 +5,9 @@ SPDX-License-Identifier: MIT
 
 # Binding unification: one decision, one delivery
 
-> **Status: design, decided; nothing here ships yet.** This page sets the target for how a query
+> **Status: design, decided; built in part.** The rule it serves is in [bindings](design/bindings.md).
+> On `main`: PR A, the binding store and its pin (#2540), and K-E, a generation for every build
+> (#2770). M0 is on hold, and P1 to P4 are not built. This page sets the target for how a query
 > finds the table that answers it, for stored tables and extracts alike, and the sequence of pull
 > requests that gets there. The decisions it records are made. It has one open decision, marked
 > **decision pending**, one open design question, and two placeholder PR names, marked
@@ -80,6 +82,7 @@ flowchart LR
 - Every handle the query may read has one `Resolution`: bind (fresh or stale), live, or refused
   with a reason.
 - Built tables (`stored:` handles), extract generations and refusals are all handles in it (K-A).
+  Inputs join it in this design; today their verdicts are held apart ([bindings](design/bindings.md#two-kinds-of-binding)).
 - Every reader reads the store: each leg, the extract path, the path report, `/status` and the
   inputs routes.
 

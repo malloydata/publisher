@@ -236,9 +236,11 @@ const BIGQUERY_IMPROPER_PATH = /^Improper table path\b/;
 /**
  * DuckDB -- the sandbox, and the Azure and DuckLake connections built on it --
  * rejects rather than resolving empty, so a missing table arrives as a thrown
- * catalog error. These two cover the three shapes it produces for an absent
- * object: a missing table, a missing schema behind a table lookup, and a missing
- * catalog on a three-part path.
+ * catalog error. DuckDB 2.0 words all three shapes of an absent object as
+ * `Catalog Error: Table with name … does not exist`: a missing table, a
+ * missing schema behind a table lookup (`… because schema "s" does not
+ * exist`), and a missing catalog on a three-part path (`… because schema
+ * "c.s" does not exist`; 1.x said `Binder Error: Catalog "c" does not exist`).
  *
  * Deliberately not `Catalog Error: .* does not exist`: DuckDB words a missing
  * EXTENSION the same way ("Table Function with name read_csv does not exist!"),
@@ -251,13 +253,11 @@ const BIGQUERY_IMPROPER_PATH = /^Improper table path\b/;
  */
 const DUCKDB_TABLE_NOT_FOUND =
    /^Catalog Error: Table with name .+ does not exist/;
-const DUCKDB_CATALOG_NOT_FOUND = /^Binder Error: Catalog .+ does not exist/;
 
 function driverErrorToPublisherError(message: string): Error {
    if (
       BIGQUERY_NOT_FOUND.test(message) ||
-      DUCKDB_TABLE_NOT_FOUND.test(message) ||
-      DUCKDB_CATALOG_NOT_FOUND.test(message)
+      DUCKDB_TABLE_NOT_FOUND.test(message)
    ) {
       return new TableNotFoundError(message);
    }
@@ -608,7 +608,7 @@ function metadataTablePath(
 
 /** The extra parts a table read may include (its `include` query parameter). */
 export const TABLE_INCLUDES = ["collations"] as const;
-export type TableInclude = (typeof TABLE_INCLUDES)[number];
+type TableInclude = (typeof TABLE_INCLUDES)[number];
 
 /**
  * `table` with a collation read merged in: each column the read names gains
@@ -732,7 +732,7 @@ function withUnlistedMember<C extends { name?: string }>(
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */
-export interface TableMetadataOptions {
+interface TableMetadataOptions {
    /**
     * False: a connection whose stats are counted (DuckDB) answers DuckDB's
     * row-group estimate, banded, rather than count, or `unsupported` for a

@@ -28,7 +28,7 @@ import * as path from "path";
 import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
 
 /** Why an entry was removed from a staged tree. */
-export type DroppedReason =
+type DroppedReason =
    /**
     * A link that leads to no file or directory inside the package: out of
     * it, to nothing, or back into itself. One reason for all three, so what
@@ -89,7 +89,7 @@ async function linksAndSpecials(
 }
 
 /** A regular file as it was when resolved: copied only while it still is that file. */
-export interface ResolvedFile {
+interface ResolvedFile {
    file: string;
    dev: number;
    ino: number;
@@ -102,8 +102,8 @@ export interface ResolvedFile {
  * held to: a link to a directory is copied whole, so links to links
  * multiply, and without a bound a few dozen of them fill the disk.
  */
-export const NORMALIZE_ENTRY_LIMIT = 100_000;
-export const NORMALIZE_BYTE_LIMIT = 8 * 1024 ** 3;
+const NORMALIZE_ENTRY_LIMIT = 100_000;
+const NORMALIZE_BYTE_LIMIT = 8 * 1024 ** 3;
 
 /** Answered (413) when the copies a tree's links make pass a limit. */
 function tooLarge(limits: {

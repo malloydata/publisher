@@ -103,7 +103,9 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
     if error is None:
         ids = entity_ids(payload or {})
         ranked = {"entityIds": ids, "hits": entity_hits(payload or {}), "resultCount": len(ids),
-                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {})}
+                  "docTokens": doc_tokens(payload or {}), "cards": cards_of(payload or {}),
+                  # The stored values it carried, per field (measure_rules.values_of).
+                  **measure_rules.values_of(payload)}
     mode = payload.get("retrieval") if isinstance(payload, dict) else None
     warnings = payload.get("warnings") if isinstance(payload, dict) else None
     extra: dict[str, Any] = {}

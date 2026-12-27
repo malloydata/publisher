@@ -142,7 +142,7 @@ class JudgeSample(unittest.TestCase):
             seen.append(a.judge_model)
             return {"verdict": next(it)}
         with mock.patch.object(cj.score_answer, "run_judge", judge), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
                           "--out", str(out), *extra])
@@ -162,9 +162,9 @@ class JudgeSample(unittest.TestCase):
                          [("match", True, True), ("needs_human", True, False)])
         self.assertEqual(r["unstable"], 1)
 
-    def test_a_held_out_answer_is_named_without_its_verdicts(self):
+    def test_a_held_out_answer_is_counted_and_never_named(self):
         # Paid run 9, item 7: the conductor reads this output, and may not learn how a held-out question
-        # was answered. The line still says whether the judge agreed with itself.
+        # was answered, nor whether the judge agreed with itself on it. The report file still says.
         import contextlib
         import io
         from unittest import mock
@@ -172,19 +172,39 @@ class JudgeSample(unittest.TestCase):
         said = io.StringIO()
         votes = {"q0": iter(["match", "match"]), "q1": iter(["no_match", "match"])}
         with mock.patch.object(cj.score_answer, "run_judge", lambda c, *a: {"verdict": next(votes[c["qid"]])}), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
             cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
                      "--out", str(self.root / "r.json")])
         lines = {x.split()[1]: x for x in said.getvalue().splitlines() if x.split()[:1] in (["same"], ["changed"])}
         self.assertIn("recorded match (confidence 9) got match/match", lines["q0"])
-        self.assertIn("changed q1", lines["q1"])
-        self.assertIn("held out: its verdicts are not shown", lines["q1"])
-        self.assertNotIn("match", lines["q1"])
+        self.assertEqual(list(lines), ["q0"])
+        self.assertNotIn("q1", said.getvalue())
+        self.assertIn("1 held out judged again too: never named, counted in the totals below", said.getvalue())
+        self.assertEqual({x["qid"] for x in json.loads((self.root / "r.json").read_text())["rows"]}, {"q0", "q1"})
 
     def test_a_judge_named_on_the_line_wins(self):
         _, r, seen = self.check(["match"] * 4, "--judge-model", "opus")
         self.assertEqual(set(seen), {"opus"})
+
+    def left_out(self, cj, qid, judge):
+        """What the same capped check says it left when `qid` is held out."""
+        import contextlib
+        import io
+        from unittest import mock
+        cases = self.set / "cases.jsonl"
+        was = cases.read_text()
+        cases.write_text("".join(json.dumps({"qid": q, "split": "holdout" if q == qid else "dev"}) + "\n"
+                                 for q in ("q0", "q1")))
+        said = io.StringIO()
+        with mock.patch.object(cj.score_answer, "run_judge", judge), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
+                mock.patch.object(cj, "estimate", lambda *a: (0.4, 0.5)), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                     "--max-cost-usd", "0.5"])
+        cases.write_text(was)
+        return said.getvalue().split("so ")[-1].split(". Fix")[0]
 
     def test_it_stops_at_its_cost_cap_and_names_what_it_did_not_judge(self):
         import contextlib
@@ -195,13 +215,14 @@ class JudgeSample(unittest.TestCase):
         judge = lambda *a, **k: {"verdict": "match", "judge_cost_usd": 0.3}  # noqa: E731
         # The estimate fit the cap; the judge cost more than it said.
         with mock.patch.object(cj.score_answer, "run_judge", judge), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 mock.patch.object(cj, "estimate", lambda *a: (0.4, 0.5)), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
                           "--out", str(out), "--max-cost-usd", "0.5"])
         r = json.loads(out.read_text())
         (left,) = r["notJudged"]
+        self.assertEqual(self.left_out(cj, left, judge), "1 answer(s) were not judged again: 1 held out")
         self.assertEqual((rc, r["sampled"], r["costUsd"], r["maxCostUsd"], {left, r["rows"][0]["qid"]}),
                          (1, 1, 0.6, 0.5, {"q0", "q1"}))
         self.assertIn(f"stopped at the cost cap: the judge has cost $0.60, at or over --max-cost-usd 0.5, "
@@ -214,7 +235,7 @@ class JudgeSample(unittest.TestCase):
         from unittest import mock
         out, said, judged = self.root / "r.json", io.StringIO(), []
         with mock.patch.object(cj.score_answer, "run_judge", lambda *a, **k: judged.append(1)), \
-                mock.patch.object(cj.rb, "served_model_path", lambda *a: None), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
                 mock.patch.object(cj, "estimate", lambda *a: (4.01, 6.03)), \
                 contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--out", str(out),

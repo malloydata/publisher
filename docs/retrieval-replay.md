@@ -162,7 +162,7 @@ bun test --timeout 200000 tests/component/retrieval_replay
 
 It takes a few seconds. CI runs it with the other component specs (`bun run test:component`):
 in the `Linux: server component` jobs of `.github/workflows/cross-platform-tests.yml` on every pull
-request, and in the macOS and Windows legs of the same workflow (nightly, on a pull request labelled
+request, and in the macOS and Windows legs of the same workflow (nightly, once at merge for a pull request labelled
 `cross-platform`, and before a release). There is no separate job. Fixtures are loaded with LF line
 endings whatever the checkout did, and snapshots are compared with LF line endings.
 

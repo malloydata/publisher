@@ -39,7 +39,7 @@ import {
 } from "./governed_runnable";
 
 /** The options a build's compile takes, as Malloy names them. */
-export type BuildOptions = NonNullable<
+type BuildOptions = NonNullable<
    Parameters<QueryMaterializer["getPreparedResult"]>[0]
 >;
 
@@ -65,7 +65,7 @@ export async function buildSQL(
 }
 
 /** A build's statement: its SQL, the connection it runs on, its result's shape. */
-export interface BuildStatement {
+interface BuildStatement {
    readonly sql: string;
    readonly connectionName: string;
    readonly resultExplore: PreparedResult["resultExplore"];

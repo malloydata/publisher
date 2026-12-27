@@ -22,6 +22,8 @@ import {
    trackedRunIds,
 } from "../../../storage/duckdb/run_lease";
 import { initializeSchema } from "../../../storage/duckdb/schema";
+import type { MaterializationHost } from "../host";
+import { MaterializationService } from "./materialization_service";
 import {
    RUN_TIMED_OUT_ERROR,
    RunLifecycle,
@@ -177,6 +179,46 @@ describe("stopping a run stuck in an await that ignores its abort", () => {
       );
       // Its watchdog went with it.
       expect(timers.timeouts.size).toBe(0);
+   });
+});
+
+describe("another process taking the store", () => {
+   it("aborts every run in this process", async () => {
+      // Through the service, so the store's word reaches the runs.
+      let takenOver!: () => void;
+      const service = new MaterializationService({
+         storageManager: {
+            getRepository: () => repository,
+            onStoreTakenOver: (listener: () => void) => {
+               takenOver = listener;
+            },
+         },
+      } as unknown as MaterializationHost);
+      const { lifecycle } = service as unknown as { lifecycle: RunLifecycle };
+      const signals: AbortSignal[] = [];
+      const settles: Promise<void>[] = [];
+      for (const name of ["one", "two"]) {
+         const run = await repository.createMaterialization(ENV_ID, name);
+         settles.push(
+            new Promise<void>((resolve) =>
+               lifecycle.runInBackground(
+                  run.id,
+                  (signal) =>
+                     new Promise<void>((_, reject) => {
+                        signals.push(signal);
+                        signal.addEventListener("abort", () =>
+                           reject(new Error("aborted")),
+                        );
+                     }),
+                  resolve,
+               ),
+            ),
+         );
+      }
+      takenOver();
+      await Promise.all(settles);
+      expect(signals.map((s) => s.aborted)).toEqual([true, true]);
+      expect(lifecycle.runsInFlight).toBe(0);
    });
 });
 

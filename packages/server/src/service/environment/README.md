@@ -82,6 +82,9 @@ not `module_public.mjs`.
   The queue a connection edit's build-plan refreshes run through, with a
   concurrency bound, retry with backoff of a re-derivation the load pool
   failed, and close. Nothing in it outlives the process.
+- **Input checks** ([`input_check_queue.ts`](./input_check_queue.ts)). The
+  queue of the background checks of versions' inputs, bounded in all and per
+  connection.
 - **Status snapshot** ([`status_snapshot.ts`](./status_snapshot.ts)). Each
   versioned package's registry rows and `latest`, kept current after every
   write so a `/status` poll reads no database.
@@ -90,8 +93,8 @@ not `module_public.mjs`.
 
 - **Composition.** `environment.ts` and `package_node.ts` are the only
   composers (R18). `version_slot.ts` imports nothing in this directory. The
-  coordinators (`binding/`, `plan_refresh_queue.ts`, `status_snapshot.ts`)
-  import neither each other nor the composers, and hold no aggregate state
+  coordinators (`binding/`, `plan_refresh_queue.ts`, `input_check_queue.ts`,
+  `status_snapshot.ts`) import neither each other nor the composers, and hold no aggregate state
   of their own.
 - **Locks**, outermost first
   ([server-domain.md §2](../../../../../docs/design/server-domain.md#2-locks)):

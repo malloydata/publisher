@@ -49,7 +49,7 @@ export function fixedDigest(connectionName: string): string {
 }
 
 /** The stored identity every golden address is computed with, per connection. */
-export function fixedIdentity(connectionName: string): string {
+function fixedIdentity(connectionName: string): string {
    return `golden-identity:${connectionName}`;
 }
 

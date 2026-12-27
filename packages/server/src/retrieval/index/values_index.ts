@@ -54,7 +54,11 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
-import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
+import {
+   QueryTimeoutError,
+   ServiceUnavailableError,
+   SourceRefusedError,
+} from "../../errors";
 import { logger } from "../../logger";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../../service/core/identity";
@@ -79,7 +83,7 @@ import { withPackageSandboxUse } from "../../service/duckdb/package_sandbox_use"
 import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** One stored value of one dimension. */
-export interface IndexedValue {
+interface IndexedValue {
    value: string;
    normalized: string;
    /** Rows holding the value; 0 for a value a doc lists. */
@@ -188,7 +192,7 @@ export async function lockedSourcesFor(
 }
 
 /** A whole partition key as text, or undefined when a part is missing. */
-export function partitionKeyText(
+function partitionKeyText(
    parts: readonly unknown[],
    types: readonly string[],
 ): string | undefined {
@@ -345,12 +349,12 @@ const NGRAM_MIN_OVERLAP = 0.5;
  * needs its own numbers.
  */
 /** Lowest cosine a value may have to match a phrase by meaning. */
-export const MEANING_FLOOR = 0.5;
+const MEANING_FLOOR = 0.5;
 /** The floor for a phrase of at most MEANING_SHORT_CHARS letters and digits. */
 export const MEANING_SHORT_FLOOR = 0.7;
 const MEANING_SHORT_CHARS = 3;
 /** A value more than this below the phrase's best value does not match. */
-export const MEANING_MARGIN = 0.15;
+const MEANING_MARGIN = 0.15;
 /** Most distinct values one phrase matches by meaning. */
 const MEANING_MAX_VALUES = 20;
 
@@ -727,7 +731,8 @@ export interface ValueBuildReport {
    /**
     * `#(index)` dimensions whose read was refused for a reason that clears on
     * its own: the server was at its concurrent-query cap, or the read timed
-    * out, or the build's read budget ran out before it. Their values are
+    * out, its source's input is not checked yet, or the build's read budget
+    * ran out before it. Their values are
     * missing from this build, and the engine rebuilds the index after a
     * cool-down that doubles each time (engine_state.ts), reading only these.
     * Any other failed read is in `skipped`, since reading again would fail
@@ -741,7 +746,10 @@ export interface ValueBuildReport {
 function isTransientReadFailure(error: unknown): boolean {
    return (
       error instanceof ServiceUnavailableError ||
-      error instanceof QueryTimeoutError
+      error instanceof QueryTimeoutError ||
+      // Refused only until its version's inputs are checked.
+      (error instanceof SourceRefusedError &&
+         error.finding.code === "load-check-incomplete")
    );
 }
 
@@ -1071,12 +1079,6 @@ export async function buildValueIndex(args: {
    // every stored read.
    if (args.db && args.read && !args.shouldStop?.()) {
       try {
-         await saveValues(
-            args.db,
-            args.read.environmentName,
-            args.read.packageName,
-            values,
-         );
          await saveReads(
             args.db,
             args.read.environmentName,
@@ -1085,7 +1087,7 @@ export async function buildValueIndex(args: {
          );
       } catch (error) {
          logger.warn(
-            "[get_context fcj] The value index could not be written to its table",
+            "[get_context fcj] The value reads could not be written to their table",
             {
                error: error instanceof Error ? error.message : String(error),
             },
@@ -1299,47 +1301,5 @@ export async function saveReads(
    }
    await db.transaction(async (tx) => {
       await writeRowDiff(tx, READ_SPEC, environmentName, packageName, rows);
-   });
-}
-
-const VALUE_SPEC: RowDiffSpec = {
-   table: "dimension_values",
-   keyColumns: ["dimension_key", "value", "origin"],
-   valueColumns: [{ name: "normalized" }, { name: "count" }],
-   stampColumns: ["updated_at"],
-};
-
-/**
- * Make the package's stored values equal this build's, as a diff in one
- * transaction. The natural key is (dimension, value, origin), the same one the
- * build dedupes on; the table declares no primary key for it.
- * @internal exported for the specs
- */
-export async function saveValues(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-   values: readonly IndexedValue[],
-): Promise<void> {
-   const seen = new Set<string>();
-   const rows: DesiredRow[] = [];
-   for (const v of values) {
-      const id = `${v.dimension}\u0000${v.value}\u0000${v.origin}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      rows.push({
-         key: [v.dimension, v.value, v.origin],
-         params: [v.normalized, v.count],
-      });
-   }
-   const now = new Date().toISOString();
-   await db.transaction(async (tx) => {
-      await writeRowDiff(
-         tx,
-         { ...VALUE_SPEC, stampParams: [now] },
-         environmentName,
-         packageName,
-         rows,
-      );
    });
 }

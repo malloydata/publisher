@@ -63,7 +63,7 @@ import { keptValues } from "./judge";
 import { fieldOf, type Field } from "./fields";
 
 /** What {@link limitPicks} reads of a picked field. */
-export interface PickedField {
+interface PickedField {
    /** The source whose card the field is on. */
    sourceKey: string;
    /** Reached through a join from that source (box 4's joined offer, or a joined copy the model holds). */
@@ -103,7 +103,7 @@ export function limitPicks(
 }
 
 /** Most date fields one source returns for a period the question names. */
-export const PERIOD_FIELDS_PER_SOURCE = 1;
+const PERIOD_FIELDS_PER_SOURCE = 1;
 /** The mark on a date field returned for a period the question names. */
 export const PERIOD_FIELD_REASON =
    "A date or time field of this source, returned because the question names a period.";
@@ -118,7 +118,7 @@ const GATED_LOOKUP_LIMIT = 2_000;
 const GATED_LOOKUP_TIMEOUT_MS = 8_000;
 
 /** Box 6's answer, before paging. */
-export interface Formatted {
+interface Formatted {
    /** Every card, in box 5's order. */
    sources: SourceCard[];
    clusters: unknown[];
@@ -150,7 +150,7 @@ function entityAt(node: CatalogNode, modelPath: string) {
  * The sentence a field reached through a join carries. No article depends
  * on the source's name ("a row of order_items", never "a order_items row").
  */
-export function populationNote(home: string, path: string): string {
+function populationNote(home: string, path: string): string {
    return `Reached from ${home} through ${path}, a left join: a row of ${home} with no match keeps a null here, so grouping or counting by it follows ${home}'s rows.`;
 }
 
@@ -505,7 +505,7 @@ export async function format(args: FormatArgs): Promise<Formatted> {
  * sources its own search found. Box 5 asks no pick call about them; every
  * one of them that box 6 serves is a result of the target, in served order.
  */
-export function sourceTargetHits(
+function sourceTargetHits(
    index: FcjIndex,
    grouped: Grouped,
    targets: readonly Target[],
@@ -549,10 +549,7 @@ function matchedValuesFor(
  * checked against fields picked for it: fields whose values are not in the
  * index (not tagged #(index), or read under an access gate).
  */
-export function uncheckedExamplesWarning(
-   target: Target,
-   field: string,
-): string {
+function uncheckedExamplesWarning(target: Target, field: string): string {
    const examples = (target.exampleValues ?? []).map((v) => JSON.stringify(v));
    const list =
       examples.length === 1

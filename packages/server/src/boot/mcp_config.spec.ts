@@ -9,6 +9,7 @@ import * as path from "path";
 import { logger } from "../logger";
 import {
    addCommand,
+   addCommandWithToken,
    ensureMcpConfig,
    logMcpConfigOutcome,
    MCP_CONFIG_FILENAME,
@@ -1014,5 +1015,14 @@ describe("resolveBoundPort", () => {
 
    it("falls back when there is no address at all", () => {
       expect(resolveBoundPort(null, 4040)).toBe(4040);
+   });
+});
+
+describe("addCommandWithToken", () => {
+   it("reads the token from $PUBLISHER_TOKEN, double-quoted, never a token", () => {
+      const line = addCommandWithToken("http://127.0.0.1:4040/mcp");
+      expect(line).toBe(
+         `claude mcp add --transport http malloy 'http://127.0.0.1:4040/mcp' --header "Authorization: Bearer $PUBLISHER_TOKEN"`,
+      );
    });
 });

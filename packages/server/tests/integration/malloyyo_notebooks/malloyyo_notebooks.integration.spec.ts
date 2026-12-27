@@ -219,7 +219,7 @@ describe("Linear .malloy reports through the real server (E2E)", () => {
             "utf8",
          );
          const tagLine = text
-            .split("\n")
+            .split(/\r?\n/)
             .findIndex((line) => line.startsWith("## artifact"));
          for (const scope of ["file", "package"]) {
             const { problems } = await compile(PLAIN, report, text, scope);

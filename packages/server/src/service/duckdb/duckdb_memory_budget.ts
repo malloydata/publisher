@@ -43,7 +43,7 @@ import {
 const DUCKDB_DEFAULT_LIMIT_FRACTION = 0.8;
 
 /** What the sum is made of: counts by owner, and the cap of each kind. */
-export interface DuckDBMemoryCommitmentInput {
+interface DuckDBMemoryCommitmentInput {
    /** Open instances by owner (`openDuckDBInstancesByOwner`). */
    instancesByOwner: ReadonlyMap<string, number>;
    /**

@@ -17,6 +17,9 @@ import {
   defaultGh,
   defaultGit,
   FIX_WINDOW_MINUTES,
+  HELD_POST_MINUTES,
+  LANDING_DRY_RUN,
+  macsNeverStarted,
   newMemo,
   nextBisect,
   openRevert,
@@ -24,6 +27,8 @@ import {
   prOf,
   RED_PAUSE_HOURS,
   report,
+  stickyFailures,
+  SUITE_RUNS_READ,
   watchBranch,
   withFirstFailure,
 } from "./branch-watch.mjs";
@@ -176,15 +181,31 @@ describe("branchState", () => {
     ).toMatchObject({ culprit: { sha: "c1" }, fixPending: false });
     const calls: string[] = [];
     branchApi((args: string[]) => {
-      calls.push(args[1]);
-      return "0";
+      calls.push(args[2]);
+      return "";
     }).activeRuns("abc");
     expect(calls).toEqual(
       ["queued", "in_progress", "waiting", "requested", "pending"].map(
         (st) =>
-          `repos/{owner}/{repo}/actions/runs?head_sha=abc&status=${st}&per_page=1`,
+          `repos/{owner}/{repo}/actions/runs?head_sha=abc&status=${st}&per_page=100`,
       ),
     );
+  });
+  it("does not count a landing dry run still going as a pending fix", () => {
+    const dry = JSON.stringify({ name: LANDING_DRY_RUN, event: "push" });
+    const ci = JSON.stringify({ name: "CI", event: "push" });
+    const runs = (args: string[]) =>
+      args[2].includes("status=queued")
+        ? `${dry}\n`
+        : args[2].includes("status=in_progress")
+          ? `${dry}\n${ci}\n`
+          : "";
+    expect(branchApi(runs).activeRuns("abc")).toBe(1);
+    expect(
+      branchApi((args: string[]) =>
+        args[2].includes("status=queued") ? dry : "",
+      ).activeRuns("abc"),
+    ).toBe(0);
   });
   it("treats a failed check being re-run as failed, not green", () => {
     const a = api([
@@ -235,6 +256,309 @@ describe("branchState", () => {
     expect(
       branchState({ branch: "release/0.29", api: a, now: NOW }).state,
     ).toBe("green");
+  });
+  it("holds a path-filtered suite's red against the newer merges that never ran it", () => {
+    const C = "Connection Integration Tests";
+    const conn = (done: string): Check => ({
+      ...bad(done, C),
+      url: "https://github.com/o/r/actions/runs/77/job/1",
+    });
+    const rows: [string, string, Check[]][] = [
+      ["c3", "feat: c (#3)", [ok()]],
+      ["c2", "feat: b (#2)", [ok()]],
+      ["c1", "feat: a (#1)", [ok(), conn("2026-12-20T19:00:00Z")]],
+      ["c0", "feat: z (#0)", [ok(), ok(C)]],
+    ];
+    // Without the runs, the newest commit decides: green, read no further.
+    const plain = api(rows);
+    expect(
+      branchState({ branch: "release/0.29", api: plain, now: NOW }),
+    ).toMatchObject({ state: "green", at: "c3" });
+    expect(plain.read).toEqual(["c3"]);
+    // Its workflow's newest run on the branch failed at c1: red, culprit c1.
+    const held = {
+      ...api(rows),
+      failedRuns: () => [{ sha: "c1", run: "77" }],
+    };
+    const s = branchState({ branch: "release/0.29", api: held, now: NOW });
+    expect(s).toMatchObject({
+      state: "red",
+      failingAt: "c3",
+      checks: [C],
+      bounded: true,
+      culprit: { sha: "c1" },
+    });
+    expect(held.read).toEqual(["c3", "c2", "c1", "c0"]);
+    // A run of it that passed on a newer merge ends the hold.
+    const cleared = api([["c4", "fix: d (#4)", [ok(), ok(C)]], ...rows]);
+    expect(
+      branchState({
+        branch: "release/0.29",
+        api: { ...cleared, failedRuns: () => [] },
+        now: NOW,
+      }).state,
+    ).toBe("green");
+    // A commit with no checks of its own carries nothing; a check of the
+    // failing run's own name on a newer commit replaces the carry.
+    expect(
+      stickyFailures(
+        [
+          { sha: "c3", checks: [] },
+          { sha: "c2", checks: [ok(C)] },
+          { sha: "c1", checks: [conn("2026-12-20T19:00:00Z")] },
+        ],
+        [{ sha: "c1", run: "77" }],
+      ).map((e: { checks: Check[] }) => e.checks.map((c) => c.state)),
+    ).toEqual([[], ["pass"], ["fail"]]);
+    // A pending check of the name does not end the carry: the merge after it
+    // still carries the red until a finished report replaces it.
+    expect(
+      stickyFailures(
+        [
+          { sha: "c3", checks: [ok()] },
+          { sha: "c2", checks: [running(C)] },
+          { sha: "c1", checks: [conn("2026-12-20T19:00:00Z")] },
+        ],
+        [{ sha: "c1", run: "77" }],
+      ).map((e: { checks: Check[] }) => e.checks.map((c) => c.state)),
+    ).toEqual([["pass", "fail"], ["pending"], ["fail"]]);
+  });
+  it("reads each watched workflow's verdict from its own runs, page by page", () => {
+    type Run = {
+      sha: string;
+      run: number;
+      attempt?: number;
+      event?: string;
+      status?: string;
+      conclusion?: string | null;
+    };
+    const done = (sha: string, run: number, conclusion: string): Run => ({
+      sha,
+      run,
+      conclusion,
+    });
+    const filler = (n: number, conclusion = "cancelled") =>
+      Array.from({ length: n }, (_, k) => done("cx", 1000 + k, conclusion));
+    const read = (
+      byWorkflow: Record<string, Run[]>,
+      attempts: Record<string, string> = {},
+      jobs: Record<string, [string, string][]> = {},
+    ) => {
+      const calls: string[] = [];
+      const gh = (args: string[]) => {
+        const url = args.find((x) => x.startsWith("repos/"))!;
+        calls.push(url);
+        const job = url.match(/runs\/(\d+)\/jobs/);
+        if (job)
+          return (jobs[job[1]] ?? [])
+            .map(([name, conclusion]) =>
+              JSON.stringify({
+                name: "Cross Platform Tests" + name,
+                conclusion,
+                run_attempt: 1,
+                html_url: "https://github.com/o/r/actions/runs/" + job[1],
+              }),
+            )
+            .join("\n");
+        const att = url.match(/runs\/(\d+)\/attempts\/(\d+)/);
+        if (att) return attempts[`${att[1]}/${att[2]}`] ?? "";
+        const m = url.match(/workflows\/([^/]+)\/runs\?.*&page=(\d+)/)!;
+        const page = Number(m[2]);
+        return (byWorkflow[m[1]] ?? [])
+          .slice((page - 1) * 100, page * 100)
+          .map((r) =>
+            JSON.stringify({
+              attempt: 1,
+              event: "push",
+              status: "completed",
+              ...r,
+            }),
+          )
+          .join("\n");
+      };
+      return {
+        calls,
+        failed: branchApi(gh).failedRuns(
+          "release/0.29",
+          Object.keys(byWorkflow),
+          3,
+        ),
+      };
+    };
+    // Newest verdict per workflow: a cancelled run and a PR run are no verdict,
+    // a dispatch is; a timed-out run is red; a green one holds nothing.
+    const a = read({
+      "a.yml": [done("c3", 9, "cancelled"), done("c1", 7, "failure")],
+      "b.yml": [
+        { ...done("c3", 6, "failure"), event: "pull_request" },
+        { ...done("c2", 5, "success"), event: "workflow_dispatch" },
+        done("c1", 4, "failure"),
+      ],
+      "c.yml": [done("c0", 3, "timed_out")],
+    });
+    expect(a.failed).toEqual([
+      { workflow: "a.yml", sha: "c1", run: "7" },
+      { workflow: "c.yml", sha: "c0", run: "3" },
+    ]);
+    expect(a.calls).toEqual(
+      ["a.yml", "b.yml", "c.yml"].map(
+        (w) =>
+          `repos/{owner}/{repo}/actions/workflows/${w}/runs?branch=release%2F0.29&per_page=100&page=1`,
+      ),
+    );
+    // A verdict past the first page is read from the next one.
+    const paged = read({ "a.yml": [...filler(100), done("c1", 7, "failure")] });
+    expect(paged.failed).toEqual([{ workflow: "a.yml", sha: "c1", run: "7" }]);
+    expect(paged.calls.length).toBe(2);
+    // None within the pages read, with more pages left: out of reach.
+    expect(read({ "a.yml": filler(300) }).failed).toEqual([
+      { workflow: "a.yml", unreachable: true },
+    ]);
+    // A workflow that never ran on the branch holds nothing.
+    expect(read({ "a.yml": filler(5) }).failed).toEqual([]);
+    // A re-run in progress stands for its run: a red one stays red; a green or
+    // cancelled one is no verdict until it finishes, never an older red, and
+    // never read as red.
+    const rerun = (prev: string) =>
+      read(
+        {
+          "a.yml": [
+            {
+              sha: "c1",
+              run: 7,
+              attempt: 2,
+              status: "in_progress",
+              conclusion: null,
+            },
+            done("c0", 6, "failure"),
+          ],
+        },
+        { "7/1": prev },
+      ).failed;
+    expect(rerun("failure")).toEqual([
+      { workflow: "a.yml", sha: "c1", run: "7" },
+    ]);
+    for (const prev of ["success", "cancelled"]) {
+      expect(rerun(prev)).toEqual([
+        { workflow: "a.yml", sha: "c1", run: "7", rerunning: true },
+      ]);
+    }
+    // A cross-platform run that passed with its suite skipped (a merge that is
+    // not sensitive) is no verdict: the older red stands. One whose suite ran
+    // is the verdict.
+    const X = "cross-platform-nightly.yml";
+    const platform = (newest: [string, string][]) =>
+      read(
+        { [X]: [done("c2", 8, "success"), done("c1", 7, "failure")] },
+        {},
+        { "8": newest, "7": [[" / a", "failure"]] },
+      ).failed;
+    expect(platform([["", "skipped"]])).toMatchObject([
+      {
+        workflow: X,
+        sha: "c1",
+        run: "7",
+        failed: [{ name: "Cross Platform Tests / a", state: "fail" }],
+      },
+    ]);
+    expect(platform([[" / a", "success"]])).toEqual([]);
+    // A fresh run in progress says nothing: the verdict before it stands.
+    expect(
+      read({
+        "a.yml": [
+          { sha: "c2", run: 8, status: "in_progress", conclusion: null },
+          done("c1", 7, "cancelled"),
+          done("c0", 6, "success"),
+        ],
+      }).failed,
+    ).toEqual([]);
+  });
+  it("holds when a suite's verdict or its red commit is out of reach", () => {
+    const C = "Connection Integration Tests";
+    const rows: [string, string, Check[]][] = Array.from(
+      { length: 120 },
+      (_, k): [string, string, Check[]] => [
+        `c${120 - k}`,
+        `x (#${120 - k})`,
+        [ok()],
+      ],
+    );
+    rows[105][2] = [
+      ok(),
+      {
+        ...bad("2026-12-20T01:00:00Z", C),
+        url: "https://github.com/o/r/actions/runs/77/job/1",
+      },
+    ];
+    // A red 105 merges back, past HELD_REACH: held, not dropped.
+    const far = api(rows);
+    const s = branchState({
+      branch: "release/0.29",
+      api: {
+        ...far,
+        failedRuns: () => [{ workflow: "c.yml", sha: rows[105][0], run: "77" }],
+      },
+      now: NOW,
+    });
+    expect(s).toMatchObject({
+      state: "pending",
+      held: [
+        `c.yml: red at ${rows[105][0]}, past 100 commits; clear it with: gh workflow run c.yml --ref release/0.29`,
+      ],
+    });
+    expect(report("release/0.29", s)).toContain("merges held");
+    expect(report("release/0.29", s)).toContain(
+      "gh workflow run c.yml --ref release/0.29",
+    );
+    // Within reach, though past the default depth of 20: red (no older pass of
+    // the suite in reach, so nothing is reverted).
+    const near = rows.slice(60);
+    const t = branchState({
+      branch: "release/0.29",
+      api: {
+        ...api(near),
+        failedRuns: () => [{ sha: rows[105][0], run: "77" }],
+      },
+      now: NOW,
+    });
+    expect(t).toMatchObject({
+      state: "red",
+      checks: [C],
+      failingAt: near[0][0],
+      bounded: false,
+    });
+    // A suite with no verdict within reach holds too.
+    expect(
+      branchState({
+        branch: "release/0.29",
+        api: {
+          ...api(rows.slice(0, 3)),
+          failedRuns: () => [{ workflow: "a.yml", unreachable: true }],
+        },
+        now: NOW,
+      }),
+    ).toMatchObject({
+      state: "pending",
+      held: [
+        "a.yml: no verdict within reach; clear it with: gh workflow run a.yml --ref release/0.29",
+      ],
+    });
+    // A re-run in progress holds, naming the run it waits for.
+    expect(
+      branchState({
+        branch: "release/0.29",
+        api: {
+          ...api(rows.slice(0, 3)),
+          failedRuns: () => [
+            { workflow: "a.yml", sha: "c9", run: "5", rerunning: true },
+          ],
+        },
+        now: NOW,
+      }),
+    ).toMatchObject({
+      state: "pending",
+      held: ["a.yml: waiting for the re-run of run 5 at c9 to finish"],
+    });
   });
   it("is pending with no finished run in reach", () => {
     expect(
@@ -293,6 +617,583 @@ describe("branchApi", () => {
         .firstParents("release/0.29", 10)
         .map((c) => c.sha),
     ).toEqual(["m", "s2", "s1"]);
+  });
+});
+
+describe("a pull request's runs on the branch's commits", () => {
+  // The open landing PR's head is the branch's tip, so its runs land there too.
+  const DOCS = "Docs checks";
+  const PLATFORM =
+    "Cross Platform Tests / Platform: (windows-latest) server (1/4)";
+  const NIGHTLY = "cross-platform-nightly.yml";
+  type Run = {
+    id: number;
+    event: string;
+    branch?: string;
+    status?: string;
+  };
+  const PUSH: Run = { id: 1, event: "push" };
+  const LANDING: Run = { id: 2, event: "pull_request" };
+  /** A check run of workflow run `suite` (its suite has the same id here), or of an App with none. */
+  const check = (
+    name: string,
+    conclusion: string,
+    suite: number,
+    at = "2026-12-20T10:00:00Z",
+  ) => ({
+    name,
+    status: "completed",
+    conclusion,
+    started_at: at,
+    completed_at: at,
+    check_suite: { id: suite },
+    html_url: `https://github.com/o/r/actions/runs/${suite}/job/1`,
+  });
+  type Commit = {
+    sha: string;
+    title?: string;
+    parents?: string[];
+    checks: ReturnType<typeof check>[];
+    runs: Run[];
+  };
+  /** A fake `gh` over commits, newest first, and the nightly's failed push runs. */
+  const gh =
+    (commits: Commit[], failed: { sha: string; id: number }[] = []) =>
+    (args: string[]) => {
+      const url = args.find((a) => a.startsWith("repos/"))!;
+      const of = commits.find((c) => url.includes(c.sha));
+      const out = (rows: unknown[]) =>
+        rows.map((r) => JSON.stringify(r)).join("\n");
+      const jobs = /\/actions\/runs\/(\d+)\/jobs/.exec(url);
+      if (jobs)
+        return out(
+          commits
+            .flatMap((c) => c.checks)
+            .filter((c) => c.check_suite.id === Number(jobs[1]))
+            .map((c) => ({ ...c, run_attempt: 1 })),
+        );
+      // Without filter=all GitHub answers the newest attempt of each check.
+      if (url.includes("/check-runs"))
+        return out(
+          url.includes("filter=all")
+            ? of!.checks
+            : of!.checks.filter(
+                (c, i, all) =>
+                  !all
+                    .slice(i + 1)
+                    .some(
+                      (x) =>
+                        x.name === c.name &&
+                        x.check_suite.id === c.check_suite.id,
+                    ),
+              ),
+        );
+      if (url.includes("/statuses")) return "";
+      if (url.includes("/actions/runs?head_sha=")) {
+        const status = /status=(\w+)/.exec(url)?.[1];
+        return out(
+          of!.runs
+            .filter((r) => !status || r.status === status)
+            .map((r) => ({
+              name: "build",
+              suite: r.id,
+              event: r.event,
+              branch: r.branch ?? "release/0.30",
+            })),
+        );
+      }
+      if (url.includes(`/workflows/${NIGHTLY}/runs`))
+        return out(
+          failed.map((f) => ({
+            sha: f.sha,
+            run: f.id,
+            attempt: 1,
+            event: "push",
+            status: "completed",
+            conclusion: "failure",
+          })),
+        );
+      if (url.includes("/workflows/")) return "";
+      return out(
+        commits.map((c, i) => ({
+          sha: c.sha,
+          title: c.title ?? `feat: x (#${i + 1})`,
+          date: "2026-12-20T09:00:00Z",
+          parents: c.parents ?? (commits[i + 1] ? [commits[i + 1].sha] : []),
+        })),
+      );
+    };
+  const stateOf = (commits: Commit[], failed?: { sha: string; id: number }[]) =>
+    branchState({
+      branch: "release/0.30",
+      api: branchApi(gh(commits, failed)),
+      now: NOW,
+    });
+
+  it("does not read a landing PR's failure as the branch's", () => {
+    expect(
+      stateOf([
+        {
+          sha: "tip",
+          checks: [
+            check(DOCS, "success", 1),
+            check(DOCS, "failure", 2, "2026-12-20T11:00:00Z"),
+            check("only on the PR", "failure", 2),
+          ],
+          runs: [PUSH, LANDING],
+        },
+      ]),
+    ).toMatchObject({ state: "green", at: "tip" });
+  });
+  it("keeps a push run's failure red when the PR's later run of that check passed", () => {
+    expect(
+      stateOf([
+        {
+          sha: "tip",
+          checks: [
+            check(DOCS, "failure", 1),
+            check(DOCS, "success", 2, "2026-12-20T11:00:00Z"),
+          ],
+          runs: [PUSH, LANDING],
+        },
+      ]),
+    ).toMatchObject({ state: "red", checks: [DOCS] });
+  });
+  it("counts every other check on a squash or a sync merge: a dispatch, the merge queue, CodeQL on the branch, an App", () => {
+    const failing: [string, Run[]][] = [
+      ["a dispatch", [PUSH, { id: 3, event: "workflow_dispatch" }]],
+      ["the merge queue", [PUSH, { id: 3, event: "merge_group" }]],
+      ["CodeQL on the branch", [PUSH, { id: 3, event: "dynamic" }]],
+      ["an App, with no workflow run", [PUSH]],
+    ];
+    for (const parents of [["old"], ["old", "main1"]])
+      for (const [name, runs] of failing)
+        expect(
+          stateOf([
+            {
+              sha: "tip",
+              parents,
+              checks: [check(DOCS, "success", 1), check(name, "failure", 3)],
+              runs: [...runs, LANDING],
+            },
+          ]),
+        ).toMatchObject({ state: "red", checks: [name] });
+  });
+  it("leaves out CodeQL's run on a PR, whose event is `dynamic`", () => {
+    expect(
+      stateOf([
+        {
+          sha: "tip",
+          checks: [check(DOCS, "success", 1), check("Analyze", "failure", 4)],
+          runs: [PUSH, { id: 4, event: "dynamic", branch: "refs/pull/7/head" }],
+        },
+      ]).state,
+    ).toBe("green");
+  });
+  it("still carries a platform failure onto a tip whose push run skipped the suite, whatever the PR's run says", () => {
+    const s = stateOf(
+      [
+        {
+          sha: "tip",
+          checks: [
+            check(DOCS, "success", 1),
+            check(DOCS, "failure", 2),
+            check(PLATFORM, "success", 2, "2026-12-20T12:00:00Z"),
+          ],
+          runs: [PUSH, LANDING],
+        },
+        {
+          sha: "old",
+          checks: [check(DOCS, "success", 5), check(PLATFORM, "failure", 6)],
+          runs: [
+            { id: 5, event: "push" },
+            { id: 6, event: "push" },
+          ],
+        },
+      ],
+      [{ sha: "old", id: 6 }],
+    );
+    expect(s).toMatchObject({
+      state: "red",
+      failingAt: "tip",
+      checks: [PLATFORM],
+    });
+  });
+  it("keeps a red tip red while all its jobs are re-run", () => {
+    const failed = check(DOCS, "failure", 1);
+    const again = {
+      ...check(DOCS, "", 1, "2026-12-20T12:00:00Z"),
+      status: "in_progress",
+      conclusion: null,
+      completed_at: null,
+    };
+    const old = { sha: "old", checks: [check(DOCS, "success", 5)], runs: [] };
+    const tip = (...checks: unknown[]) =>
+      stateOf([{ sha: "tip", checks: checks as never, runs: [PUSH] }, old]);
+    expect(tip(failed, again)).toMatchObject({
+      state: "red",
+      failingAt: "tip",
+      checks: [DOCS],
+    });
+    expect(
+      tip(failed, check(DOCS, "success", 1, "2026-12-20T12:00:00Z")).state,
+    ).toBe("green");
+  });
+  it("does not count a PR's run still going as a pending fix", () => {
+    const active = (r: Run) =>
+      branchApi(gh([{ sha: "tip", checks: [], runs: [r] }])).activeRuns("tip");
+    expect(active({ ...LANDING, status: "in_progress" })).toBe(0);
+    expect(active({ ...PUSH, status: "in_progress" })).toBe(1);
+  });
+});
+
+describe("a platform roll-up that failed for want of Mac machines", () => {
+  const P = "Cross Platform Tests / Platform: ";
+  const ROLLUP = `${P}(macOS, Windows)`;
+  const mac = (n: number) =>
+    `${P}(macos-latest) server (${n}/3)${n === 3 ? ", SDK, Console, skills, examples, scripts, CLI" : ""}`;
+  const win = (n: number) => `${P}(windows-latest) server (${n}/4)`;
+  const WIN_CLIENTS = `${P}(windows-latest) SDK, Console, skills, examples, scripts, CLI`;
+  type Job = {
+    name: string;
+    conclusion: string;
+    run_attempt: number;
+    runner_id: number | null;
+    labels: string[];
+    steps: unknown[] | null;
+  };
+  const labels = (name: string) => [
+    /macos-latest|windows-latest/.exec(name)?.[0] ?? "ubuntu-latest",
+  ];
+  const ran = (name: string, conclusion: string, run_attempt = 1): Job => ({
+    name,
+    conclusion,
+    run_attempt,
+    runner_id: 1000223680,
+    labels: labels(name),
+    steps: [{}, {}],
+  });
+  /** As GitHub reports a job no machine took: runner 0, or null in a re-run. */
+  const lost = (
+    name: string,
+    run_attempt = 1,
+    runner_id: number | null = 0,
+  ): Job => ({
+    ...ran(name, "cancelled", run_attempt),
+    runner_id,
+    steps: [],
+  });
+  const windows = (attempt = 1, first = "success") => [
+    ran(win(1), first, attempt),
+    ...[win(2), win(3), win(4), WIN_CLIENTS].map((n) =>
+      ran(n, "success", attempt),
+    ),
+  ];
+  // Real runs, as the jobs API answered on 2026-12-23.
+  const RUN_51227044613 = [
+    ...windows(),
+    lost(mac(1)),
+    lost(mac(2)),
+    ran(mac(3), "success"),
+    ran(ROLLUP, "failure"),
+  ];
+  const RUN_51153703575 = [
+    ...windows(1, "failure"),
+    lost(mac(1)),
+    ran(mac(2), "success"),
+    lost(mac(3)),
+    ran(ROLLUP, "failure"),
+    ...windows(2, "failure"),
+    lost(mac(1), 2, null),
+    ran(mac(2), "success", 2),
+    lost(mac(3), 2),
+    ran(ROLLUP, "failure", 2),
+  ];
+
+  it("ignores run 51227044613, whose two missing Mac jobs never got a machine", () => {
+    expect(macsNeverStarted(RUN_51227044613)).toBe(true);
+  });
+  it("counts run 51153703575, whose Windows job failed beside the missing Macs", () => {
+    expect(macsNeverStarted(RUN_51153703575)).toBe(false);
+  });
+  it("counts anything but a Mac that never started", () => {
+    const but = (...js: Job[]) => [
+      ...RUN_51227044613.filter((j) => !js.some((x) => x.name === j.name)),
+      ...js,
+    ];
+    for (const jobs of [
+      but(ran(mac(1), "failure")),
+      but(ran(mac(1), "timed_out")),
+      but(ran(mac(1), "cancelled")), // cancelled while running
+      but({ ...lost(mac(1)), steps: null }), // not reported
+      but({ ...lost(mac(1)), runner_id: 1000223680 }), // it had a machine
+      but(lost(win(1))), // no Windows machine
+      but(ran(ROLLUP, "failure"), ran("Platform-sensitive merge?", "failure")),
+      but(ran(mac(1), "success"), ran(mac(2), "success")), // nothing explains it
+      but(ran(mac(1), "failure"), lost(mac(1), 2, null)), // failed, then no machine
+      [],
+    ])
+      expect(macsNeverStarted(jobs)).toBe(false);
+    expect(
+      macsNeverStarted(but(ran(mac(1), "success"), lost(mac(1), 2, null))),
+    ).toBe(true);
+  });
+
+  // The branch: the platform workflow's runs, newest first; two may share a commit.
+  type Tip = {
+    sha: string;
+    run: number;
+    jobs: Job[] | Error;
+    conclusion?: string;
+    status?: string;
+    attempt?: number;
+    /** Every annotation on its cancelled jobs that ran. */
+    notes?: string[];
+  };
+  const stateOf = (commits: Tip[]) => {
+    const out = (rows: unknown[]) =>
+      rows.map((r) => JSON.stringify(r)).join("\n");
+    const jobsOf = (c: Tip) => {
+      if (c.jobs instanceof Error) throw c.jobs;
+      const html_url = `https://github.com/o/r/actions/runs/${c.run}/job/1`;
+      return c.jobs.map((j) => ({ ...j, id: c.run, html_url }));
+    };
+    const gh = (args: string[]) => {
+      const url = args.find((a) => a.startsWith("repos/"))!;
+      const of = commits.filter((c) => url.includes(c.sha));
+      const run = commits.find((c) => url.includes(`/actions/runs/${c.run}/`));
+      // As GitHub answers: one page (5 jobs here) without --paginate, and the
+      // newest attempt alone without filter=all.
+      if (run) {
+        const jobs = jobsOf(run);
+        const newest = Math.max(...jobs.map((j) => j.run_attempt));
+        return out(
+          jobs
+            .filter(
+              (j) => url.includes("filter=all") || j.run_attempt === newest,
+            )
+            .slice(0, args.includes("--paginate") ? undefined : 5),
+        );
+      }
+      const noted = /\/check-runs\/(\d+)\/annotations/.exec(url);
+      if (noted)
+        return out(
+          commits.find((c) => c.run === Number(noted[1]))!.notes ?? [],
+        );
+      if (url.includes("/check-runs")) {
+        return out(
+          of.flatMap((c) => {
+            // A run's checks start in the order of the runs.
+            const at = new Date(NOW - 3.6e7 + c.run * 1000).toISOString();
+            const jobs = Array.isArray(c.jobs) ? c.jobs : RUN_51227044613;
+            const last = Math.max(...jobs.map((j) => j.run_attempt));
+            return [
+              ran("npx test", "success", last),
+              ...jobs.filter((j) => j.run_attempt === last),
+            ].map((j) => ({
+              name: j.name,
+              status: "completed",
+              conclusion: j.conclusion,
+              started_at: at,
+              completed_at: at,
+              check_suite: { id: c.run },
+              html_url: `https://github.com/o/r/actions/runs/${c.run}/job/1`,
+            }));
+          }),
+        );
+      }
+      if (url.includes("/statuses")) return "";
+      if (url.includes("/actions/runs?head_sha="))
+        return out(
+          of.map((c) => ({
+            suite: c.run,
+            event: "push",
+            branch: "release/0.30",
+          })),
+        );
+      if (url.includes("/workflows/cross-platform-nightly.yml/runs"))
+        return out(
+          commits.map((c) => ({
+            sha: c.sha,
+            run: c.run,
+            attempt: c.attempt ?? 1,
+            event: "push",
+            status: c.status ?? "completed",
+            conclusion: c.status ? null : (c.conclusion ?? "failure"),
+          })),
+        );
+      if (url.includes("/workflows/")) return "";
+      const shas = [...new Set(commits.map((c) => c.sha))];
+      return out(
+        shas.map((sha, i) => ({
+          sha,
+          title: `feat: x (#${i + 1})`,
+          date: "2026-12-20T09:00:00Z",
+          parents: shas[i + 1] ? [shas[i + 1]] : [],
+        })),
+      );
+    };
+    return branchState({
+      branch: "release/0.30",
+      api: branchApi(gh),
+      now: NOW,
+    });
+  };
+  const TIP = { sha: "tip", run: 11, jobs: RUN_51227044613 };
+
+  it("reads the branch green on such a run, and red on a failed Windows job", () => {
+    expect(stateOf([TIP]).state).toBe("green");
+    expect(stateOf([{ ...TIP, jobs: RUN_51153703575 }])).toMatchObject({
+      state: "red",
+      checks: [win(1), ROLLUP],
+    });
+  });
+  it("lets such a run clear an older Windows failure it passed, roll-up included", () => {
+    expect(
+      stateOf([TIP, { sha: "old", run: 12, jobs: RUN_51153703575 }]).state,
+    ).toBe("green");
+  });
+  it("still carries an older Mac failure past a run whose Macs never started", () => {
+    const jobs = [
+      ...windows(),
+      ran(mac(1), "failure"),
+      ran(mac(2), "success"),
+      ran(mac(3), "success"),
+      ran(ROLLUP, "failure"),
+    ];
+    expect(stateOf([TIP, { sha: "old", run: 12, jobs }])).toMatchObject({
+      state: "red",
+      failingAt: "tip",
+      checks: [mac(1)],
+    });
+  });
+  /** A platform run whose jobs all passed but those given. */
+  const suite = (...js: Job[]) => [
+    ...[...windows(), ...[1, 2, 3].map((n) => ran(mac(n), "success"))].filter(
+      (j) => !js.some((x) => x.name === j.name),
+    ),
+    ...js,
+    ran(ROLLUP, js.length ? "failure" : "success"),
+  ];
+  const at = (sha: string, run: number, jobs: Job[], conclusion?: string) => ({
+    sha,
+    run,
+    jobs,
+    conclusion,
+  });
+  // Merge A fails Mac 1; at the newest merge, C, that job got no machine.
+  const A = at("mergeA", 1, suite(ran(mac(1), "failure")));
+  const C = at("mergeC", 3, suite(lost(mac(1))));
+  const RED_FROM_A = {
+    state: "red",
+    failingAt: "mergeC",
+    checks: [mac(1)],
+    failed: [{ url: "https://github.com/o/r/actions/runs/1/job/1" }],
+  };
+  it("keeps a failed Mac job red past newer red runs that got no machine for it", () => {
+    for (const jobs of [
+      suite(ran(win(1), "failure"), lost(mac(1))),
+      suite(ran(mac(2), "failure"), lost(mac(1))), // a Mac job C passes
+      suite(ran(mac(1), "cancelled")), // cancelled while running: no result
+    ])
+      expect(stateOf([C, at("mergeB", 2, jobs), A])).toMatchObject(RED_FROM_A);
+    // However many runs in between, wholly cancelled ones included.
+    const between = Array.from({ length: 6 }, (_, i) =>
+      i % 2
+        ? at("between" + i, 20 - i, suite(lost(mac(1))))
+        : at("between" + i, 20 - i, [lost(win(1)), lost(mac(1))], "cancelled"),
+    );
+    expect(stateOf([C, ...between, A])).toMatchObject(RED_FROM_A);
+  });
+  // As job 157122164730 was annotated.
+  const TIMED_OUT = [
+    "The operation was canceled.",
+    "The job has exceeded the maximum execution time of 45m0s",
+  ];
+  it("counts a Mac failure over an older run's pass on the same commit", () => {
+    const push = at("mergeA", 1, suite(), "success");
+    // A dispatch there hangs, or fails and its re-run gets no machine.
+    const hung = {
+      ...at("mergeA", 2, suite(ran(mac(1), "cancelled"))),
+      notes: TIMED_OUT,
+    };
+    const rerun = at("mergeA", 2, [
+      ...suite(lost(mac(1), 2, null)).map((j) => ({ ...j, run_attempt: 2 })),
+      ran(mac(1), "failure"),
+    ]);
+    for (const dispatch of [hung, rerun])
+      expect(stateOf([C, dispatch, push])).toMatchObject({
+        state: "red",
+        failingAt: "mergeC",
+        checks: [mac(1)],
+      });
+    // The other way round, the newer run's pass stands.
+    const failed = at("mergeA", 1, suite(ran(mac(1), "failure")));
+    const passed = at("mergeA", 2, suite(), "success");
+    expect(stateOf([C, passed, failed]).state).toBe("green");
+  });
+  it("counts a Mac job stopped at its time limit as failed, and one cancelled while running as no result", () => {
+    const b = at("mergeB", 2, suite(ran(mac(1), "cancelled")));
+    expect(stateOf([C, { ...b, notes: TIMED_OUT }])).toMatchObject({
+      state: "red",
+      failingAt: "mergeC",
+      checks: [mac(1)],
+    });
+    // Cancelled: its own run's roll-up is red, and the next run decides.
+    const stopped = { ...b, notes: ["The operation was canceled."] };
+    expect(stateOf([stopped])).toMatchObject({
+      state: "red",
+      checks: [ROLLUP],
+    });
+    expect(stateOf([C, stopped]).state).toBe("green");
+  });
+  it("ends it once that same job runs and passes", () => {
+    const passed = at("mergeB", 2, suite(ran(win(1), "failure")));
+    expect(stateOf([C, passed, A]).state).toBe("green");
+  });
+  it("reads a Mac failure whose re-run got no machine, and one in a cancelled run", () => {
+    const rerun = suite(ran(mac(1), "failure"), lost(mac(1), 2, null)).map(
+      (j) => (j.name === mac(1) ? j : { ...j, run_attempt: 2 }),
+    );
+    for (const a of [
+      at("mergeA", 1, rerun),
+      at("mergeA", 1, rerun, "cancelled"),
+      at("mergeA", 1, suite(ran(mac(1), "failure"), lost(mac(2))), "cancelled"),
+    ])
+      expect(stateOf([C, a])).toMatchObject(RED_FROM_A);
+  });
+  it("holds nothing for a Mac job no run ever got a machine for", () => {
+    expect(stateOf([C, at("mergeA", 1, suite(lost(mac(1))))]).state).toBe(
+      "green",
+    );
+  });
+  it("holds merges while the answer is out of reach", () => {
+    const held = {
+      state: "pending",
+      held: [expect.stringContaining("cross-platform-nightly.yml")],
+    };
+    const older = at("mergeA", 1, suite());
+    const going = { attempt: 2, status: "in_progress" };
+    expect(stateOf([C, { ...older, ...going }])).toMatchObject(held);
+    expect(
+      stateOf([C, { ...older, jobs: new Error("HTTP 404") }]),
+    ).toMatchObject(held);
+    // More runs without a machine than are read.
+    const starved = Array.from({ length: SUITE_RUNS_READ }, (_, i) =>
+      at("starved" + i + "-", 1000 - i, suite(lost(mac(1)))),
+    );
+    expect(stateOf([C, ...starved, A])).toMatchObject(held);
+    // A failed job stays red while its run is re-run.
+    expect(stateOf([C, { ...A, ...going }])).toMatchObject(RED_FROM_A);
+  });
+  it("counts a roll-up whose jobs cannot be read, and waits out an outage", () => {
+    expect(stateOf([{ ...TIP, jobs: new Error("HTTP 404") }])).toMatchObject({
+      state: "red",
+      checks: [ROLLUP],
+    });
+    expect(() =>
+      stateOf([{ ...TIP, jobs: new TransientError("HTTP 502") }]),
+    ).toThrow(TransientError);
   });
 });
 
@@ -603,6 +1504,66 @@ describe("acting on a red branch", () => {
   });
 });
 
+describe("merges held on an out-of-reach verdict", () => {
+  it("waits, then opens the branch's issue once, and comments when the hold changes", () => {
+    const calls: string[][] = [];
+    const gh = (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "issue" && args[1] === "list") return "[]";
+      if (args[0] === "issue" && args[1] === "create")
+        return "https://x/issues/5";
+      return "";
+    };
+    const memo = newMemo() as ReturnType<typeof newMemo> & { held?: unknown };
+    const held = (line: string) => ({
+      state: "pending",
+      tip: "c9",
+      held: [line],
+    });
+    const step = (line: string, minutes: number) =>
+      actStep({
+        s: held(line),
+        branch: "release/0.29",
+        gh,
+        git: null as never,
+        memo,
+        now: NOW + minutes * 6e4,
+      });
+    const a =
+      "a.yml: no verdict within reach; clear it with: gh workflow run a.yml --ref release/0.29";
+    expect(step(a, 0)).toBe("held");
+    expect(step(a, HELD_POST_MINUTES - 1)).toBe("held");
+    expect(calls).toEqual([]);
+    expect(step(a, HELD_POST_MINUTES)).toBe("held");
+    const created = calls.filter((c) => c[1] === "create");
+    expect(created).toHaveLength(1);
+    expect(created[0].join(" ")).toContain(
+      "gh workflow run a.yml --ref release/0.29",
+    );
+    step(a, HELD_POST_MINUTES + 5);
+    expect(
+      calls.filter((c) => c[1] === "create" || c[1] === "comment"),
+    ).toHaveLength(1);
+    step(
+      "b.yml: waiting for the re-run of run 5 at c9 to finish",
+      HELD_POST_MINUTES + 10,
+    );
+    const comments = calls.filter((c) => c[1] === "comment");
+    expect(comments).toHaveLength(1);
+    expect(comments[0][2]).toBe("https://x/issues/5");
+    // Cleared once the branch is no longer held.
+    actStep({
+      s: { state: "green", tip: "c9" },
+      branch: "release/0.29",
+      gh,
+      git: null as never,
+      memo,
+      now: NOW,
+    });
+    expect(memo.held).toBeUndefined();
+  });
+});
+
 describe("bisecting the merges a red run covers", () => {
   const suspects = [
     { sha: "aaaaaaaaaa11", title: "feat: a (#1)" },
@@ -770,33 +1731,72 @@ describe("a rate limit or a git transport failure is an outage", () => {
   ];
   it("reads a rate-limited annotations call as an outage, never as no notes", () => {
     for (const stderr of limited) {
-      const w = world({ annotations: "src/service/x/load_race.spec.ts:12 expected 1\n", flakes: [{ number: 77, title: "flake", body: "src/service/x/load_race.spec.ts" }] });
+      const w = world({
+        annotations: "src/service/x/load_race.spec.ts:12 expected 1\n",
+        flakes: [
+          {
+            number: 77,
+            title: "flake",
+            body: "src/service/x/load_race.spec.ts",
+          },
+        ],
+      });
       const memo = newMemo();
       const gh = (args: string[]) =>
-        args[1]?.includes("/annotations") ? defaultGh(args, () => ({ status: 1, stdout: "", stderr })) : w.gh(args);
-      expect(() => actStep({ s: redState(FIX_WINDOW_MINUTES + 5), branch: "release/0.29", gh, git: w.git, api: w.api, memo, now: RED_AT }))
-        .toThrow(TransientError);
+        args[1]?.includes("/annotations")
+          ? defaultGh(args, () => ({ status: 1, stdout: "", stderr }))
+          : w.gh(args);
+      expect(() =>
+        actStep({
+          s: redState(FIX_WINDOW_MINUTES + 5),
+          branch: "release/0.29",
+          gh,
+          git: w.git,
+          api: w.api,
+          memo,
+          now: RED_AT,
+        }),
+      ).toThrow(TransientError);
       expect(memo.flakes.t?.checked).toBeUndefined();
       expect(w.gits).toEqual([]);
     }
   });
   it("still fails a plain 403", () => {
-    const run = () => ({ status: 1, stdout: "", stderr: "HTTP 403: Resource not accessible by integration" });
+    const run = () => ({
+      status: 1,
+      stdout: "",
+      stderr: "HTTP 403: Resource not accessible by integration",
+    });
     expect(() => defaultGh(["api", "x"], run)).toThrow(Error);
     expect(() => defaultGh(["api", "x"], run)).not.toThrow(TransientError);
   });
-  const culprit = { sha: "c0ffee1234567890", title: "x (#41)", pr: 41, failed: [] };
+  const culprit = {
+    sha: "c0ffee1234567890",
+    title: "x (#41)",
+    pr: 41,
+    failed: [],
+  };
   const gitFailing = (verb: string, stderr: string) =>
     defaultGit("/nowhere", ((_: string, args: string[]) =>
-      args[2] === verb ? { status: 128, stdout: "", stderr } : { status: 0, stdout: "", stderr: "" }) as never);
+      args[2] === verb
+        ? { status: 128, stdout: "", stderr }
+        : { status: 0, stdout: "", stderr: "" }) as never);
   it("waits when the revert's ls-remote, fetch or push cannot reach the remote", () => {
     for (const verb of ["ls-remote", "fetch", "push"]) {
-      const git = gitFailing(verb, "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com");
-      expect(() => openRevert({ gh: () => "", git, branch: "release/0.29", culprit })).toThrow(TransientError);
+      const git = gitFailing(
+        verb,
+        "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com",
+      );
+      expect(() =>
+        openRevert({ gh: () => "", git, branch: "release/0.29", culprit }),
+      ).toThrow(TransientError);
     }
   });
   it("fails a push the remote refused on its merits", () => {
-    const git = gitFailing("push", "! [rejected] revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)");
+    const git = gitFailing(
+      "push",
+      "! [rejected] revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)",
+    );
     let err: unknown;
     try {
       openRevert({ gh: () => "", git, branch: "release/0.29", culprit });
@@ -810,36 +1810,71 @@ describe("a rate limit or a git transport failure is an outage", () => {
 
 describe("a GitHub outage waits, never acts", () => {
   /** w's gh, failing as an outage on the calls `down` matches until `up()`. */
-  const outage = (w: ReturnType<typeof world>, down: (args: string[]) => boolean) => {
+  const outage = (
+    w: ReturnType<typeof world>,
+    down: (args: string[]) => boolean,
+  ) => {
     let out = true;
     const gh = (args: string[]) => {
-      if (out && down(args)) throw new TransientError("gh api: ENOTFOUND api.github.com");
+      if (out && down(args))
+        throw new TransientError("gh api: ENOTFOUND api.github.com");
       return w.gh(args);
     };
     return { gh, up: () => (out = false) };
   };
-  const act = (w: ReturnType<typeof world>, gh: (a: string[]) => string, memo: ReturnType<typeof newMemo>, s: unknown, now = RED_AT) =>
-    actStep({ s, branch: "release/0.29", gh, git: w.git, api: w.api, memo, now });
-  const issues = (w: ReturnType<typeof world>) => w.calls.filter((c) => c[0] === "issue" && c[1] === "create");
-  const flake = { number: 77, title: "flake", body: "src/service/x/load_race.spec.ts" };
+  const act = (
+    w: ReturnType<typeof world>,
+    gh: (a: string[]) => string,
+    memo: ReturnType<typeof newMemo>,
+    s: unknown,
+    now = RED_AT,
+  ) =>
+    actStep({
+      s,
+      branch: "release/0.29",
+      gh,
+      git: w.git,
+      api: w.api,
+      memo,
+      now,
+    });
+  const issues = (w: ReturnType<typeof world>) =>
+    w.calls.filter((c) => c[0] === "issue" && c[1] === "create");
+  const flake = {
+    number: 77,
+    title: "flake",
+    body: "src/service/x/load_race.spec.ts",
+  };
 
   it("looks for a known flake again after an outage, and never reverts it meanwhile", () => {
-    const w = world({ annotations: "src/service/x/load_race.spec.ts:12 expected 1\n", flakes: [flake] });
+    const w = world({
+      annotations: "src/service/x/load_race.spec.ts:12 expected 1\n",
+      flakes: [flake],
+    });
     const memo = newMemo();
-    for (const down of [(a: string[]) => a[1]?.includes("/annotations"), (a: string[]) => a[0] === "issue" && a[1] === "list"]) {
+    for (const down of [
+      (a: string[]) => a[1]?.includes("/annotations"),
+      (a: string[]) => a[0] === "issue" && a[1] === "list",
+    ]) {
       const o = outage(w, down);
-      expect(() => act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 5))).toThrow(TransientError);
+      expect(() =>
+        act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 5)),
+      ).toThrow(TransientError);
       expect(memo.flakes.t?.checked).toBeUndefined();
     }
     expect(w.gits).toEqual([]);
     expect(issues(w)).toEqual([]);
-    expect(act(w, w.gh, memo, redState(FIX_WINDOW_MINUTES + 5))).toBe("flake-rerun");
+    expect(act(w, w.gh, memo, redState(FIX_WINDOW_MINUTES + 5))).toBe(
+      "flake-rerun",
+    );
   });
   it("does not post for a person when the revert PR cannot be opened during an outage", () => {
     const w = world();
     const memo = newMemo();
     const o = outage(w, (a) => a[0] === "pr" && a[1] === "create");
-    expect(() => act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 1))).toThrow(TransientError);
+    expect(() => act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 1))).toThrow(
+      TransientError,
+    );
     expect(issues(w)).toEqual([]);
     expect(memo.posted).toEqual({});
     o.up();
@@ -848,7 +1883,10 @@ describe("a GitHub outage waits, never acts", () => {
   it("does not post for a person when a bisect cannot be dispatched during an outage", () => {
     const w = world();
     const memo = newMemo();
-    const s = redState(5, { culprit: null, suspects: [{ sha: "bbbbbbbbbb22", title: "b (#2)" }] });
+    const s = redState(5, {
+      culprit: null,
+      suspects: [{ sha: "bbbbbbbbbb22", title: "b (#2)" }],
+    });
     const o = outage(w, (a) => a[0] === "workflow");
     expect(() => act(w, o.gh, memo, s)).toThrow(TransientError);
     expect(issues(w)).toEqual([]);
@@ -861,9 +1899,13 @@ describe("a GitHub outage waits, never acts", () => {
     const memo = newMemo();
     memo.reverts[CULPRIT.sha] = { culprit: CULPRIT };
     const o = outage(w, (a) => a[0] === "api" && a[1]?.includes("/branches/"));
-    expect(() => act(w, o.gh, memo, { state: "green" })).toThrow(TransientError);
+    expect(() => act(w, o.gh, memo, { state: "green" })).toThrow(
+      TransientError,
+    );
     expect(memo.reverts[CULPRIT.sha].done).toBeUndefined();
-    expect(w.calls.some((c) => c.includes("ref=refs/heads/feat/x"))).toBe(false);
+    expect(w.calls.some((c) => c.includes("ref=refs/heads/feat/x"))).toBe(
+      false,
+    );
     o.up();
     expect(act(w, o.gh, memo, { state: "green" })).toBe("reopen");
   });
@@ -873,7 +1915,9 @@ describe("a GitHub outage waits, never acts", () => {
     const s = await watchBranch({
       branch: "release/0.29",
       api: {
-        firstParents: () => [{ sha: "c1", title: "x (#9)", date: "d", parents: [] }],
+        firstParents: () => [
+          { sha: "c1", title: "x (#9)", date: "d", parents: [] },
+        ],
         checks: () => {
           if (n < 5) throw new TransientError("gh api: HTTP 502");
           return [bad("2026-12-20T19:00:00Z")];
@@ -886,6 +1930,8 @@ describe("a GitHub outage waits, never acts", () => {
       },
     });
     expect(s.state).toBe("red");
-    expect(lines.filter((l) => l.includes("GitHub unreachable"))).toHaveLength(5);
+    expect(lines.filter((l) => l.includes("GitHub unreachable"))).toHaveLength(
+      5,
+    );
   });
 });

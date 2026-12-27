@@ -67,7 +67,7 @@ export function extractKey(target: string): string {
 }
 
 /** A node in the walk's order, with the builder it goes to. */
-export interface WalkStep {
+interface WalkStep {
    readonly builder: MechanismBuilder;
    readonly node: WalkNode;
 }

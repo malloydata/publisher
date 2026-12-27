@@ -81,6 +81,7 @@ import {
 } from "../service/core/identity";
 
 type ApiPackage = components["schemas"]["Package"];
+type PackageListEntry = components["schemas"]["PackageListEntry"];
 type ApiPackageMaterializationSchedule =
    components["schemas"]["PackageMaterializationSchedule"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
@@ -93,7 +94,7 @@ type ApiClassificationSummary = components["schemas"]["ClassificationSummary"];
  * (its new `servedRevision` and `sourceContentSha` among them), and which
  * path ran.
  */
-export type ReloadedPackage = {
+type ReloadedPackage = {
    metadata: ApiPackage;
    operational: ReturnType<Package["getOperationalFields"]>;
    mode: PackageReloadMode;
@@ -115,7 +116,7 @@ function reloadedSummary(pkg: Package): {
  * which overwrites on-disk edits. `unchanged` answers for a published version,
  * which is immutable: nothing is recompiled or re-fetched.
  */
-export type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
+type PackageReloadMode = "recompiled" | "reinstalled" | "unchanged";
 
 /**
  * The environment's version rules, or a 503 naming it. A publish from a
@@ -155,7 +156,7 @@ function reinstallInPlaceRefused(packageName: string): PackageVersionError {
  * route, so it is not warned. Every request is still counted in
  * `publisher_deprecated_usage_total`.
  */
-export function warnPackagePatchDeprecated(
+function warnPackagePatchDeprecated(
    environmentName: string,
    packageName: string,
 ): void {
@@ -263,12 +264,14 @@ export class PackageController {
       this.retrieval = retrieval;
    }
 
-   public async listPackages(environmentName: string): Promise<ApiPackage[]> {
+   public async listPackages(
+      environmentName: string,
+   ): Promise<PackageListEntry[]> {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
       );
-      return environment.listPackages();
+      return environment.packageEntries();
    }
 
    public async getPackage(
@@ -544,7 +547,11 @@ export class PackageController {
       await environment.replanIfContainersAppeared(pkg, { bounded: true });
       if (pkg.isBuildPlanUnavailable()) {
          throw new BuildPlanUnavailableError(
-            `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
+            `The build plan of package ${packageName} could not be derived (at load, or after a connection change); the package's warnings say why. ` +
+               (pkg.getVersionId?.() !== undefined
+                  ? "A connection edit that fixes the cause derives it again; for any other cause, publish a new version. "
+                  : "Reload the package to derive it again. ") +
+               "Retrying the read does not.",
          );
       }
       return pkg.getBuildPlan();
@@ -629,8 +636,8 @@ export class PackageController {
 
       // The version named is resolved first: a package with none has no
       // version to name (404), and a malformed one is a 400. A published
-      // version is immutable, so it has nothing to reload: it is answered as
-      // it is.
+      // version is immutable, so it has nothing to reload: its inputs are
+      // checked for drift (docs/inputs.md, §4), and it is answered as it is.
       const versions = environment.getVersionService();
       if (
          versions &&
@@ -643,11 +650,21 @@ export class PackageController {
                versionId,
             },
          );
+         // Never its contract or its schemas: a new column needs a new version.
+         const id = version.getVersionId();
+         const checked =
+            id === undefined
+               ? version
+               : await waitUnlessAborted(
+                    undefined,
+                    environment.recheckVersion(packageName, id, "reload"),
+                    () => undefined,
+                 );
          return {
-            metadata: await environment.describePackage(version),
-            operational: version.getOperationalFields(),
+            metadata: await environment.describePackage(checked),
+            operational: checked.getOperationalFields(),
             mode: "unchanged",
-            ...reloadedSummary(version),
+            ...reloadedSummary(checked),
          };
       }
 
@@ -1378,7 +1395,10 @@ function versionedPublishFields(body: ApiPackage): {
    return {
       manifestLocation: location,
       manifestPreread: preread,
-      contractLocation: requestContractLocation(fields.contractLocation),
+      contractLocation: requestContractLocation(
+         fields.contractLocation,
+         fields.contractHash,
+      ),
       // The version's binding record, with its generation (docs/inputs.md,
       // §3, I16), applied to the copy the placement serves.
       bindingRecord:

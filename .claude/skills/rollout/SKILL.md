@@ -18,7 +18,7 @@ The stages, signals and runnable queries live in the downstream consumer's runbo
 **One job:** say whether a release is healthy at each stage, and turn what that shows into issues.
 
 **Model:** per [Models](../../../docs/release-process.md#models): the checks are scripts, with no model; the agent that reads their results,
-opens or closes issues and writes to reporters runs on Sonnet 5.5 (`claude-sonnet-5-5`).
+opens or closes issues and writes to reporters runs on Sonnet.
 
 ## Trigger
 

@@ -13,7 +13,6 @@ import type { ProviderName } from "../../settings/registry/provider_names";
 
 export {
    EMBEDDING_PROVIDER_NAMES,
-   PROVIDER_NAMES,
    type ProviderName,
 } from "../../settings/registry/provider_names";
 

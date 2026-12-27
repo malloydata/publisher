@@ -24,6 +24,11 @@ import {
    legacyPackageNameBodyMiddleware,
    legacyPackageNameMiddleware,
 } from "./legacy_package_name";
+import {
+   configuredBearerTokens,
+   listenerAuthMiddleware,
+   metricsOpen,
+} from "../listener_auth";
 import { loggerMiddleware } from "../logger";
 import { rateLimitMiddleware } from "./rate_limit";
 import type { SettingValue } from "../settings";
@@ -63,6 +68,14 @@ export interface MainAppOptions {
    rateLimitPerMinute?: number;
    /** The Prometheus scrape handler, when the exporter is up. */
    metricsHandler?: express.RequestHandler;
+   /**
+    * The bearer tokens every request but the probes and CORS preflights must
+    * carry (`GET /api/v0/status` without one answers only its state); empty
+    * asks for none. Defaults to `auth.bearerTokens`.
+    */
+   bearerTokens?: readonly string[];
+   /** Leave `/metrics` open while tokens are set. Defaults to `auth.metricsOpen`. */
+   metricsOpen?: boolean;
 }
 
 export function createMainApp(options: MainAppOptions): express.Express {
@@ -74,6 +87,33 @@ export function createMainApp(options: MainAppOptions): express.Express {
    // Ahead of every early-answering middleware (the rate limiter's 429
    // included), so the frame-ancestors policy is on every response.
    app.use(frameAncestorsMiddleware(options.frameAncestors));
+   // Ahead of every route and static file, the Console and /metrics included;
+   // only the probes and CORS preflights pass without a token, and
+   // GET /api/v0/status, reduced to its state, without any credential. A
+   // pass-through when `auth.bearerTokens` is unset. Ahead of the rate limiter
+   // too: a refusal costs less than counting it, and a token of 16 or more
+   // characters is not found by guessing.
+   const bearerTokens = options.bearerTokens ?? configuredBearerTokens();
+   // With tokens set, CORS goes first too, so a 401 carries its headers and
+   // the dev Console reads the 401, not an opaque CORS failure. Unset, the
+   // order stays as it was.
+   // A preflight continues to the check, which lets it through, and is
+   // answered by the CORS middleware below as before.
+   if (bearerTokens.length > 0) {
+      app.use(
+         cors({
+            origin: DEV_CONSOLE_ORIGIN,
+            credentials: true,
+            preflightContinue: true,
+         }),
+      );
+   }
+   app.use(
+      listenerAuthMiddleware(bearerTokens, {
+         exemptStatus: true,
+         exemptMetrics: options.metricsOpen ?? metricsOpen(),
+      }),
+   );
    // Before the build guard, which must judge the rewritten legacy request.
    app.use(legacyPackageNameMiddleware());
    // Ahead of the probes, so the one list of what a build process answers holds them too.
@@ -83,6 +123,7 @@ export function createMainApp(options: MainAppOptions): express.Express {
    registerHealthEndpoints(app, {
       loadProblems: () => environmentStore.getLoadProblems(),
       unrecoverable: () => environmentStore.getUnrecoverable(),
+      bearerTokens,
    });
    // Mounted before every route; probes and /metrics are exempt inside it.
    app.use(rateLimitMiddleware(options.rateLimitPerMinute ?? 0));
@@ -105,7 +146,10 @@ export function createMainApp(options: MainAppOptions): express.Express {
          createProxyMiddleware({
             target: DEV_CONSOLE_ORIGIN,
             changeOrigin: true,
-            ws: true,
+            // A WebSocket upgrade never passes through Express middleware,
+            // so with tokens set the dev proxy forwards none (Vite's hot
+            // reload is then off).
+            ws: bearerTokens.length === 0,
             pathFilter: (path) =>
                !path.startsWith("/api/") &&
                !path.startsWith("/metrics") &&

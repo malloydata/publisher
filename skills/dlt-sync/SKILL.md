@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 
 Build a dlt source on your machine, check it against the load rules of a hosted sync runner, and load it into a local DuckLake through Publisher to read it in Malloy. One script runs the loop: `check` pulls and type-checks a source with no server, and `run` pulls it and commits each range through Publisher's admin API. `<skill>` below is the directory this skill is installed in.
 
-The script applies the output rules of Publisher's builder: the hosted ingest path in `docs/ingest-design.md`, which a later release adds. That builder will run only a built-in or an operator-installed source, never one of yours from a package, so `run` is the permanent path for a source you own, and a sync that names a built-in or an installed source will take the table over.
+The script applies the output rules of Publisher's builder: the hosted ingest path in `docs/ingest-design.md`, which a later release adds. That builder will run only a built-in, never a source of yours from a package, so `run` is the permanent path for a source you own, and a sync that names a built-in will take the table over.
 
 ## The workflow
 
@@ -22,7 +22,7 @@ The script applies the output rules of Publisher's builder: the hosted ingest pa
 
 ## Check it
 
-The script needs `uv`, or Python 3.11 or newer with `dlt==1.33.0` and `pyarrow==26.0.1`. Run it with `uv run <skill>/scripts/dlt_sync.py ...`, which reads the pins from the script's header and their hashes from `scripts/dlt_sync.py.lock`.
+The script needs `uv`, or Python 3.11 or newer with `dlt==1.33.0` and `pyarrow==26.0.1`; `manifest` also needs the other pins in the script's header. Run it with `uv run <skill>/scripts/dlt_sync.py ...`, which reads the pins from the script's header and their hashes from `scripts/dlt_sync.py.lock`.
 
 ```bash
 uv run <skill>/scripts/dlt_sync.py check <skill>/assets/example_source.py:shop
@@ -32,7 +32,7 @@ uv run <skill>/scripts/dlt_sync.py check example_source.py:shop --type orders.cu
 
 `check` plans each stream from its hints, pulls its ranges, stages them under the declared types and type-checks the result, in a temporary directory. It loads nothing and opens no connection to Publisher or a catalog. For each stream it prints the types it inferred (`stream orders: types id number, ...`), the mode, key, cursor and ranges, each range's rows, the staged columns and a few sample rows. A failure prints `error: stream <name>: <CODE>: <text>`, the cause and its fix, and the exit code is 1. It reaches only public addresses, as a build runner does (`--network public`, the default); a source that reads loopback or a private address, such as a mock on your machine or an internal host, needs `--network any`. Link-local and cloud metadata addresses are refused under both.
 
-- `<file.py>:<source>` names your file and the `@dlt.source` in it. The skill's own `builtin:<name>` sources are planned for a follow-up release. In `check` and `run` the source's settings and secrets come from dlt's config (`.dlt/config.toml` and `.dlt/secrets.toml` next to the file, or `SOURCES__<NAME>__<KEY>` variables); under Publisher's builder, as a sync, they will come only from the sync's `settings` and `secrets`, and a source's own `.dlt/` will never be read, so a source that passes `check` on a `.dlt/` file will need those values in the sync.
+- `<file.py>:<source>` names your file and the `@dlt.source` in it. The skill's own built-in sources run only under `sync`, not `check` or `run` (`references/builtin-sources.md`). The source's settings and secrets come from dlt's config: `.dlt/config.toml` and `.dlt/secrets.toml` next to the file, or `SOURCES__<NAME>__<KEY>` variables.
 - A source declares no types, so `check` infers each stream's from its values and runs the stream again under them. `--type <stream>.<column>=<type>` overrides one column, with `number`, `string`, `boolean`, `date`, `timestamp` or `timestamptz`.
 - `--streams a,b` checks some streams. `--start` and `--end` (digits for unix seconds, or ISO 8601 with an offset) narrow the window; without them a merge stream is planned as a first run is, in eight ranges from 2000-01-01, and a stream that yields no rows in the window has nothing to infer types from.
 
@@ -56,7 +56,7 @@ uv run <skill>/scripts/dlt_sync.py run example_source.py:shop     # again: nothi
 uv run <skill>/scripts/dlt_sync.py reset shop                     # drop the sync's tables and kept staged files, to start over
 ```
 
-`run` takes `check`'s `<file.py>:<source>`, `--streams`, `--start`, `--end` and `--type`, and `--sync` (the sync's name, default the source's name). `--admin` (default `http://127.0.0.1:4050/api/v0`) and `--catalog` (`dlt_sync`) say where the admin API is; `--api` (`http://127.0.0.1:4000/api/v0`), `--environment` (`dlt-sync`) and `--connection` (`lake`) say where the table is read back from; the connection must be the one over the catalog `--catalog` writes, and `run` refuses one that reads another catalog. The shipped config matches the defaults. A sync is a dlt source and lands as one DuckLake schema; a stream is one resource and lands as one table, `<sync>.<stream>`.
+`run` takes `check`'s `<file.py>:<source>`, `--streams`, `--start`, `--end` and `--type`, and `--sync` (the sync's name, by default the source's name). `--admin` (default `http://127.0.0.1:4050/api/v0`) and `--catalog` (`dlt_sync`) say where the admin API is; `--api` (`http://127.0.0.1:4000/api/v0`), `--environment` (`dlt-sync`) and `--connection` (`lake`) say where the table is read back from; the connection must be the one over the catalog `--catalog` writes, and `run` refuses one that reads another catalog. The shipped config matches the defaults. A sync is a dlt source and lands as one DuckLake schema; a stream is one resource and lands as one table, `<sync>.<stream>`.
 
 - **No state file.** Before each stream's pull, `run` reads the table: its newest cursor value, capped by the clock for a timestamp (a row stamped in the future never moves it; a number cursor has no cap, so a future value moves the boundary and a run skips what lies between), and its exact row count, in one `sqlQuery`. A merge stream resumes one hour (or the incremental's `lag`, which dlt reads in days for a date cursor) before that value, so a snapshot expiry loses nothing, and a first run, or a table whose cursor column is new, starts at 2000-01-01.
 - **One load per range.** Each range commits as its own admin load, a keyed merge with the cursor, or a replace under `maxDeletedRows` taken from the row count. A replace stream whose source now returns nothing empties its table when the table is within the row allowance, a fifth of its rows and never under 100, and is refused over it. A range that fails ends only its stream: the ranges before it stay committed and the next run resumes from them, and the other streams still run. Each load carries an `Idempotency-Key` of `<run>:<stream>:r<range>`, so a resend after a lost reply is answered by the first result and changes nothing. A second `run` of a sync while one is in progress is refused at once (`another run of sync <name> is in progress`, with a `fix:` line to wait and run again); the lock is a file, `<dataPath>/dlt-sync-staging/<sync>/.run.lock`, held for the whole run. `LOAD_BUSY` comes only from loads that overlap, a writer outside this skill.
@@ -99,7 +99,7 @@ Write ordinary dlt. `example_source.py` is a credential-free template with a mer
 - An int cursor is unix seconds, declared `number`. `check` takes the cursor's type from its `--type`, else from the incremental's `initial_value`: give an int cursor `--type <stream>.<cursor>=number` or `initial_value=0`. `run` takes it from the table, else the same way.
 - Give each key one row per run. A key repeated within a range keeps the later row.
 - Give each field one type. A field that is a bigint in one row and `"ten"` in another is refused. Column type hints are ignored. A bigint past 2^53 does not fit `number`: declare it `string`.
-- dlt cannot stage an Arrow `duration` column (`check` fails `source-error`), and a `timedelta` is not a `number`: yield a duration as seconds, a float.
+- dlt cannot stage an Arrow `duration` column (`check` fails `source-error`), and a `timedelta` is not a `number`: yield a duration as seconds, a float. The `url` built-in does, and refuses a value whose double of seconds does not print as exactly the duration in the file.
 - Nested values land as JSON text. An Arrow struct, list or map column becomes JSON text too, and a dictionary-encoded column is stored as its plain values.
 - Settings and secrets come from dlt's own config. Git-ignore `secrets.toml`.
 - Not supported: `merge_key`, the `scd2` and `insert-only` strategies, a dynamic table name, and a dlt transformer. A source with a transformer runs with `--streams` naming the other streams.

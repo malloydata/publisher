@@ -103,7 +103,7 @@ export function buildRouteApp(
    });
 }
 
-export interface RegisteredRoute {
+interface RegisteredRoute {
    method: string;
    path: string;
    gated: boolean;

@@ -19,5 +19,238 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:39:02Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "a345f65b21f3c376",
+  "query": "run: observations -> { where: season = 2023 and species.species_level_code is not null; select: species.common_name, bird_count; order_by: bird_count desc; limit: 1 }\n-> { select: `name` is `common_name`, `value` is `bird_count` }",
+  "costUsd": 0.24820599999999998,
+  "verdict": "confirmed",
+  "why": "The largest valid count in season 2023 is a single Common Grackle row of 1,000 birds on one checklist (S157773659, Ontario, 2023-11-09). There is no tie, the runner-up is Red-winged Blackbird at 750, and combining rows that count as the same full species on a checklist does not change the winner.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 and bird_count >= 400; group_by: bird_count, checklist_id, species_code, species.common_name, species.species_level_code, observation_date, state_province; aggregate: n is count(); order_by: bird_count desc, checklist_id, species_code; limit: 40 }",
+    "shows": "Listing every valid season-2023 count of 400 or more, Common Grackle at 1,000 is alone at the top, comes from one row and is a full species; the next is Red-winged Blackbird at 750.",
+    "rows": [
+     {
+      "bird_count": 1000,
+      "checklist_id": "S157773659",
+      "species_code": "comgra",
+      "common_name": "Common Grackle",
+      "species_level_code": "comgra",
+      "observation_date": "2023-11-09T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "n": 1
+     },
+     {
+      "bird_count": 750,
+      "checklist_id": "S155418302",
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "species_level_code": "rewbla",
+      "observation_date": "2023-11-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "n": 1
+     },
+     {
+      "bird_count": 500,
+      "checklist_id": "S158435141",
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "species_level_code": "eursta",
+      "observation_date": "2024-01-06T00:00:00.000Z",
+      "state_province": "US-NY",
+      "n": 1
+     },
+     {
+      "bird_count": 500,
+      "checklist_id": "S158739230",
+      "species_code": "bohwax",
+      "common_name": "Bohemian Waxwing",
+      "species_level_code": "bohwax",
+      "observation_date": "2024-01-11T00:00:00.000Z",
+      "state_province": "CA-AB",
+      "n": 1
+     },
+     {
+      "bird_count": 500,
+      "checklist_id": "S164272435",
+      "species_code": "blackb",
+      "common_name": "blackbird sp.",
+      "species_level_code": null,
+      "observation_date": "2024-02-15T00:00:00.000Z",
+      "state_province": "US-MD",
+      "n": 1
+     },
+     {
+      "bird_count": 450,
+      "checklist_id": "S158926788",
+      "species_code": "cangoo",
+      "common_name": "Canada Goose",
+      "species_level_code": "cangoo",
+      "observation_date": "2024-01-13T00:00:00.000Z",
+      "state_province": "US-NY",
+      "n": 1
+     },
+     {
+      "bird_count": 450,
+      "checklist_id": "S163654410",
+      "species_code": "comred",
+      "common_name": "Common Redpoll",
+      "species_level_code": "comred",
+      "observation_date": "2024-03-02T00:00:00.000Z",
+      "state_province": "US-AK",
+      "n": 1
+     },
+     {
+      "bird_count": 400,
+      "checklist_id": "S156265128",
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "species_level_code": "eursta",
+      "observation_date": "2023-12-13T00:00:00.000Z",
+      "state_province": "US-KY",
+      "n": 1
+     },
+     {
+      "bird_count": 400,
+      "checklist_id": "S159374407",
+      "species_code": "gcrfin",
+      "common_name": "Gray-crowned Rosy-Finch",
+      "species_level_code": "gcrfin",
+      "observation_date": "2024-01-17T00:00:00.000Z",
+      "state_province": "US-WY",
+      "n": 1
+     },
+     {
+      "bird_count": 400,
+      "checklist_id": "S163206757",
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "species_level_code": "eursta",
+      "observation_date": "2024-02-17T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "n": 1
+     },
+     {
+      "bird_count": 400,
+      "checklist_id": "S166717641",
+      "species_code": "amerob",
+      "common_name": "American Robin",
+      "species_level_code": "amerob",
+      "observation_date": "2023-12-30T00:00:00.000Z",
+      "state_province": "US-IL",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: checklist_id, species.species_level_code; aggregate: birds is bird_count.sum(), n is count(), biggest is bird_count.max() } -> { where: birds >= 400; select: *; order_by: birds desc, checklist_id, species_level_code; limit: 30 }",
+    "shows": "Summing bird counts per checklist and full species, so subspecies rows roll up to the parent, still puts Common Grackle first at 1,000 with 750 next, and each top total comes from one row.",
+    "rows": [
+     {
+      "biggest": 1000,
+      "birds": 1000,
+      "checklist_id": "S157773659",
+      "n": 1,
+      "species_level_code": "comgra"
+     },
+     {
+      "biggest": 750,
+      "birds": 750,
+      "checklist_id": "S155418302",
+      "n": 1,
+      "species_level_code": "rewbla"
+     },
+     {
+      "biggest": 500,
+      "birds": 500,
+      "checklist_id": "S158435141",
+      "n": 1,
+      "species_level_code": "eursta"
+     },
+     {
+      "biggest": 500,
+      "birds": 500,
+      "checklist_id": "S158739230",
+      "n": 1,
+      "species_level_code": "bohwax"
+     },
+     {
+      "biggest": 500,
+      "birds": 500,
+      "checklist_id": "S164272435",
+      "n": 1,
+      "species_level_code": null
+     },
+     {
+      "biggest": 450,
+      "birds": 450,
+      "checklist_id": "S158926788",
+      "n": 1,
+      "species_level_code": "cangoo"
+     },
+     {
+      "biggest": 450,
+      "birds": 450,
+      "checklist_id": "S163654410",
+      "n": 1,
+      "species_level_code": "comred"
+     },
+     {
+      "biggest": 400,
+      "birds": 400,
+      "checklist_id": "S156265128",
+      "n": 1,
+      "species_level_code": "eursta"
+     },
+     {
+      "biggest": 400,
+      "birds": 400,
+      "checklist_id": "S159374407",
+      "n": 1,
+      "species_level_code": "gcrfin"
+     },
+     {
+      "biggest": 400,
+      "birds": 400,
+      "checklist_id": "S163206757",
+      "n": 1,
+      "species_level_code": "eursta"
+     },
+     {
+      "biggest": 400,
+      "birds": 400,
+      "checklist_id": "S166717641",
+      "n": 1,
+      "species_level_code": "amerob"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; aggregate: n is count(), checklists is count(checklist_id), nullcount is count() {where: bird_count is null}, first_day is observation_date.min(), last_day is observation_date.max(), biggest is bird_count.max(), no_species_match is count() {where: species.species_code is null}, at_1000 is count() {where: bird_count >= 1000} }",
+    "shows": "Season 2023 covers 2023-11-01 to 2024-04-29, with no null counts and no rows missing a species match; the maximum over all valid rows is 1,000 and exactly one row reaches it.",
+    "rows": [
+     {
+      "n": 2566366,
+      "checklists": 233750,
+      "nullcount": 0,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "biggest": 1000,
+      "no_species_match": 0,
+      "at_1000": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 4
+ }
 }

@@ -57,7 +57,7 @@ if (seed) {
       ...args
    ) {
       await initialize.apply(this, args);
-      const db = this.getDuckDbConnection();
+      const db = this.getCatalogDriver();
       const row = await db.get<{ id: string }>(
          "SELECT id FROM environments WHERE name = ?",
          [environment],
@@ -66,8 +66,8 @@ if (seed) {
       const now = new Date().toISOString();
       for (const name of names.split(",")) {
          await db.run(
-            `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-             SELECT ?, ?, ?, ?, '', '{}', ?, ?
+            `INSERT INTO packages (id, environment_id, name, description, manifest_path, created_at, updated_at)
+             SELECT ?, ?, ?, ?, '', ?, ?
              WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
             [
                `seed-${name}`,

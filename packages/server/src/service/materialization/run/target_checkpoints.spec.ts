@@ -67,6 +67,10 @@ const INSTRUCTION: BuildInstruction = {
    realization: "COPY",
 };
 
+/** `log` less the read of which catalog the table is in (a DuckLake one?), which touches no table. */
+const steps = (log: string[]) =>
+   log.filter((l) => !l.includes("duckdb_databases"));
+
 /** A full build of `orders` on a fake DuckDB connection that logs into `log`. */
 function fullBuild(log: string[], checkpoint: TargetCheckpoint) {
    const runSQL = sinon.stub().callsFake(async (sql: string) => {
@@ -93,9 +97,10 @@ function fullBuild(log: string[], checkpoint: TargetCheckpoint) {
 
 describe("a stored table's full build records each phase before its step", () => {
    it("records building before the staging table is touched, and built then swapping before the swap", async () => {
-      const log: string[] = [];
-      const checkpoint = loggingCheckpoint(log);
-      await fullBuild(log, checkpoint);
+      const ran: string[] = [];
+      const checkpoint = loggingCheckpoint(ran);
+      await fullBuild(ran, checkpoint);
+      const log = steps(ran);
       const at = (line: string) => log.findIndex((l) => l.startsWith(line));
       expect(log[0]).toBe("phase:building");
       expect(at('DROP TABLE IF EXISTS "orders_abcdef12g004"')).toBe(1);
@@ -116,7 +121,7 @@ describe("a stored table's full build records each phase before its step", () =>
       await expect(
          fullBuild(log, loggingCheckpoint(log, "building")),
       ).rejects.toThrow(/refused building/);
-      expect(log).toEqual([]);
+      expect(steps(log)).toEqual([]);
    });
 
    it("drops the staging table and never swaps when swapping cannot be recorded", async () => {
@@ -124,10 +129,7 @@ describe("a stored table's full build records each phase before its step", () =>
       await expect(
          fullBuild(log, loggingCheckpoint(log, "swapping")),
       ).rejects.toThrow(/refused swapping/);
-      // Less the read of which catalog the table is in (a DuckLake one?).
-      const statements = log.filter(
-         (l) => !l.startsWith("phase:") && !l.includes("duckdb_databases"),
-      );
+      const statements = steps(log).filter((l) => !l.startsWith("phase:"));
       expect(statements).toEqual([
          'DROP TABLE IF EXISTS "orders_abcdef12g004"',
          'CREATE TABLE "orders_abcdef12g004" AS (SELECT 1 AS id)',

@@ -1,7 +1,7 @@
 """The answer run's referee, and the pooled Compare it needs. No model call.
 
 The referee runs one fixture the two ways a quality Decision is reached. As R
-decide and the scheduled routine reach it: run_baseline.py --rebuild, then
+decide reaches it: run_baseline.py --rebuild, then
 accept.check, then Decide over the Comparison accept read, with accept's
 reading of it. And as box.py reaches it: Measure, Score, compare.pool, Decide.
 It checks, case by case, that they reach the same result, the same reason
@@ -31,7 +31,7 @@ NO_MODEL = mock.patch.object(agent_harness, "claude", side_effect=AssertionError
 
 
 def as_r_decides(old, rule):
-    """The Decision as R decide and the scheduled routine make it: Decide over the Comparison accept.check
+    """The Decision as R decide makes it: Decide over the Comparison accept.check
     read (it is in accept's result), with accept's own reading of it."""
     return decide.decide(values.Comparison(**old["comparison"]), rule, [], "cd-1", keep=old)
 
@@ -107,11 +107,11 @@ class Referee(unittest.TestCase):
         self.assertEqual((old["result"], d.result), ("dropped", "dropped"))
         self.assertEqual([k for k, r in old["rules"].items() if r["ok"] is False], ["no held-out question broke"])
         self.assertEqual([x["name"] for x in d.conditions if x["held"] is False], ["no_held_out_question_broke"])
-        self.assertIn("a held-out question broke: held (5 of 5 candidate attempts failed)", d.reason)
+        self.assertIn("a held-out question broke: 1 held out; items lost (1): 1 held out", d.reason)
         self.assertEqual(decision_reason(d), "no_held_out_question_broke")
         self.same_reasons(old, d)
-        # The owner's ruling Q3: the decision names the held-out question it
-        # lost by its id. The score's own lost list stays the working questions'.
+        # The reason counts the held-out question, which the agent conducting the run reads; the stored
+        # `lost` names it. The score's own lost list stays the working questions'.
         self.assertEqual((d.lost, old["score"]["lost"]), (["held"], []))
 
     def test_dropped_with_one_candidate_run(self):

@@ -64,8 +64,10 @@ export interface LocalGiven {
    default: string;
    label?: string;
    /**
-    * `# description="…"`: helper text under the control, an older spelling of
-    * a `#(doc)` note (see {@link annotations}), which wins when both are written.
+    * Helper text under the control. Read only from a deprecated
+    * `# description="…"` tag; a given's `#(doc)` is in {@link annotations},
+    * and wins when both are written. The builder writes it as `#(doc)` lines,
+    * never as the tag.
     */
    description?: string;
    /** `control="select"` / `"multiselect"`. */
@@ -82,8 +84,9 @@ export interface LocalGiven {
    rangeMax?: number;
    /**
     * The declaration's other notes, as written: `#(doc) …` (its helper text),
-    * `#(secure)`, the older `#(description="…")`. Read only: the builder never
-    * writes or removes one while the given stays declared.
+    * `#(secure)`, the deprecated `#(description="…")`. Read only: the builder
+    * never writes or removes one while the given stays declared, but for its
+    * description: a rewritten given's deprecated spelling becomes `#(doc)`.
     */
    annotations?: string[];
 }

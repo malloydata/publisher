@@ -349,8 +349,10 @@ describe("the load-versus-refused policy", () => {
          const env = await Environment.create("testEnv", envPath, []);
          const error = await failure(() => env.addPackage("names"));
          const lines = error.message.split("\n");
-         expect(lines.filter((l) => l.startsWith("a.malloy:"))).toHaveLength(1);
-         expect(lines.filter((l) => l.startsWith("b.malloy:"))).toHaveLength(1);
+         for (const file of ["a.malloy", "b.malloy"])
+            expect(
+               lines.filter((l) => l.startsWith(`${file} line 3:`)),
+            ).toHaveLength(1);
          expect(
             lines.some((l) => l.endsWith("[materialize-unknown-key]")),
          ).toBe(true);

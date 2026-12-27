@@ -39,7 +39,7 @@ export interface NameAt {
 }
 
 /** An IR `location`, as a compiled definition carries it. */
-export interface IRLocation {
+interface IRLocation {
    url?: string;
    range?: { start?: { line?: number; character?: number } };
 }
@@ -58,13 +58,13 @@ export function isAt(location: IRLocation | undefined, at: NameAt): boolean {
  * whether `<source>` is that view's declaring source itself; undefined when
  * the call names none of its views.
  */
-export type ViewCallTarget<T> = (
+type ViewCallTarget<T> = (
    source: string,
    view: string,
 ) => { target: T; itself: boolean } | undefined;
 
 /** A call at a query's head of a stored view `target` finds. */
-export interface ViewCall<T> {
+interface ViewCall<T> {
    call: RunViewCall;
    target: T;
    /** The called source is the view's declaring source, not an extension. */

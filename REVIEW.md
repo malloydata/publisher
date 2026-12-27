@@ -5,15 +5,17 @@ SPDX-License-Identifier: MIT
 
 # Reviewing a Publisher pull request
 
-What a review of a pull request here checks. CodeRabbit reads this file as its review
-instructions; human reviewers use it too. [CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md)
-and [RELEASING.md](RELEASING.md) hold the full rules, and win where this file disagrees.
+What a review of a pull request here checks. The independent reviewer (`pr-review`) and human
+reviewers use it, and CodeRabbit reads it as its instructions. CodeRabbit is advisory: it comments
+when it has capacity, nobody waits for it or requests it, and it is never a merge condition; a
+real defect it reports is fixed like any other finding ([CLAUDE.md](CLAUDE.md#coderabbit)).
+[CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md) hold
+the full rules, and win where this file disagrees.
 
 ## One complete review, then checks of the fixes
 
-**The first review** of a pull request, and a review asked for with `@coderabbitai full review`,
-reads the whole change. It walks [the checklist](#the-checklist) below in order, every item for
-every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
+**The first review** of a pull request reads the whole change. It walks
+[the checklist](#the-checklist) below in order, every item for every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
 and nits, with no limit on how many. A later review must not find something this one could
 have seen, so do not hold anything back for later. Before posting, go through the checklist once
 more and confirm each item was applied to each changed file. A point that already has an open
@@ -21,14 +23,15 @@ thread on this pull request is not raised again.
 
 **On a PR into a release branch, the diff sets the depth.** `scripts/release/review-tier.mjs`
 gives the tier: low (docs and tests only: the scripted checks, no agent review), medium (code: a
-medium-effort review), high (a security path, an annotation or API surface, a contract surface, a
-migration or a workflow: a high-effort review plus the agent security review). A deleted test, a new
-skip or suppression, or an edited workflow moves it up one. The same script derives the local
+medium-effort review), high (a security path, an annotation or API surface, a guide, a skill,
+a cache or an index beside it, a contract surface, a migration or a workflow: a high-effort review plus the agent
+security review). A deleted test, a new skip or suppression, or an edited workflow moves it up one. The same script derives the local
 checks (drift, typecheck and lint, the specs the diff touches, each changed module's own spec, and
-the specs importing a changed module, one hop out), and `--run` runs them and prints the result
-block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
+the specs importing a changed module, one hop out, or for a golden spec through its test helpers, and the specs that read a changed file from disk),
+and `--run` runs them and prints the result block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
 recomputes both at the pinned sha, and refuses a lower tier, a different check list, or a check
-that did not pass; a low-tier PR merges on the block alone
+that did not pass (a PR landed in [a group](docs/release-process.md#groups-tested-once) may leave the checks to
+the group's one marker); a low-tier PR merges on the block alone
 ([docs/release-process.md](docs/release-process.md#review-depth)).
 
 **Before a finding is posted**, check it: find the code that produces the input or state it needs,
@@ -37,7 +40,7 @@ MCP, SDK, CLI, a package an author writes) counts as a producer of anything that
 If nothing produces it, or a guard already handles it, drop it. Say what the code does in exact words (throws, is caught and returns
 `X`, is swallowed), and lead with what breaks for a user or operator.
 
-**A later review** (`@coderabbitai review`, `@coderabbitai resume`, or a push reviewed on its own)
+**A later review** (a delta review of the pushes since the last one)
 checks the fixes. It reads each earlier finding against the code now, and comments only on lines
 changed since the last review, with no nits. A fix that is incomplete, or that breaks something
 elsewhere, is a finding on the changed line, naming where it breaks. A line the earlier review read and did not comment on gets no
@@ -84,6 +87,9 @@ mode runs at.
    - A path that can answer from a stored or materialized copy → it gives the same rows as the
      live query for the types, time zones, collations and dialects the change touches, or
      declines.
+   - Code outside materialization works out whether a stored table or an extract still matches
+     (from the build plan, an address, a column list or an age) → it reads the binding instead
+     ([docs/design/bindings.md](docs/design/bindings.md)).
 2. **Data.**
    - A write, rename, delete or multi-step update → running it twice (a retry, a restart, a
      reconcile) or stopping between two steps leaves a state the next run handles.
@@ -177,7 +183,10 @@ mode runs at.
      changed test failing at the base commit, with the command and the failing output, and the
      test passes at the head. The independent reviewer runs that test again in its own scratch
      worktree, at the base, where it must fail, and at the head, where it must pass, and records
-     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug.
+     both in its summary. Exempt: documentation only, a refactor, and a feature with no bug. A
+     security fix shows a neutral test there, where one exists. Its revealing test and both runs
+     stay in its private advisory, and nothing public says so
+     ([the rule](docs/release-process.md#2-build-the-release-branch)).
    - Where DuckDB or a warehouse defines the right answer → the conformance and integration
      suites test against the real engine.
 8. **Main thread and the load path.**
@@ -213,6 +222,10 @@ mode runs at.
       so), labels stay low-cardinality, and a measurement inside a retry loop counts what it
       claims to.
 11. **A simpler or existing way.**
+    - A key, an address or another identity is hashed or framed → it is made in
+      `service/address/`, with its tag, a line in
+      [docs/design/hashing.md](docs/design/hashing.md) and a test that changes each part and
+      sees the value change. A new one made elsewhere is a blocker.
     - New code → the repository has one mechanism for each concern; code that goes around one,
       or rebuilds what already exists, says why.
     - A new setting, route, table or dependency, or a list kept in step by hand in several

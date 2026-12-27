@@ -42,7 +42,11 @@ import {
    type TargetContainerReading,
 } from "../domain/target_containers";
 import { derivePackagePlan } from "./build_plan";
-import { compilePackageBuildPlan } from "./build_plan_compile";
+import type { BuildPlanPackage } from "../domain/plan_input";
+import {
+   compilePackageBuildPlan,
+   computePackageBuildPlan,
+} from "./build_plan_compile";
 
 const column = (name: string, type: string) => ({
    name,
@@ -99,6 +103,7 @@ const datasetOf = (c: TargetContainer) => c.container.split(".").pop();
  */
 async function planWith(
    readingOf: (c: TargetContainer) => TargetContainerReading,
+   overrides: Partial<BuildPlanPackage> = {},
 ) {
    const asked: TargetContainer[] = [];
    const { duckdb } = duckdbTestConnections();
@@ -119,8 +124,9 @@ async function planWith(
             containers.map((c) => [targetContainerKey(c), readingOf(c)]),
          );
       },
+      ...overrides,
    });
-   return { plan: await compilePackageBuildPlan(pkg), asked };
+   return { pkg, plan: await compilePackageBuildPlan(pkg), asked };
 }
 
 type Plan = Awaited<ReturnType<typeof planWith>>["plan"];
@@ -170,6 +176,28 @@ describe("P12: a BigQuery build whose reads span two locations", () => {
       expect(wire.map((r) => [r.name, r.tier])).toEqual([
          ["joined", "database"],
       ]);
+   });
+
+   it("is planned in a published version, whose load warns", async () => {
+      const { pkg, plan, asked } = await planWith(byDataset, {
+         getVersionId: () => "1.0.0",
+      });
+      // A run's own plan leaves the check to the build.
+      expect(asked).toEqual([]);
+      expect(names(plan)).toEqual(["joined", "solo"]);
+      expect(plan.annotationFindings).toEqual([]);
+
+      const loaded = await computePackageBuildPlan(pkg);
+      expect(asked.map(datasetOf).sort()).toEqual(["ds_eu", "ds_us", "out"]);
+      expect(loaded.plan?.refusedSources ?? {}).toEqual({});
+      expect(
+         loaded.annotationFindings.map((f) => [f.code, f.subject, f.reason]),
+      ).toEqual([
+         ["materialize-not-built", "joined", "cross_connection_location"],
+      ]);
+      expect(loaded.annotationFindings[0].message).toContain(
+         "a run that builds it fails",
+      );
    });
 
    it("plans a build whose datasets share a location, whatever its case", async () => {

@@ -4,12 +4,15 @@
 No model is spawned here: these pin the parts that decide whether a reply is
 believed and how the score is computed. The judgement itself is checked by
 `check_coverage.py --self-check`, which costs one call and is not run in CI."""
+import argparse
 import json
 import pathlib
 import shutil
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -146,6 +149,17 @@ class Report(unittest.TestCase):
         self.assertIn("version 0.0.58", text)
         self.assertIn("RULE_UNWRITTEN 1", text)
         self.assertIn("no denominator", text)
+
+    def test_part_of_a_model_measures_no_coverage(self):
+        """Every gap is undecided there, so the share of the rest read 100% where the whole model gives 30%."""
+        rows = [{"qid": f"q{i}", "verdict": "MODELLED" if i < 3 else None, "why": "", "entities": []}
+                for i in range(10)]
+        s = cc.summarise(rows, "only m.malloy was read (--model-path)")
+        self.assertIsNone(s["coverage"])
+        text = cc.report(rows, s, None)
+        self.assertIn("coverage not measured: only m.malloy was read (--model-path)", text)
+        self.assertIn("3 of 10 are answered by the part that was read", text)
+        self.assertNotIn("100%", text)
 
     def test_an_undecided_case_is_visible_not_hidden(self):
         rows = [{"qid": "q1", "verdict": None, "why": "no reply", "entities": []}]
@@ -428,6 +442,56 @@ class ModelIdentity(unittest.TestCase):
 
 
 
+class ServedModelText(unittest.TestCase):
+    """A package with an index.malloy lists only that file. Coverage once
+    judged the 3 KB of one and called what the rest holds missing."""
+
+    INDEX = 'import "models/orders.malloy"\nexport { orders }'
+    ORDERS = 'import "../base.malloy"\nsource: orders is base'
+
+    def test_a_published_version_s_own_folder_is_read_whole_and_a_leftover_one_never(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "models").mkdir()
+            (root / "index.malloy").write_text(self.INDEX)
+            (root / "models" / "orders.malloy").write_text(self.ORDERS)
+            with mock.patch("publisher_rest.served_package_dir", return_value=root), \
+                 mock.patch("publisher_rest.package_version", return_value={"id": "1.0.0"}):
+                text, partial = cc.served_model_text("http://p", "e", "p")
+            # Unversioned: the folder may be a copy an earlier start left, so the server is asked.
+            served = {"index.malloy": self.INDEX, "models/orders.malloy": "source: orders is served"}
+            now, _ = self.over_rest(True, served, root)
+        self.assertIn("source: orders is base", text)
+        self.assertIsNone(partial)
+        self.assertIn("source: orders is served", now)
+        self.assertNotIn("source: orders is base", now)
+
+    def over_rest(self, allowed, files, folder=None):
+        def fake(base, path, timeout=30):
+            if "Hidden" in path and not allowed:
+                raise urllib.error.HTTPError(path, 400, "refused", {}, None)
+            shown = files if "Hidden" in path else {"index.malloy": files["index.malloy"]}
+            name = path.split("?")[0].split("/p/models")[1].strip("/")
+            if not name:
+                return [{"path": p} for p in shown]
+            return {"sourceText": shown[urllib.parse.unquote(name)]}
+        with mock.patch("publisher_rest.served_package_dir", return_value=folder), \
+             mock.patch("publisher_rest.package_version", return_value={"id": None}), \
+             mock.patch("publisher_rest.get_json", side_effect=fake):
+            return cc.served_model_text("http://p", "e", "p")
+
+    def test_over_rest_the_hidden_files_are_asked_for(self):
+        files = {"index.malloy": self.INDEX, "models/orders.malloy": self.ORDERS, "base.malloy": "source: base is t"}
+        text, partial = self.over_rest(True, files)
+        self.assertIn("source: base", text)
+        self.assertIsNone(partial)
+
+    def test_a_server_that_refuses_them_leaves_the_text_partial_and_named(self):
+        text, partial = self.over_rest(False, {"index.malloy": self.INDEX})
+        self.assertIn("export { orders }", text)
+        self.assertIn("models/orders.malloy", partial)
+
+
 class CompiledSurface(unittest.TestCase):
     """`compiled_surface()` lists the fields a source exposes without declaring
     them. That the judge is SHOWN the list is pinned by `MainWiring`.
@@ -519,7 +583,7 @@ class MainWiring(unittest.TestCase):
                   "source": {"document": "questions.md", "when": "2026-09-21"}, "questions": ["a"]}
 
     def run_main(self, replies, *, conventions=None, surface=SURFACE,
-                 surface_raises=None, extra=()):
+                 surface_raises=None, partial=None, extra=()):
         """Run `main()` over a two-case set. `replies` maps qid -> the judge's
         JSON. Returns (the prompts sent, the --out report, stderr)."""
         d = pathlib.Path(tempfile.mkdtemp())
@@ -537,12 +601,14 @@ class MainWiring(unittest.TestCase):
             prompt = cmd[2]
             qid = next(q for q in replies if f"question {q}?" in prompt)
             prompts[qid] = prompt
+            if isinstance(replies[qid], str):       # the CLI's own report of a failed call
+                return [{"type": "result", "is_error": True, "result": replies[qid]}], replies[qid], "", 1, 0.1
             return [{"type": "assistant"}], json.dumps(replies[qid]), "", 1, 0.1
 
         entities = mock.Mock(side_effect=surface_raises, return_value=(surface, None))
         err = []
-        with mock.patch.object(cc, "rest_model_text",
-                               return_value="source: products is t"), \
+        with mock.patch.object(cc, "served_model_text",
+                               return_value=("source: products is t", partial)), \
              mock.patch.object(cc, "current_entities", entities), \
              mock.patch.object(cc, "run_cli", side_effect=fake_cli), \
              mock.patch("builtins.print",
@@ -556,6 +622,23 @@ class MainWiring(unittest.TestCase):
 
     OK_REPLY = {"verdict": "MODELLED", "why": "w",
                 "entities": ["products.retail_price"]}
+
+    def test_a_failed_call_is_an_error_not_a_gap(self):
+        _, out, _ = self.run_main({"a": self.OK_REPLY, "b": "API Error: rate limit"})
+        self.assertEqual((out["decided"], out["ok"], out["errors"]), (1, 1, 1))
+        self.assertEqual(out["firstError"], "API Error: rate limit")
+        self.assertNotIn("MISSING", out["by_verdict"])
+        _, out, _ = self.run_main({"a": self.OK_REPLY})
+        self.assertEqual((out["errors"], out["firstError"]), (0, None))
+
+    def test_part_of_a_model_never_yields_a_gap(self):
+        _, out, err = self.run_main(
+            {"a": self.OK_REPLY, "b": {"verdict": "MISSING", "why": "no such field", "entities": []}},
+            partial="1 of the package's files could not be read (base.malloy)")
+        self.assertEqual(out["by_verdict"], {"MODELLED": 1, "undecided": 1})
+        self.assertIn("base.malloy", out["modelPartial"])
+        self.assertIsNone(out["coverage"])
+        self.assertIn("only part of the model was read", err)
 
     def test_the_judge_is_shown_the_compiled_surface(self):
         prompts, out, _ = self.run_main({"a": self.OK_REPLY})
@@ -605,6 +688,106 @@ class MainWiring(unittest.TestCase):
         self.assertEqual(kinds, {"a": "arbitrary", "b": "unstated"})
 
 
+class AModelTooLongForOnePrompt(unittest.TestCase):
+    """The sources a question could use are read first, and a gap is reported only once the rest was read."""
+
+    FILES = {"shop.malloy": "\n".join(
+        ["given: STORES :: string[]",
+         "source: orders is duckdb.table('o') extend {\n  join_one: buyers is customers on buyer_id = buyers.id\n"
+         "  measure: order_total is sum(amount)\n}",
+         "source: customers is duckdb.table('c') extend { dimension: region is state }",
+         *(f"source: filler_{i} is duckdb.table('f{i}') extend {{ dimension: x{i} is {'1 + ' * 60}1 }}" for i in range(6))])}
+    CASE = {"qid": "a", "question": "What was the order total by region?", "givens": {"STORES": ["north"]}}
+
+    def judge(self, reply, *, partial=None, sources=("orders",)):
+        """judge_case over FILES with small limits. `reply(prompt)` is what the reader answers. Returns the row
+        and the prompts."""
+        prompts = []
+
+        def fake(cmd, **kw):
+            prompts.append(cmd[2])
+            got = reply(cmd[2])
+            return [{"type": "assistant"}], got if isinstance(got, str) else json.dumps(got), "", 1, 0.1
+        a = argparse.Namespace(agent_model="m", set_dir=".", timeout=1, retries=0, partial=partial, mcp_url="http://m",
+                               environment="e", package="p", surface="", pieces=cc.model_parts.pieces(self.FILES))
+        self.search = mock.Mock(return_value={})
+        with mock.patch.object(cc, "MAX_PROMPT", len(cc.PROMPT) + 900), mock.patch.object(cc, "PART_CHARS", 700), \
+             mock.patch.object(cc, "run_cli", side_effect=fake), \
+             mock.patch.object(cc.check_findable, "get_context", self.search), \
+             mock.patch.object(cc, "entity_hits", return_value=[{"source": s} for s in sources]):
+            row = cc.judge_case(self.CASE, "x" * (len(cc.PROMPT) + 901), a, cc.verdicts())
+        return row, prompts
+
+    GAP = {"verdict": "MISSING", "why": "no region", "entities": []}
+    OK_REPLY = {"verdict": "MODELLED", "why": "w", "entities": ["orders.order_total"]}
+
+    @staticmethod
+    def is_rest(prompt):
+        return "THE GAP THE OTHER READER FOUND" in prompt
+
+    def test_a_modelled_question_is_one_call_over_its_sources_and_what_they_join(self):
+        row, prompts = self.judge(lambda p: self.OK_REPLY)
+        self.assertEqual((row["verdict"], len(prompts)), ("MODELLED", 1))
+        self.assertIn("source: customers", prompts[0])
+        self.assertIn("given: STORES", prompts[0])
+        self.assertNotIn("source: filler_0", prompts[0])
+        self.assertEqual(row["read"]["sources"], ["customers", "orders"])
+        self.assertFalse(row["read"]["wholeModel"])
+        self.assertEqual(self.search.call_args.kwargs["givens"], {"STORES": ["north"]})
+
+    def test_a_gap_stands_only_once_every_other_source_was_read(self):
+        row, prompts = self.judge(lambda p: {"sources": []} if self.is_rest(p) else self.GAP)
+        self.assertEqual(row["verdict"], "MISSING")
+        self.assertTrue(row["read"]["wholeModel"])
+        for i in range(6):
+            self.assertEqual(sum(f"source: filler_{i} " in p for p in prompts), 1)
+
+    def test_a_source_the_rest_names_is_read_again_beside_the_first_ones(self):
+        def reply(p):
+            if self.is_rest(p):
+                return {"sources": ["filler_4"] if "source: filler_4 " in p else []}
+            return self.OK_REPLY if "source: filler_4 " in p else self.GAP
+        row, prompts = self.judge(reply)
+        self.assertEqual((row["verdict"], row["read"]["readAgain"]), ("MODELLED", ["filler_4"]))
+        self.assertIn("source: orders", prompts[-1])
+
+    def test_a_gap_is_undecided_when_a_first_source_did_not_fit_in_the_last_read(self):
+        """The rest named sources that filled the last read, and `orders` was not in it."""
+        def reply(p):
+            if self.is_rest(p):
+                return {"sources": [f"filler_{i}" for i in range(6) if f"source: filler_{i} " in p]}
+            return self.GAP
+        row, prompts = self.judge(reply)
+        self.assertNotIn("source: orders", prompts[-1])
+        self.assertIsNone(row["verdict"])
+        self.assertIn("orders", row["why"].split("may close it")[0])
+
+    def test_a_part_that_cannot_be_read_leaves_the_question_undecided(self):
+        row, _ = self.judge(lambda p: "no idea" if self.is_rest(p) else self.GAP)
+        self.assertIsNone(row["verdict"])
+        self.assertIn("not a model gap", row["why"])
+
+    def test_files_the_server_did_not_give_still_make_every_gap_undecided(self):
+        row, _ = self.judge(lambda p: {"sources": []} if self.is_rest(p) else self.GAP, partial="1 file unread")
+        self.assertIsNone(row["verdict"])
+        self.assertIn("1 file unread", row["why"])
+
+    def test_the_words_of_the_question_choose_when_search_finds_nothing(self):
+        row, prompts = self.judge(lambda p: self.OK_REPLY, sources=())
+        self.assertEqual(row["read"]["chosenBy"], "words")
+        self.assertIn("source: orders", prompts[0])
+
+    def test_the_report_says_the_model_was_read_in_parts(self):
+        row, _ = self.judge(lambda p: self.OK_REPLY)
+        s = cc.summarise([row])
+        self.assertEqual((s["coverage"], s["readInParts"]["cases"]), (1.0, 1))
+        self.assertIn("1 questions were read in parts (1 calls)", cc.report([row], s, None))
+        # What the rest could hold is said there too: a rival source is not looked for once one answers.
+        self.assertIn("! 1 of them read MODELLED from the first sources alone", cc.report([row], s, None))
+        row, _ = self.judge(lambda p: {"sources": []} if self.is_rest(p) else self.GAP)
+        self.assertNotIn("first sources alone", cc.report([row], cc.summarise([row]), None))
+
+
 class SetConventions(unittest.TestCase):
     def conv(self, meta):
         d = pathlib.Path(tempfile.mkdtemp())
@@ -615,7 +798,7 @@ class SetConventions(unittest.TestCase):
         return cc.set_conventions(d)
 
     def test_shapes(self):
-        # A string is the old shape (convert_set.py reads it), and is left out here.
+        # A string is not a convention, and is left out.
         good = {"id": "b", "means": "B"}
         self.assertEqual(self.conv({"conventions": ["a", "", 3, good, {"id": "c"}]}), [good])
         self.assertEqual(self.conv({"conventions": "one"}), [])

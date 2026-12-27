@@ -21,6 +21,7 @@ import type {
    CoreConnectionEntry,
    NamedConnection,
 } from "./types";
+import { refuseUnreadableSecret } from "../unreadable_secret";
 import { COLLATION_READS, RELATION_KINDS, RELAYED_COLUMNS_CUT } from "./types";
 
 export const PUBLISHER: ConnectionDialect<"publisher"> = Object.freeze({
@@ -165,6 +166,7 @@ async function fetchFromPublisherDataplane<T>(
          `Publisher connection "${connection.name}" is missing connectionUri`,
       );
    }
+   refuseUnreadableSecret(connection.name, connection);
    const url = `${publisher.connectionUri.replace(/\/+$/, "")}${pathSuffix}`;
    const headers: Record<string, string> = {};
    if (publisher.accessToken) {

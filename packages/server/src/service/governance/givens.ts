@@ -17,10 +17,10 @@ import type { BadRequestError } from "../../errors";
 import { assertFilterGivensParse } from "./given";
 
 /** A model's declared givens, as its given surface reports them. */
-export type DeclaredGivens = readonly { name?: string; type?: string }[];
+type DeclaredGivens = readonly { name?: string; type?: string }[];
 
 /** What binding a caller's givens answers. */
-export type GivenBinding =
+type GivenBinding =
    | { ok: true; bound: Record<string, GivenValue> | undefined }
    | { ok: false; problems: BadRequestError[] };
 

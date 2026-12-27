@@ -925,7 +925,7 @@ interface ViewColumn {
 }
 
 /** A compiled query stage, as far as the shape reads it. */
-export interface StageIR {
+interface StageIR {
    type?: unknown;
    outputStruct?: { fields?: unknown[] };
    orderBy?: { field?: unknown; dir?: unknown }[];
@@ -1089,7 +1089,7 @@ function viewShape(
  * declared (the bind's `leftOutColumns`), which every query on the result
  * reads. Undefined when none is.
  */
-export function alteredColumnsRefusal(
+function alteredColumnsRefusal(
    table: Pick<ResolvedTable, "leftOut">,
 ): string | undefined {
    return table.leftOut?.length

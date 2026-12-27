@@ -184,6 +184,7 @@ describe("a pass's bounded squeeze", () => {
       );
       const outcome = await releaseDuckDBMemory(
          {
+            stopIdleLoadWorkers: async () => 0,
             flush: async () => {},
             squeezeTargets: () => targets,
             unloadCandidates: () => [],
@@ -256,6 +257,7 @@ describe("releaseDuckDBMemory", () => {
       const unloaded: string[] = [];
       let flushes = 0;
       const d: MemoryReleaseDeps = {
+         stopIdleLoadWorkers: async () => 0,
          flush: async () => {
             flushes++;
          },
@@ -295,6 +297,38 @@ describe("releaseDuckDBMemory", () => {
          packageName: "pkg",
          versionId: "1.0.0",
       });
+      expect(h.unloaded).toEqual(["pkg@1.0.0"]);
+   });
+
+   it("stops the idle load workers on every pass, and has them gone before it decides to unload", async () => {
+      const steps: string[] = [];
+      const h = deps({
+         stopIdleLoadWorkers: async () => {
+            await new Promise((r) => setTimeout(r, 5));
+            steps.push("workers stopped");
+            return 3;
+         },
+         flush: async () => void steps.push("flushed"),
+      });
+      const outcome = await releaseDuckDBMemory(h.d, {
+         unload: () => {
+            steps.push("unload?");
+            return false;
+         },
+      });
+      expect(steps).toEqual(["workers stopped", "flushed", "unload?"]);
+      expect(outcome.stoppedLoadWorkers).toBe(3);
+   });
+
+   it("goes on past load workers it could not stop", async () => {
+      const h = deps({
+         stopIdleLoadWorkers: async () => {
+            throw new Error("no pool");
+         },
+      });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => true });
+      expect(outcome.stoppedLoadWorkers).toBe(0);
+      expect(outcome.flushed).toBe(true);
       expect(h.unloaded).toEqual(["pkg@1.0.0"]);
    });
 

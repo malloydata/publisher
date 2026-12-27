@@ -1,4 +1,4 @@
-// The stored record: one source per table record.py stores (record.SCHEMA), named for the table,
+// The stored record: one source per table record.py stores (record_schema.SCHEMA), named for the table,
 // with its key. Nothing else: every other model file imports this one, and is the same local and hosted.
 // Two forms ship, record.local.malloy (each table a Parquet file in the package's rows/ folder) and
 // record.hosted.malloy (each a keyed table in the hosted record database). They differ only in each
@@ -214,7 +214,7 @@ source: route is duckdb.table('rows/route.parquet') extend {
 // to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.
 source: slots is duckdb.sql("""select 1 as slot union all select 2 union all select 3 union all select 4 union all select 5 union all select 6 union all select 7 union all select 8""")
 
-#(doc) Every stored workflow_event row: one thing a workflow run did or recorded. `from_table` says which kind (record.MERGED_INTO: step, spend, golden_pin, candidate_event, measurement_void, run_copy, answer_override, candidate_run, judge_check); `key` is the kind's key after its name, `kind_key` the kind's own key. A reader filters on from_table.
+#(doc) Every stored workflow_event row: one thing a workflow run did or recorded. `from_table` says which kind (record_schema.MERGED_INTO: step, spend, golden_pin, candidate_event, measurement_void, run_copy, answer_override, candidate_run, judge_check); `key` is the kind's key after its name, `kind_key` the kind's own key. A reader filters on from_table.
 source: workflow_event is duckdb.table('rows/workflow_event.parquet') extend {
   primary_key: `key`
 }

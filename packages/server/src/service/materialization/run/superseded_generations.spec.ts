@@ -146,6 +146,7 @@ function run(
          mode: options.mode ?? "auto",
          autoLoad: options.autoLoad ?? "loaded",
       },
+      mode: options.mode ?? "auto",
       error: null,
       createdAt: at,
       completedAt: at,

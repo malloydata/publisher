@@ -17,5 +17,316 @@
   "note": "agree on transactions"
  },
  "derivedAt": "2026-12-12",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:14:09Z",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "toldSha": "695502e33de8a721",
+  "query": "run: order_items -> { where: created_at.year = @2025; aggregate: transactions is order_count }",
+  "costUsd": 0.1846624,
+  "verdict": "confirmed",
+  "why": "A transaction is defined as an order, and the query counts distinct order_id for 2025, which is right at 4,789. Regrouping to one row per order gives the same number, with no null keys or dates, no order spanning two dates, and all 12 months present. The count includes cancelled orders, which fits both the stated definition and the model's 'Distinct orders' measure.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: status; aggregate: n is count(), orders is count(order_id), ids is count(id), null_oid is count() { where: order_id is null }, null_created is count() { where: created_at is null }, mn is min(created_at), mx is max(created_at) }",
+    "shows": "Across all five statuses, no line has a null order_id or created_at, line ids are unique within each status, and dates run from 2023-01-01 to 2025-12-31.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 16326,
+      "orders": 7035,
+      "ids": 16326,
+      "null_oid": 0,
+      "null_created": 0,
+      "mn": "2023-01-01T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Shipped",
+      "n": 3884,
+      "orders": 1707,
+      "ids": 3884,
+      "null_oid": 0,
+      "null_created": 0,
+      "mn": "2023-01-04T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Processing",
+      "n": 2828,
+      "orders": 1261,
+      "ids": 2828,
+      "null_oid": 0,
+      "null_created": 0,
+      "mn": "2023-01-05T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Returned",
+      "n": 1257,
+      "orders": 545,
+      "ids": 1257,
+      "null_oid": 0,
+      "null_created": 0,
+      "mn": "2023-01-02T00:00:00.000Z",
+      "mx": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "status": "Cancelled",
+      "n": 1061,
+      "orders": 452,
+      "ids": 1061,
+      "null_oid": 0,
+      "null_created": 0,
+      "mn": "2023-01-04T00:00:00.000Z",
+      "mx": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id; aggregate: n_dates is count(created_at), n_users is count(customer_id), n_status is count(status), first_at is min(created_at), in25 is count() { where: created_at >= @2025-01-01 and created_at < @2026-01-01 } } -> { aggregate: orders is count(), touching_2025 is count() { where: in25 > 0 }, started_2025 is count() { where: first_at >= @2025-01-01 }, multi_date is count() { where: n_dates > 1 }, multi_user is count() { where: n_users > 1 }, multi_status is count() { where: n_status > 1 }, lines25 is in25.sum() }",
+    "shows": "At one row per order, 4,789 of 11,000 orders fall in 2025 (11,018 lines), and no order has more than one date, customer or status.",
+    "rows": [
+     {
+      "orders": 11000,
+      "touching_2025": 4789,
+      "started_2025": 4789,
+      "multi_date": 0,
+      "multi_user": 0,
+      "multi_status": 0,
+      "lines25": 11018
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: created_at.month; aggregate: orders is count(order_id), line_rows is count(), cancelled is count(order_id) { where: status = \"Cancelled\" } ; order_by: 1 }",
+    "shows": "Every month of 2025 has orders, and the monthly distinct order counts add up to 4,789.",
+    "rows": [
+     {
+      "created_at": "2023-01-01T00:00:00.000Z",
+      "orders": 158,
+      "line_rows": 369,
+      "cancelled": 7
+     },
+     {
+      "created_at": "2023-02-01T00:00:00.000Z",
+      "orders": 153,
+      "line_rows": 351,
+      "cancelled": 6
+     },
+     {
+      "created_at": "2023-03-01T00:00:00.000Z",
+      "orders": 176,
+      "line_rows": 439,
+      "cancelled": 5
+     },
+     {
+      "created_at": "2023-04-01T00:00:00.000Z",
+      "orders": 189,
+      "line_rows": 447,
+      "cancelled": 7
+     },
+     {
+      "created_at": "2023-05-01T00:00:00.000Z",
+      "orders": 198,
+      "line_rows": 479,
+      "cancelled": 6
+     },
+     {
+      "created_at": "2023-06-01T00:00:00.000Z",
+      "orders": 199,
+      "line_rows": 461,
+      "cancelled": 12
+     },
+     {
+      "created_at": "2023-07-01T00:00:00.000Z",
+      "orders": 200,
+      "line_rows": 440,
+      "cancelled": 9
+     },
+     {
+      "created_at": "2023-08-01T00:00:00.000Z",
+      "orders": 213,
+      "line_rows": 469,
+      "cancelled": 11
+     },
+     {
+      "created_at": "2023-09-01T00:00:00.000Z",
+      "orders": 225,
+      "line_rows": 502,
+      "cancelled": 10
+     },
+     {
+      "created_at": "2023-10-01T00:00:00.000Z",
+      "orders": 242,
+      "line_rows": 575,
+      "cancelled": 11
+     },
+     {
+      "created_at": "2023-11-01T00:00:00.000Z",
+      "orders": 326,
+      "line_rows": 759,
+      "cancelled": 17
+     },
+     {
+      "created_at": "2023-12-01T00:00:00.000Z",
+      "orders": 369,
+      "line_rows": 861,
+      "cancelled": 15
+     },
+     {
+      "created_at": "2024-01-01T00:00:00.000Z",
+      "orders": 213,
+      "line_rows": 493,
+      "cancelled": 7
+     },
+     {
+      "created_at": "2024-02-01T00:00:00.000Z",
+      "orders": 206,
+      "line_rows": 461,
+      "cancelled": 11
+     },
+     {
+      "created_at": "2024-03-01T00:00:00.000Z",
+      "orders": 236,
+      "line_rows": 560,
+      "cancelled": 5
+     },
+     {
+      "created_at": "2024-04-01T00:00:00.000Z",
+      "orders": 255,
+      "line_rows": 577,
+      "cancelled": 15
+     },
+     {
+      "created_at": "2024-05-01T00:00:00.000Z",
+      "orders": 266,
+      "line_rows": 603,
+      "cancelled": 11
+     },
+     {
+      "created_at": "2024-06-01T00:00:00.000Z",
+      "orders": 268,
+      "line_rows": 625,
+      "cancelled": 15
+     },
+     {
+      "created_at": "2024-07-01T00:00:00.000Z",
+      "orders": 269,
+      "line_rows": 630,
+      "cancelled": 12
+     },
+     {
+      "created_at": "2024-08-01T00:00:00.000Z",
+      "orders": 287,
+      "line_rows": 693,
+      "cancelled": 6
+     },
+     {
+      "created_at": "2024-09-01T00:00:00.000Z",
+      "orders": 303,
+      "line_rows": 702,
+      "cancelled": 18
+     },
+     {
+      "created_at": "2024-10-01T00:00:00.000Z",
+      "orders": 325,
+      "line_rows": 708,
+      "cancelled": 11
+     },
+     {
+      "created_at": "2024-11-01T00:00:00.000Z",
+      "orders": 439,
+      "line_rows": 1012,
+      "cancelled": 13
+     },
+     {
+      "created_at": "2024-12-01T00:00:00.000Z",
+      "orders": 496,
+      "line_rows": 1122,
+      "cancelled": 20
+     },
+     {
+      "created_at": "2025-01-01T00:00:00.000Z",
+      "orders": 286,
+      "line_rows": 664,
+      "cancelled": 10
+     },
+     {
+      "created_at": "2025-02-01T00:00:00.000Z",
+      "orders": 277,
+      "line_rows": 636,
+      "cancelled": 9
+     },
+     {
+      "created_at": "2025-03-01T00:00:00.000Z",
+      "orders": 317,
+      "line_rows": 717,
+      "cancelled": 6
+     },
+     {
+      "created_at": "2025-04-01T00:00:00.000Z",
+      "orders": 342,
+      "line_rows": 791,
+      "cancelled": 14
+     },
+     {
+      "created_at": "2025-05-01T00:00:00.000Z",
+      "orders": 358,
+      "line_rows": 809,
+      "cancelled": 7
+     },
+     {
+      "created_at": "2025-06-01T00:00:00.000Z",
+      "orders": 360,
+      "line_rows": 822,
+      "cancelled": 10
+     },
+     {
+      "created_at": "2025-07-01T00:00:00.000Z",
+      "orders": 361,
+      "line_rows": 844,
+      "cancelled": 18
+     },
+     {
+      "created_at": "2025-08-01T00:00:00.000Z",
+      "orders": 386,
+      "line_rows": 896,
+      "cancelled": 17
+     },
+     {
+      "created_at": "2025-09-01T00:00:00.000Z",
+      "orders": 407,
+      "line_rows": 913,
+      "cancelled": 24
+     },
+     {
+      "created_at": "2025-10-01T00:00:00.000Z",
+      "orders": 437,
+      "line_rows": 1012,
+      "cancelled": 13
+     },
+     {
+      "created_at": "2025-11-01T00:00:00.000Z",
+      "orders": 590,
+      "line_rows": 1366,
+      "cancelled": 33
+     },
+     {
+      "created_at": "2025-12-01T00:00:00.000Z",
+      "orders": 668,
+      "line_rows": 1548,
+      "cancelled": 31
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

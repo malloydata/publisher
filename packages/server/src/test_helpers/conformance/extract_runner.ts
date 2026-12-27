@@ -47,9 +47,9 @@ import { openTempStorage } from "../temp_storage";
 import { answerOf, freshLoadPool, type Outcome } from "./package_runner";
 
 /** The managed connection, and the storage destination over its catalog. */
-export const MANAGED = "credible";
+const MANAGED = "credible";
 /** The Postgres origin's connection name. */
-export const POSTGRES_ORIGIN = "pg";
+const POSTGRES_ORIGIN = "pg";
 /** A caller-configured warehouse origin's connection name. */
 export const WAREHOUSE_ORIGIN = "wh";
 

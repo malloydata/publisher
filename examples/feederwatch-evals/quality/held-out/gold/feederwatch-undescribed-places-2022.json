@@ -51,5 +51,236 @@
   "note": "agree on name, value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:40:06Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "72d07521aaf87e26",
+  "query": "run: observations -> { where: season = 2022, sites.site_id is null, country = 'US' | 'CA'\n  group_by: state_province\n  aggregate: checklist_count\n  order_by: checklist_count desc, state_province\n  limit: 5 }\n-> { select: `name` is `state_province`, `value` is `checklist_count`; order_by: `value` desc }",
+  "costUsd": 0.2251194,
+  "verdict": "confirmed",
+  "why": "I rebuilt the count a second way, reducing season 2022 to one row per checklist and matching sites on trimmed, upper-cased IDs. It gives the same five states and counts, and sixth-place US-TX (1,265) is clearly behind US-OH (1,427). The site join neither duplicates rows nor misses matches because of ID formatting, and the season filter covers exactly November 2022 to April 2023.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2022, country = \"US\" | \"CA\" group_by: state_province aggregate: undescribed is checklist_count { where: sites.site_id is null }, described is checklist_count { where: sites.site_id is not null }, checklist_count, n is count(), d0 is observation_date.min(), d1 is observation_date.max() order_by: undescribed desc, state_province limit: 8 }",
+    "shows": "For each top state, described plus undescribed checklists add up to the total (CA-ON 4,011 + 21,500 = 25,511), dates run 2022-11-01 to 2023-04-29, and sixth-place US-TX has 1,265, so there is no tie at the cut.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "undescribed": 4011,
+      "described": 21500,
+      "checklist_count": 25511,
+      "n": 229642,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NY",
+      "undescribed": 3164,
+      "described": 16644,
+      "checklist_count": 19808,
+      "n": 234633,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-PA",
+      "undescribed": 1912,
+      "described": 11569,
+      "checklist_count": 13481,
+      "n": 173627,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-VA",
+      "undescribed": 1624,
+      "described": 11014,
+      "checklist_count": 12638,
+      "n": 174693,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-OH",
+      "undescribed": 1427,
+      "described": 7134,
+      "checklist_count": 8561,
+      "n": 111574,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-TX",
+      "undescribed": 1265,
+      "described": 8191,
+      "checklist_count": 9456,
+      "n": 99741,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-NC",
+      "undescribed": 1249,
+      "described": 5281,
+      "checklist_count": 6530,
+      "n": 94436,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "state_province": "US-MA",
+      "undescribed": 1230,
+      "described": 7878,
+      "checklist_count": 9108,
+      "n": 116462,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: season aggregate: n is count(), s is count(site_id), nullid is count() { where: site_id is null }, a is min(site_id), b is max(site_id), nohousing is count() { where: housing_density_code is null } order_by: season }",
+    "shows": "The sites source has exactly one row per site per season (19,347 rows and 19,347 distinct sites in 2022) and no null site IDs, so the join cannot fan out and a null joined site_id means there is no description.",
+    "rows": [
+     {
+      "season": 2020,
+      "n": 13462,
+      "s": 13462,
+      "nullid": 0,
+      "a": "L100032",
+      "b": "L9994340",
+      "nohousing": 69
+     },
+     {
+      "season": 2021,
+      "n": 11709,
+      "s": 11709,
+      "nullid": 0,
+      "a": "L100032",
+      "b": "L9994340",
+      "nohousing": 93
+     },
+     {
+      "season": 2022,
+      "n": 19347,
+      "s": 19347,
+      "nullid": 0,
+      "a": "L100032",
+      "b": "L9994340",
+      "nohousing": 134
+     },
+     {
+      "season": 2023,
+      "n": 16864,
+      "s": 16864,
+      "nullid": 0,
+      "a": "L100032",
+      "b": "L9994340",
+      "nohousing": 123
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "source: s22 is sites -> { where: season = 2022 group_by: sid is upper(trim(site_id)) } source: o is observations -> { where: season = 2022, country = \"US\" | \"CA\" group_by: checklist_id, state_province, sid is upper(trim(site_id)) } extend { join_one: s22 on sid = s22.sid } run: o -> { where: s22.sid is null group_by: state_province aggregate: n is count(), d is count(checklist_id) order_by: n desc, state_province limit: 8 }",
+    "shows": "An independent anti-join at one row per checklist, on normalised site IDs, returns the same top five values, with row counts equal to distinct checklist counts.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "n": 4011,
+      "d": 4011
+     },
+     {
+      "state_province": "US-NY",
+      "n": 3164,
+      "d": 3164
+     },
+     {
+      "state_province": "US-PA",
+      "n": 1912,
+      "d": 1912
+     },
+     {
+      "state_province": "US-VA",
+      "n": 1624,
+      "d": 1624
+     },
+     {
+      "state_province": "US-OH",
+      "n": 1427,
+      "d": 1427
+     },
+     {
+      "state_province": "US-TX",
+      "n": 1265,
+      "d": 1265
+     },
+     {
+      "state_province": "US-NC",
+      "n": 1249,
+      "d": 1249
+     },
+     {
+      "state_province": "US-MA",
+      "n": 1230,
+      "d": 1230
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season aggregate: checklist_count, undescribed is checklist_count { where: sites.site_id is null }, d0 is observation_date.min(), d1 is observation_date.max(), nullstate is count() { where: state_province is null }, a is min(site_id), b is max(site_id) order_by: season }",
+    "shows": "Season 2022 covers 2022-11-01 to 2023-04-29 with no null state codes, and 36,422 of its 249,604 checklists have no site description, so descriptions are loaded for that season.",
+    "rows": [
+     {
+      "season": 2020,
+      "checklist_count": 253167,
+      "undescribed": 59442,
+      "d0": "2020-11-07T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z",
+      "nullstate": 0,
+      "a": "L100032",
+      "b": "L9994340"
+     },
+     {
+      "season": 2021,
+      "checklist_count": 234659,
+      "undescribed": 61137,
+      "d0": "2021-11-12T00:00:00.000Z",
+      "d1": "2022-10-31T00:00:00.000Z",
+      "nullstate": 0,
+      "a": "L100032",
+      "b": "L9994340"
+     },
+     {
+      "season": 2022,
+      "checklist_count": 249604,
+      "undescribed": 36422,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z",
+      "nullstate": 0,
+      "a": "L100032",
+      "b": "L9994340"
+     },
+     {
+      "season": 2023,
+      "checklist_count": 233750,
+      "undescribed": 32085,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nullstate": 0,
+      "a": "L100032",
+      "b": "L9994340"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

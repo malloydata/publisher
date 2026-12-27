@@ -19,9 +19,9 @@ Every edit, in order:
    Where `append` answers 403 `INHERITED_FILTER_UNVERIFIED` (a Publisher bug on
    a source imported from a file whose base has a `where:`), check at `file`
    and say so.
-2. **Publish.** Save, then `eval.py publish` (or `eval.py experiment start
-   <name>` to serve it beside the main package). It publishes, confirms the
-   package is not stale, and builds anything persisted.
+2. **Publish.** Save, bump the package's version, then `eval.py publish`
+   (`team-workflow.md`, "A record"). A server that watches the package needs
+   only the save.
 3. **Replay stored queries.** The stored final queries of cases that passed
    must still run, and still match. `eval.py query-replay --from <stored
    replay> --baseline <stored replay>` does it: a query whose rows are
@@ -62,5 +62,5 @@ regressions, holdout delta, reason) before any commit, so a dropped direction
 leaves a record. Name the lost questions, and any explanation, in the
 checkpoint commit message.
 
-On a drop: revert the files (`git restore`) and reload. On keep:
+On a drop: `R undo` (or revert the files yourself where `R` keeps no text of them) and reload. On keep:
 `issue_status: fixed` for what the edit closed, then checkpoint.

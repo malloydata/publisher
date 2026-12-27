@@ -67,7 +67,7 @@ export const DIFF_CLASSES = [
    "unexpected",
 ] as const;
 
-export type DiffClass = (typeof DIFF_CLASSES)[number];
+type DiffClass = (typeof DIFF_CLASSES)[number];
 
 /** One difference. `sourceID` names a source, a file, or a finding's subject. */
 export interface DiffRow {
@@ -172,7 +172,7 @@ function compared(fact: keyof SnapshotSource, value: unknown): unknown {
  * table name, the incremental declaration and fold, a lost edge) must be
  * byte-identical.
  */
-export interface DiffOptions {
+interface DiffOptions {
    flip?: boolean;
 }
 

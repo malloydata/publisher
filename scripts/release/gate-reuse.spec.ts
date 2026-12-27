@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   baselineOf,
@@ -509,7 +510,9 @@ describe("release-gates.yml", () => {
 // The CLI's own reads, against a scratch repository: the tested commit is older
 // than the checkout's head, whose gate workflows are the ones that run.
 describe("local and hashOfCommit", () => {
-  const dir = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+  // A native temp dir: mktemp on Windows answers an MSYS /tmp path that
+  // node:fs cannot open.
+  const dir = mkdtempSync(path.join(tmpdir(), "gate-reuse-"));
   const git = (...args: string[]) =>
     Bun.spawnSync(["git", "-C", dir, ...args], {
       env: {
@@ -523,12 +526,8 @@ describe("local and hashOfCommit", () => {
       .stdout.toString()
       .trim();
   const write = (text: string, code = "record code\n") => {
-    Bun.spawnSync([
-      "mkdir",
-      "-p",
-      `${dir}/.github/workflows`,
-      `${dir}/scripts/release`,
-    ]);
+    mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
+    mkdirSync(path.join(dir, "scripts", "release"), { recursive: true });
     for (const file of RECORD_CODE) writeFileSync(`${dir}/${file}`, code);
     writeFileSync(`${dir}/${WORKFLOW}`, text);
     git("add", "-A");

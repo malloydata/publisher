@@ -17,7 +17,7 @@ import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import { initializeSchema } from "../storage/duckdb/schema";
 import { PostgresCatalogDriver } from "../storage/postgres/PostgresCatalogDriver";
 
-export type SpecBackend = "duckdb" | "postgres";
+type SpecBackend = "duckdb" | "postgres";
 
 /** The backend this run's storage specs use. */
 export const SPEC_BACKEND: SpecBackend =
@@ -39,7 +39,7 @@ async function onServer(url: string, statement: string): Promise<void> {
  * An empty catalog on this run's backend, unmigrated, and the function that
  * closes it and drops what it made.
  */
-export async function openSpecDriver(): Promise<{
+async function openSpecDriver(): Promise<{
    db: CatalogDriver;
    close: () => Promise<void>;
 }> {

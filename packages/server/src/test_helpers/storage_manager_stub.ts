@@ -9,7 +9,7 @@
 
 import type { StorageManager } from "../storage/StorageManager";
 
-export interface StorageManagerStub {
+interface StorageManagerStub {
    initialize?: (reInit?: boolean) => Promise<void>;
    getRepository?: () => Record<string, unknown>;
    getDuckDbConnection?: () => unknown;
@@ -42,6 +42,11 @@ export function emptyRepository(
          path: data.path,
       }),
       listPackages: async () => [],
+      listPackageEntries: async () => [],
+      recordVersionCompile: async () => {},
+      recordPackageCompile: async () => {},
+      recordFailedFirstPublish: async () => {},
+      deleteFailedFirstPublish: async () => {},
       ensurePackage: async () => {},
       applyEnvironmentChange: async () => {},
       getPackageByName: async () => null,

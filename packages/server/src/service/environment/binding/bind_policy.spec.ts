@@ -34,6 +34,7 @@ function coordinator(hostOwned: boolean): BindingCoordinator {
    return new BindingCoordinator({
       ownerExcludesRunStore: () => hostOwned,
       replan: async () => undefined,
+      recompiled: async () => undefined,
       simulationActive: () => false,
       logError: () => undefined,
       strictSourceKinds: true,

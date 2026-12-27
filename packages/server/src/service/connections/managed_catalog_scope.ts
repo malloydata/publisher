@@ -37,7 +37,7 @@
  */
 
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
-import { serializeSQL } from "../duckdb/single_select";
+import { judgeSQL } from "../duckdb/single_select";
 
 /**
  * The prefixes every relation in DuckDB's `system` catalog (its `main` and
@@ -51,7 +51,7 @@ export const SYSTEM_RELATION_PREFIXES: readonly string[] = [
 ];
 
 /** Table functions that read no catalog or file: they make rows from values. */
-export const ALLOWED_TABLE_FUNCTIONS: ReadonlySet<string> = new Set([
+const ALLOWED_TABLE_FUNCTIONS: ReadonlySet<string> = new Set([
    "range",
    "generate_series",
    "unnest",
@@ -74,7 +74,7 @@ export function isPlainTableName(name: string): boolean {
 }
 
 /** Whether scalar function `name` (lowercased) reads the catalog. */
-export function isCatalogFunction(name: string): boolean {
+function isCatalogFunction(name: string): boolean {
    return (
       hasSystemPrefix(name) ||
       name === "current_schemas" ||
@@ -188,7 +188,7 @@ export interface BoundReads {
 }
 
 /** The refusal code of a model-text read past what its package binds. */
-export const EXTRACT_READ_OUT_OF_SCOPE = "extract-read-out-of-scope";
+const EXTRACT_READ_OUT_OF_SCOPE = "extract-read-out-of-scope";
 
 /**
  * The author-facing refusal of a read by model text (a `.table()` path, a
@@ -274,7 +274,7 @@ function walkScoped(
  * as, the build. On an extract-bound connection the session is a storage
  * destination's, so these would describe the whole catalog's.
  */
-export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
+const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
    "current_setting",
    "getvariable",
    "current_database",
@@ -329,16 +329,25 @@ export function boundCatalogReadsInParse(
          // the extract schema (another package's extract, a stored table, a
          // generation at another version) is refused. A table of the managed connection's
          // is read at no version, since the destination's credential reaches
-         // files its scope does not.
+         // files its scope does not. DuckDB 2.0 serializes a constant as
+         // `literal: { kind, text }`.
          const at = record.at_clause as
-            | { unit?: unknown; expr?: { value?: { value?: unknown } } }
+            | {
+                 unit?: unknown;
+                 expr?: { literal?: { kind?: unknown; text?: unknown } };
+              }
             | null
             | undefined;
          const inExtractSchema =
             c === scope.catalog && s === scope.extractSchema;
          const bound = scope.snapshots?.get(t);
+         const literal = at?.expr?.literal;
          const version =
-            at && at.unit === "VERSION" ? Number(at.expr?.value?.value) : NaN;
+            at?.unit === "VERSION" &&
+            literal?.kind === "INTEGER" &&
+            typeof literal.text === "string"
+               ? Number(literal.text)
+               : NaN;
          const isExtract =
             inExtractSchema &&
             scope.extracts.has(t) &&
@@ -420,7 +429,7 @@ export async function modelTextOutOfScope(
    alias: string,
    publisherSchemas: ReadonlySet<string>,
 ): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
    return modelTextOutOfScopeInParse(
       parsed.statements,
@@ -437,7 +446,7 @@ export async function boundCatalogReads(
    sql: string,
    scope: BoundCatalogScope,
 ): Promise<{ refused: string; outOfScope?: true } | { reads: BoundReads }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
@@ -465,7 +474,7 @@ export async function moveTableReferences(
    sql: string,
    place: (parts: string[]) => TableMove,
 ): Promise<{ sql: string } | { refused: string }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
@@ -563,7 +572,7 @@ export async function managedCatalogRefusal(
    alias: string,
    schemas: ReadonlySet<string> = MAIN_ONLY,
 ): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return "SQL it cannot read as a SELECT";
    }
@@ -597,11 +606,36 @@ export function managedCatalogMessage(
  * which it draws from every schema of every attached catalog, so a guessed
  * name would enumerate the tables a managed connection may not name.
  */
-const SUGGESTION = /[ \t]*\n?[ \t]*Did you mean [^\n]*/g;
+const SUGGESTION = "Did you mean ";
 
 /** `message` without DuckDB's near-name suggestions. */
 export function withoutCatalogSuggestions(message: string): string {
-   return message.replace(SUGGESTION, "");
+   let kept = "";
+   let from = 0; // what `message` holds before this is in `kept`, or dropped
+   for (;;) {
+      const at = message.indexOf(SUGGESTION, from);
+      if (at < 0) return kept + message.slice(from);
+      // With the blanks before it, across one line break.
+      let start = blanksBefore(message, at, from);
+      if (start > from && message[start - 1] === "\n") {
+         start = blanksBefore(message, start - 1, from);
+      }
+      kept += message.slice(from, start);
+      const lineEnd = message.indexOf("\n", at);
+      from = lineEnd < 0 ? message.length : lineEnd;
+   }
+}
+
+/** Where the spaces and tabs that end at `end` start, no earlier than `from`. */
+function blanksBefore(text: string, end: number, from: number): number {
+   let start = end;
+   while (
+      start > from &&
+      (text[start - 1] === " " || text[start - 1] === "\t")
+   ) {
+      start--;
+   }
+   return start;
 }
 
 /**

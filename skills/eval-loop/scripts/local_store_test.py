@@ -20,6 +20,9 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
+import refusals  # noqa: E402
 
 
 class LocalLoad(unittest.TestCase):
@@ -29,8 +32,8 @@ class LocalLoad(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(self.tmp / "batches", "case", "s", [{"target": "t", "qid": "a", "revision": 1}])
-            record.write(self.tmp / "batches", "case", "u", [{"target": "t", "qid": "b", "revision": 1}])
+            record_io.write(self.tmp / "batches", "case", "s", [{"target": "t", "qid": "a", "revision": 1}])
+            record_io.write(self.tmp / "batches", "case", "u", [{"target": "t", "qid": "b", "revision": 1}])
         self.store = self.tmp / "store"
         record.local_load(self.store, [self.tmp / "batches" / "opt_case__s.csv"])
 
@@ -43,8 +46,8 @@ class LocalLoad(unittest.TestCase):
 
     def test_a_merge_lands_whole(self):
         self.assertEqual(record.local_load(self.store, [self.tmp / "batches" / "opt_case__u.csv"]), ["case"])
-        self.assertEqual(sorted(r["qid"] for r in record.parquet_rows(self.store / "case.parquet")), ["a", "b"])
-        self.assertEqual(len(list(self.store.glob("*.parquet"))), len(record.SCHEMA))
+        self.assertEqual(sorted(r["qid"] for r in record_io.parquet_rows(self.store / "case.parquet")), ["a", "b"])
+        self.assertEqual(len(list(self.store.glob("*.parquet"))), len(record_schema.SCHEMA))
 
 
 # One writer of a store: it merges its own batch, and takes its time between reading the stored file and
@@ -75,7 +78,7 @@ class StoreLock(unittest.TestCase):
         self.store = self.tmp / "store"
         with contextlib.redirect_stdout(io.StringIO()):
             for q in "abc":
-                record.write(self.tmp / q, "case", q, [{"target": "t", "qid": q, "revision": 1}])
+                record_io.write(self.tmp / q, "case", q, [{"target": "t", "qid": q, "revision": 1}])
         self.err = io.StringIO()
 
     def batch(self, q: str) -> pathlib.Path:
@@ -86,12 +89,12 @@ class StoreLock(unittest.TestCase):
             return record.local_load(self.store, [self.batch(q)])
 
     def stored(self) -> list[str]:
-        return sorted(r["qid"] for r in record.parquet_rows(self.store / "case.parquet"))
+        return sorted(r["qid"] for r in record_io.parquet_rows(self.store / "case.parquet"))
 
     def lock(self, **body) -> None:
         self.store.mkdir(parents=True, exist_ok=True)
         (self.store / record.STORE_LOCK).write_text(json.dumps(
-            {"holder": "another writer", "store": str(self.store), "at": record.now(), **body}))
+            {"holder": "another writer", "store": str(self.store), "at": record_io.now(), **body}))
 
     def test_two_writers_at_once_both_land(self):
         """The reviewer's case: two simultaneous local record pushes, and both writers' rows are retained."""
@@ -117,7 +120,7 @@ class StoreLock(unittest.TestCase):
         self.assertFalse((self.store / record.STORE_LOCK).exists())
 
     def test_a_lock_older_than_the_limit_is_taken_over_whoever_held_it(self):
-        old = (record.utcnow() - datetime.timedelta(seconds=record.STORE_LOCK_TTL_S + 5)).isoformat(timespec="seconds")
+        old = (record_io.utcnow() - datetime.timedelta(seconds=record.STORE_LOCK_TTL_S + 5)).isoformat(timespec="seconds")
         self.lock(host="another-machine", pid=1, at=old)
         self.assertEqual(self.load("a"), ["case"])
         self.assertIn("took over the store's lock of another writer", self.err.getvalue())
@@ -128,7 +131,7 @@ class StoreLock(unittest.TestCase):
         self.lock(host=socket.gethostname(), pid=os.getpid())  # alive: this process
         with mock.patch.object(record, "STORE_LOCK_WAIT_S", 0.5):
             started = time.monotonic()
-            with self.assertRaises(record.Refused) as e:
+            with self.assertRaises(refusals.Refused) as e:
                 self.load("a")
         self.assertGreaterEqual(time.monotonic() - started, 0.5)
         self.assertIn("another writer holds the lock of the local store", str(e.exception))
@@ -147,7 +150,7 @@ class StoreLock(unittest.TestCase):
         self.lock(host=socket.gethostname(), pid=os.getpid())
         argv = ["push", "--out", str(out), "--set", str(set_dir)]
         with mock.patch.object(record, "STORE_LOCK_WAIT_S", 0.2), contextlib.redirect_stderr(self.err), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(record.Refused):
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(refusals.Refused):
             record.main(argv)
         self.assertFalse((out / ".loaded").exists())
         (self.store / record.STORE_LOCK).unlink()
@@ -173,22 +176,22 @@ class OlderStore(unittest.TestCase):
         # The store as an older R wrote it: every table of today, the workflow table without the new columns.
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             record.local_load(self.store, [])
-        old = [c for c in record.columns("workflow") if c not in self.ADDED]
+        old = [c for c in record_schema.columns("workflow") if c not in self.ADDED]
         cast = {"started_at": "timestamp", "harness_dirty": "boolean"}
         cols = ", ".join(f"'w0'::varchar as \"{c}\"" if c in ("key", "workflow_run_id") else
                          f"null::{cast.get(c, 'varchar')} as \"{c}\"" for c in old)
-        record.duckdb(f"copy (select {cols}) to {record.sql_text(self.store / 'workflow.parquet')} (format parquet);")
+        record_io.duckdb(f"copy (select {cols}) to {record_io.sql_text(self.store / 'workflow.parquet')} (format parquet);")
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(self.out, "workflow", "w1", [{"workflow_run_id": "w1", "target": "t", "origin": "local",
-                                                       "started_at": record.now(), "signoff_by": "person"}])
+            record_io.write(self.out, "workflow", "w1", [{"workflow_run_id": "w1", "target": "t", "origin": "local",
+                                                       "started_at": record_io.now(), "signoff_by": "person"}])
 
     def test_r_push_adds_the_columns_the_store_lacks_and_says_which(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             rc = record.main(["push", "--out", str(self.out), "--set", str(self.set)])
         self.assertEqual(rc, 0, err.getvalue())
-        rows = {r["workflow_run_id"]: r for r in record.parquet_rows(self.store / "workflow.parquet")}
-        self.assertEqual(list(rows["w0"]), record.columns("workflow"))
+        rows = {r["workflow_run_id"]: r for r in record_io.parquet_rows(self.store / "workflow.parquet")}
+        self.assertEqual(list(rows["w0"]), record_schema.columns("workflow"))
         self.assertEqual((rows["w0"]["signoff_by"], rows["w1"]["signoff_by"]), ("", "person"))
         self.assertIn("the stored table workflow was written before these columns existed: "
                       + ", ".join(self.ADDED), err.getvalue())
@@ -196,12 +199,12 @@ class OlderStore(unittest.TestCase):
         self.assertTrue((self.out / ".loaded").read_text().strip())
         # The next push finds every column: nothing more to say.
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(self.out, "workflow", "w2", [{"workflow_run_id": "w2", "target": "t", "origin": "local"}])
+            record_io.write(self.out, "workflow", "w2", [{"workflow_run_id": "w2", "target": "t", "origin": "local"}])
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(record.main(["push", "--out", str(self.out), "--set", str(self.set)]), 0)
         self.assertNotIn("written before these columns existed", err.getvalue())
-        self.assertEqual(len(record.parquet_rows(self.store / "workflow.parquet")), 3)
+        self.assertEqual(len(record_io.parquet_rows(self.store / "workflow.parquet")), 3)
 
 
 if __name__ == "__main__":

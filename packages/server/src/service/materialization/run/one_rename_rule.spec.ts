@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
+import { runColumnsOf } from "../../../test_helpers/materialization_test_fixtures";
 import {
    entryDestination,
    type BuildPlan,
@@ -70,11 +71,13 @@ function run(
    } = {},
 ): Materialization {
    clock += 1000;
+   const metadata = options.metadata ?? { mode: "auto" };
    return {
+      ...runColumnsOf(metadata),
       id,
       status: options.status ?? "MANIFEST_FILE_READY",
       version: options.version ?? null,
-      metadata: options.metadata ?? { mode: "auto" },
+      metadata,
       manifest: { entries } as never,
       createdAt: new Date(clock),
       completedAt: new Date(clock),

@@ -292,7 +292,7 @@ stale between rebuilds is the row DATA the gate filters on: a row whose access d
 it changed owner) keeps serving to its former owner until the source rebuilds. See
 [materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-table)
 for the full contract and how to bound that staleness. The same bar admits
-a `#(materialize)` source (or a legacy `#@ persist` one) whose own gate is a row filter, an
+a `#(materialize)` source whose own gate is a row filter, an
 `#(authorize)` lock (its own or one it inherits from a source it derives from or extends), or both.
 Its table, in the author's warehouse, holds every caller's rows, and the gate is grafted and proven
 on each read through Publisher, exactly as on live. A row filter the source inherits, a gate reached

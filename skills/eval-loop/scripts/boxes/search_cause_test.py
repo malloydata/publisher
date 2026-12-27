@@ -460,7 +460,7 @@ class TheList(unittest.TestCase):
 
     def test_a_search_edit_acts_on_a_cause_the_model_owns_and_the_check_can_see(self):
         ok = [n for n in d.SEARCH_CAUSES if not d.search_fixable(n)]
-        self.assertEqual(sorted(ok), sorted(set(d.SEARCH_CAUSES) - {"server_cut", "outside_data"}))
+        self.assertEqual(sorted(ok), sorted(set(d.SEARCH_CAUSES) - {"server_cut", "outside_data", "value_not_returned"}))
         self.assertIn("no cause of the list", d.search_fixable("ranked low"))
         # A field no search asked for, with nothing served that it goes with, is the agent's or the set's.
         self.assertIn("not the model's to fix", d.search_fixable("never_asked", "agent-skill"))

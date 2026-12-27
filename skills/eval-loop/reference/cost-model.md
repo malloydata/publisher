@@ -27,18 +27,6 @@ rollup or a stored copy in the warehouse, an extract in the lake. `cache_hit_rat
 says what share of a tag's runs the warehouse's result cache answers: free,
 in `cache_ms`.
 
-## What the tables saved
-
-`prod_queries.engine` says where a query ran (`warehouse` or `lake`, read
-from the tier that answered; empty reads as lake for an extract, warehouse
-otherwise). The history model prices each where it ran
-(`usd_per_compute_hour` or `usd_per_tib_scanned` with `bytes_scanned` on the
-warehouse, `lake_usd_per_compute_hour` in the lake) and estimates what each
-table-served query would have cost live, from the same query's live runs or
-its source's. Saved is that live cost, less what serving cost, less the
-warehouse cost of the builds and the cost of storing the tables
-(`lake_usd_per_gb_month`). `simulate` prices an option the same way.
-
 ## Extracts
 
 `simulate` proposes an extract of each source the live queries read when

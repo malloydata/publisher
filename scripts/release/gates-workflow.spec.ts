@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { GATE_CHECKS } from "./merge-when-green.mjs";
 import { GATES } from "./statuses.mjs";
@@ -13,6 +14,11 @@ import { GATES } from "./statuses.mjs";
 // release, so they are read side by side here.
 
 const ROOT = path.resolve(import.meta.dir, "..", "..");
+
+// A native temp dir, with forward slashes so it can also be written into a
+// shell script: mktemp on Windows answers an MSYS /tmp path node:fs cannot open.
+const scratch = (prefix: string) =>
+  mkdtempSync(path.join(tmpdir(), prefix)).replaceAll("\\", "/");
 
 type Job = {
   name?: string;
@@ -250,10 +256,11 @@ describe("release-gates.yml runs on release candidates", () => {
     expect(find?.run).toContain('--sha "$SHA"');
   });
 
+  // Many git and bash starts, which a Windows runner is slow at.
   it("refuses a commit that is not a full sha, or not on the ref's history", () => {
     const run =
       gates.jobs.reuse.steps?.find((s) => s.id === "commit")?.run ?? "";
-    const dir = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+    const dir = scratch("gates-commit-");
     const git = (...args: string[]) =>
       Bun.spawnSync(["git", "-C", dir, ...args], {
         env: {
@@ -300,6 +307,24 @@ describe("release-gates.yml runs on release candidates", () => {
     expect(resolve("", "release/0.29")).toBe(`sha=${b}`);
     expect(resolve(b, "release/0.29")).toBe(`sha=${b}`);
     expect(resolve(a, "release/0.29")).toBe("exit 1");
+  }, 30_000);
+
+  it("tests a commit off main only when older-line.mjs allows it, from its line's last release", () => {
+    const run =
+      gates.jobs.reuse.steps?.find((s) => s.id === "commit")?.run ?? "";
+    expect(run).toContain(
+      '! node scripts/release/older-line.mjs gate --commit "$sha"',
+    );
+    expect(gates.jobs.reuse.outputs?.upgrade_from).toBe(
+      "${{ steps.commit.outputs.upgrade_from }}",
+    );
+    expect(gates.jobs.upgrade.with?.from).toBe(
+      "${{ needs.reuse.outputs.upgrade_from }}",
+    );
+    // Only such a commit drops the quarantine and the report its tree lacks.
+    expect(gates.jobs["cross-platform"].with?.older_line).toBe(
+      "${{ needs.reuse.outputs.upgrade_from != '' }}",
+    );
   });
 
   it("has every gate check out that commit", () => {
@@ -328,10 +353,133 @@ describe("release-gates.yml runs on release candidates", () => {
 
   it("marks nothing when reuse refused the commit", () => {
     expect(gates.jobs.mark.if).toBe(
-      "${{ !cancelled() && needs.reuse.result == 'success' }}",
+      "${{ always() && needs.reuse.result == 'success' }}",
     );
   });
 
+  // The mark step itself, run with a gh that answers the run's jobs.
+  const markWith = (jobs: object[], result: string, passed: string[]) => {
+    const bin = scratch("gates-mark-");
+    const answer = (name: string, rows: string[]) => {
+      writeFileSync(`${bin}/${name}`, rows.join("\n") + "\n");
+      return `cat "${bin}/${name}"`;
+    };
+    const all = jobs.map((j) => JSON.stringify(j));
+    writeFileSync(
+      `${bin}/gh`,
+      `#!/bin/sh
+case "$*" in
+  *filter=latest*) ${answer(
+    "latest",
+    passed.map((n, i) => `${i}\tsuccess\t${n}`),
+  )} ;;
+  *filter=all*) ${answer("all", all)} ;;
+  */actions/workflows/*) ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const run = (gates.jobs.mark.steps ?? []).find((s) =>
+      s.run?.includes("statuses.mjs set"),
+    )!.run!;
+    const r = Bun.spawnSync(["bash", "-c", run], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_RUN_ID: "1",
+        RUN_TOKEN: "t",
+        SHA: "a".repeat(40),
+        CROSS_PLATFORM: result,
+        MAIN_THREAD: "success",
+        UPGRADE: "success",
+        UPGRADE_FROM: "0.29.0",
+        UPGRADE_DOWNGRADE: "passed",
+        REUSED: "{}",
+        MARKS: `${bin}/marks.tsv`,
+        ON_MAIN: "false",
+        RUN_URL: "https://example.test/runs/1",
+      },
+    });
+    expect(r.exitCode).toBe(0);
+    return Object.fromEntries(
+      readFileSync(`${bin}/marks.tsv`, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => l.split("\t"))
+        .map(([context, state, description]) => [
+          context,
+          [state, description],
+        ]),
+    );
+  };
+  const job = (os: string, suites: string, over: object = {}) => ({
+    name: `Gate (macOS, Windows) / Platform: (${os}) ${suites}`,
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    runner_id: 7,
+    labels: [os],
+    steps: [{}],
+    ...over,
+  });
+  const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+  const others = [
+    "Gate (main thread) / main-thread regression",
+    "Gate (upgrade) / upgrade test",
+  ];
+
+  // Not on Windows: node cannot start the shell script that stands in for gh.
+  const posix = it.skipIf(process.platform === "win32");
+
+  posix(
+    "marks the platform gate passed without a Mac that never ran, and names it",
+    () => {
+      // Given up by GitHub (the roll-up fails), and a run a person cancelled.
+      for (const result of ["failure", "cancelled"]) {
+        const marks = markWith(
+          [
+            job("windows-latest", "server (1/4)"),
+            job("macos-latest", "server (1/3)", lost),
+            job("macos-latest", "server (2/3)"),
+          ],
+          result,
+          others,
+        );
+        expect(marks["publisher/cross-platform"]).toEqual([
+          "success",
+          "success; Macs unavailable: server (1/3)",
+        ]);
+        expect(marks["publisher/main-thread"][0]).toBe("success");
+        expect(marks["publisher/upgrade"][1]).toBe(
+          "success from 0.29.0; downgrade passed",
+        );
+      }
+    },
+  );
+
+  posix("does not when a Mac failed, or a Windows machine never came", () => {
+    for (const [os, over] of [
+      ["macos-latest", { conclusion: "failure" }],
+      ["windows-latest", lost],
+    ] as const) {
+      const marks = markWith(
+        [
+          job("windows-latest", "server (1/4)"),
+          job("macos-latest", "server (1/3)", lost),
+          job(os, "server (2/3)", over),
+        ],
+        "cancelled",
+        others,
+      );
+      expect(marks["publisher/cross-platform"]).toBeUndefined();
+      expect(marks["publisher/upgrade"][0]).toBe("success");
+    }
+  });
+
+  // Three bash starts, which took up to 1.9 s on a Windows runner.
   it("posts a reused gate's roll-up on the commit, under the names a landing reads", () => {
     const step = (gates.jobs.mark.steps ?? []).find(
       (s) => s.name === "Post the reused gates' roll-ups",
@@ -348,7 +496,7 @@ describe("release-gates.yml runs on release candidates", () => {
     // Each is the roll-up the mark step requires for that gate.
     for (const m of marks) expect(names).toContain(m.required[0]);
     // Run it with a gh that records its calls.
-    const bin = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+    const bin = scratch("gates-gh-");
     const log = `${bin}/calls`;
     writeFileSync(`${bin}/gh`, `#!/bin/sh\necho "$@" >> "${log}"\n`, {
       mode: 0o755,
@@ -359,7 +507,7 @@ describe("release-gates.yml runs on release candidates", () => {
       const r = Bun.spawnSync(["bash", "-c", run], {
         env: {
           ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           GITHUB_REPOSITORY: "o/r",
           SHA: "s".repeat(40),
           CROSS_PLATFORM: "success",
@@ -384,7 +532,7 @@ describe("release-gates.yml runs on release candidates", () => {
     // A gate that ran posts nothing; nor does one skipped without a reuse.
     expect(go({ REUSED: reused })).toBe("");
     expect(go({ MAIN_THREAD: "skipped", REUSED: reused })).toBe("");
-  });
+  }, 30_000);
 
   it("marks and records that commit, never github.sha", () => {
     const steps = gates.jobs.mark.steps ?? [];

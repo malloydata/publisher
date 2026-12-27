@@ -1,6 +1,6 @@
 {
   "name": "feederwatch-quality",
-  "description": "Eighty-eight questions over the FeederWatch reference model, in two groups: 63 working and 25 holdout. Counts, ranks, ratios, maxima and distinct counts by season, month, state and species; joins to the site descriptions; subspecies rolled up to their species; the dates the data covers; and fourteen the default data cannot answer (seasons before 2020-21, and bird families). Every value key is derived on the raw truth package two different ways.",
+  "description": "Eighty-eight questions over the FeederWatch reference model, in two groups: 63 working and 25 holdout. Counts, ranks, ratios, maxima and distinct counts by season, month, state and species; joins to the site descriptions; subspecies rolled up to their species; the dates the data covers; and fourteen the default data cannot answer (seasons before 2020-21, and bird families). Each golden with a value was derived on the raw truth package, then written again on the model and checked by a second agent.",
   "conventions": [
     {
       "id": "season",
@@ -120,7 +120,6 @@
         "feederwatch-avg-species-per-checklist-2023",
         "feederwatch-max-amecro-2023",
         "feederwatch-sites-with-cats-2023",
-        "feederwatch-avg-feeders-2023",
         "feederwatch-housing-density-2023",
         "feederwatch-top-states-richness-2023",
         "feederwatch-top-species-on-2023",
@@ -192,6 +191,7 @@
         "feederwatch-richness-2023",
         "feederwatch-top-species-birds-2023",
         "feederwatch-top-species-checklists-2023",
+        "feederwatch-cardinals-ny-2022",
         "feederwatch-richest-families-2023",
         "feederwatch-richness-tx-all",
         "feederwatch-avg-species-per-checklist-2023",
@@ -200,7 +200,9 @@
         "feederwatch-richness-fl-2023",
         "feederwatch-widespread-species-2023",
         "feederwatch-checklists-30plus-2023",
+        "feederwatch-carwre-states-2023",
         "feederwatch-urban-richness-2023",
+        "feederwatch-biggest-count-2023",
         "feederwatch-species-10k-checklists-2023",
         "feederwatch-yerwar-by-season",
         "feederwatch-rocpig-2023",
@@ -212,7 +214,6 @@
         "feederwatch-norfli-checklists-2022",
         "feederwatch-daejun-places-2021",
         "feederwatch-monthly-species-per-checklist-2022",
-        "feederwatch-amegfi-by-month-2022",
         "feederwatch-site-max-species-2023",
         "feederwatch-foxspa-top-places-2022"
       ]
@@ -222,20 +223,57 @@
       "term": "state or province",
       "means": "A state or province count counts only US and Canadian codes (US-* and CA-*): XX- (location unknown) and PM- (Saint Pierre and Miquelon) are not states or provinces.",
       "source": {
-        "by": "James, the set's owner, in chat (recorded in the golden's repair)",
+        "by": "the set's owner, in chat (recorded in the golden's repair)",
         "when": "2026-12-10"
       },
       "questions": [
-        "feederwatch-states-count-2023"
+        "feederwatch-top-states-checklists-2023",
+        "feederwatch-states-count-2023",
+        "feederwatch-top-states-richness-2023",
+        "feederwatch-carwre-states-2023",
+        "feederwatch-provinces-2022",
+        "feederwatch-varthr-places-2023",
+        "feederwatch-places-1000-2021",
+        "feederwatch-provinces-every-season",
+        "feederwatch-daejun-places-2021",
+        "feederwatch-undescribed-places-2022",
+        "feederwatch-places-5000-checklists-2020",
+        "feederwatch-places-200-sites-2022",
+        "feederwatch-us-states-by-season",
+        "feederwatch-foxspa-top-places-2022"
+      ]
+    },
+    {
+      "id": "woodpecker",
+      "term": "woodpecker",
+      "means": "A woodpecker is any bird of the woodpecker family, Picidae, whatever its English name: flickers and sapsuckers are woodpeckers. In the species list that is every scientific name whose first word is Melanerpes, Sphyrapicus, Picoides, Dryobates, Dryocopus, Colaptes or Campephilus, and \"Picidae sp.\".",
+      "source": {
+        "by": "the set's owner",
+        "when": "2026-12-23"
+      },
+      "questions": [
+        "feederwatch-woodpecker-share-2023"
+      ]
+    },
+    {
+      "id": "season-range",
+      "term": "range of seasons",
+      "means": "A \"FeederWatch season\" is any season the FeederWatch program has run. A range of seasons that states only one end is open at the other end.",
+      "source": {
+        "by": "the set's owner",
+        "when": "2026-12-23"
+      },
+      "questions": [
+        "feederwatch-top-seasons-checklists"
       ]
     }
   ],
-  "datasetVersion": 2,
+  "datasetVersion": 4,
   "targetPackage": "feederwatch",
   "targetModelPath": "index.malloy",
   "truthPackage": "feederwatch-truth",
   "truthModel": "truth.malloy",
-  "sourceNote": "as-received/questions.jsonl is the authored file for the first 40 questions, copied unchanged. They were written with a BigQuery copy of the same public data; every key was re-derived on 2026-12-08 against the May 2024 files as local Parquet (examples/feederwatch/scripts/fetch.sh, default: seasons 2020-21 to 2023-24), and all 31 value keys came out equal to the BigQuery ones. \"Species\" comes from FeederWatch's own species list instead of the eBird taxonomy, classified by English name. The other 35 questions were written on 2026-12-09, aimed at the patterns the set audit found thin, plus three it did not cover: a season filter through the site join, subspecies rolled up to their species, and the dates the data covers. Each of their 32 value keys was derived twice on the truth package and agreed; the other 3 are bird-family questions, keyed unanswerable. Twelve questions in all are keyed unanswerable: seven need seasons before 2020-21, and five need bird families, which this model does not have. The last 13 were written on 2026-12-10 to fill every pair of patterns a holdout question had and no working question did; their 10 value keys were derived twice on the truth package and agreed, and the other 3 are keyed unanswerable.",
+  "sourceNote": "as-received/questions.jsonl is the authored file for the first 40 questions, copied unchanged. They were written with a BigQuery copy of the same public data; every key was re-derived on 2026-12-08 against the May 2024 files as local Parquet (examples/feederwatch/scripts/fetch.sh, default: seasons 2020-21 to 2023-24), and all 31 value keys came out equal to the BigQuery ones. \"Species\" comes from FeederWatch's own species list instead of the eBird taxonomy, classified by English name. The other 35 questions were written on 2026-12-09, aimed at the patterns the set audit found thin, plus three it did not cover: a season filter through the site join, subspecies rolled up to their species, and the dates the data covers. Each of their 32 value keys was derived twice on the truth package and agreed; the other 3 are bird-family questions, keyed unanswerable. Twelve questions in all are keyed unanswerable: seven need seasons before 2020-21, and five need bird families, which this model does not have. The last 13 were written on 2026-12-10 to fill every pair of patterns a holdout question had and no working question did; their 10 value keys were derived twice on the truth package and agreed, and the other 3 are keyed unanswerable. On 2026-12-23 every golden was written again by an agent that read the model and the conventions and not the old golden, compared with the raw-data query kept as its canonicalQuery, and confirmed by a second agent. The last three were settled the same day, and all 88 are verified (README).",
   "splitNote": "Two groups since 2026-12-09: 50 working (dev) and 25 holdout, and 63 working from 2026-12-10, split by family and balanced by pattern. The holdout keys are in held-out/, which a conducting agent never opens. The loop reads only working failures, and a kept edit must not break a holdout question; the holdout shows whether an edit carries over, and 88 questions is a regression check, not a reliability claim. The two known traps, a season filter through the site join and subspecies, are in both groups in different families. Earlier splits: 26 dev, 7 holdout and 7 test (2026-11-30), then all 40 working (2026-12-09). Runs recorded before the 75-question set answered the earlier 40 questions and keep the decisions they recorded.",
   "unclearPolicy": "answer_and_state"
 }

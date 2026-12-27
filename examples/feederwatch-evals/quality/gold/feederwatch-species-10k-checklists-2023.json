@@ -17,5 +17,523 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:26Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "971aaf6c17f309b4",
+  "query": "run: observations -> { where: season = 2023 and species.species_level_code is not null; group_by: full_species is species.species_level_code; aggregate: checklist_count } -> { where: checklist_count >= 10000; aggregate: species_count is count() }\n-> { select: `value` is `species_count` }",
+  "costUsd": 0.26253899999999997,
+  "verdict": "confirmed",
+  "why": "Exactly 41 full species have at least 10,000 distinct valid checklists in season 2023, and none is near the cutoff: the lowest that passes has 10,940 and the next has 8,461. Subspecies groups roll up to their parent species, the one slash entry over the threshold is excluded, and there are no duplicate, unmatched or zero-count rows that could change the count.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 and species.species_level_code is not null; group_by: c is species.species_level_code; aggregate: checklist_count, observation_count, codes is count(species_code), nm is min(species.common_name), nm2 is max(species.common_name); order_by: checklist_count desc; limit: 50 }",
+    "shows": "Listing species by checklist count puts Steller's Jay 41st with 10,940 and Golden-crowned Sparrow 42nd with 8,461, and species reported under several codes (such as Dark-eyed Junco) count distinct checklists, not rows.",
+    "rows": [
+     {
+      "c": "daejun",
+      "checklist_count": 154160,
+      "observation_count": 155599,
+      "codes": 8,
+      "nm": "Dark-eyed Junco",
+      "nm2": "Dark-eyed Junco (cismontanus)"
+     },
+     {
+      "c": "houfin",
+      "checklist_count": 145377,
+      "observation_count": 145377,
+      "codes": 1,
+      "nm": "House Finch",
+      "nm2": "House Finch"
+     },
+     {
+      "c": "dowwoo",
+      "checklist_count": 145180,
+      "observation_count": 145180,
+      "codes": 1,
+      "nm": "Downy Woodpecker",
+      "nm2": "Downy Woodpecker"
+     },
+     {
+      "c": "norcar",
+      "checklist_count": 142664,
+      "observation_count": 142664,
+      "codes": 2,
+      "nm": "Northern Cardinal",
+      "nm2": "Northern Cardinal (Common)"
+     },
+     {
+      "c": "moudov",
+      "checklist_count": 134838,
+      "observation_count": 134838,
+      "codes": 1,
+      "nm": "Mourning Dove",
+      "nm2": "Mourning Dove"
+     },
+     {
+      "c": "blujay",
+      "checklist_count": 122377,
+      "observation_count": 122377,
+      "codes": 1,
+      "nm": "Blue Jay",
+      "nm2": "Blue Jay"
+     },
+     {
+      "c": "bkcchi",
+      "checklist_count": 118054,
+      "observation_count": 118054,
+      "codes": 1,
+      "nm": "Black-capped Chickadee",
+      "nm2": "Black-capped Chickadee"
+     },
+     {
+      "c": "amegfi",
+      "checklist_count": 112667,
+      "observation_count": 112667,
+      "codes": 1,
+      "nm": "American Goldfinch",
+      "nm2": "American Goldfinch"
+     },
+     {
+      "c": "whbnut",
+      "checklist_count": 103357,
+      "observation_count": 103357,
+      "codes": 1,
+      "nm": "White-breasted Nuthatch",
+      "nm2": "White-breasted Nuthatch"
+     },
+     {
+      "c": "houspa",
+      "checklist_count": 95092,
+      "observation_count": 95092,
+      "codes": 1,
+      "nm": "House Sparrow",
+      "nm2": "House Sparrow"
+     },
+     {
+      "c": "tuftit",
+      "checklist_count": 94138,
+      "observation_count": 94138,
+      "codes": 1,
+      "nm": "Tufted Titmouse",
+      "nm2": "Tufted Titmouse"
+     },
+     {
+      "c": "rebwoo",
+      "checklist_count": 93236,
+      "observation_count": 93236,
+      "codes": 1,
+      "nm": "Red-bellied Woodpecker",
+      "nm2": "Red-bellied Woodpecker"
+     },
+     {
+      "c": "haiwoo",
+      "checklist_count": 64366,
+      "observation_count": 64366,
+      "codes": 1,
+      "nm": "Hairy Woodpecker",
+      "nm2": "Hairy Woodpecker"
+     },
+     {
+      "c": "eursta",
+      "checklist_count": 56576,
+      "observation_count": 56576,
+      "codes": 1,
+      "nm": "European Starling",
+      "nm2": "European Starling"
+     },
+     {
+      "c": "carwre",
+      "checklist_count": 56337,
+      "observation_count": 56337,
+      "codes": 1,
+      "nm": "Carolina Wren",
+      "nm2": "Carolina Wren"
+     },
+     {
+      "c": "amerob",
+      "checklist_count": 56203,
+      "observation_count": 56203,
+      "codes": 2,
+      "nm": "American Robin",
+      "nm2": "American Robin (migratorius Group)"
+     },
+     {
+      "c": "whtspa",
+      "checklist_count": 54184,
+      "observation_count": 54184,
+      "codes": 1,
+      "nm": "White-throated Sparrow",
+      "nm2": "White-throated Sparrow"
+     },
+     {
+      "c": "sonspa",
+      "checklist_count": 45802,
+      "observation_count": 45802,
+      "codes": 1,
+      "nm": "Song Sparrow",
+      "nm2": "Song Sparrow"
+     },
+     {
+      "c": "amecro",
+      "checklist_count": 45491,
+      "observation_count": 45491,
+      "codes": 1,
+      "nm": "American Crow",
+      "nm2": "American Crow"
+     },
+     {
+      "c": "carchi",
+      "checklist_count": 40283,
+      "observation_count": 40283,
+      "codes": 1,
+      "nm": "Carolina Chickadee",
+      "nm2": "Carolina Chickadee"
+     },
+     {
+      "c": "rewbla",
+      "checklist_count": 36256,
+      "observation_count": 36256,
+      "codes": 2,
+      "nm": "Red-winged Blackbird",
+      "nm2": "Red-winged Blackbird (Red-winged)"
+     },
+     {
+      "c": "easblu",
+      "checklist_count": 33307,
+      "observation_count": 33307,
+      "codes": 1,
+      "nm": "Eastern Bluebird",
+      "nm2": "Eastern Bluebird"
+     },
+     {
+      "c": "norfli",
+      "checklist_count": 32997,
+      "observation_count": 33032,
+      "codes": 4,
+      "nm": "Northern Flicker",
+      "nm2": "Northern Flicker (Yellow-shafted)"
+     },
+     {
+      "c": "rebnut",
+      "checklist_count": 30513,
+      "observation_count": 30513,
+      "codes": 1,
+      "nm": "Red-breasted Nuthatch",
+      "nm2": "Red-breasted Nuthatch"
+     },
+     {
+      "c": "comgra",
+      "checklist_count": 28643,
+      "observation_count": 28643,
+      "codes": 1,
+      "nm": "Common Grackle",
+      "nm2": "Common Grackle"
+     },
+     {
+      "c": "pinsis",
+      "checklist_count": 21343,
+      "observation_count": 21343,
+      "codes": 1,
+      "nm": "Pine Siskin",
+      "nm2": "Pine Siskin"
+     },
+     {
+      "c": "bnhcow",
+      "checklist_count": 20802,
+      "observation_count": 20802,
+      "codes": 1,
+      "nm": "Brown-headed Cowbird",
+      "nm2": "Brown-headed Cowbird"
+     },
+     {
+      "c": "chispa",
+      "checklist_count": 19822,
+      "observation_count": 19822,
+      "codes": 1,
+      "nm": "Chipping Sparrow",
+      "nm2": "Chipping Sparrow"
+     },
+     {
+      "c": "normoc",
+      "checklist_count": 19204,
+      "observation_count": 19204,
+      "codes": 1,
+      "nm": "Northern Mockingbird",
+      "nm2": "Northern Mockingbird"
+     },
+     {
+      "c": "purfin",
+      "checklist_count": 19178,
+      "observation_count": 19178,
+      "codes": 1,
+      "nm": "Purple Finch",
+      "nm2": "Purple Finch"
+     },
+     {
+      "c": "yerwar",
+      "checklist_count": 18355,
+      "observation_count": 18388,
+      "codes": 3,
+      "nm": "Yellow-rumped Warbler",
+      "nm2": "Yellow-rumped Warbler (Myrtle)"
+     },
+     {
+      "c": "annhum",
+      "checklist_count": 16814,
+      "observation_count": 16814,
+      "codes": 1,
+      "nm": "Anna's Hummingbird",
+      "nm2": "Anna's Hummingbird"
+     },
+     {
+      "c": "whcspa",
+      "checklist_count": 16294,
+      "observation_count": 16294,
+      "codes": 1,
+      "nm": "White-crowned Sparrow",
+      "nm2": "White-crowned Sparrow"
+     },
+     {
+      "c": "spotow",
+      "checklist_count": 15745,
+      "observation_count": 15745,
+      "codes": 1,
+      "nm": "Spotted Towhee",
+      "nm2": "Spotted Towhee"
+     },
+     {
+      "c": "amtspa",
+      "checklist_count": 13188,
+      "observation_count": 13188,
+      "codes": 1,
+      "nm": "American Tree Sparrow",
+      "nm2": "American Tree Sparrow"
+     },
+     {
+      "c": "eucdov",
+      "checklist_count": 12338,
+      "observation_count": 12338,
+      "codes": 1,
+      "nm": "Eurasian Collared-Dove",
+      "nm2": "Eurasian Collared-Dove"
+     },
+     {
+      "c": "chbchi",
+      "checklist_count": 12205,
+      "observation_count": 12205,
+      "codes": 1,
+      "nm": "Chestnut-backed Chickadee",
+      "nm2": "Chestnut-backed Chickadee"
+     },
+     {
+      "c": "lesgol",
+      "checklist_count": 12146,
+      "observation_count": 12146,
+      "codes": 1,
+      "nm": "Lesser Goldfinch",
+      "nm2": "Lesser Goldfinch"
+     },
+     {
+      "c": "coohaw",
+      "checklist_count": 11721,
+      "observation_count": 11721,
+      "codes": 1,
+      "nm": "Cooper's Hawk",
+      "nm2": "Cooper's Hawk"
+     },
+     {
+      "c": "pilwoo",
+      "checklist_count": 11707,
+      "observation_count": 11707,
+      "codes": 1,
+      "nm": "Pileated Woodpecker",
+      "nm2": "Pileated Woodpecker"
+     },
+     {
+      "c": "stejay",
+      "checklist_count": 10940,
+      "observation_count": 10940,
+      "codes": 1,
+      "nm": "Steller's Jay",
+      "nm2": "Steller's Jay"
+     },
+     {
+      "c": "gocspa",
+      "checklist_count": 8461,
+      "observation_count": 8461,
+      "codes": 1,
+      "nm": "Golden-crowned Sparrow",
+      "nm2": "Golden-crowned Sparrow"
+     },
+     {
+      "c": "ruckin",
+      "checklist_count": 8392,
+      "observation_count": 8392,
+      "codes": 1,
+      "nm": "Ruby-crowned Kinglet",
+      "nm2": "Ruby-crowned Kinglet"
+     },
+     {
+      "c": "cowscj1",
+      "checklist_count": 8368,
+      "observation_count": 8368,
+      "codes": 1,
+      "nm": "California Scrub-Jay",
+      "nm2": "California Scrub-Jay"
+     },
+     {
+      "c": "rocpig",
+      "checklist_count": 7973,
+      "observation_count": 7973,
+      "codes": 1,
+      "nm": "Rock Pigeon (Feral Pigeon)",
+      "nm2": "Rock Pigeon (Feral Pigeon)"
+     },
+     {
+      "c": "pinwar",
+      "checklist_count": 7940,
+      "observation_count": 7940,
+      "codes": 1,
+      "nm": "Pine Warbler",
+      "nm2": "Pine Warbler"
+     },
+     {
+      "c": "whwdov",
+      "checklist_count": 7185,
+      "observation_count": 7185,
+      "codes": 1,
+      "nm": "White-winged Dove",
+      "nm2": "White-winged Dove"
+     },
+     {
+      "c": "eastow",
+      "checklist_count": 7011,
+      "observation_count": 7011,
+      "codes": 2,
+      "nm": "Eastern Towhee",
+      "nm2": "Eastern Towhee (Red-eyed)"
+     },
+     {
+      "c": "brnthr",
+      "checklist_count": 6997,
+      "observation_count": 6997,
+      "codes": 1,
+      "nm": "Brown Thrasher",
+      "nm2": "Brown Thrasher"
+     },
+     {
+      "c": "bkbmag1",
+      "checklist_count": 6933,
+      "observation_count": 6933,
+      "codes": 1,
+      "nm": "Black-billed Magpie",
+      "nm2": "Black-billed Magpie"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: species_code, n is species.common_name, l is species.species_level_code; aggregate: checklist_count } -> { where: checklist_count >= 300 and (l is null or l != species_code); select: *; order_by: checklist_count desc; limit: 60 }",
+    "shows": "The only large entry with no full species is the slash Carolina/Black-capped Chickadee (13,451 checklists), which is correctly excluded, while subspecies groups and the feral pigeon map to their parent species.",
+    "rows": [
+     {
+      "checklist_count": 13451,
+      "l": null,
+      "n": "Carolina/Black-capped Chickadee",
+      "species_code": "y00033"
+     },
+     {
+      "checklist_count": 7973,
+      "l": "rocpig",
+      "n": "Rock Pigeon (Feral Pigeon)",
+      "species_code": "rocpig1"
+     },
+     {
+      "checklist_count": 2553,
+      "l": "daejun",
+      "n": "Dark-eyed Junco (Oregon)",
+      "species_code": "orejun"
+     },
+     {
+      "checklist_count": 1977,
+      "l": "daejun",
+      "n": "Dark-eyed Junco (Slate-colored)",
+      "species_code": "slcjun"
+     },
+     {
+      "checklist_count": 628,
+      "l": "norfli",
+      "n": "Northern Flicker (Red-shafted)",
+      "species_code": "resfli"
+     },
+     {
+      "checklist_count": 455,
+      "l": "daejun",
+      "n": "Dark-eyed Junco (Pink-sided)",
+      "species_code": "pisjun"
+     },
+     {
+      "checklist_count": 311,
+      "l": "daejun",
+      "n": "Dark-eyed Junco (Gray-headed)",
+      "species_code": "gyhjun"
+     },
+     {
+      "checklist_count": 301,
+      "l": "norfli",
+      "n": "Northern Flicker (Yellow-shafted)",
+      "species_code": "yesfli"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; aggregate: observation_count, d is min(observation_date), e is max(observation_date), checklist_count, unm is count() { where: species.species_code is null }, ids is count(concat(checklist_id, species_code)) }",
+    "shows": "Season 2023 covers 2023-11-01 to 2024-04-29, every row matches a species, and no checklist and species code pair repeats (2,566,366 rows and the same number of distinct pairs).",
+    "rows": [
+     {
+      "observation_count": 2566366,
+      "d": "2023-11-01T00:00:00.000Z",
+      "e": "2024-04-29T00:00:00.000Z",
+      "checklist_count": 233750,
+      "unm": 0,
+      "ids": 2566366
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-25 and observation_date < @2024-05-10; group_by: season; aggregate: observation_count, checklist_count }",
+    "shows": "Filtering by observation date instead of season gives only season 2023, with the same 2,566,366 rows and 233,750 checklists.",
+    "rows": [
+     {
+      "season": 2023,
+      "observation_count": 2566366,
+      "checklist_count": 233750
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: c is species.species_level_code; aggregate: pos is checklist_count { where: bird_count > 0 }, checklist_count, zero_or_null is count() { where: bird_count is null or bird_count <= 0 } } -> { aggregate: over_pos is count() { where: pos >= 10000 and c is not null }, over_incl_slash is count() { where: checklist_count >= 10000 }, bad is zero_or_null.sum(), lowest_over is min(pos) { where: pos >= 10000 }, highest_under is max(pos) { where: pos < 10000 } }",
+    "shows": "Counting only rows with a positive bird count still gives 41 species, there are no zero or null counts, and including non-species entries would give 42.",
+    "rows": [
+     {
+      "over_pos": 41,
+      "over_incl_slash": 42,
+      "bad": 0,
+      "lowest_over": 10940,
+      "highest_under": 8461
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

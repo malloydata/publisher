@@ -11,8 +11,9 @@
  * and in the file that declares it: `filter-unparseable`,
  * `filter-unknown-key` and `filter-invalid` (a bad value, a note where
  * nothing reads it, a malformed `required` or `implicit` note that makes the
- * source refuse its queries). The route's enforcement is `warn`, so the
- * package still loads. Drives `Package.create` on the worker path.
+ * source refuse its queries). A malformed note fails the load (annotation
+ * decision D1) except `filter-unparseable` and the JSON filter-bar form on
+ * a field, which warn. Drives `Package.create` on the worker path.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
@@ -83,7 +84,16 @@ describe("warnings for #(filter) notes the query path cannot apply", () => {
       );
    }
 
-   it("reports each malformed note, and an error beside a required one, whose source refuses its queries", async () => {
+   async function loadError(): Promise<string> {
+      try {
+         await noteWarnings();
+      } catch (error) {
+         return (error as Error).message;
+      }
+      throw new Error("the package loaded");
+   }
+
+   it("fails the load on each malformed note, naming its line and code", async () => {
       write(
          "models/orders.malloy",
          `#(filter) dimension=region type=in
@@ -99,25 +109,13 @@ source: orders is ${ROWS} extend { measure: n is count() }
          `import { orders } from "orders.malloy"\n\nsource: east is orders extend { where: region = 'east' }\n`,
       );
 
-      const found = await noteWarnings();
-
-      const of = (name: string) =>
-         found
-            .filter((w) => w.message?.includes(`name=${name}`))
-            .map((w) => [w.code, w.severity]);
-      expect(of("bad")).toEqual([["filter-invalid", "warn"]]);
-      expect(of("tenant").sort()).toEqual([
-         ["filter-invalid", "error"],
-         ["filter-invalid", "warn"],
-      ]);
-      expect(found.every((w) => w.model === "models/orders.malloy")).toBe(true);
-      expect(found.every((w) => w.subject === "orders")).toBe(true);
-      expect(found.find((w) => w.severity === "error")?.message).toContain(
-         "the source answers no query until it is fixed",
-      );
+      const message = await loadError();
+      expect(message).toContain("models/orders.malloy line 2:");
+      expect(message).toContain("models/orders.malloy line 3:");
+      expect(message).toContain("[filter-invalid]");
    });
 
-   it("reports a malformed implicit note as an error, since the source refuses its queries", async () => {
+   it("fails the load on a malformed implicit note", async () => {
       write(
          "models/orders.malloy",
          `#(filter) dimension=region type=in
@@ -126,20 +124,9 @@ source: orders is ${ROWS} extend { measure: n is count() }
 `,
       );
 
-      const found = await noteWarnings();
-
-      const error = found.filter((w) => w.severity === "error");
-      expect(error).toHaveLength(1);
-      expect(error[0]).toMatchObject({
-         subject: "orders",
-         code: "filter-invalid",
-      });
-      expect(error[0]!.message).toContain(
-         "has an implicit #(filter) annotation",
-      );
-      expect(error[0]!.message).toContain(
-         "the source answers no query until it is fixed",
-      );
+      const message = await loadError();
+      expect(message).toContain("models/orders.malloy line 2:");
+      expect(message).toContain("[filter-invalid]");
    });
 
    it("reports a note written on the source's name, which filters are not read from, as filter-invalid", async () => {
@@ -162,12 +149,17 @@ source: orders is ${ROWS} extend { measure: n is count() }
       });
    });
 
+   it("fails the load on a key it does not read", async () => {
+      write(
+         "models/orders.malloy",
+         `#(filter) dimension=region type=in colour=red\nsource: orders is ${ROWS} extend { measure: n is count() }\n`,
+      );
+      const message = await loadError();
+      expect(message).toContain("models/orders.malloy line 1:");
+      expect(message).toContain("[filter-unknown-key]");
+   });
+
    it.each([
-      [
-         "a key it does not read",
-         "#(filter) dimension=region type=in colour=red",
-         "filter-unknown-key",
-      ],
       [
          "a note read as written that is not tag properties",
          "#(filter) dimension=region.code type=in",
@@ -207,7 +199,7 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(found[0]!.message).toContain("given:");
    });
 
-   it("explains a refusing note written in a .malloynb cell", async () => {
+   it("fails the load on a malformed note written in a .malloynb cell", async () => {
       write(
          "book.malloynb",
          `>>>malloy
@@ -215,12 +207,9 @@ source: orders is ${ROWS} extend { measure: n is count() }
 source: orders is ${ROWS} extend { measure: n is count() }
 `,
       );
-      const found = await noteWarnings();
-      expect(
-         found
-            .filter((w) => w.severity === "error")
-            .map((w) => [w.model, w.subject, w.code]),
-      ).toEqual([["book.malloynb", "orders", "filter-invalid"]]);
+      const message = await loadError();
+      expect(message).toContain("book.malloynb");
+      expect(message).toContain("[filter-invalid]");
    });
 
    it("reads keys and flags in any case, with no finding", async () => {

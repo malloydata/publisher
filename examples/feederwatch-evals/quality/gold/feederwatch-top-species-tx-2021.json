@@ -38,5 +38,353 @@
   "note": "agree on k, value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:56Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "8d2e43eeac0373b2",
+  "query": "run: observations -> { where: state_province = 'US-TX' and season = 2021 and species.species_level_code is not null group_by: species_level_code is species.species_level_code aggregate: species_name is min(species.common_name) { where: species_code = species.species_level_code }, birds_counted order_by: birds_counted desc limit: 3 }\n-> { select: `name` is `species_name`, `value` is `birds_counted`; order_by: `name` desc }",
+  "costUsd": 0.28456800000000004,
+  "verdict": "confirmed",
+  "why": "Total valid birds counted in US-TX in season 2021 gives White-winged Dove 38,444, Red-winged Blackbird 29,247 and Northern Cardinal 28,503, well ahead of House Sparrow at 22,624. I found no join fan-out, null counts, missed state spelling or missing dates, and the few possible duplicate submissions are too small to change the ranking.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: state_province = \"US-TX\" and season = 2021 group_by: checklist_id, species_code aggregate: n is count(), b is birds_counted, m is bird_count.max() } -> { where: n > 1 group_by: species_code aggregate: pairs is count(), extra is b.sum() - m.sum() order_by: extra desc limit: 20 }",
+    "shows": "No checklist in this slice has more than one row for the same species code, so no rows are double-counted.",
+    "rows": [],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"US-TX\" and season = 2021 and species.species_level_code = \"whwdov\" | \"rewbla\" | \"norcar\" | \"houspa\" | \"amegfi\" group_by: site_id, observation_date, species.species_level_code, bird_count aggregate: n is count() } -> { group_by: species_level_code aggregate: total is sum(n * bird_count), deduped is bird_count.sum(), repeated_groups is count() { where: n > 1 } order_by: total desc }",
+    "shows": "Collapsing rows with the same site, date, species and count lowers the totals by at most 51 birds, and the top three stay in the same order.",
+    "rows": [
+     {
+      "species_level_code": "whwdov",
+      "total": 38444,
+      "deduped": 38393,
+      "repeated_groups": 4
+     },
+     {
+      "species_level_code": "rewbla",
+      "total": 29247,
+      "deduped": 29247,
+      "repeated_groups": 0
+     },
+     {
+      "species_level_code": "norcar",
+      "total": 28503,
+      "deduped": 28491,
+      "repeated_groups": 5
+     },
+     {
+      "species_level_code": "houspa",
+      "total": 22624,
+      "deduped": 22603,
+      "repeated_groups": 3
+     },
+     {
+      "species_level_code": "amegfi",
+      "total": 18808,
+      "deduped": 18758,
+      "repeated_groups": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"US-TX\" and season = 2021  group_by: species_code, species.common_name, species.species_level_code aggregate: birds_counted, n is count(), checklist_count, mx is bird_count.max() order_by: birds_counted desc limit: 25 }",
+    "shows": "Without the species-level filter, the same three species lead by birds counted, with House Sparrow fourth at 22,624, and no single count is implausibly large (the highest among the top three is 365).",
+    "rows": [
+     {
+      "species_code": "whwdov",
+      "common_name": "White-winged Dove",
+      "species_level_code": "whwdov",
+      "birds_counted": 38444,
+      "n": 5198,
+      "checklist_count": 5198,
+      "mx": 132
+     },
+     {
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "species_level_code": "rewbla",
+      "birds_counted": 29247,
+      "n": 1588,
+      "checklist_count": 1588,
+      "mx": 365
+     },
+     {
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "species_level_code": "norcar",
+      "birds_counted": 28478,
+      "n": 7099,
+      "checklist_count": 7099,
+      "mx": 79
+     },
+     {
+      "species_code": "houspa",
+      "common_name": "House Sparrow",
+      "species_level_code": "houspa",
+      "birds_counted": 22624,
+      "n": 3301,
+      "checklist_count": 3301,
+      "mx": 91
+     },
+     {
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "species_level_code": "amegfi",
+      "birds_counted": 18808,
+      "n": 2670,
+      "checklist_count": 2670,
+      "mx": 200
+     },
+     {
+      "species_code": "chispa",
+      "common_name": "Chipping Sparrow",
+      "species_level_code": "chispa",
+      "birds_counted": 17381,
+      "n": 2223,
+      "checklist_count": 2223,
+      "mx": 75
+     },
+     {
+      "species_code": "houfin",
+      "common_name": "House Finch",
+      "species_level_code": "houfin",
+      "birds_counted": 12031,
+      "n": 4095,
+      "checklist_count": 4095,
+      "mx": 35
+     },
+     {
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "species_level_code": "daejun",
+      "birds_counted": 11698,
+      "n": 2359,
+      "checklist_count": 2359,
+      "mx": 40
+     },
+     {
+      "species_code": "carchi",
+      "common_name": "Carolina Chickadee",
+      "species_level_code": "carchi",
+      "birds_counted": 11589,
+      "n": 5859,
+      "checklist_count": 5859,
+      "mx": 14
+     },
+     {
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "species_level_code": "moudov",
+      "birds_counted": 11344,
+      "n": 2950,
+      "checklist_count": 2950,
+      "mx": 120
+     },
+     {
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "species_level_code": "blujay",
+      "birds_counted": 10365,
+      "n": 4540,
+      "checklist_count": 4540,
+      "mx": 14
+     },
+     {
+      "species_code": "bnhcow",
+      "common_name": "Brown-headed Cowbird",
+      "species_level_code": "bnhcow",
+      "birds_counted": 7917,
+      "n": 1024,
+      "checklist_count": 1024,
+      "mx": 99
+     },
+     {
+      "species_code": "lesgol",
+      "common_name": "Lesser Goldfinch",
+      "species_level_code": "lesgol",
+      "birds_counted": 7052,
+      "n": 1432,
+      "checklist_count": 1432,
+      "mx": 33
+     },
+     {
+      "species_code": "tuftit",
+      "common_name": "Tufted Titmouse",
+      "species_level_code": "tuftit",
+      "birds_counted": 5380,
+      "n": 2892,
+      "checklist_count": 2892,
+      "mx": 11
+     },
+     {
+      "species_code": "carwre",
+      "common_name": "Carolina Wren",
+      "species_level_code": "carwre",
+      "birds_counted": 5164,
+      "n": 3670,
+      "checklist_count": 3670,
+      "mx": 5
+     },
+     {
+      "species_code": "comgra",
+      "common_name": "Common Grackle",
+      "species_level_code": "comgra",
+      "birds_counted": 4658,
+      "n": 487,
+      "checklist_count": 487,
+      "mx": 400
+     },
+     {
+      "species_code": "whtspa",
+      "common_name": "White-throated Sparrow",
+      "species_level_code": "whtspa",
+      "birds_counted": 4578,
+      "n": 1433,
+      "checklist_count": 1433,
+      "mx": 32
+     },
+     {
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "species_level_code": "eursta",
+      "birds_counted": 4472,
+      "n": 1067,
+      "checklist_count": 1067,
+      "mx": 75
+     },
+     {
+      "species_code": "blctit4",
+      "common_name": "Black-crested Titmouse",
+      "species_level_code": "blctit4",
+      "birds_counted": 3789,
+      "n": 1792,
+      "checklist_count": 1792,
+      "mx": 8
+     },
+     {
+      "species_code": "amecro",
+      "common_name": "American Crow",
+      "species_level_code": "amecro",
+      "birds_counted": 3578,
+      "n": 1208,
+      "checklist_count": 1208,
+      "mx": 31
+     },
+     {
+      "species_code": "rebwoo",
+      "common_name": "Red-bellied Woodpecker",
+      "species_level_code": "rebwoo",
+      "birds_counted": 3445,
+      "n": 2843,
+      "checklist_count": 2843,
+      "mx": 3
+     },
+     {
+      "species_code": "cedwax",
+      "common_name": "Cedar Waxwing",
+      "species_level_code": "cedwax",
+      "birds_counted": 3242,
+      "n": 299,
+      "checklist_count": 299,
+      "mx": 100
+     },
+     {
+      "species_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "species_level_code": "dowwoo",
+      "birds_counted": 3198,
+      "n": 2529,
+      "checklist_count": 2529,
+      "mx": 6
+     },
+     {
+      "species_code": "amerob",
+      "common_name": "American Robin",
+      "species_level_code": "amerob",
+      "birds_counted": 3166,
+      "n": 1079,
+      "checklist_count": 1079,
+      "mx": 107
+     },
+     {
+      "species_code": "normoc",
+      "common_name": "Northern Mockingbird",
+      "species_level_code": "normoc",
+      "birds_counted": 2928,
+      "n": 2461,
+      "checklist_count": 2461,
+      "mx": 5
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: (state_province ~ \"%TX%\" or state_province ~ \"%Tex%\") and observation_date >= @2021-09-01 and observation_date < @2022-09-01 group_by: state_province, season aggregate: n is count(), birds_counted, d1 is min(observation_date), d2 is max(observation_date), checklist_count, nullcounts is count() { where: bird_count is null }, nosp is count() { where: species.species_code is null }, nolevel is birds_counted { where: species.species_level_code is null } }",
+    "shows": "US-TX is the only Texas spelling found, its dates run from 2021-11-13 to 2022-04-29 and all fall in season 2021, no counts are null, every row matches a species, and only 199 birds have no full species.",
+    "rows": [
+     {
+      "state_province": "US-TX",
+      "season": 2021,
+      "n": 87629,
+      "birds_counted": 317946,
+      "d1": "2021-11-13T00:00:00.000Z",
+      "d2": "2022-04-29T00:00:00.000Z",
+      "checklist_count": 8532,
+      "nullcounts": 0,
+      "nosp": 0,
+      "nolevel": 199
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"US-TX\" and season = 2021 and (species.species_level_code = \"whwdov\" or species.species_level_code = \"rewbla\" or species.species_level_code = \"norcar\") group_by: species.species_level_code, species_code, species.common_name aggregate: birds_counted, checklist_count, n is count() }",
+    "shows": "Northern Cardinal's 28,503 is 28,478 under its own code plus 25 from the Common subspecies group, which is the roll-up the species definition requires; the other two species have one code each.",
+    "rows": [
+     {
+      "species_level_code": "whwdov",
+      "species_code": "whwdov",
+      "common_name": "White-winged Dove",
+      "birds_counted": 38444,
+      "checklist_count": 5198,
+      "n": 5198
+     },
+     {
+      "species_level_code": "rewbla",
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "birds_counted": 29247,
+      "checklist_count": 1588,
+      "n": 1588
+     },
+     {
+      "species_level_code": "norcar",
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "birds_counted": 28478,
+      "checklist_count": 7099,
+      "n": 7099
+     },
+     {
+      "species_level_code": "norcar",
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "birds_counted": 25,
+      "checklist_count": 7,
+      "n": 7
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

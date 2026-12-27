@@ -8,6 +8,7 @@
  * `reason` and whether a retry may build it.
  */
 
+import { FenceStaleError, SourceRefusedError } from "../../../errors";
 import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
@@ -133,6 +134,24 @@ export function extractFailureOf(
    error: unknown,
 ): SourceFailure {
    const { planned } = order;
+   // A newer owner wrote the address: its own code, never retried.
+   // An input it reads is refused: said as the source's refusal says it.
+   if (
+      error instanceof FenceStaleError ||
+      error instanceof SourceRefusedError
+   ) {
+      return {
+         sourceEntityId: planned.sourceEntityId,
+         sourceName: planned.queryName,
+         reason: error.message,
+         code: error instanceof FenceStaleError ? error.code : error.kind,
+         materializedTableId: order.instruction.materializedTableId,
+         physicalTableName: order.table,
+         connectionName: planned.originConnection,
+         storageDestinationName: planned.destination?.name,
+         retryable: classifyBuildError(error) === true,
+      };
+   }
    const finding =
       error instanceof ExtractBuildFindingError
          ? { ...error.finding, into: extractIntoOf(planned) }

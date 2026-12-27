@@ -23,7 +23,7 @@ The flow we actually expect to work (James):
 
 The reuse probe: mutate the source after `daily` builds; if `monthly` reused
 `daily`'s table it sees the pre-mutation snapshot (`grand_total = 350`); a
-recompute from the warehouse sees the mutation (`1350`). Wiring in `hooks.ts`.
+recompute from the warehouse sees the mutation (`1350`).
 
 ## Data orders_pg.xwr_orders
 

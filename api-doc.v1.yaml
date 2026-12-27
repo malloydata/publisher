@@ -55,9 +55,9 @@ info:
     character.
 
     - A `GET` changes no record. It may load the version, or start work a `profile=light` publish deferred, which only
-    `VersionStatus` and the deferred part's own `status` show. `:reload` recompiles a version from its files against the
-    warehouse's current schemas and makes no version: on a live package it is the edit loop, on any other version a
-    schema refresh. Publishing a version is `PUT …/versions/{versionId}` when the caller names it, or `POST …/versions`
+    `VersionStatus` and the deferred part's own `status` show. `:reload` makes no version: on a live package it is the edit
+    loop, a recompile from the author's files against the warehouse's current schemas; on any other version it checks
+    the tables for drift and never changes the version's input contract. Publishing a version is `PUT …/versions/{versionId}` when the caller names it, or `POST …/versions`
     from the recorded location or a new one. A host places a version on this server with the same idempotent `PUT`,
     sent again after a restart or an eviction, and `:unload` drops it, which changes no record (memory state is
     `VersionStatus.status`, never a field of `Version`).
@@ -66,8 +66,8 @@ info:
     version that is not loaded; every other content read loads it on demand, as each such operation's description says.
     A version that cannot load (its models no longer compile, or its stored content cannot be read) answers 424
     `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, the version `PUT` and a run included, and its
-    `VersionStatus.status` reads `failed`; the next such operation tries the load again. `:reload` is the exception:
-    compiling is what it is asked to do, so a compile that fails is its 400 `COMPILE_ERROR`, and the version keeps
+    `VersionStatus.status` reads `failed`; the next such operation tries the load again. `:reload` is the exception: where it compiles,
+    a compile that fails is its 400 `COMPILE_ERROR`, and the version keeps
     serving its last good compile with `VersionStatus.stale` and `error` set. `:unload` and `:reload` each
     answer the version's `VersionStatus`, whose `warnings` are the load's non-fatal findings. A version loads whole: no
     listing shows a model that failed while the rest serve. A `{path}` that names no file of the version answers 404
@@ -179,7 +179,8 @@ info:
     changed: the `revision` of a revisioned resource, and otherwise a digest of the representation, always computed
     (no setting turns it off). `Cache-Control` is `no-store` on `/status` and, on every other read, `private, no-cache`,
     because a
-    compiled model under a concrete version can still change with `:reload`, and a read through `latest` or `live` can
+    live package's compiled model can change with `:reload`, what a version refuses for drift can change at any check,
+    and a read through `latest` or `live` can
     resolve differently next time.
 
     - A data app's page and the files it loads are not API content. `DataApp.url` names them on Publisher's static
@@ -191,6 +192,10 @@ info:
     the query controls. The SQL operations (`run-sql`, `run-sql-in-version`) are not under those controls: they name a
     connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a
     package keeps them from that package's callers at its gateway.
+
+    - With the opt-in `auth.bearerTokens` setting on, every operation but `GET /status` answers 401 `UNAUTHENTICATED`
+    (with `WWW-Authenticate: Bearer`) to a request that sends none of its tokens, in `Authorization: Bearer` or in `X-Publisher-Auth`.
+    `GET /status` answers a request that sends neither header with only `operationalState` and `redacted: true`, and 401 to one whose token does not match.
 
     - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds, except a
     503 `CONNECTION_UNRECOVERABLE`, which has none. `/status`
@@ -233,8 +238,11 @@ info:
 
 
     Publisher authenticates nobody. Put it behind the gateway that authenticates your users before exposing it beyond
-    localhost; see `docs/security-posture.md`. No operation here answers `401`: a gateway may answer `401` or `403` on
-    its own before a request reaches Publisher, in its own body shape. Each operation declares only the codes its shape
+    localhost; see `docs/security-posture.md`. No operation declares `401`: a gateway may answer `401` or `403` on
+    its own before a request reaches Publisher, in its own body shape. The one exception is the opt-in
+    `auth.bearerTokens` listener check above, which answers `401` `UNAUTHENTICATED` on any operation but `GET /status`
+    (and `GET /status` itself when a token is sent that does not match); it sits in front of every operation, so no
+    operation lists it. Each operation declares only the codes its shape
     can produce: `404` when it names a resource, `409` on writes and on `:reload` and `:unload`, `412` when it
     takes `If-Match`, `413` when it takes a body or its result can exceed a cap (`RESULT_TOO_LARGE`), `403` on a
     resource write under `resources.readOnly` and on an `#(authorize)` gate, `410` when it uses an archived version's
@@ -1180,7 +1188,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying
-            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`,
+            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`,
             `PACKAGE_FETCH_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -1211,22 +1219,24 @@ paths:
       operationId: reload-version
       tags:
         - versions
-      summary: Recompile a version from its files against the warehouse's current schemas, and wait
-      description: "Recompiles the version now, with the schema cache bypassed, replaces its compiled-model store entry,
-        and answers when it is done, with the compile errors if it failed (the version then keeps serving its last good
-        compile, and its status says `stale`); a version whose stored content cannot be read answers 424
-        `VERSION_LOAD_FAILED`. It answers the version's status, as `:unload` does: for a live package, the
-        receipt that the edit is served (`contentHash`, `loadId`), with the load's `warnings`. It changes no record, so
-        it sends no `ETag`; a `PATCH` after it sends the `ETag` of `GET …/versions/{versionId}`. A compile that fails
-        answers 400 `COMPILE_ERROR`, not 424, because compiling is what a reload is asked to do. On a live package
-        (`live`, which `latest` resolves to) it first re-reads the author's files, settling any recompile the watcher
-        already started: the handshake an edit loop needs, since watch mode recompiles in the background and skips a
-        save that does not compile without saying so. On a stored version the files cannot change, so a reload is a
-        schema refresh. No version is made. Loads the version if it is not loaded. 409 `VERSION_BUILDING` while a run is
-        building it. To pick up a changed source, publish a version (`POST …/versions`)."
+      summary: Recompile a live package, or check a stored version for drift, and wait
+      description: "On a live package (`live`, which `latest` resolves to) it re-reads the author's files, settling any
+        recompile the watcher already started, and recompiles them with the schema cache bypassed: the handshake an edit
+        loop needs, since watch mode recompiles in the background and skips a save that does not compile without saying
+        so. On a stored version the files cannot change: it checks the version's tables for drift, answers when the
+        check is done, and never changes the version's input contract, so using a new column means publishing a new
+        version. A stored version is compiled only when it has no usable compiled-model store entry or its contract is
+        not complete; then what is missing is read and the entry replaced. Whether a reload of a stored version also
+        retries a failed build plan or a failed index build is open, for the v1 API review to settle. A compile that fails answers 400
+        `COMPILE_ERROR`, not 424 (the version then keeps serving its last good compile, and its status says `stale`); a
+        version whose stored content cannot be read answers 424 `VERSION_LOAD_FAILED`. It answers the version's status,
+        as `:unload` does: for a live package, the receipt that the edit is served (`contentHash`, `loadId`), with the
+        load's `warnings`. It makes no version and changes no record, so it sends no `ETag`; a `PATCH` after it sends
+        the `ETag` of `GET …/versions/{versionId}`. Loads the version if it is not loaded. 409 `VERSION_BUILDING` while a
+        run is building it. To pick up a changed source, publish a version (`POST …/versions`)."
       responses:
         "200":
-          description: Recompiled; the version's status.
+          description: The reload is done; the version's status.
           content:
             application/json:
               schema:
@@ -1249,7 +1259,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1460,7 +1470,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `PACKAGE_FETCH_FAILED`,
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `PACKAGE_FETCH_FAILED`,
             `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -1537,7 +1547,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1688,7 +1698,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1770,7 +1780,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1851,7 +1861,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
             setup crashes its database engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -1924,7 +1934,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1991,7 +2001,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2060,7 +2070,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2169,7 +2179,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2226,7 +2236,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2286,7 +2296,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2341,7 +2351,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2399,7 +2409,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2468,7 +2478,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2535,7 +2545,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2604,7 +2614,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2662,7 +2672,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2741,7 +2751,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2798,7 +2808,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2896,7 +2906,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3002,7 +3012,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3063,7 +3073,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3116,7 +3126,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3258,7 +3268,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3510,7 +3520,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3560,7 +3570,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3621,7 +3631,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3672,7 +3682,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3720,7 +3730,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3783,7 +3793,7 @@ paths:
           description: "The request body exceeds a size limit. `reason`: `PAYLOAD_TOO_LARGE`."
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "The connection is unavailable. `reason`: `CONNECTION_AUTH_FAILED`."
+          description: "The connection is unavailable. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3846,7 +3856,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
             engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration)."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -3903,7 +3913,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3970,7 +3980,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -4026,7 +4036,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -4093,7 +4103,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SECRET_UNREADABLE`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
             setup crashes its database engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -4365,7 +4375,8 @@ components:
         type: string
     CacheControl:
       description: "`private, no-cache` on every read, which a client may store but must revalidate with `If-None-Match`,
-        since a compiled model under a concrete version can still change with `:reload`; `no-store` on `/status`, a
+        since a live package's compiled model can change with `:reload`, and what a version refuses for drift can change at
+        any check; `no-store` on `/status`, a
         current snapshot. Always `private`, because the gateway in front authenticates the caller."
       schema:
         type: string
@@ -4902,7 +4913,8 @@ components:
             `ready` plan with no `sources`. `not_started`: the version was published with `profile=light` and nothing
             has read its plan; a read starts the derivation and answers `in_progress`. `in_progress`: the plan is being
             derived; the 200 carries `Retry-After`, so read again then. `failed`: the plan could not be derived at load
-            (see `error`); `:reload` derives it again."
+            (see `error`); on a live package `:reload` derives it again, and whether it does on a stored version is open
+            (see `reload-version`)."
         error:
           readOnly: true
           description: Why the plan is `failed`.
@@ -4917,9 +4929,10 @@ components:
                   enum:
                     - VERSION_LOAD_FAILED
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SECRET_UNREADABLE
                   description: "The reasons `Run.error` uses that can stop a plan: `VERSION_LOAD_FAILED`, the version's
                     content could not be read or compiled; `CONNECTION_AUTH_FAILED`, a connection the plan reads refused
-                    its credentials."
+                    its credentials; `CONNECTION_SECRET_UNREADABLE`, the server could not decrypt a connection's stored secret."
         sources:
           type: object
           description: "The plan per persisted source, keyed by its `sourceEntityId`: the source's content-addressed build
@@ -5482,10 +5495,11 @@ components:
                   enum:
                     - CONNECTION_FAILED
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SECRET_UNREADABLE
                     - CONNECTION_SETUP_CRASHED
                     - GATEWAY_TIMEOUT
                   description: "`CONNECTION_FAILED`: the database could not be reached. `CONNECTION_AUTH_FAILED`: it refused the
-                    credentials. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine. `GATEWAY_TIMEOUT`:
+                    credentials. `CONNECTION_SECRET_UNREADABLE`: the server could not decrypt the connection's stored secret. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine. `GATEWAY_TIMEOUT`:
                     it did not answer in time."
       readOnly: true
 
@@ -5702,7 +5716,8 @@ components:
         is keyed by content, it is the package's latest loaded version's index whatever the path names, and `versionId`
         and `resource` name that version, which may differ from the path. With no version of the package loaded,
         `status` is `not_started` and `versionId` is absent. A build starts when a version loads (for a `profile=light`
-        publish, on the index's first use), and `:reload` on the version starts a failed one again.
+        publish, on the index's first use), and `:reload` on a live package starts a failed one again; whether it does on a stored version is open (see
+        `reload-version`).
       required:
         - resource
         - status
@@ -5717,7 +5732,8 @@ components:
             `in_progress`: a build is running and retrieval ranks lexically meanwhile; the 200 carries `Retry-After`.
             `ready`: the index serves; with no embedding provider configured it is lexical, its steady state, and
             `builtAt` is absent. `failed`: the build failed or stopped short (`error` says why) and retrieval ranks
-            lexically; `:reload` on the version builds it again, or wait for `retryAt`."
+            lexically; wait for `retryAt`, or on a live package `:reload` builds it again (open on a stored version, see
+            `reload-version`)."
         builtAt:
           type: string
           format: date-time
@@ -5740,7 +5756,7 @@ components:
                     - PROVIDER_ERROR
                     - CREDENTIAL_WITHHELD
                   description: "`INDEX_COOLDOWN`: the embedding provider is rate-limiting; the server builds again at
-                    `retryAt`, or `:reload` starts it sooner. `PROVIDER_ERROR`: the provider failed. `CREDENTIAL_WITHHELD`:
+                    `retryAt`, or on a live package `:reload` starts it sooner (open on a stored version, see `reload-version`). `PROVIDER_ERROR`: the provider failed. `CREDENTIAL_WITHHELD`:
                     a provider is configured, but its credential file says there is no key for now, so the index ranks
                     lexically until a key arrives; it comes with `status: ready` and no `retryAt`. (The index has no
                     entity cap, so there is no reason for exceeding one.)"
@@ -6433,7 +6449,8 @@ components:
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
-        than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
+        than its files: a retry does not derive it again, and on a live package `:reload` does (open on a stored version,
+        see `reload-version`). BUILD_PLAN_REFRESHING (503, `Retry-After`) means
         the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
         (422) means a valid materialization declaration this server will not build, the refusal's `RefusalReason` in
         `details`; a run records a refusal on the run itself (`SourceFailure.reason`, `BuildPlan.refusedSources`), so
@@ -6497,8 +6514,10 @@ components:
         - CONNECTION_CRASHED_BY_QUERY
         - CONNECTION_SETUP_CRASHED
         - RATE_LIMITED
+        - UNAUTHENTICATED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED
+        - CONNECTION_SECRET_UNREADABLE
         - CONNECTION_NOT_FOUND
         - TABLE_NOT_FOUND
         - GATEWAY_TIMEOUT
@@ -7159,6 +7178,7 @@ components:
         - extract-collation-unsupported
         - extract-precision-lost
         - extract-caller-dependent
+        - extract-invalid
         - extract-origin-unreachable
         - extract-origin-incompatible
         - extract-origin-unsupported
@@ -7178,7 +7198,11 @@ components:
         `extract-key-not-output`, `extract-table-unqualified`,
         `extract-file-outside-package`,
         `extract-connection-identity-incomplete`,
-        `extract-origin-unsupported`) fails the package's load. A finding of
+        `extract-origin-unsupported`) fails the package's load. One made by
+        comparing the extract with its live query (`extract-invalid` or
+        `extract-caller-dependent`) refuses that extract alone, whatever is
+        bound (elsewhere `extract-invalid` is a declaration's code, which
+        fails the load as an error, not a finding). A finding of
         the origin's state (`extract-origin-unreachable`,
         `extract-origin-incompatible`, `extract-type-unmapped`,
         `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
@@ -7729,7 +7753,7 @@ components:
 
 
         A given also says how to present it as an input control (`label`, `description`, `control`, `rangeMin`,
-        `rangeMax`, `suggest`), read from the declaration's own tags, so a report and an SDK host draw the same control.
+        `rangeMax`, `suggest`), read from the declaration's own tags (`description` from its `#(doc)`), so a report and an SDK host draw the same control.
         Each of the six is present only when the declaration carries the tag it reads. A tag value outside this contract
         (an unknown `control`, a `rangeMin` that is not a number) is dropped the same way rather than reported.
 
@@ -7765,10 +7789,9 @@ components:
           description: Display label from the declaration's `# label=` tag
         description:
           type: string
-          description: Helper text from the declaration's `# description=` tag. Distinct from the older `#(description="…")`
-            annotation, which is not derived into this field and instead stays on `annotations` for the client that
-            already parses it. The tag form is also the one that compiles without a `malformed-route` warning, because
-            Malloy reads an annotation's route up to the first whitespace.
+          description: Helper text from the declaration's `#(doc)`, the one description (each `#(doc)` note's text, joined by
+            a newline). With no `#(doc)`, the deprecated `# description="…"` or `#(description="…")`, which
+            warn as `description-deprecated` from 0.30.0 until 0.32.0 refuses a new publish with them.
         control:
           type: string
           enum:
@@ -7880,6 +7903,15 @@ components:
             type: string
           description: The source's `merge_key=` dimensions, in declared order. A delta merges on them when present, and replaces
             the watermark range when absent (a keyless source).
+        upstreamTypes:
+          type: array
+          items:
+            type: array
+            items: {}
+          description: The upstream column types the table's last full build read, one list per table or `.sql()` query the
+            source reads. The next refresh reads the types again and rebuilds the table in full once when they differ.
+            Opaque; send it back unchanged. Without it the table can be rebuilt in full once. v0's
+            `LedgerEntry.upstreamTypes`.
         advancedAt:
           type: string
           format: date-time
@@ -8002,13 +8034,14 @@ components:
                   enum:
                     - COMPILE_ERROR
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SECRET_UNREADABLE
                     - CONNECTION_FAILED
                     - CONNECTION_NOT_FOUND
                     - CONNECTION_SETUP_CRASHED
                     - INTERNAL
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
-                    the load reads refused its credentials, could not be reached or does not exist;
+                    the load reads refused its credentials, could not be reached or does not exist; `CONNECTION_SECRET_UNREADABLE`, the server could not decrypt a connection's stored secret;
                     `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
                     the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
                 problems:
@@ -8128,12 +8161,12 @@ components:
                 `extract.address`), as the build instruction chose it or, for a
                 standalone run, as Publisher minted it. A carry-forward, a reuse
                 and a refresh that applied nothing keep it; a delta is a new one.
-                Echoed unchanged. A host may bind an older extract generation
-                again (a rollback to the last good table) by echoing its entry,
-                since each full extract generation is a table of its own; a
-                stored table's generations overwrite one table, so an older
-                stored entry is never a rollback, and a bind may decline a stored
-                entry older than the newest bound for its `builtAddress`.
+                Echoed unchanged. Rolling a version back to an older generation
+                is a rebuild, for an extract as for a stored table (decided
+                2026-12-20). A stored table's generations overwrite one table,
+                so an older stored entry is never a rollback, and a bind may
+                decline a stored entry older than the newest bound for its
+                `builtAddress`.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
@@ -9800,7 +9833,9 @@ components:
           type: boolean
           description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
             policy and never from its kind - a source declared `refuse`, and an extract (`#(extract)
-            into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
+            into=`), which resolves to `refuse`. It states the declared policy, and does not prove that queries are
+            refused. That depends on whether the plan still holds the table in `sources`, whose fallback then decides, and
+            otherwise on `reason` and on what the source reads without it, live or a stored source that may itself refuse.
             Absent means false.
           readOnly: true
         extractFinding:
@@ -10221,12 +10256,13 @@ components:
                     - LEASE_EXPIRED
                     - VERSION_LOAD_FAILED
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SECRET_UNREADABLE
                     - ALL_SOURCES_FAILED
                     - CANCELLED_BY_SHUTDOWN
                   description: "`LEASE_EXPIRED`: the server building the run stopped renewing its lease (it crashed or
                     lost the catalog), and the run was failed so the slot frees. `VERSION_LOAD_FAILED`: the version
                     could not load, so nothing was built. `CONNECTION_AUTH_FAILED`: a connection the build needs refused
-                    its credentials. `ALL_SOURCES_FAILED`: every source the run set out to build failed or was refused;
+                    its credentials. `CONNECTION_SECRET_UNREADABLE`: the server could not decrypt a connection's stored secret. `ALL_SOURCES_FAILED`: every source the run set out to build failed or was refused;
                     `RunManifest.failures` lists each. `CANCELLED_BY_SHUTDOWN`: the server was shutting down, and the
                     run settled `cancelled`."
         summary:
@@ -10234,6 +10270,14 @@ components:
           $ref: "#/components/schemas/RunOutcome"
           description: What the run did, per source. Present on every settled run (`committed`, `failed` or
             `cancelled`), with what it had done when it stopped; absent while it is `pending` or `running`.
+        targets:
+          readOnly: true
+          type: array
+          items:
+            $ref: "#/components/schemas/RunTarget"
+          description: "The tables the run is building now: one entry per table whose build has begun and not settled,
+            by `sourceEntityId` and `tableName`. Present while the run is `running` and a build is under way; absent
+            otherwise. A table that finished or failed leaves the list; `summary` and the manifest say how it ended."
         revision:
           readOnly: true
           $ref: "#/components/schemas/Revision"
@@ -10342,6 +10386,46 @@ components:
         build. A run where nothing built is `failed` (`Run.error.reason` `ALL_SOURCES_FAILED` when every source failed
         or was refused). `cancelled` is written once work has stopped, so a cancelled run builds and commits nothing
         more. Whether a committed run's tables are served is `Run.bind`, never the status."
+
+    RunTarget:
+      type: object
+      description: "One table a running run is building. `updatedAt` moves on each phase change and on each renewal of the
+        run's lease, every 30 seconds while the run holds it. A renewal says the server running the build is alive and
+        still holds the run; it says nothing about whether the build's statement is advancing. A target whose
+        `updatedAt` is older than about 90 seconds (three missed renewals) belongs to a server that stopped renewing:
+        one that is gone, whose run is failed with `LEASE_EXPIRED` once its lease lapses, or one that cannot reach
+        its store for now. A live but slow statement keeps its target fresh until it ends, or until
+        `materialization.runTimeoutSeconds` ends the run when that is set."
+      required:
+        - sourceEntityId
+        - tableName
+        - phase
+        - updatedAt
+      properties:
+        sourceEntityId:
+          type: string
+          description: The source the table is built for, as the build plan and the manifest key it.
+        tableName:
+          type: string
+          description: The table the build writes, as `TableAddress.tableName` names it.
+        phase:
+          type: string
+          enum:
+            - building
+            - built
+            - swapping
+          description: "`building`: a statement that writes may be running. `built`: the staging table is complete.
+            `swapping`: the swap onto the served name may be under way. An open set: a client treats a phase it does
+            not know as `building`."
+        startedAt:
+          type: string
+          format: date-time
+          description: When the table's build began (its first `building`). Never changes.
+        updatedAt:
+          type: string
+          format: date-time
+          description: The last phase change or lease renewal, whichever is later.
+      readOnly: true
 
     RunBind:
       type: string
@@ -10879,8 +10963,8 @@ components:
         not compile against it); `SHAPE_MISMATCH`, the query is not the shape a persisted view's or query's stored
         result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, or an
         access decision would read a table stored as of its build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover
-        the query's groups or filters; `TIME_ZONE`, it was built in another time zone than the query's;
-        `COUNT_SEMANTICS`, an aggregate
+        the query's groups or filters, or the query reads the table's source with an argument other than its default;
+        `TIME_ZONE`, it was built in another time zone than the query's; `COUNT_SEMANTICS`, an aggregate
         the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
@@ -11954,10 +12038,6 @@ components:
           x-audience: host
           writeOnly: true
           $ref: "#/components/schemas/ServingState"
-        gitCommitSha:
-          type: string
-          readOnly: true
-          description: The git commit the version was published from. Absent for a source that is not git.
         revision:
           $ref: "#/components/schemas/Revision"
           readOnly: true
@@ -12000,9 +12080,10 @@ components:
     VersionLoadFailedDetails:
       type: object
       description: "`details` of a `VERSION_LOAD_FAILED`: why the version named could not load, so nothing answered. The
-        request is not at fault: the stored version no longer compiles (against a drifted warehouse schema, say) or
-        cannot be read. Fix the cause and publish a version, or `:reload` it once the warehouse is fixed; retrying the
-        same request fails the same way."
+        request is not at fault: the stored version does not compile (this release rejects its model, say) or cannot be
+        read. A table that no longer matches the version's input contract is drift, not a load failure. Fix the cause and
+        publish a version; one whose contract is not complete can be sent `:reload` once its database is fixed. Retrying
+        the same request fails the same way."
       required:
         - problems
       properties:
@@ -12148,7 +12229,7 @@ components:
             `DerivedState`. `ready`: a compiled copy answers queries here now, even
             while a recompile runs. `in_progress`: the first load is in progress and nothing answers yet; the 200
             carries `Retry-After`. `not_started`: this server knows the version but has not loaded it, or unloaded it
-            (`:unload`); the next content read or the version `PUT` loads it. `failed`: the last load failed and nothing
+            (`:unload`, or to stay within its memory budget, `latest` included); the next content read or the version `PUT` loads it. `failed`: the last load failed and nothing
             answers; `error` says why, and `/status` names it under `loadErrors`. A content read or `PUT` of a `failed` version
             tries the load again, so a fixed dependency recovers with no other step, and answers 424
             `VERSION_LOAD_FAILED` when it fails again. Memory state is not on the version's record: `Version` carries
@@ -12181,8 +12262,8 @@ components:
           type: string
           format: date-time
           description: When the warehouse schema the served models carry was read. Equals `compiledAt` when that compile read
-            the warehouse's schemas, as a `:reload` always does (it bypasses the schema cache); earlier when the compile
-            reused cached schemas.
+            the warehouse's schemas, as a live package's `:reload` always does (it bypasses the schema cache); earlier
+            when the compile took them from the version's input contract or reused cached schemas.
           readOnly: true
         compiledModelBytes:
           type: integer
@@ -12246,13 +12327,14 @@ components:
                   enum:
                     - COMPILE_ERROR
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SECRET_UNREADABLE
                     - CONNECTION_FAILED
                     - CONNECTION_NOT_FOUND
                     - CONNECTION_SETUP_CRASHED
                     - INTERNAL
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
-                    the load reads refused its credentials, could not be reached or does not exist;
+                    the load reads refused its credentials, could not be reached or does not exist; `CONNECTION_SECRET_UNREADABLE`, the server could not decrypt a connection's stored secret;
                     `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
                     the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
                 problems:
@@ -12265,7 +12347,7 @@ components:
           type: string
           description: "On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
             `:reload`; left out of `GET /status`. An opaque identifier minted per load, which moves on every load and
-            reload whether or not content changed. Not a `revision`: never send it as `If-Match`."
+            on a reload that compiles, whether or not content changed. Not a `revision`: never send it as `If-Match`."
         contentHash:
           type: string
           description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
@@ -12281,7 +12363,7 @@ components:
           type: array
           description: On a version's own status read and in the answer of `:reload`, while a compiled copy is
             served; left out of `GET /status`. Non-fatal findings from the compile being served, as the version's
-            `publisher.json`, models and reports produced it. Every load and reload computes them again, which is why
+            `publisher.json`, models and reports produced it. Every load, and every reload that compiles, computes them again, which is why
             they are here and not on the version's record.
           items:
             $ref: "#/components/schemas/Problem"

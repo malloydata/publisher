@@ -64,7 +64,7 @@ describe("the generated settings reference", () => {
       );
       for (const entry of negated) {
          const row = doc
-            .split("\n")
+            .split(/\r?\n/)
             .find((line) => line.startsWith(`| \`${entry.key}\` |`));
          expect(row, entry.key).toBeDefined();
          // Setting | Env var | CLI flag | Deprecated names | Default | Meaning

@@ -45,7 +45,7 @@ export interface EntitiesQueryRoute {
    ): SourceAddress | undefined;
 }
 
-export interface ExtractPackageEntitiesInput {
+interface ExtractPackageEntitiesInput {
    /** Absolute path of the package root. */
    packageRoot: string;
    /** The package's name, for the extraction's logs. */

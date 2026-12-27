@@ -28,7 +28,7 @@ import type { PackageIndexCache } from "./model/package_entities";
 import { HeldResults } from "./search/held_results";
 import type { QueryModelResolver, ValueQueryDeps } from "./search/values";
 
-export interface RetrievalRegistryOptions {
+interface RetrievalRegistryOptions {
    /**
     * The process's query-slot pool, which value lookups take a slot from.
     * Defaults to a pool of the registry's own (a spec's).

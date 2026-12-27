@@ -225,13 +225,13 @@ async function repairStoredTarget(
    if (phase === "building") {
       const stopped = await cancelOrphanedStatements(
          connection,
-         run.id,
+         run,
          handles,
          args.sleep,
       );
       if (!stopped) return false;
    }
-   if (run.metadata?.mode === "orchestrated") {
+   if (run.mode === "orchestrated") {
       for (const name of await leftBehind(connection, target)) {
          if (!owes.includes(name)) owes.push(name);
       }

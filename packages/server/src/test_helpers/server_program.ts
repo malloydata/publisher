@@ -30,7 +30,7 @@ function productionFiles(dir: string): string[] {
    });
 }
 
-export interface ServerProgram {
+interface ServerProgram {
    program: ts.Program;
    checker: ts.TypeChecker;
    /** Every production source file, test helpers left out. */

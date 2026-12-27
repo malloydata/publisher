@@ -33,7 +33,7 @@ import {
    type QueryCapSource,
 } from "./query_cap_metrics";
 
-export interface ResolveRowLimitConfig {
+interface ResolveRowLimitConfig {
    /** Applied when the query carries no `LIMIT`. */
    defaultLimit: number;
    /**

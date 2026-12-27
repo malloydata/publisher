@@ -931,7 +931,7 @@
          }
       ]
    },
-   "hammer/127-a-database-name-in-a-missing-schema-is-refused-at-plan/cnf/cnf.malloy": {
+   "hammer/127-a-database-name-in-a-missing-schema-warns-and-fails-its-build/cnf/cnf.malloy": {
       "daily_orders": [
          {
             "connectionName": "orders_pg",
@@ -1319,6 +1319,24 @@
             "kind": "table",
             "handle": "public.xjs_orders",
             "columns": ["amount", "order_date"]
+         }
+      ]
+   },
+   "hammer/138-a-stored-view-of-a-source-whose-imported-base-has-a-where-serves/svw/main.malloy": {
+      "obs": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.svw_obs",
+            "columns": ["k", "n", "valid"]
+         }
+      ],
+      "obs_base": [
+         {
+            "connectionName": "orders_pg",
+            "kind": "table",
+            "handle": "public.svw_obs",
+            "columns": ["k", "n", "valid"]
          }
       ]
    },

@@ -17,5 +17,261 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:38:41Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "49c40f9dff6e3377",
+  "query": "run: observations -> { where: season = 2020 and species.common_name = 'Pine Siskin'; aggregate: max_pine_siskins is bird_count.max() }\n-> { select: `value` is `max_pine_siskins` }",
+  "costUsd": 0.2506446,
+  "verdict": "confirmed",
+  "why": "The largest valid Pine Siskin count on one checklist in season 2020 (November 2020 to April 2021) is 400, on checklist S76696575 in British Columbia. No duplicate rows, null counts, alternate species codes or season mislabelling change it.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2020 and species.common_name = \"Pine Siskin\"; group_by: checklist_id, observation_date, state_province; aggregate: n is count(), total is bird_count.sum(), mx is bird_count.max(); order_by: total desc, checklist_id; limit: 15 }",
+    "shows": "Totalling Pine Siskins per checklist gives 400 as the top value, from a single row on S76696575 dated 2020-11-23, with the next highest at 325.",
+    "rows": [
+     {
+      "checklist_id": "S76696575",
+      "observation_date": "2020-11-23T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 400,
+      "mx": 400
+     },
+     {
+      "checklist_id": "S77654666",
+      "observation_date": "2020-12-12T00:00:00.000Z",
+      "state_province": "US-OR",
+      "n": 1,
+      "total": 325,
+      "mx": 325
+     },
+     {
+      "checklist_id": "S76251154",
+      "observation_date": "2020-11-14T00:00:00.000Z",
+      "state_province": "US-WA",
+      "n": 1,
+      "total": 250,
+      "mx": 250
+     },
+     {
+      "checklist_id": "S79625142",
+      "observation_date": "2021-01-19T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 250,
+      "mx": 250
+     },
+     {
+      "checklist_id": "S82638638",
+      "observation_date": "2021-02-12T00:00:00.000Z",
+      "state_province": "US-TX",
+      "n": 1,
+      "total": 240,
+      "mx": 240
+     },
+     {
+      "checklist_id": "S85160580",
+      "observation_date": "2021-04-07T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 240,
+      "mx": 240
+     },
+     {
+      "checklist_id": "S78776160",
+      "observation_date": "2020-12-29T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 235,
+      "mx": 235
+     },
+     {
+      "checklist_id": "S77769768",
+      "observation_date": "2020-12-20T00:00:00.000Z",
+      "state_province": "US-OR",
+      "n": 1,
+      "total": 223,
+      "mx": 223
+     },
+     {
+      "checklist_id": "S84160038",
+      "observation_date": "2021-03-25T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 215,
+      "mx": 215
+     },
+     {
+      "checklist_id": "S76622786",
+      "observation_date": "2020-11-22T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 200,
+      "mx": 200
+     },
+     {
+      "checklist_id": "S76926616",
+      "observation_date": "2020-11-28T00:00:00.000Z",
+      "state_province": "US-WA",
+      "n": 1,
+      "total": 200,
+      "mx": 200
+     },
+     {
+      "checklist_id": "S77531204",
+      "observation_date": "2020-12-12T00:00:00.000Z",
+      "state_province": "US-WA",
+      "n": 1,
+      "total": 200,
+      "mx": 200
+     },
+     {
+      "checklist_id": "S77735630",
+      "observation_date": "2020-12-20T00:00:00.000Z",
+      "state_province": "US-WA",
+      "n": 1,
+      "total": 200,
+      "mx": 200
+     },
+     {
+      "checklist_id": "S77877169",
+      "observation_date": "2020-12-13T00:00:00.000Z",
+      "state_province": "US-CA",
+      "n": 1,
+      "total": 200,
+      "mx": 200
+     },
+     {
+      "checklist_id": "S77930026",
+      "observation_date": "2020-12-22T00:00:00.000Z",
+      "state_province": "CA-BC",
+      "n": 1,
+      "total": 200,
+      "mx": 200
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.common_name ~ \"%iskin%\" and observation_date >= @2020-10-01 and observation_date < @2021-07-01; group_by: season, species_code, species.common_name; aggregate: n is count(), cl is count(checklist_id), mx is bird_count.max(), nulls is count() { where: bird_count is null }, d0 is observation_date.min(), d1 is observation_date.max(); order_by: season, species_code }",
+    "shows": "Selecting by date (October 2020 to June 2021) instead of season gives only season 2020 rows, from 2020-11-14 to 2021-04-30, with 46,528 rows on 46,528 distinct checklists, no null counts and a maximum of 400.",
+    "rows": [
+     {
+      "season": 2020,
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "n": 46528,
+      "cl": 46528,
+      "mx": 400,
+      "nulls": 0,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-30T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ \"%iskin%\" or species_level_code = \"pinsis\"; group_by: species_code, common_name, species_level_code; aggregate: n is count(); order_by: species_code }",
+    "shows": "Pine Siskin has exactly one species code, pinsis, with no subspecies or variant codes rolling up to it, so the name filter misses nothing.",
+    "rows": [
+     {
+      "species_code": "blhsis1",
+      "common_name": "Black-headed Siskin",
+      "species_level_code": "blhsis1",
+      "n": 1
+     },
+     {
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "species_level_code": "pinsis",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: checklist_id = \"S76696575\"; group_by: species.common_name, species_code, season, bird_count, effort_hours_at_least; order_by: bird_count desc, species_code }",
+    "shows": "The full checklist S76696575 lists Pine Siskin at 400 beside ordinary counts of nine other species, each appearing once, so the joins repeat no rows.",
+    "rows": [
+     {
+      "common_name": "Pine Siskin",
+      "species_code": "pinsis",
+      "season": 2020,
+      "bird_count": 400,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Dark-eyed Junco",
+      "species_code": "daejun",
+      "season": 2020,
+      "bird_count": 30,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Spotted Towhee",
+      "species_code": "spotow",
+      "season": 2020,
+      "bird_count": 5,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Black-capped Chickadee",
+      "species_code": "bkcchi",
+      "season": 2020,
+      "bird_count": 3,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Red-breasted Nuthatch",
+      "species_code": "rebnut",
+      "season": 2020,
+      "bird_count": 3,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Northern Flicker",
+      "species_code": "norfli",
+      "season": 2020,
+      "bird_count": 2,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Steller's Jay",
+      "species_code": "stejay",
+      "season": 2020,
+      "bird_count": 2,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Downy Woodpecker",
+      "species_code": "dowwoo",
+      "season": 2020,
+      "bird_count": 1,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Pileated Woodpecker",
+      "species_code": "pilwoo",
+      "season": 2020,
+      "bird_count": 1,
+      "effort_hours_at_least": 1.001
+     },
+     {
+      "common_name": "Song Sparrow",
+      "species_code": "sonspa",
+      "season": 2020,
+      "bird_count": 1,
+      "effort_hours_at_least": 1.001
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 4
+ }
 }

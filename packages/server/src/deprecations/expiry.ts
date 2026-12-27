@@ -42,7 +42,7 @@ export function dueAt(
 }
 
 /** The release from which the two-minor cap holds: entries added from here. */
-export const CAP_FROM: Release = "0.27.0";
+const CAP_FROM: Release = "0.27.0";
 
 /** Whether `text` is a real day written YYYY-MM-DD (not `2026-02-30`). */
 function isCalendarDate(text: string): boolean {

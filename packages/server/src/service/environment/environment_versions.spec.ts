@@ -606,7 +606,6 @@ describe("Environment loading: races, listings and bookkeeping", () => {
          environmentId: ENV_ID,
          name: PKG,
          description: "",
-         manifestPath: "",
       });
       const restarted = await newEnvironment();
       for (const row of await repo.listPackages(ENV_ID)) {
@@ -945,6 +944,7 @@ describe("a version's serving state", () => {
                   "archived",
                   "boundManifestDigest",
                   "boundManifestUri",
+                  "contentHash",
                   "latestVersion",
                   "loaded",
                   "manifestBindingStatus",

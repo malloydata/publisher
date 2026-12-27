@@ -14,6 +14,10 @@
 // mark, and it is refused otherwise (chooseCandidate). With --skip-gates the
 // marks are not required. The notes count only up to that commit.
 //
+// The one commit off main it takes is an older line's, when main holds an entry
+// for the --version given: older-line.mjs has every condition. Without that
+// entry nothing here differs.
+//
 // --version is a repository admin's choice of the Publisher version, in place
 // of the one the changes compute (overrideProblems checks it). It never
 // renumbers a release already tagged: a resumed release keeps the version its
@@ -50,7 +54,8 @@
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
 // `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`, `latest`,
-// `computed_version` (the version an override replaced, or empty), and for a
+// `computed_version` (the version an override replaced, or empty), `older_line`
+// (true for an older line's release), `head` (the branch it is on), and for a
 // resume `digest` (the staged image) and `draft_id`.
 
 import { execFileSync } from "node:child_process";
@@ -74,6 +79,12 @@ import {
   planWithAuthors,
   writePlan,
 } from "./next-release.mjs";
+import {
+  distTagOf,
+  olderLineEntry,
+  olderLineFacts,
+  releaseProblems,
+} from "./older-line.mjs";
 import { LINES } from "./paths.mjs";
 import {
   checkTarballs,
@@ -83,6 +94,7 @@ import {
   verifyRecord,
 } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import { NOTE } from "./unavailable-macs.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -159,6 +171,12 @@ export async function chooseCandidate({
   return sha;
 }
 
+/** What a commit's marks say of Macs its gate run went without, or null. */
+export function macsNote(latest) {
+  const said = latest.get("publisher/cross-platform")?.description ?? "";
+  return said.includes(NOTE) ? said : null;
+}
+
 /** A plan's shape for destinations(), from a release's tags alone. */
 export function releasesOfTags(tags) {
   const releases = tags.map((tag) => {
@@ -170,14 +188,15 @@ export function releasesOfTags(tags) {
 
 /**
  * Where a release goes: npm dist-tag, the Publisher version (the image's
- * tags follow from it, forward.mjs), GitHub's latest flag.
+ * tags follow from it, forward.mjs), GitHub's latest flag. An older line's
+ * release (`olderLine`, the line) takes a dist-tag of its own and no latest.
  */
-export function destinations(plan) {
+export function destinations(plan, olderLine = null) {
   const publisher = plan.releases.find((r) => r.line === "publisher");
   return {
-    dist_tag: "latest",
+    dist_tag: olderLine ? distTagOf(olderLine) : "latest",
     publisher_version: publisher?.version ?? "",
-    latest: String(plan.primary?.line === "publisher"),
+    latest: String(!olderLine && plan.primary?.line === "publisher"),
   };
 }
 
@@ -244,7 +263,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const actor = option("actor");
   const version = option("version") || null;
   const commit = option("commit") || null;
-  const head = git("rev-parse", "origin/main");
+  let headRef = "origin/main";
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
   const tags = new Set(git("tag", "--list").split("\n").filter(Boolean));
@@ -252,7 +271,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     releases,
     marksOf: async (sha) => latestByContext(await readStatuses(sha), creator),
   });
-  const { resume, stale } = reconcile(releases, {
+  let { resume, stale } = reconcile(releases, {
     tagExists: (tag) => tags.has(tag),
     firstTagOf: (tag) => localRecord(tag)?.tags[0] ?? null,
     finished,
@@ -289,7 +308,51 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       process.exit(1);
     }
   }
-  if (version) {
+  const older = version ? olderLineEntry(version) : null;
+  if (older) {
+    const tag = `v${older.version}`;
+    const marks = latestByContext(await readStatuses(older.commit), creator);
+    const facts = await olderLineFacts(older);
+    // finishedTags counts a tag older than main's newest release as finished,
+    // so whether this one is comes from its own record and mark.
+    const tagged = localRecord(tag);
+    const done = marks.get("publisher/release");
+    const finishing =
+      tagged && !(done?.state === "success" && done.description === tag)
+        ? releases.find((r) => r.author === RELEASE_BOT && r.tag === tag)
+        : null;
+    const problems = releaseProblems(older, {
+      commit,
+      permission: (
+        await request(
+          "GET",
+          `/repos/${repo()}/collaborators/${actor}/permission`,
+        )
+      ).permission,
+      skipGates,
+      marks,
+      facts,
+      releases: releases.filter((r) => !stale.includes(r)).map((r) => r.tag),
+      onNpm,
+      resuming: Boolean(finishing),
+    });
+    if (finishing && tagged.sha !== older.commit) {
+      problems.push(`${tag} is tagged on ${tagged.sha}, not ${older.commit}`);
+    }
+    if (resume && resume.tag !== tag) {
+      problems.push(
+        `${resume.tag} is tagged and not finished; it is finished first`,
+      );
+    }
+    if (problems.length) {
+      for (const problem of problems) {
+        console.error(`::error title=Older line::${problem}`);
+      }
+      process.exit(1);
+    }
+    resume = finishing ?? null;
+    headRef = `origin/release/${older.line}`;
+  } else if (version) {
     const problems = resume
       ? [resumeConflict(localRecord(resume.tag)?.tags ?? [resume.tag], version)]
       : overrideProblems({
@@ -328,6 +391,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   }
 
+  const head = git("rev-parse", headRef);
+  const line = older?.line ?? null;
+  const from = { older_line: Boolean(older), head: headRef };
   if (resume) {
     console.error(`${resume.tag} was tagged but not finished; finishing it`);
     const { record, problems } = verifyRecord(resume.tag, head);
@@ -373,7 +439,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       digest: record.digest,
       draft_id: resume.id,
       computed_version: record.override?.computed ?? "",
-      ...destinations(releasesOfTags(record.tags)),
+      ...destinations(releasesOfTags(record.tags), line),
+      ...from,
     });
   } else {
     const newest = lastRelease(PUBLISHER_LINE, { ref: head });
@@ -386,15 +453,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     )
       .split("\n")
       .filter(Boolean);
-    const candidate = await chooseCandidate({
-      shas,
-      commit,
-      skipGates,
-      marksOf: async (sha) => latestByContext(await readStatuses(sha), creator),
-    }).catch((err) => {
-      console.error(`::error title=Release commit::${err.message}`);
-      process.exit(1);
-    });
+    const marksOf = async (sha) =>
+      latestByContext(await readStatuses(sha), creator);
+    const candidate = older
+      ? older.commit
+      : await chooseCandidate({
+          shas,
+          commit,
+          skipGates,
+          marksOf,
+        }).catch((err) => {
+          console.error(`::error title=Release commit::${err.message}`);
+          process.exit(1);
+        });
+    const macs =
+      candidate && !skipGates ? macsNote(await marksOf(candidate)) : null;
+    if (macs) {
+      console.error(
+        `::warning title=Release commit::${candidate.slice(0, 7)}: publisher/cross-platform is ${macs}`,
+      );
+    }
     let plan = null;
     if (!candidate) {
       console.error(
@@ -406,7 +484,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           ref: candidate,
           fallbackVersion: npmLatest,
           finished: (tag) => finished.has(tag),
-          version,
+          ...(older ? { olderLine: version } : { version }),
         }),
       );
       if (!plan.releases.length) {
@@ -435,7 +513,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         digest: "",
         draft_id: "",
         computed_version: plan.override?.computed ?? "",
-        ...destinations(plan),
+        ...destinations(plan, line),
+        ...from,
       });
     } else if (commit) {
       console.error(

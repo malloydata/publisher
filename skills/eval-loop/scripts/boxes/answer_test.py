@@ -3,6 +3,8 @@
 Both read a finished run's saved transcripts and judge replies, and say
 what the run's own ledger says.
 """
+import contextlib
+import io
 import json
 import pathlib
 import shutil
@@ -12,10 +14,11 @@ from unittest import mock
 
 import boxes  # noqa: F401
 from boxes import answer_fixtures as F
-from boxes import measure_answer, pin, score_answer
+from boxes import chain, measure_answer, pin, score_answer
 from boxes.store import Store
 
 import agent_harness  # noqa: E402
+import ledger  # noqa: E402
 import run_baseline as rb  # noqa: E402
 
 NO_MODEL = mock.patch.object(agent_harness, "claude", side_effect=AssertionError("a model was called"))
@@ -105,6 +108,50 @@ class MeasureAndScore(unittest.TestCase):
         st.write_scorecard(sc)
         self.assertEqual(st.measurement(m.id), m)
         self.assertEqual(st.scorecard(sc.id), sc)
+
+
+class NoVerdictIsLostOnTheWay(unittest.TestCase):
+    """A run scored once, then read again: by the record's Scorecard and by a rebuild."""
+
+    AVG = 8.227579607117315
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        golden = {"kind": "scalar", "value": {"avg_flock_size": self.AVG}, "status": "verified"}
+        self.set = F.write_set(self.root, [{"qid": "avg", "question": "how many?", "split": "dev", "golden": golden},
+                                           {**F.CASES[0], "qid": "died"}])
+        self.run = F.make_run(self.root / "run", {"avg": None, "died": None})
+        query = "run: visits -> by_season"
+        d = self.run / "artifacts" / "avg"
+        (d / "answerer.jsonl").write_text(F.transcript(
+            "About 8.23 birds per report, 782,377 birds across 95,092 checklists. The season before averaged 8.52. (8.2276)",
+            query=query))
+        (d / "prediction.json").write_text(json.dumps({"query": query, "rows": [
+            {"season": "PFW_2024", "birds_per_checklist": self.AVG, "checklists": 95092},
+            {"season": "PFW_2023", "birds_per_checklist": 8.52, "checklists": 99120}]}))
+
+    def baseline(self, how):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                mock.patch.object(agent_harness, "claude", side_effect=OSError("no judge")):
+            rb.main(["--set", str(self.set), "--out", str(self.run), "--environment", "e",
+                     "--package", "p", how, "--publisher", F.CLOSED, "--mcp-url", f"{F.CLOSED}/mcp"])
+        ledger.update_run(self.run, modelSha="m1", packageSha="m1")
+        return out.getvalue(), json.loads((self.run / "run.json").read_text())["judgeErrors"]
+
+    def test_a_script_scored_answer_keeps_its_verdict_in_the_scorecard(self):
+        self.baseline("--rejudge")
+        w = pin.workload(self.set)
+        _, sc, _ = chain.run_scorecard(self.set, self.run, w, score_answer.goldens(self.set, w.id), F.subject("m1"))
+        v = next(x for x in sc.items if x["qid"] == "avg")
+        self.assertEqual((v["status"], v["verdict"], v["judge"].get("scorer")), ("pass", "match", "code"))
+
+    def test_an_answer_the_judge_never_scored_is_named_on_a_rebuild_too(self):
+        for how in ("--rejudge", "--rebuild"):
+            said, errors = self.baseline(how)
+            self.assertEqual(errors, ["died"], how)
+            self.assertRegex(said, r"no verdict    1 .*\n +died\n")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ import type { Deprecation, Use } from "./types";
 const DEPRECATION_HEADER = "Deprecation";
 
 /** The register's use for `feature`, `config:<name>` read as `config:<old name>`. */
-export function registeredUse(feature: DeprecatedFeature): {
+function registeredUse(feature: DeprecatedFeature): {
    entry: Deprecation;
    use: Use;
 } {
@@ -57,7 +57,7 @@ function filled(text: string, vars: Readonly<Record<string, string>>): string {
    );
 }
 
-export interface NoteOptions {
+interface NoteOptions {
    /** Uses to count; 0 when another seam counts them. Default 1. */
    count?: number;
    /**
@@ -154,7 +154,7 @@ export function setDeprecationHeaders(
 }
 
 /** Mark a response deprecated and count the request. */
-export function deprecatedResponse(
+function deprecatedResponse(
    res: HeaderSetter,
    feature: DeprecatedFeature,
 ): void {

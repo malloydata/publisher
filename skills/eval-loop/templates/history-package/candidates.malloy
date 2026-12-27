@@ -1,4 +1,4 @@
-// What was decided about each candidate, read from its stored events (record.py EVENTS): the newest outcome
+// What was decided about each candidate, read from its stored events (record_schema.EVENTS): the newest outcome
 // stands, and a reopening sets aside every decision before it. The words are the app's (rules.json).
 import "record.malloy"
 
@@ -14,7 +14,7 @@ source: candidate_reopened is workflow_event -> {
 source: candidate_standing_event is workflow_event extend {
   where: from_table = 'candidate_event'
   join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
-  // serve_owed and owed_served say whether R served the model after a decision (record.py SERVE_EVENTS),
+  // serve_owed and owed_served say whether R served the model after a decision (record_schema.SERVE_EVENTS),
   // not where the candidate got to.
   where: event != 'reopened' and event != 'serve_owed' and event != 'owed_served' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
@@ -60,7 +60,7 @@ source: first_change is candidate_named -> {
   select: workflow_run_id, kind, first_change is name
 }
 
-#(doc) Each event of a candidate's life (record.py EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
+#(doc) Each event of a candidate's life (record_schema.EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
 source: candidate_events is workflow_event extend {
   where: from_table = 'candidate_event'
   primary_key: `key`

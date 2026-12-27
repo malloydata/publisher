@@ -29,7 +29,6 @@ export function toApiVersion(
       ...(v.sourceLocation !== null ? { location: v.sourceLocation } : {}),
       contentHash: v.contentHash,
       manifestLocation: v.manifestPath,
-      gitCommitSha: v.gitCommitSha,
       gitRef: v.gitRef,
       createdAt: v.createdAt.toISOString(),
       updatedAt: v.updatedAt.toISOString(),

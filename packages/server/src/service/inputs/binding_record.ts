@@ -33,7 +33,7 @@ import { markRecorded } from "./verdict";
  */
 export const BUILT_TABLE_HANDLE_PREFIX = "stored:";
 
-export interface BindingRecordHandle {
+interface BindingRecordHandle {
    connectionName: string;
    handle: string;
    verdict: "bound" | "refused";

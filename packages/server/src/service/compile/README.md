@@ -8,8 +8,13 @@ MCP `compile_model` tool. It handles the three scopes (`append`, `file`,
 `package`), `## artifact` documents submitted at `append`, the request's
 `files` overlay, and the bounds and refusals placed on caller text.
 
+Apart from that, [`saves/`](./saves/README.md) keeps compiled models on disk.
+Nothing uses it yet.
+
 It does not load or serve packages (`service/package/`), decide authorization
 (`service/governance/`), or run queries (`service/query/`). It calls those.
+Nor does it judge whether a stored table still serves a source
+([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)).
 The user-facing description of the scopes is in
 [`AGENTS.md`](../../../../../AGENTS.md) and
 [`docs/reports.md`](../../../../../docs/reports.md) for documents.

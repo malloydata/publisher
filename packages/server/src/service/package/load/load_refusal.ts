@@ -113,7 +113,13 @@ export function workerLoadRefusal(
       authorSql: models.map((model) => [
          model.modelPath,
          (model.authorSql as AuthorSqlInventory | undefined) ??
-            authorSqlInventory(model.modelDef ?? {}),
+            authorSqlInventory(
+               model.modelDef ?? {},
+               model.notebookCells?.map((cell) => [
+                  (cell.cellModelDef as ModelDef | undefined)?.queryList,
+                  cell.cellQueryDef,
+               ]),
+            ),
       ]),
    };
 }

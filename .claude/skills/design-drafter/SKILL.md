@@ -14,10 +14,14 @@ SPDX-License-Identifier: MIT
 The process is [The design docs and the three design reviews](../../../docs/release-process.md#the-design-docs-and-the-three-design-reviews):
 what each review asks, what passes, and who approves a change to a design doc.
 
+**Start from the approved brief.** From 0.31.0 a plan is written to its merged
+`docs/plans/<minor>-brief.md` ([the brief](../../../docs/release-process.md#the-brief-and-the-simplification-review)).
+Read it first; a row the brief does not list is a question for the maintainer, not one you answer.
+
 **One job:** turn the plan's PR rows into draft design sections (2.1 to 2.5) the reviewer can mark,
 with every assumption and every disagreement between the code and the design docs listed.
 
-**Model:** Fable 5.2 (`claude-fable-5-2`), design review, per [Models](../../../docs/release-process.md#models). A draft written on another
+**Model:** Fable, design review, per [Models](../../../docs/release-process.md#models). A draft written on another
 model does not count and is drafted again on Fable.
 
 ## Trigger
@@ -56,7 +60,8 @@ branch when its author asked for that. No other branch, no labels.
    MCP tool, setting or default, reason value, error code and message, placed by its resource, with
    what a consumer one version older can still do and the Consumers row it needs. One list, so the
    maintainer signs it once (`API surface signed (YYYY-MM-DD): <maintainer>`); leave that line for
-   them.
+   them. Give each breaking change its exact old and new form, which
+   [goes to the consumer before the code](../../../docs/consumer-contract.md#a-breaking-change-goes-to-the-consumer-before-the-code).
 2. **Architecture (2.4):** the component that owns each new responsibility; each new call,
    dependency, background loop or stored state; what happens when each dependency is down, and when
    the two sides are one deploy apart. Check each against the layers in server-structure.md §2.
@@ -66,7 +71,9 @@ branch when its author asked for that. No other branch, no labels.
    each, the edit to that doc the plan PR should carry, or a decision for part 10 to accept the gap,
    with the rows it blocks.
 5. **Row checks:** flag a row whose Design cell your draft does not cover, a row that crosses more
-   than one domain directory, and a row likely over 100 files; each should be split.
+   than one domain directory, and a row likely over 100 files; each should be split. Flag a row
+   whose design your draft cannot settle, or that something blocks: it
+   [does not go into the plan](../../../docs/release-process.md#the-brief-and-the-simplification-review).
 
 ## Decide, ask, never
 

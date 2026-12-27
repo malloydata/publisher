@@ -154,6 +154,8 @@ describe("every parseAsTag in the server goes through parseRouteTag", () => {
    const SRC = path.resolve(__dirname, "../../..");
    const ALLOWED = new Set([
       path.join("service", "core", "annotations", "motly.ts"),
+      // Counts copies, and hands no value on.
+      path.join("service", "core", "annotations", "tag_copies.ts"),
    ]);
 
    function sourceFiles(dir: string): string[] {
@@ -197,6 +199,8 @@ describe("every parseAsTag in the server goes through parseRouteTag", () => {
          path.join("service", "core", "annotations", "motly.ts"),
          path.join("service", "core", "annotations", "annotation_reader.ts"),
          path.join("retrieval", "model", "package_entities.ts"),
+         // Counts copies, and hands no value on.
+         path.join("service", "core", "annotations", "tag_copies.ts"),
       ]);
       expect(
          filesCalling(

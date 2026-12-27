@@ -126,7 +126,7 @@ export function declaredUnknownReads(c: FieldClassification): string[] {
 }
 
 /** The refusal for a plain copy declared below, or over, what it copies, or for an output whose reads are unknown; undefined for any other field. */
-export function copyLeak(
+function copyLeak(
    where: string,
    allowed: string,
    path: string,

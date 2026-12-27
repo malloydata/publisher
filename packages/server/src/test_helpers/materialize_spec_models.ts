@@ -99,7 +99,7 @@ source: orders is orders_raw extend {
 }
 `;
 
-export const PICKED = `${DATED}
+const PICKED = `${DATED}
 source: picks is duckdb.sql("""
   select * from (values (10, 1, date '2026-01-07'), (11, 3, date '2026-01-08')) as t(pick_id, line_id, picked_on)
 """) extend { primary_key: pick_id }

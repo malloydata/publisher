@@ -19,7 +19,7 @@
 
 import { assertTestSeam } from "../../test_seam";
 import { outsideAnyLoad } from "../sessions/package_load_deadline";
-export interface TransientRetryPolicy {
+interface TransientRetryPolicy {
    firstDelayMs: number;
    maxDelayMs: number;
    /** How long after the first failure a failure is final. */
@@ -87,7 +87,7 @@ export type TransientRetryEntry = TransientFailure & {
  * Where the records live: a map of the retries' own, or the environment's
  * version slots (docs/design/server-domain.md §1.5), each holding its work's.
  */
-export interface TransientRetryStore {
+interface TransientRetryStore {
    get(key: string): TransientRetryEntry | undefined;
    set(key: string, entry: TransientRetryEntry): void;
    delete(key: string): void;

@@ -15,10 +15,17 @@ The process is [docs/release-process.md](../../../docs/release-process.md); the 
 of [Review before kickoff](../../../docs/release-process.md#review-before-kickoff). The plan's
 shape is [docs/plans/TEMPLATE-plan.md](../../../docs/plans/TEMPLATE-plan.md).
 
+**Start from the approved brief.** From 0.31.0 a plan is written to its merged
+`docs/plans/<minor>-brief.md` ([the brief](../../../docs/release-process.md#the-brief-and-the-simplification-review)).
+Read it first; a row the brief does not list is a question for the maintainer, not one you answer.
+So is a row whose design the plan leaves unsettled or that something blocks. Readiness is judged when the plan merges,
+so recommend settling it in the plan's review first; the row moves to the next brief's "Not ready yet" list only if it
+is still not ready then.
+
 **One job:** find every question the plan leaves open, before the run starts, so the run asks
 people at most twice.
 
-**Model:** Fable 5.2 (`claude-fable-5-2`), design review, per [Models](../../../docs/release-process.md#models). A pass run on another model
+**Model:** Fable, design review, per [Models](../../../docs/release-process.md#models). A pass run on another model
 does not count and is run again on Fable. A question missed here is asked mid-run, which blocks a
 lane.
 
@@ -38,7 +45,7 @@ directory and one comment on the plan PR. No pushes, labels or edits to the plan
 1. Run `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md`. Exit 2 means the plan does
    not parse: report what it names first, since nothing can be generated from it. Otherwise note
    each row not ready to start or to land, and each warning (a row crossing domains, a row likely
-   over 100 files, a target date).
+   over 100 files, no target date).
 2. Read the plan end to end, then the code and design docs each row touches
    ([architecture.md](../../../docs/architecture.md), [publisher-v1.md](../../../docs/publisher-v1.md),
    [design/server-structure.md](../../../docs/design/server-structure.md), the API spec,

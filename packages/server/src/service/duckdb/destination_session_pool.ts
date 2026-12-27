@@ -46,7 +46,7 @@ import { AsyncResource } from "node:async_hooks";
 const POOL_CONTEXT = new AsyncResource("DestinationSessionPoolJoin");
 
 /** How long a reservation outlives a pick with no statement after it. */
-export const RESERVATION_LEASE_MS = 2_000;
+const RESERVATION_LEASE_MS = 2_000;
 /** How long after a failed join the next lookup may try again. */
 export const JOIN_RETRY_MS = 1_000;
 

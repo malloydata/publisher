@@ -39,7 +39,7 @@ export interface FreshnessLink {
  * A source with no table of its own, served from a stored base's table
  * (an extension), with the freshness keys it writes of its own, if any.
  */
-export interface FollowingExtension {
+interface FollowingExtension {
    name: string;
    model?: string;
    /** The stored base whose table it is served from, by name. */

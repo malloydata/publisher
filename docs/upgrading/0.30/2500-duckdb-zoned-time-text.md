@@ -1,0 +1,9 @@
+---
+section: authors
+breaking: yes
+situation: A time with a zone, cast to text and compared with a text that is not a full time, on a DuckDB source, such as `tz::string > '2024-03'` in Malloy, or `tz::varchar <> 'x'` or `NOT (tz::varchar = 'x')` in SQL
+before: DuckDB 1.5.5 tries to read the text as a time. It cannot, so the comparison is `NULL`: it matches no row, and in hand-written SQL `NOT` before it matches no row either
+after: The two are compared as text, so rows that did not match now match, and a filter or an access rule can let more rows through. This is so for `>`, `<`, `>=`, `<=` and `between`. In hand-written SQL it is also so for `<>`, for **`NOT` before any of these or before `=`**, as in `NOT (tz::varchar = 'x')`, for `LIKE` with no `%` or `_` in its pattern, which behaves as `=`, so `NOT LIKE 'x'` keeps more rows, and for `IS DISTINCT FROM 'x'`, which now keeps a row whose time is null (`IS NOT DISTINCT FROM 'x'` no longer keeps it). In Malloy, `not (tz::string > '2024-03')` kept every row and now leaves out those that match. These keep the same rows as before: `=` alone as a filter, Malloy's `!=` and `not (tz::string = 'x')`, `IN` and `NOT IN`, `LIKE` with a `%`, a comparison with a full time such as `'2024-06-01 00:00:00+00'`, and columns of any other type
+action: compare the time itself, which gives the same answer on both releases, under `NOT` too: `tz >= @2024-03-01 00:00:00[UTC]` in Malloy, `tz >= timestamptz '2024-03-01 00:00:00+00'` in SQL. To compare a part of it as text in SQL, write `strftime(tz, '%Y-%m') > '2024-03'`
+check: Search your models, saved queries and reports on DuckDB sources for a time with a zone cast to text (`::string`, `::varchar`), above all in a `where:` or an access rule. In SQL look also for `NOT`, `=`, `LIKE` and `IS DISTINCT FROM` beside it. `--check` does not find it.
+---

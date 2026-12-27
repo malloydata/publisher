@@ -50,7 +50,7 @@ export const ALL_PEERS: DigestPeers = {
 export const NO_PEERS: DigestPeers = { has: () => false };
 
 /** How long one connection's digest read may take before it counts as unread. */
-export const DIGEST_READ_TIMEOUT_MS = 5_000;
+const DIGEST_READ_TIMEOUT_MS = 5_000;
 
 /** One configured connection, as its digest is read. */
 export interface DigestConnection {

@@ -208,7 +208,7 @@ function droppedOnPurpose(release: string, table: string): boolean {
    const before = (a: number, b: number, c: number) =>
       v[0] < a || (v[0] === a && (v[1] < b || (v[1] === b && v[2] < c)));
    if (before(0, 0, 196)) return true; // 0001: the projects schema
-   if (RETIRED_TABLES.has(table)) return true; // 0033 empties them
+   if (RETIRED_TABLES.has(table)) return true; // 0033 and 0035 empty them
    if (table === "incremental_ledger") return before(0, 0, 250); // 0009, 0010
    if (table === "entity_embeddings") return before(0, 2, 4); // 0011
    if (table === "workload_log") return true; // 0018
@@ -501,31 +501,45 @@ describe("the shape check", () => {
    });
 });
 
+/** One row in `table`, of the sample values for its columns. */
+async function seedOneRow(db: DuckDBConnection, table: string): Promise<void> {
+   const cols = await db.all<{ column_name: string; data_type: string }>(
+      `SELECT column_name, data_type FROM duckdb_columns()
+       WHERE table_name = ? AND database_name = current_database()
+       ORDER BY column_index`,
+      [table],
+   );
+   await db.run(
+      `INSERT INTO "${table}" (${cols.map((c) => `"${c.column_name}"`).join(", ")})
+       VALUES (${cols.map((c) => (c.data_type.endsWith("[]") ? `?::${c.data_type}` : "?")).join(", ")})`,
+      cols.map((c) => sample(c.data_type)),
+   );
+}
+
+async function rowCount(db: DuckDBConnection, table: string): Promise<number> {
+   const [row] = await db.all<{ n: number }>(
+      `SELECT CAST(count(*) AS INTEGER) AS n FROM ${table}`,
+   );
+   return row.n;
+}
+
+const RETIRED_BY_0033 = [
+   "entity_embeddings",
+   "entity_keyphrases",
+   "incremental_ledger",
+];
+const RETIRED_BY_0035 = ["catalog_nodes", "catalog_edges", "dimension_values"];
+
 describe("0033: the retired tables", () => {
    it("empties them, and keeps them, so the release before still opens the store", async () => {
       const db = await store();
       await migrate(db, MIGRATIONS.slice(0, 32));
-      for (const table of RETIRED_TABLES) {
-         const cols = await db.all<{ column_name: string; data_type: string }>(
-            `SELECT column_name, data_type FROM duckdb_columns()
-             WHERE table_name = ? AND database_name = current_database()
-             ORDER BY column_index`,
-            [table],
-         );
-         await db.run(
-            `INSERT INTO "${table}" (${cols.map((c) => `"${c.column_name}"`).join(", ")})
-             VALUES (${cols.map((c) => (c.data_type.endsWith("[]") ? `?::${c.data_type}` : "?")).join(", ")})`,
-            cols.map((c) => sample(c.data_type)),
-         );
-      }
-      expect((await migrate(db)).applied).toEqual([
+      for (const table of RETIRED_BY_0033) await seedOneRow(db, table);
+      expect((await migrate(db, MIGRATIONS.slice(0, 33))).applied).toEqual([
          "0033_empty_retired_tables",
       ]);
-      for (const table of RETIRED_TABLES) {
-         const [row] = await db.all<{ n: number }>(
-            `SELECT CAST(count(*) AS INTEGER) AS n FROM ${table}`,
-         );
-         expect([table, row.n]).toEqual([table, 0]);
+      for (const table of RETIRED_BY_0033) {
+         expect([table, await rowCount(db, table)]).toEqual([table, 0]);
       }
       // The release before 0033 declares the tables, so they must stay.
       expect((await migrate(db, MIGRATIONS.slice(0, 32))).applied).toEqual([]);
@@ -535,9 +549,104 @@ describe("0033: the retired tables", () => {
       const db = await store();
       await migrate(db, MIGRATIONS.slice(0, 32));
       await db.run("DROP TABLE entity_keyphrases");
-      expect((await migrate(db)).applied).toEqual([
+      expect((await migrate(db, MIGRATIONS.slice(0, 33))).applied).toEqual([
          "0033_empty_retired_tables",
       ]);
+   });
+});
+
+describe("0035: the catalog and value copies retired in 0.29.0", () => {
+   // Every migration before 0035, and through it: later migrations are not
+   // this block's concern.
+   const at = MIGRATIONS.findIndex((m) => m.id === 35);
+   const before0035 = MIGRATIONS.slice(0, at);
+   const through0035 = MIGRATIONS.slice(0, at + 1);
+
+   it("empties them, and keeps them, so a 0.28.x rollback still opens the store", async () => {
+      const db = await store();
+      await migrate(db, before0035);
+      for (const table of RETIRED_BY_0035) await seedOneRow(db, table);
+      expect((await migrate(db, through0035)).applied).toEqual([
+         "0035_empty_retrieval_copies",
+      ]);
+      for (const table of RETIRED_BY_0035) {
+         expect([table, await rowCount(db, table)]).toEqual([table, 0]);
+      }
+      // 0.28.x declares the tables and writes them again: they must stay.
+      expect((await migrate(db, MIGRATIONS.slice(0, 33))).applied).toEqual([]);
+      for (const table of RETIRED_BY_0035) await seedOneRow(db, table);
+      // And the store a 0.28.x rollback wrote to opens here again.
+      expect((await migrate(db, through0035)).applied).toEqual([]);
+   });
+
+   it("serves a store that holds them and one that lacks them", async () => {
+      for (const table of RETIRED_BY_0035) {
+         expect([table, RETIRED_TABLES.has(table)]).toEqual([table, true]);
+      }
+      const db = await store();
+      await migrate(db);
+      for (const table of RETIRED_BY_0035) await seedOneRow(db, table);
+      expect((await migrate(db)).applied).toEqual([]);
+      for (const table of RETIRED_BY_0035) {
+         await db.run(`DROP TABLE ${table}`);
+      }
+      expect((await migrate(db)).applied).toEqual([]);
+   });
+
+   it("skips a table the store no longer holds", async () => {
+      const db = await store();
+      await migrate(db, before0035);
+      await db.run("DROP TABLE catalog_edges");
+      expect((await migrate(db, through0035)).applied).toEqual([
+         "0035_empty_retrieval_copies",
+      ]);
+   });
+});
+
+describe("the stored generation marks", () => {
+   // Found by name, so the block holds when the migration is renumbered.
+   const at = MIGRATIONS.findIndex((m) => m.name === "stored_generation_marks");
+   const before = MIGRATIONS.slice(0, at);
+   const through = MIGRATIONS.slice(0, at + 1);
+
+   it("adds the table, which the release before opens the store with", async () => {
+      const db = await store();
+      await migrate(db, before);
+      expect((await migrate(db, through)).applied).toEqual([
+         migrationLabel(MIGRATIONS[at]),
+      ]);
+      await db.run(
+         "INSERT INTO stored_generation_marks VALUES ('e', 'p', 'a', 3, now())",
+      );
+      // A release that knows no such migration still opens the store.
+      expect((await migrate(db, before)).applied).toEqual([]);
+   });
+});
+
+describe("materialization_target_started_at: a target's start", () => {
+   // Found by name, so the block holds when the migration is renumbered.
+   const at = MIGRATIONS.findIndex(
+      (m) => m.name === "materialization_target_started_at",
+   );
+   const before = MIGRATIONS.slice(0, at);
+   const through = MIGRATIONS.slice(0, at + 1);
+
+   it("adds started_at, null on the rows the release before wrote, and the release before still opens the store", async () => {
+      const db = await store();
+      await migrate(db, before);
+      await db.run(
+         `INSERT INTO materialization_targets
+            (materialization_id, source_entity_id, environment_id, kind, address, physical_name, phase, updated_at)
+          VALUES ('r1', 'a', 'e1', 'stored', 'a', 't_a', 'building', '2030-01-01T00:00:00Z')`,
+      );
+      expect((await migrate(db, through)).applied).toEqual([
+         migrationLabel(MIGRATIONS[at]),
+      ]);
+      const rows = await db.all<{ started_at: unknown }>(
+         "SELECT started_at FROM materialization_targets",
+      );
+      expect(rows).toEqual([{ started_at: null }]);
+      expect((await migrate(db, before)).applied).toEqual([]);
    });
 });
 
@@ -613,10 +722,12 @@ describe("--init", () => {
       const db = await store();
       await initializeSchema(db);
       await db.run(
-         `INSERT INTO catalog_edges VALUES ('e', 'p', 'k', 'a', 'b', '/')`,
+         `INSERT INTO dimension_value_reads VALUES ('e', 'p', 's.d', '', 'k', FALSE, '[]', now())`,
       );
       await initializeSchema(db, true);
-      expect(await db.all("SELECT * FROM catalog_edges")).toHaveLength(1);
+      expect(await db.all("SELECT * FROM dimension_value_reads")).toHaveLength(
+         1,
+      );
    });
 
    it("drops every table but the retrieval caches, the relics included, and re-records the ledger", async () => {
@@ -626,7 +737,7 @@ describe("--init", () => {
          `INSERT INTO environments (id, name, path, description, metadata, created_at, updated_at) VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
       );
       await db.run(
-         `INSERT INTO catalog_edges VALUES ('e', 'p', 'k', 'a', 'b', '/')`,
+         `INSERT INTO dimension_value_reads VALUES ('e', 'p', 's.d', '', 'k', FALSE, '[]', now())`,
       );
       // A relic no release declares any more: a hand-kept drop list missed these.
       await db.run("CREATE TABLE build_manifests (id VARCHAR)");
@@ -634,7 +745,9 @@ describe("--init", () => {
       await initializeSchema(db, true);
 
       expect(await db.all("SELECT * FROM environments")).toEqual([]);
-      expect(await db.all("SELECT * FROM catalog_edges")).toHaveLength(1);
+      expect(await db.all("SELECT * FROM dimension_value_reads")).toHaveLength(
+         1,
+      );
       expect(
          await db.all(
             "SELECT 1 FROM duckdb_tables() WHERE table_name = 'build_manifests'",

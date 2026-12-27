@@ -47,11 +47,29 @@ def ours(cfg: config.Config, role: str, port: int) -> bool:
     return port in (info.get("port"), info.get("mcpPort"))
 
 
+def times_a_workload(set_dir: pathlib.Path) -> bool:
+    """Whether the set is a latency set: it holds no question, and says it is for timing queries. It holds a
+    workload (workload.jsonl, or a file in workloads/), set.json has a `workloadNote`, or eval.toml sets
+    `[performance] objective = "latency"`. A set with a question is checked as one that asks it."""
+    cases = set_dir / "cases.jsonl"
+    if cases.is_file() and cases.read_text().strip():
+        return False
+    if any(f.is_file() and f.stat().st_size for f in (set_dir / "workload.jsonl",
+                                                     *(set_dir / "workloads").glob("*.jsonl"))):
+        return True
+    try:
+        cfg = config.load(set_dir)
+    except (config.ConfigError, ValueError):
+        return False  # report says what is wrong with it
+    return bool(cfg.set_meta.get("workloadNote")) or cfg.data.get("performance", {}).get("objective") == "latency"
+
+
 def check_cases(cfg: config.Config, workload_only: bool = False) -> tuple[list[str], list[str]]:
     path = cfg.set_dir / "cases.jsonl"
     if workload_only and (not path.exists() or not path.read_text().strip()):
         # A speed routine timing a logged workload asks no questions.
-        return [], ["no cases: fine, this run times a query workload"]
+        return [], ["no cases: fine, this run times a query workload. A quality run needs questions "
+                    "(skill:eval-import)"]
     if not path.exists():
         return [f"no cases.jsonl in {cfg.set_dir}. Fix: import the questions "
                 f"(skill:eval-import, then `import_cases.py --set "
@@ -87,11 +105,9 @@ def check_model(cfg: config.Config) -> tuple[list[str], list[str]]:
                             f"under [model] in {cfg.file_hint}")
     repo = cfg.get("model", "repo")
     if repo is None and cfg.get("model", "publisher"):
-        # Someone else serves the model, so a run needs no files of it. Only
-        # improve edits them, and the routine refuses improve without a repo.
-        notes.append("no [model] repo: runs record no model git sha, and "
-                     "`--mode improve` cannot run. Add `repo = \"<path>\"` under "
-                     f"[model] in {cfg.file_hint} to have either")
+        # Someone else serves the model, so a run needs no files of it.
+        notes.append("no [model] repo: runs record no model git sha. Add "
+                     f"`repo = \"<path>\"` under [model] in {cfg.file_hint} to have it")
     elif repo is None:
         problems.append(f"no [model] repo, the model package directory. Fix: "
                         f"add `repo = \"<path>\"` under [model] in {cfg.file_hint}")
@@ -284,14 +300,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--workload-only", action="store_true",
-                    help="the run times a query workload, so the set needs no cases")
+                    help="the run times a query workload, so the set needs no cases. A set with no question that "
+                         "holds a workload is taken as one without this flag")
     a = ap.parse_args(argv)
-    problems, notes = report(a.set_dir.resolve(), a.workload_only)
+    set_dir = a.set_dir.resolve()
+    workload_only = a.workload_only or times_a_workload(set_dir)
+    problems, notes = report(set_dir, workload_only)
     for line in notes:
         print(f"  {line}")
     for line in problems:
         print(f"! {line}")
-    gaps = recorded_run_gaps(a.set_dir.resolve(), a.workload_only)
+    gaps = recorded_run_gaps(set_dir, workload_only)
     if problems:
         # A problem blocks a run and exits 1. A line with no `!` is a note: it blocks nothing.
         print(f"\n{len(problems)} problem(s), each marked `!`: not ready (exit 1)")

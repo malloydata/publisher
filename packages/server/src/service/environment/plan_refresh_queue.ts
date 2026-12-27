@@ -38,7 +38,7 @@ export type PlanRefreshOutcome =
    | { kind: "failedTransiently" };
 
 /** What the queue asks of its environment. */
-export interface PlanRefreshPorts<P> {
+interface PlanRefreshPorts<P> {
    /**
     * Re-derive `pkg`'s plan and install it if still current. `retryFailed`
     * re-derives a plan a failed re-derivation left unavailable. `derived` is

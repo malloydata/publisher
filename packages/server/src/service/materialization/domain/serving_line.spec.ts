@@ -18,6 +18,7 @@ import {
    generationsRecordedBy,
 } from "./serving_line";
 import { runStoreBindingResolverFor } from "../run/run_history";
+import { runColumnsOf } from "../../../test_helpers/materialization_test_fixtures";
 
 function run(
    id: string,
@@ -25,6 +26,7 @@ function run(
 ): Materialization {
    const { tables, ...rest } = overrides;
    return {
+      ...runColumnsOf(rest.metadata),
       id,
       environmentId: "env",
       packageName: "pkg",

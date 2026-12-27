@@ -89,7 +89,7 @@ export function modelCode(url: string): ModelCode | undefined {
 }
 
 /** `text` lexed as a model file; undefined when it does not lex. */
-export function modelCodeOf(text: string): ModelCode | undefined {
+function modelCodeOf(text: string): ModelCode | undefined {
    const tokens = lexAll(text);
    if (!tokens) return undefined;
    const lineStarts = [0];

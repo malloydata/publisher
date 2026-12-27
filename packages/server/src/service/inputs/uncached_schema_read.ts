@@ -89,7 +89,7 @@ export function uncachedReader(conn: unknown):
 }
 
 /** A connection with a fresh read of its own (an extract binding's), which resolves a path as its fetch does. */
-export interface UncachedSchemaRead {
+interface UncachedSchemaRead {
    uncachedSchemaRead(tables: Record<string, string>): Promise<{
       schemas: Record<string, unknown>;
       errors: Record<string, string>;

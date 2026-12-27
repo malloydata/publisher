@@ -371,7 +371,7 @@ export function isQuotedIdentifierPath(tableName: string): boolean {
 }
 
 /** One identifier of a table path written as SQL, as the dialect reads it. */
-export interface TablePathPart {
+interface TablePathPart {
    /** The identifier, its quotes and escapes removed; unquoted, not folded. */
    readonly value: string;
    /** Whether it was quoted, so its case is kept as written. */
@@ -387,7 +387,7 @@ export interface TablePathPart {
  * dialect's own quote character (a backtick on BigQuery, MySQL and
  * Databricks, a double quote elsewhere).
  */
-export interface TablePathReading {
+interface TablePathReading {
    readonly strict?: boolean;
 }
 

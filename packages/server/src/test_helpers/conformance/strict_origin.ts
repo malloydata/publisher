@@ -68,7 +68,7 @@ const LABEL =
 type Row = Record<string, unknown>;
 
 /** One query a harness ran live and served under strict mode. */
-export interface StrictCase {
+interface StrictCase {
    harness: "r4" | "package";
    malloy: string;
    model?: string;

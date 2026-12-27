@@ -15,8 +15,8 @@
  * captured, and holds the table to it (docs/inputs.md, §5):
  *
  *  - drift-ready: the boot reaches PUBLISHER_READY with no load error (the
- *    version still compiles), /status lists the version as `degraded`, and
- *    readiness is 200.
+ *    version still compiles), /status lists the version as `degraded` once
+ *    its background check ends, and readiness is 200.
  *  - drift-query: a query on the drifted table's sources answers 409
  *    SOURCE_REFUSED with `load-type-field-missing`, whole-source: one that
  *    reads none of the dropped columns too.
@@ -32,6 +32,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
 import { type SpawnedServer, tempDir } from "../../harness/spawn_server";
+import { pollUntil } from "../../../src/test_helpers/poll";
 import {
    boot,
    columnsOf,
@@ -165,6 +166,17 @@ describe("drift: a column a model uses is dropped from the data", () => {
          throw new Error(`drifted boot: ${JSON.stringify(after)}`);
       }
       drifted = { ready: after.line };
+      // The version's check follows its load (docs/inputs.md, §4).
+      const drifting = server;
+      const degraded = await pollUntil(
+         async () => {
+            const status = await get(drifting, "/api/v0/status");
+            return (status.body.degraded ?? []).length > 0;
+         },
+         60_000,
+         100,
+      );
+      if (!degraded) throw new Error("the drifted version never degraded");
    }, 300_000);
 
    afterAll(async () => {

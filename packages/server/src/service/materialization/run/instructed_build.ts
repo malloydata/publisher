@@ -466,13 +466,22 @@ function resendSeams(
 function recordSeams(
    options: Pick<
       InstructedBuildOptions,
-      "targets" | "committedBuild" | "resumed" | "recordResumeMove"
+      | "targets"
+      | "committedBuild"
+      | "resumed"
+      | "recordResumeMove"
+      | "buildRefusal"
    >,
 ): Pick<
    InstructedRun,
-   "targets" | "committedBuild" | "resumed" | "recordResumeMove"
+   | "targets"
+   | "committedBuild"
+   | "resumed"
+   | "recordResumeMove"
+   | "buildRefusal"
 > {
    return {
+      ...(options.buildRefusal ? { buildRefusal: options.buildRefusal } : {}),
       ...(options.targets ? { targets: options.targets } : {}),
       ...(options.committedBuild
          ? { committedBuild: options.committedBuild }
@@ -1053,6 +1062,17 @@ export class InstructedBuild {
       if (!gated) return;
       const { instruction, sourceEntityId, target } = gated;
       const { compiled } = run;
+      const refused = run.buildRefusal?.(persistSource);
+      if (refused) {
+         recordGatedSourceFailure(
+            run,
+            persistSource,
+            gated,
+            refused,
+            undefined,
+         );
+         return;
+      }
       const overStored = overStoredUpstreamSource(run, persistSource);
       // A rollup the plan built over its base's table, over the table this
       // run holds for it: refused, as the source's own failure, when there

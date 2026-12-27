@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 /** Directories that are never part of a package's content. */
-const SKIPPED_DIRECTORIES = new Set([".git"]);
+export const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([".git"]);
 
 /**
  * SHA-256 (hex) over a package tree: what decides whether a second publish of

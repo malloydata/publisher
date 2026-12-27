@@ -24,21 +24,13 @@ upload step that reads `manifest.json`.
   eval_files        one row per other file of the run's record, as text, by
                     its path inside the run: summary.json and results.jsonl
                     of a replay, the diagnosis and each case's write-up, the
-                    coverage report, the model snapshot, an improve
-                    cluster's patch
-  eval_improve_attempts  one row per edit an improve routine tried after this
-                    run: what it changed, the outcome and why, its effect on
-                    the target cases, cost, branch and candidate runs. Read
-                    from <workdir>/routines/ and the set's attempts.jsonl;
-                    empty for a run no improve routine followed
+                    coverage report, the model snapshot
 
 The tables are also the run itself. `eval_runs.run_json`, `eval_events.event`
 and `eval_files.text` hold run.json, each line of events.jsonl and each record
 file exactly as written, so `import_run.py` rebuilds the run directory from
 them, byte for byte, wherever the tables were loaded. Diagnose's findings.jsonl
-is a record file like any other, so it travels in eval_files. `eval_improve_attempts`
-is not part of the run directory and is not imported back: it is the record
-of what was tried, kept beside the run so a team can query it.
+is a record file like any other, so it travels in eval_files.
 
 Every row of a table has the same columns, in a fixed order, and a nested value
 (a list, an object) is written as JSON text. CSV and not JSON lines, because a
@@ -83,7 +75,7 @@ from ledger import read_jsonl  # noqa: E402
 from run_index import runs as index_runs  # noqa: E402
 
 TABLES = ("eval_runs", "eval_attempts", "eval_events", "eval_transcripts", "eval_cases",
-          "eval_query_timings", "eval_files", "eval_improve_attempts")
+          "eval_query_timings", "eval_files")
 # run.json and events.jsonl have columns of their own, so eval_files leaves
 # them out. Every other text file of the run is carried by its path, except a
 # case's transcript files (eval_transcripts) and the folders below.
@@ -148,11 +140,6 @@ ATTEMPT_COLUMNS = ("run_id", "qid", "sample", "phase", "question_sha", "golden_r
                    "wall_seconds", "recall", "recall_exact", "precision", "error")
 
 
-IMPROVE_COLUMNS = ("run_id", "edit_index", "issue", "targets", "what", "outcome", "why",
-                   "effect", "failed_rules", "lesson", "cost_usd", "branch", "base", "commit",
-                   "candidate_runs", "patch_sha", "at", "edit", "attempt")
-
-
 def rows_attempts(run: pathlib.Path, events: list[dict], cases: dict[str, dict]) -> list[dict]:
     out = []
     phase = json.loads((run / "run.json").read_text()).get("phase")
@@ -210,7 +197,7 @@ TRANSCRIPT_FILES = ("answerer.jsonl", "answer.md", "judge.md")
 
 def rows_files(run: pathlib.Path) -> list[dict]:
     """Every text file of the record, at any depth, by its path inside the run:
-    a case's diagnosis and an improve cluster's patch live under artifacts/."""
+    a case's diagnosis lives under artifacts/."""
     out = []
     for f in sorted(run.rglob("*")):
         rel = f.relative_to(run)
@@ -363,63 +350,10 @@ COLUMNS = {
                    "golden_revision", "golden", "case"),
     "eval_query_timings": TIMING_COLUMNS,
     "eval_files": ("run_id", "path", "text"),
-    "eval_improve_attempts": IMPROVE_COLUMNS,
 }
 
 
 SUMMARY_COLUMNS = tuple(c for c in COLUMNS["eval_runs"] if c not in NOT_IN_SUMMARY) + SUMMARY_EXTRA
-
-
-def routine_record(run: pathlib.Path) -> dict[str, Any]:
-    """The routine result whose run is this one, or {}: <workdir>/routines/<label>.json."""
-    folder = run.parent.parent / "routines"
-    named = folder / f"{run.name}.json"
-    for f in [named] + sorted(p for p in folder.glob("*.json") if p != named):
-        try:
-            r = json.loads(f.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(r, dict) and r.get("run") == run.name:
-            return r
-    return {}
-
-
-def rows_improve(run: pathlib.Path, set_dir: pathlib.Path) -> list[dict[str, Any]]:
-    """One row per edit the improve routine after this run tried, in order.
-
-    The routine's record says what happened to each edit, skipped ones
-    included. The set's attempts.jsonl line, when the acceptance check wrote
-    one, adds the effect, the rules that failed, the lesson and the patch. It
-    is matched on this run as the baseline and the edit's candidate runs, and
-    kept as written in `attempt`.
-    """
-    imp = routine_record(run).get("improve") or {}
-    if not imp.get("edits"):
-        return []
-    lines: list[tuple[str, dict[str, Any]]] = []
-    for line in (read_text(set_dir / "attempts.jsonl") or "").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("baseline") == run.name:
-            lines.append((line, row))
-    out = []
-    for k, e in enumerate(imp["edits"], 1):
-        raw, att = next(((l, r) for l, r in lines if e.get("runs")
-                         and r.get("candidates") == e.get("runs")), (None, {}))
-        out.append({
-            "run_id": run.name, "edit_index": k, "issue": e.get("issue"),
-            "targets": e.get("targets"), "what": e.get("what"),
-            "outcome": e.get("outcome"), "why": e.get("why"),
-            "effect": att.get("effect"), "failed_rules": att.get("failedRules"),
-            "lesson": att.get("lesson"), "cost_usd": e.get("costUsd"),
-            "branch": imp.get("branch"), "base": imp.get("base"), "commit": e.get("commit"),
-            "candidate_runs": e.get("runs"), "patch_sha": att.get("patchSha"),
-            "at": att.get("at"),
-            "edit": json.dumps(e, ensure_ascii=False, sort_keys=True), "attempt": raw,
-        })
-    return out
 
 
 def write_csv(path: pathlib.Path, rows: list[dict[str, Any]], columns: tuple[str, ...]) -> None:
@@ -437,7 +371,7 @@ def write_csv(path: pathlib.Path, rows: list[dict[str, Any]], columns: tuple[str
 
 
 def export(run: pathlib.Path, set_dir: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
-    """Write the eight files and manifest.json; return the manifest."""
+    """Write the seven files and manifest.json; return the manifest."""
     meta = json.loads((run / "run.json").read_text())
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     case_list = ledger.read_cases(set_dir)
@@ -445,6 +379,10 @@ def export(run: pathlib.Path, set_dir: pathlib.Path, out: pathlib.Path) -> dict[
     n_cases = len(case_list)
     index_row = next((r for r in index_runs(run.parent.parent, n_cases) if r["run"] == run.name), {})
     sha = ledger.dataset_sha(set_dir)
+    if not ledger.same_hashing(meta.get("datasetSha"), sha):
+        raise SystemExit(
+            f"run {run.name} was scored before {ledger.HASHING_CHANGED}, so nothing shows that the set at {set_dir} "
+            f"is the one it scored, whatever commit is checked out. Fix: start a new run of the set and export that one.")
     if meta.get("datasetSha") and sha != meta["datasetSha"]:
         raise SystemExit(
             f"the set at {set_dir} is not the one this run scored: datasetSha {sha} on disk, "
@@ -458,7 +396,6 @@ def export(run: pathlib.Path, set_dir: pathlib.Path, out: pathlib.Path) -> dict[
         "eval_cases": rows_cases(run.name, sha, case_list),
         "eval_query_timings": rows_timings(run, meta),
         "eval_files": rows_files(run),
-        "eval_improve_attempts": rows_improve(run, set_dir),
     }
     out.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {"runId": run.name, "setName": meta.get("setName"),

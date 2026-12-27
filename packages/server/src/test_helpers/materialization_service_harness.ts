@@ -24,9 +24,9 @@ import { installSettings } from "./settings_env";
  * storage builds, drop/cleanup) builds on the same fakes, so they live once.
  */
 
-export type MockRepo = sinon.SinonStubbedInstance<ResourceRepository>;
+type MockRepo = sinon.SinonStubbedInstance<ResourceRepository>;
 
-export interface ServiceMocks {
+interface ServiceMocks {
    sandbox: sinon.SinonSandbox;
    repository: MockRepo;
    environmentStore: EnvironmentStore;

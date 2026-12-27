@@ -32,9 +32,9 @@ source: totals is orders_pg.sql("SELECT 30 AS total")
 
 ```sql
 SELECT trigger, mode, scope,
-       trigger = json_extract_string(metadata, '$.trigger') AS trigger_as_metadata,
-       mode = json_extract_string(metadata, '$.mode') AS mode_as_metadata,
-       scope = json_extract_string(metadata, '$.scope') AS scope_as_metadata
+       trigger = (CAST(metadata AS JSON) ->> 'trigger') AS trigger_as_metadata,
+       mode = (CAST(metadata AS JSON) ->> 'mode') AS mode_as_metadata,
+       scope = (CAST(metadata AS JSON) ->> 'scope') AS scope_as_metadata
 FROM materializations WHERE package_name = 'v1r'
 ```
 

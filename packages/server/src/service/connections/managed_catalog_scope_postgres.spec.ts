@@ -205,6 +205,7 @@ describe.skipIf(!PG_URL)(
          const compiled = await compile(model, env);
          const pkg = Object.create(Package.prototype) as Package;
          Object.assign(pkg, {
+            packagePath: "/managed-scope",
             models: new Map([
                [
                   "m.malloy",

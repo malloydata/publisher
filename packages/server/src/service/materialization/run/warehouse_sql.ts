@@ -262,7 +262,7 @@ export function watermarkTextSql(
  * narrower of the two that holds it. Everything a bare literal already
  * carried exactly stays bare.
  */
-export function numberLiteralSql(text: string, dialect?: string): string {
+function numberLiteralSql(text: string, dialect?: string): string {
    return sqlOf(dialect).numberLiteral(text);
 }
 

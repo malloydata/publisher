@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -14,6 +14,7 @@ import {
    VersionRef,
 } from "../core/identity";
 import { startedStore } from "../../test_helpers/started_store";
+import { VersionService } from "../versions/version_service";
 
 /**
  * A package in publisher.config.json loads as a publish of its location: the
@@ -56,6 +57,12 @@ async function openStore(): Promise<EnvironmentStore> {
    }).restore;
    store = startedStore(new EnvironmentStore(path.join(root, "server")));
    await store.finishedInitialization;
+   // A refused start lists no versions either, so a case that expects none
+   // would pass for the wrong reason.
+   expect(store.storeRowsMissing).toBeUndefined();
+   const status = await store.getStatus();
+   expect(status.initError).toBeUndefined();
+   expect(status.initialized).toBe(true);
    return store;
 }
 
@@ -289,6 +296,226 @@ describe("a configured package whose boot publish was refused", () => {
          ids: ["1.0.0"],
       });
       expect(environment.getFailedPackages().has("late")).toBe(false);
+   });
+});
+
+/**
+ * A refused first publish leaves the package's folder empty, so a later boot
+ * goes by what the folder holds, not by whether it exists (#3092).
+ */
+describe("a later boot, for a configured package with no published version", () => {
+   const BROKEN = `source: numbers is duckdb.table('no_such_table_xyz')\n`;
+   const FIXED = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+
+   const packageFolder = (name: string) =>
+      path.join(root, "server", "publisher_data", ENV, name);
+
+   function writeModel(dir: string, text: string) {
+      fs.writeFileSync(path.join(dir, "model.malloy"), text);
+   }
+
+   /** A first boot that refuses `name`, closed; the package's source directory. */
+   async function bootRefusing(name: string): Promise<string> {
+      const dir = source(name, "1.0.0");
+      writeModel(dir, BROKEN);
+      configure([{ name, location: dir }]);
+      const s = await openStore();
+      expect(await versionsOf(s, name)).toEqual({ latest: null, ids: [] });
+      await closeStore();
+      return dir;
+   }
+
+   async function environmentOf(s: EnvironmentStore) {
+      return s.getEnvironment(parseEnvironmentName(ENV), false);
+   }
+
+   it("publishes it once its model is fixed", async () => {
+      const dir = await bootRefusing("sales");
+      writeModel(dir, FIXED);
+
+      const s = await openStore();
+      // Before any read of it: the boot itself published it.
+      expect(await versionsOf(s, "sales")).toEqual({
+         latest: "1.0.0",
+         ids: ["1.0.0"],
+      });
+      const environment = await environmentOf(s);
+      expect(environment.getFailedPackages().has("sales")).toBe(false);
+      const served = await environment.getPackage(
+         parsePackageName("sales"),
+         false,
+      );
+      expect(served.getVersionId()).toBe("1.0.0");
+   });
+
+   it("publishes it over an empty folder an earlier release left", async () => {
+      const dir = await bootRefusing("sales");
+      fs.mkdirSync(packageFolder("sales"), { recursive: true });
+      writeModel(dir, FIXED);
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([
+         "1.0.0",
+      ]);
+   });
+
+   it("reports why its publish failed, while its model is still broken", async () => {
+      await bootRefusing("sales");
+
+      const failed = (
+         await environmentOf(await openStore())
+      ).getFailedPackages();
+      expect(String(failed.get("sales"))).toContain("no_such_table_xyz");
+   });
+
+   it("serves a copy an older release left, and publishes nothing over it", async () => {
+      const dir = await bootRefusing("sales");
+      writeModel(dir, FIXED);
+      const copy = {
+         "model.malloy": `source: kept is duckdb.sql("SELECT 2 AS answer")\n`,
+      };
+      writePackageFiles(packageFolder("sales"), copy, {
+         manifest: { name: "sales" },
+      });
+
+      const s = await openStore();
+      expect((await versionsOf(s, "sales")).ids).toEqual([]);
+      const served = await (
+         await environmentOf(s)
+      ).getPackage(parsePackageName("sales"), false);
+      expect(served.getVersionId()).toBeUndefined();
+      expect(
+         fs.readFileSync(
+            path.join(packageFolder("sales"), "model.malloy"),
+            "utf8",
+         ),
+      ).toBe(copy["model.malloy"]);
+   });
+
+   it("restores a published version whose folder was emptied, and publishes no other", async () => {
+      const dir = source("sales", "1.0.0");
+      configure([{ name: "sales", location: dir }]);
+      await openStore();
+      await closeStore();
+      for (const entry of fs.readdirSync(packageFolder("sales"))) {
+         fs.rmSync(path.join(packageFolder("sales"), entry), {
+            recursive: true,
+         });
+      }
+
+      const s = await openStore();
+      const served = await (
+         await environmentOf(s)
+      ).getPackage(parsePackageName("sales"), false);
+      expect(served.getVersionId()).toBe("1.0.0");
+      expect((await versionsOf(s, "sales")).ids).toEqual(["1.0.0"]);
+   });
+
+   it("publishes one refused for declaring no version, once it declares one", async () => {
+      configure([{ name: "sales", location: source("sales") }]);
+      await openStore();
+      await closeStore();
+      source("sales", "1.0.0");
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([
+         "1.0.0",
+      ]);
+   });
+
+   it("publishes one a watched boot served before its first publish failed", async () => {
+      const dir = source("sales", "1.0.0");
+      configure([{ name: "sales", location: dir }]);
+      env.PUBLISHER_WATCH = ENV;
+      await openStore();
+      await closeStore();
+      delete env.PUBLISHER_WATCH;
+      writeModel(dir, BROKEN);
+      await openStore();
+      await closeStore();
+      writeModel(dir, FIXED);
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([
+         "1.0.0",
+      ]);
+   });
+
+   async function deleteSales(s: EnvironmentStore) {
+      await (
+         await environmentOf(s)
+      ).deletePackage("sales", {
+         removeRecords: () => s.deletePackageFromDatabase(ENV, "sales"),
+      });
+   }
+
+   it("leaves one deleted after its first publish failed deleted", async () => {
+      const dir = await bootRefusing("sales");
+      await deleteSales(await openStore());
+      await closeStore();
+      writeModel(dir, FIXED);
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([]);
+      expect(fs.existsSync(packageFolder("sales"))).toBe(false);
+   });
+
+   it("leaves one deleted whose delete stopped right after its rows went", async () => {
+      const dir = await bootRefusing("sales");
+      const s = await openStore();
+      await expect(
+         (await environmentOf(s)).deletePackage("sales", {
+            removeRecords: async () => {
+               await s.deletePackageFromDatabase(ENV, "sales");
+               throw new Error("stopped here");
+            },
+         }),
+      ).rejects.toThrow("stopped here");
+      await closeStore();
+      writeModel(dir, FIXED);
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([]);
+   });
+
+   it("leaves one deleted whose last version's delete stopped once its locks were released", async () => {
+      configure([{ name: "sales", location: source("sales", "1.0.0") }]);
+      const versions = (
+         await environmentOf(await openStore())
+      ).getVersionService()!;
+      const stopped = spyOn(
+         VersionService.prototype as unknown as {
+            finishPackageRemoval(): Promise<boolean>;
+         },
+         "finishPackageRemoval",
+      ).mockRejectedValue(new Error("stopped here"));
+      try {
+         await expect(versions.deleteVersion("sales", "1.0.0")).rejects.toThrow(
+            "stopped here",
+         );
+      } finally {
+         stopped.mockRestore();
+      }
+      await closeStore();
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([]);
+   });
+
+   it("leaves a deleted one deleted when a later publish of it is refused", async () => {
+      const dir = source("sales", "1.0.0");
+      configure([{ name: "sales", location: dir }]);
+      const first = await openStore();
+      await deleteSales(first);
+      writeModel(dir, BROKEN);
+      const versions = (await environmentOf(first)).getVersionService()!;
+      await expect(
+         versions.publish(
+            "sales",
+            async (stagingPath) => {
+               fs.cpSync(dir, stagingPath, { recursive: true });
+            },
+            { sourceLocation: dir, promotion: "on-publish" },
+         ),
+      ).rejects.toThrow(/no_such_table_xyz/);
+      await closeStore();
+      writeModel(dir, FIXED);
+
+      expect((await versionsOf(await openStore(), "sales")).ids).toEqual([]);
    });
 });
 

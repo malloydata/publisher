@@ -209,7 +209,6 @@ describe("two registry commits of the same version at once", () => {
       await repo.createPackage({
          environmentId: ENV_ID,
          name: PKG,
-         manifestPath: "",
       });
       const commit = (contentHash: string) =>
          repo.commitPublish(

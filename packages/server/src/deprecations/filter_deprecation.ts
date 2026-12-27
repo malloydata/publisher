@@ -4,8 +4,6 @@
 import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
 import { setDeprecationHeaders, type HeaderSetter } from "./deprecation_notes";
 
-export type { HeaderSetter };
-
 /** The legacy `#(filter)` request fields, as a query passed them. */
 interface FilterFields {
    filterParams?: unknown;

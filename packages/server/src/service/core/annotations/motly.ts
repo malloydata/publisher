@@ -17,6 +17,7 @@ import {
 } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
+import "./tag_copies";
 
 /**
  * Whether an annotation is on the MOTLY route (plain `#`/`##`), separate from

@@ -10,6 +10,8 @@
 #
 # - pull_request: the PR's head against its merge base, when it touches the
 #   server or the lockfile. Not a required check yet.
+# - push to a release branch, on the same paths: the tip against the anchor
+#   release (anchor.json), as branch CI the branch watcher reads.
 # - workflow_call: release-gates.yml's gate, a release candidate (`ref`)
 #   against the anchor release (anchor.json); the gate marks the commit with
 #   the result (publisher/main-thread).
@@ -18,8 +20,23 @@
 name: main-thread-regression
 
 on:
+  # A push to a release branch, with the same paths: part of the branch CI the
+  # branch watcher reads, so a red holds the branch's merges
+  # (scripts/release/branch-watch.mjs). Coalesced, never cancelled.
+  push:
+    branches: ["release/**"]
+    paths:
+      - "packages/server/**"
+      - "bun.lock"
+      - ".github/workflows/main-thread-regression.yml"
+      # Nothing the server runs: docs, unit specs and the k6 harness.
+      - "!**/*.md"
+      - "!packages/server/**/*.spec.ts"
+      - "!packages/server/k6-tests/**"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above).
+    branches-ignore: ["release/**"]
     paths:
       - "packages/server/**"
       - "bun.lock"
@@ -67,7 +84,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

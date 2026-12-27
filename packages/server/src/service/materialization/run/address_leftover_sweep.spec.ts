@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { Materialization } from "../../../storage/DatabaseInterface";
+import { runColumnsOf } from "../../../test_helpers/materialization_test_fixtures";
 import type { ManifestEntry } from "../domain/types";
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { addressLeftovers, Reclaimer } from "./reclaimer";
@@ -38,11 +39,13 @@ function run(
    } = {},
 ): Materialization {
    clock += 1000;
+   const metadata = options.metadata ?? { mode: "auto" };
    return {
+      ...runColumnsOf(metadata),
       id,
       status: options.status ?? "MANIFEST_FILE_READY",
       version: null,
-      metadata: options.metadata ?? { mode: "auto" },
+      metadata,
       manifest: { entries } as never,
       createdAt: new Date(clock),
       completedAt: new Date(clock),

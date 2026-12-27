@@ -13,7 +13,8 @@
  * the way a build's contract capture reads them (`WHERE false`); its
  * contract is the real contract writer's over those predictions. Each
  * table's manifest entry is the one a commit would write, with
- * `mode: simulated` and `builtAt` set to the simulated build's time.
+ * `mode: simulated`, and `builtAt` and `dataAsOf` set to the simulated
+ * build's time.
  *
  * Nothing is written: no table, ledger row, run record or manifest commit.
  * The reads it makes are the metadata reads a bind and a build's contract
@@ -134,7 +135,7 @@ interface SimulatedTable {
 
 /** What a simulated build of a package predicts. */
 export interface SimulatedBuild {
-   /** The simulated build's time, every entry's `builtAt`. */
+   /** The simulated build's time, every entry's `builtAt` and `dataAsOf`. */
    builtAt: string;
    /** Each predicted table, by content address. */
    tables: ReadonlyMap<string, SimulatedTable>;
@@ -230,7 +231,7 @@ interface SimulateBuildRequest {
 }
 
 /** One instruction's table in the compiled plan. */
-export interface PlannedInstruction {
+interface PlannedInstruction {
    address: string;
    sourceID: string;
    source: PersistSource;
@@ -434,7 +435,7 @@ async function noted<T>(
  * each read once per run. Never kept between runs: a read that failed stays
  * failed in the map, and the next save asks again.
  */
-export type RunReads = Map<string, Promise<unknown>>;
+type RunReads = Map<string, Promise<unknown>>;
 
 /**
  * BigQuery: the collation each of `columns` of `sql` would hold in the table
@@ -763,6 +764,10 @@ export async function simulateTable(
       queryCostBytes: null,
       contract,
       builtAt,
+      // As a run stamps it (`stampDataAsOf`): its start, or the oldest
+      // `dataAsOf` of a stored table it read. A simulated build carries no
+      // table forward, so every upstream's is this same instant.
+      dataAsOf: builtAt,
       builtAddress: planned.address,
       addressScheme: STORED_ADDRESS_SCHEME,
       mode: "simulated",

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -50,6 +50,8 @@ function repository() {
   git("config", "user.email", "t@example.test");
   git("config", "user.name", "T");
   git("config", "commit.gpgsign", "false");
+  // As on a Windows runner: a checkout or merge writes the files CRLF.
+  git("config", "core.autocrlf", "true");
   writeFileSync(
     path.join(dir, "migration.ts"),
     "export interface Migration { id: number; name: string }\n",
@@ -96,6 +98,9 @@ function labels(dir: string) {
 }
 
 describe("renumber-migrations", () => {
+  // Many git starts per test, which a Windows runner is slow at: up to 3.3 s.
+  setDefaultTimeout(30_000);
+
   it("computes the checksum this repository's generator records, for every committed migration", () => {
     const recorded = readFileSync(
       path.join(REPO_MIGRATIONS, "checksums.ts"),

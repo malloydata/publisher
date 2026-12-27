@@ -11,7 +11,10 @@ import { NewVersion } from "../DatabaseInterface";
 import { locks } from "../../service/locks";
 import { DuckDBConnection, isUniqueViolation } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
-import type { ResourceRepository } from "../DatabaseInterface";
+import type {
+   ResourceRepository,
+   VersionContractStore,
+} from "../DatabaseInterface";
 import { initializeSchema } from "./schema";
 import type { CatalogDriver } from "../catalog_driver";
 import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
@@ -55,7 +58,6 @@ async function freshRepo(): Promise<{
    const pkg = await repo.createPackage({
       environmentId: ENV_ID,
       name: PKG,
-      manifestPath: "/env/sales",
    });
    return { db, repo, packageId: pkg.id };
 }
@@ -162,6 +164,56 @@ describe("DuckDBConnection.transaction", () => {
    });
 });
 
+describe("a version's last input check", () => {
+   const contractsOf = (repo: ResourceRepository) =>
+      repo as unknown as VersionContractStore;
+
+   it("is kept for the content its version holds, the last one standing", async () => {
+      const { repo } = await freshRepo();
+      const store = contractsOf(repo);
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      const checks = () => store.getVersionInputChecks(ENV_ID, PKG, "1.0.0");
+      expect(await checks()).toBeNull();
+      for (const checkState of ["first", "second"]) {
+         await store.putVersionInputChecks(ENV_ID, PKG, "1.0.0", {
+            contentHash: "hash-1.0.0",
+            checkState,
+         });
+      }
+      expect(await checks()).toEqual({
+         contentHash: "hash-1.0.0",
+         checkState: "second",
+      });
+      // A check of a copy whose version was published again, or deleted.
+      await store.putVersionInputChecks(ENV_ID, PKG, "1.0.0", {
+         contentHash: "other",
+         checkState: "late",
+      });
+      await store.putVersionInputChecks(ENV_ID, PKG, "9.0.0", {
+         contentHash: "hash-9.0.0",
+         checkState: "late",
+      });
+      expect((await checks())?.checkState).toBe("second");
+      expect(
+         await store.getVersionInputChecks(ENV_ID, PKG, "9.0.0"),
+      ).toBeNull();
+   });
+
+   it("goes with its version", async () => {
+      const { repo } = await freshRepo();
+      const store = contractsOf(repo);
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      await store.putVersionInputChecks(ENV_ID, PKG, "1.0.0", {
+         contentHash: "hash-1.0.0",
+         checkState: "s",
+      });
+      await repo.deleteVersion(ENV_ID, PKG, "1.0.0");
+      expect(
+         await store.getVersionInputChecks(ENV_ID, PKG, "1.0.0"),
+      ).toBeNull();
+   });
+});
+
 describe("VersionRepository", () => {
    it("records a version, gets it and lists it", async () => {
       const { repo } = await freshRepo();
@@ -181,7 +233,6 @@ describe("VersionRepository", () => {
          archivedAt: null,
          demotedAt: null,
          description: "release 1.0.0",
-         gitCommitSha: null,
          gitRef: null,
       });
       expect(version.promotedAt).toBeInstanceOf(Date);
@@ -474,7 +525,6 @@ describe("VersionRepository", () => {
       await repo.createPackage({
          environmentId: ENV_ID,
          name: "other",
-         manifestPath: "/env/other",
       });
       await repo.createMaterialization(ENV_ID, "other", "MANIFEST_FILE_READY");
 
@@ -572,7 +622,7 @@ describe("VersionRepository", () => {
    });
 
    it("marks a version host-owned only when asked, never on a manifest alone, and keeps the mark through a clear", async () => {
-      const { db, repo } = await freshRepo();
+      const { repo } = await freshRepo();
       // A publish records the mark it is given, false when none.
       expect(
          (await repo.commitPublish(newVersion("1.0.0"), always)).version
@@ -618,25 +668,9 @@ describe("VersionRepository", () => {
       // Marking a version with no row does nothing.
       await repo.markVersionHostOwned(ENV_ID, PKG, "9.0.0");
 
-      // A row the backfill never reached reads as host-owned while it names
-      // a manifest, and a clear keeps that rather than dropping it.
-      await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", "s3://m.json");
-      // Such a row predates `owner` too (migration 0029).
-      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
-      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.hostOwned).toBe(
-         true,
-      );
-      expect(
-         await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", null),
-      ).toMatchObject({ manifestPath: null, hostOwned: true });
-      // And one that named none stays not host-owned.
-      await db.run(
-         "UPDATE versions SET host_owned = NULL, owner = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
-      );
-      expect(
-         (await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", null))
-            .hostOwned,
-      ).toBe(false);
+      // A row with no mark and no owner is no longer read from its manifest:
+      // migration owner_and_run_columns gave every such row an owner (#2852;
+      // owner_and_run_columns.spec.ts).
    });
 
    it("deletes a package's versions with the package, and an environment's with it", async () => {
@@ -648,7 +682,6 @@ describe("VersionRepository", () => {
       const again = await repo.createPackage({
          environmentId: ENV_ID,
          name: PKG,
-         manifestPath: "/env/sales",
       });
       expect(again.latestVersion).toBeNull();
       await repo.commitPublish(newVersion("1.0.0"), always);
@@ -929,6 +962,10 @@ describe("versions schema upgrade", () => {
          "pinned",
          "owner",
          "files",
+         "last_compile_result",
+         "last_compile_at",
+         "last_compile_error",
+         "last_read_failure_at",
       ]);
 
       const repo = createDuckDBRepository(db);

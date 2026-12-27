@@ -8,8 +8,8 @@
  * run builds in and always drops.
  *
  * - BigQuery: `GOOGLE_APPLICATION_CREDENTIALS` (a service-account key file)
- *   and `BIGQUERY_TEST_PROJECT_ID`, as connection-integration-tests.yml sets
- *   them from `BQ_PRESTO_TRINO_KEY`. Optional: `WAREHOUSE_CONFORMANCE_BQ_LOCATION`
+ *   and `BIGQUERY_TEST_PROJECT_ID`, as warehouse-conformance.yml sets them
+ *   from `WAREHOUSE_CONFORMANCE_BQ_KEY`. Optional: `WAREHOUSE_CONFORMANCE_BQ_LOCATION`
  *   (default `US`) and `WAREHOUSE_CONFORMANCE_BQ_DATASET`, an existing dataset
  *   to fall back to, with run-prefixed tables, when the key cannot create one.
  * - Snowflake: `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_WAREHOUSE`,

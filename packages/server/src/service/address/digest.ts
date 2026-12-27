@@ -39,7 +39,7 @@ export function sha256Bytes(value: string | Uint8Array): Buffer {
 }
 
 /** A sha256 fed in parts (each string as UTF-8), read once at the end. */
-export interface Sha256Stream {
+interface Sha256Stream {
    update(part: string | Uint8Array): Sha256Stream;
    /** The digest, in lowercase hex. */
    hex(): string;

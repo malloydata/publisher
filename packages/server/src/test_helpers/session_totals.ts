@@ -10,7 +10,7 @@ import type {
 import { sessionBroker } from "../service/sessions/instance";
 
 /** One connection's sessions summed over its pools and its catalog connection's. */
-export interface SessionTotals {
+interface SessionTotals {
    connections: DatabaseConnectionRef[];
    open: number;
    inUse: number;

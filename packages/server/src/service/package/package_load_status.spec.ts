@@ -190,16 +190,16 @@ describe("Package.status: serving and loading", () => {
       expect(onStatus?.status?.loading).toBe(true);
       expect(onStatus?.status?.loadingSince).toBeString();
 
-      // The environment resource and the default status report describe the
-      // environment without it: a listed package has always meant one that
-      // can serve here. Only `includeLoading` adds it.
+      // The default status report leaves it out. Only `includeLoading` adds it.
       expect(
-         (await env.serialize()).packages?.map((p) => p.name),
-      ).not.toContain("pkg");
-      expect(
-         (await env.serialize({ includeLoading: true })).packages?.map(
+         (await env.serialize({ operational: true })).packages?.map(
             (p) => p.name,
          ),
+      ).not.toContain("pkg");
+      expect(
+         (
+            await env.serialize({ includeLoading: true, operational: true })
+         ).packages?.map((p) => p.name),
       ).toContain("pkg");
 
       download.resolve();

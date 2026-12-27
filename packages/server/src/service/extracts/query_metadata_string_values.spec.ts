@@ -138,12 +138,17 @@ describe("a query_metadata value that is not a string", () => {
                "m.malloy": `source: o is duckdb.sql("SELECT 1 AS a")\n${notes}\nsource: by_a is o -> { group_by: a }\n`,
             });
             const plan = await compilePackageBuildPlan(pkg);
+            // Only this check's lines: a second `#(materialize)` note, or a
+            // key written twice, fails the load on its own as
+            // `materialize-multi-declaration`, which is not what this reads.
             return [
                ...(plan.annotationFindings ?? [])
                   .filter((f) => f.outcome === "malformed")
                   .map((f) => f.message),
                ...(plan.modelGateLines?.nearMiss ?? []),
-            ];
+            ].filter(
+               (line) => !line.endsWith("[materialize-multi-declaration]"),
+            );
          };
          expect(
             await gateLines(
@@ -171,12 +176,16 @@ describe("a query_metadata value that is not a string", () => {
 `,
          });
          const viewPlan = await compilePackageBuildPlan(viewPkg);
-         expect([
-            ...(viewPlan.annotationFindings ?? [])
-               .filter((f) => f.outcome === "malformed")
-               .map((f) => f.message),
-            ...(viewPlan.modelGateLines?.nearMiss ?? []),
-         ]).toEqual([]);
+         expect(
+            [
+               ...(viewPlan.annotationFindings ?? [])
+                  .filter((f) => f.outcome === "malformed")
+                  .map((f) => f.message),
+               ...(viewPlan.modelGateLines?.nearMiss ?? []),
+            ].filter(
+               (line) => !line.endsWith("[materialize-multi-declaration]"),
+            ),
+         ).toEqual([]);
          // Set again to another typed value: the last one, at its line.
          expect(
             await gateLines(

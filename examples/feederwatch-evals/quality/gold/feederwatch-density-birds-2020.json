@@ -35,5 +35,116 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:35:05Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "07cff48e0ce9ad57",
+  "query": "run: observations -> { where: season = 2020 and sites.housing_density_label is not null; group_by: housing_density is sites.housing_density_label; aggregate: birds_counted; order_by: birds_counted desc; limit: 3 }\n-> { select: `name` is `housing_density`, `value` is `birds_counted`; order_by: `value` desc }",
+  "costUsd": 0.2723212,
+  "verdict": "confirmed",
+  "why": "Suburban, Rural and Rural/suburban are the three largest of the four housing-density categories in season 2020 (November 2020 to April 2021), with birds counted matching the answer. The site join adds no rows and there are no duplicate observations. The 2,389,065 birds at sites with no housing density recorded are not a category, so leaving them out is right.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: sites -> { where: season = 2020; group_by: site_id; aggregate: n is count() } -> { group_by: n; aggregate: site_total is count() }",
+    "shows": "All 13,462 sites described in season 2020 have exactly one description, so the join by site and season cannot count birds twice.",
+    "rows": [
+     {
+      "n": 1,
+      "site_total": 13462
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020; group_by: sites.housing_density_code, sites.housing_density_label; aggregate: birds_counted, observation_count, checklist_count, site_count, first_day is observation_date.min(), last_day is observation_date.max(); order_by: birds_counted desc }",
+    "shows": "Totals are Suburban 3,041,869, Rural 2,563,812, Rural/suburban 2,355,905 and Urban 453,448, with 2,389,065 undescribed; codes match their labels and dates run from 2020-11-07 to 2021-04-30.",
+    "rows": [
+     {
+      "housing_density_code": 3,
+      "housing_density_label": "Suburban",
+      "birds_counted": 3041869,
+      "observation_count": 923742,
+      "checklist_count": 80010,
+      "site_count": 5277,
+      "first_day": "2020-11-13T00:00:00.000Z",
+      "last_day": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": 1,
+      "housing_density_label": "Rural",
+      "birds_counted": 2563812,
+      "observation_count": 575964,
+      "checklist_count": 47719,
+      "site_count": 3125,
+      "first_day": "2020-11-14T00:00:00.000Z",
+      "last_day": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": null,
+      "housing_density_label": null,
+      "birds_counted": 2389065,
+      "observation_count": 665626,
+      "checklist_count": 59970,
+      "site_count": 5167,
+      "first_day": "2020-11-07T00:00:00.000Z",
+      "last_day": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": 2,
+      "housing_density_label": "Rural/suburban",
+      "birds_counted": 2355905,
+      "observation_count": 646684,
+      "checklist_count": 51592,
+      "site_count": 3351,
+      "first_day": "2020-11-14T00:00:00.000Z",
+      "last_day": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": 4,
+      "housing_density_label": "Urban",
+      "birds_counted": 453448,
+      "observation_count": 128965,
+      "checklist_count": 13876,
+      "site_count": 973,
+      "first_day": "2020-11-14T00:00:00.000Z",
+      "last_day": "2021-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020; group_by: checklist_id, species_code; aggregate: n is count(), birds is birds_counted, top is bird_count.max() } -> { group_by: n; aggregate: pairs is count(), birds_total is birds.sum(), top_total is top.sum() }",
+    "shows": "Every checklist and species pair appears once, so no observations are duplicated, and the 10,804,099 birds equal the sum of the five groups in check 2.",
+    "rows": [
+     {
+      "n": 1,
+      "pairs": 2940981,
+      "birds_total": 10804099,
+      "top_total": 10804099
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020; group_by: season_label; aggregate: n is count(), birds_counted, null_birds is count() { where: bird_count is null }, biggest is bird_count.max(), over_1000 is bird_count.sum() { where: bird_count > 1000 } }",
+    "shows": "Season 2020 is labelled 2020-21, has no null counts, and has a largest single count of 5,000, with only 11,500 birds in counts over 1,000, too few to change the ranking.",
+    "rows": [
+     {
+      "season_label": "2020-21",
+      "n": 2940981,
+      "birds_counted": 10804099,
+      "null_birds": 0,
+      "biggest": 5000,
+      "over_1000": 11500
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

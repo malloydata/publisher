@@ -120,6 +120,7 @@ describe("refusal findings, byte for byte", () => {
             message: MAT_GIVEN,
             code: "materialize-not-built",
             reason: "reads_given",
+            neverLive: false,
             severity: "warn",
             model: "m.malloy",
             subject: "m_baked",
@@ -130,6 +131,8 @@ describe("refusal findings, byte for byte", () => {
             message: VIEW_GIVEN,
             code: "materialize-view-not-built",
             reason: "reads_given",
+            // Refused before it is planned: read off its declaration.
+            neverLive: false,
             severity: "warn",
          },
          {
@@ -138,6 +141,7 @@ describe("refusal findings, byte for byte", () => {
             message: QUERY_GIVEN,
             code: "materialize-query-not-built",
             reason: "reads_given",
+            neverLive: false,
             severity: "warn",
          },
          {
@@ -146,6 +150,7 @@ describe("refusal findings, byte for byte", () => {
             message: ROLLUP_GIVEN,
             code: "rollup-not-built",
             reason: "reads_given",
+            neverLive: false,
             severity: "warn",
          },
          {
@@ -154,6 +159,7 @@ describe("refusal findings, byte for byte", () => {
             message: INCREMENTAL,
             code: "materialize-not-built",
             reason: "incremental_unsupported",
+            neverLive: false,
             severity: "warn",
          },
       ]);

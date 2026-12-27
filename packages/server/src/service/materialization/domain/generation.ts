@@ -29,7 +29,7 @@ export const isGeneration = (n: unknown): n is number =>
    typeof n === "number" && Number.isSafeInteger(n) && n >= 1;
 
 /** A build instruction or a manifest entry: what names a generation. */
-export type GenerationCarrier = { generation?: unknown; extract?: object };
+type GenerationCarrier = { generation?: unknown; extract?: object };
 
 /**
  * The generation a manifest entry names, read as {@link namedGeneration}

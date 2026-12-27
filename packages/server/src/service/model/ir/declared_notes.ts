@@ -114,7 +114,7 @@ export function noteAttribution(
 }
 
 /** A field of a compiled source, as {@link declaredFieldNotes} reads it. */
-export interface NotedFieldDef {
+interface NotedFieldDef {
    annotations?: Parameters<typeof ownLevelNotes>[0];
 }
 

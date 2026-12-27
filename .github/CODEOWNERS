@@ -1,9 +1,16 @@
-# CODEOWNERS: the maintainer reviews every change to the annotation surface and the API surface.
+# CODEOWNERS: the annotation surface and the API surface.
 #
-# Rule (maintainer, 2026-12-20): nobody adds or changes the annotation surface or the API surface
-# without the maintainer's review. These two lists, this file, the process-decision record and the
-# release plans are the whole file; nothing else is owned, so other PRs are unaffected when "require code owner
-# review" is on in the ruleset.
+# The rule (the maintainer, 2026-12-23): "Code owner reviews should only be required for API and
+# annotation changes." A file belongs here only when a typical change to it changes what an
+# annotation means, accepts or refuses, or the API contract. An engine that also reads an annotation
+# does not, nor does a guide or a skill that explains one. The ones that came off keep the high
+# review tier (scripts/release/review-tier.mjs, BESIDE_ANNOTATIONS). The first three groups below are not
+# about either surface; each is a decision of its own.
+#
+# A contributor's or a colleague's PR into main that changes one of these needs the maintainer's
+# review. Our own PRs need it only for what the maintainer is asked about
+# (docs/release-process.md, "What the agent decides, and what it asks"). Nothing else is owned, so
+# other PRs are unaffected when "require code owner review" is on in the ruleset.
 #
 # Keep this list in step with the surfaces: when a reader, a route registry, a spec or a doc that
 # defines one of them moves or is added, update the pattern in the same PR. The last matching
@@ -15,10 +22,11 @@
 /.github/CODEOWNERS                                                    @kylenesbit
 
 # The process-decision record: its exceptions log lets a release branch land on the maintainer's
-# own approval (scripts/release/merge-when-green.mjs), so no row goes in unreviewed.
+# own approval (scripts/release/merge-when-green.mjs), so no entry goes in unreviewed.
 /docs/process-decisions.md                                             @kylenesbit
+/docs/process-decisions/                                               @kylenesbit
 
-# Release plans: a plan merges once, at kickoff, and every later edit to it, on the maintainer's
+# Release plans: a plan merges once, at kickoff, and a later edit that changes what it promises, on the maintainer's
 # review (planning decision 4, 2026-12-21). The template is in this directory.
 /docs/plans/                                                           @kylenesbit
 
@@ -26,15 +34,11 @@
 /packages/server/src/service/core/annotations/                         @kylenesbit
 /packages/server/src/service/model/annotation_*.ts                     @kylenesbit
 /packages/server/src/service/model/model_annotation_findings.ts        @kylenesbit
-/packages/server/src/service/model/render_tag_*.ts                     @kylenesbit
+/packages/server/src/service/model/render_tag_targets*.ts              @kylenesbit
 /packages/server/src/service/compile/annotation_size.ts                @kylenesbit
-/packages/server/src/service/extracts/extract_binding.ts               @kylenesbit
-/packages/server/src/service/extracts/extract_scan.ts                  @kylenesbit
 /packages/server/src/service/materialization/plan/persist_annotation_validation.ts @kylenesbit
 /packages/server/src/service/materialization/plan/plan_layers.ts       @kylenesbit
-/packages/server/src/service/materialization/plan/materialize_plan.ts  @kylenesbit
 /packages/server/src/service/materialization/plan/freshness_checks.ts  @kylenesbit
-/packages/server/src/service/materialization/plan/rollup_plan.ts       @kylenesbit
 /packages/server/src/service/materialization/plan/incremental_policy.ts @kylenesbit
 /packages/server/src/service/governance/authorize.ts                   @kylenesbit
 /packages/server/src/service/governance/access_gates.ts                @kylenesbit
@@ -47,27 +51,12 @@
 /packages/server/src/service/package/filter_note_warnings.ts           @kylenesbit
 /packages/server/src/service/reports/report_manifest.ts                @kylenesbit
 
-# Annotation docs and the per-route docs
+# The generated reference (it changes when a route, a key or a value type does), the rules every
+# route follows, and the two docs on access rules
 /docs/annotation-reference.md                                          @kylenesbit
 /docs/annotation-rules.md                                              @kylenesbit
 /docs/authorize.md                                                     @kylenesbit
 /docs/row-level-access.md                                              @kylenesbit
-/docs/classification.md                                                @kylenesbit
-/docs/givens.md                                                        @kylenesbit
-/docs/reports.md                                                       @kylenesbit
-/docs/materialization.md                                               @kylenesbit
-/docs/preaggregation.md                                                @kylenesbit
-/docs/extracts.md                                                      @kylenesbit
-/docs/freshness.md                                                     @kylenesbit
-/docs/discovery-and-access.md                                          @kylenesbit
-
-# Skills that teach annotation syntax
-/skills/malloy-reports/                                                @kylenesbit
-/skills/malloy-materialization/                                        @kylenesbit
-/skills/malloy-classify/                                               @kylenesbit
-/skills/malloy-model/                                                  @kylenesbit
-/skills/malloy-modeling/                                               @kylenesbit
-/skills/malloy-document/                                               @kylenesbit
 
 # --- API surface: OpenAPI specs, MCP tool schemas, error codes and reasons, API overviews ---
 /api-doc.yaml                                                          @kylenesbit
@@ -76,6 +65,8 @@
 /packages/app/public/api-doc.yaml                                      @kylenesbit
 /packages/server/src/mcp/tool_schema.ts                                @kylenesbit
 /packages/server/src/mcp/tools/                                        @kylenesbit
+# No owner: the generated docs search index and the script that builds it change no API.
+/packages/server/src/mcp/tools/docs_search/
 /packages/server/src/mcp/testdata/tools_list.golden.json               @kylenesbit
 /packages/server/src/errors.ts                                         @kylenesbit
 /packages/server/src/error_code.ts                                     @kylenesbit

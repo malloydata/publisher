@@ -19,13 +19,23 @@ before measuring, and say which and why:
 
       python3 <eval-loop>/scripts/logs_rows.py <logs>/queries.json > <logs>/queries.jsonl
       python3 <eval-loop>/scripts/workload_from_logs.py --package <target> \
-        --rows <logs>/queries.jsonl > <logs>/workload.jsonl
+        --rows <logs>/queries.jsonl --reuse-windows 600,3600,86400 > <logs>/workload.jsonl
 
   `count` is runs a day; rows with no time need `--days <the window>`. On a
   local Publisher with the logs store, `workload_from_logs.py --package
   <target> --publisher http://localhost:<port>` reads its `logs` package
   instead; it keeps no query text, so for ad hoc queries read its debug log
-  with `--publisher-log`.
+  with `--publisher-log`. Logs keep no given values, so when the model's
+  sources need one, add `--given NAME=VALUE` with a value a real caller has.
+  Its summary says two things to pass on, both counted from the log
+  (`../reference/query-performance.md`, "Time what people ran"):
+  - **Likely automated runs**: a monitor or a test suite, with the figures with
+    and without them. It is a guess: show the owner the questions it names, and
+    pass what they say as `--test-question` or `--not-test-question`. When most
+    of the time is automated, suggest a cheaper check or a longer interval
+    before any table.
+  - **Repeated answers**: the runs that would not reach the warehouse if the
+    calling application reused an answer for that long.
 - **A written workload**: `workload.jsonl` in the history package. Read its
   `workloadNote` in `set.json`. Pass it with `R measure --workload <file>`. A
   hosted run cannot read it; there, use the logs.
@@ -41,6 +51,10 @@ understate what users feel under load; say so when it matters.
 **A replay costs warehouse time.** Before replaying against a production
 warehouse, tell the person how many queries will run and ask, unless
 `eval.toml` records their yes (`[performance] replay_approved = true`).
+To make it cheaper, time fewer queries, never fewer times each: keep
+`repeats` at 3 or more. One time per query is too noisy to compare models:
+two replays of one unchanged model gave a p95 of 4,954 ms with one time per
+query and 2,681 ms with three.
 
 **Label each number by what answered it** (`servedFrom` and its path): `live`,
 the table, or `unknown` when the server sent no path report, never `live` by
@@ -57,6 +71,10 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
 3. `R measure [--workload <file>]`. To confirm a published candidate, `R
    measure --confirm <candidate>`: it compares with the candidate's baseline
    and decides by the latency keep rule (`../reference/latency-concepts.md`).
+   - Stopped by a time limit: run the same command again, as often as it
+     takes. It goes on from the queries already timed, and a query that needs
+     longer than one command gets is recorded as not measured, never as
+     failed.
    - A query whose source's row count moved between the replays is set
      aside. To settle it, replay the baseline and the candidate together,
      right after a refresh.
@@ -98,7 +116,10 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
 6. **The history app:** `build-history-app.md`, "Rebuild the app", says
    whether this run needs one.
 
-**Reply:** this run's page in the history app; the workload and why; queries
+**Reply:** lead with the largest saving the run found, even when it is not a
+table: automated runs, or answers to reuse. Label each number *counted* (from the
+log), *predicted* or *measured*. Then: this run's page in the history app; the
+workload and why; queries
 timed and failed; the p50, the p95 and the share of runs over 1 second (`R
 measure` prints all three, `runs over 1 s`) against the
 baseline, if any, and whether each change is outside the keep rule's band

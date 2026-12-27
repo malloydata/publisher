@@ -43,5 +43,511 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:52Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "090c54a4129832ee",
+  "query": "run: observations -> { where: species.species_level_code = 'yerwar' and season >= 2020 and season <= 2023 group_by: season aggregate: birds_counted order_by: season }\n-> { select: `name` is concat(substr(cast(`season` as string), 1, 4), '-', substr(cast(`season` + 1 as string), 3, 2)), `value` is `birds_counted`; order_by: `name` }",
+  "costUsd": 0.2474652,
+  "verdict": "confirmed",
+  "why": "The four season totals equal the sums of the full-species entry plus its three Yellow-rumped subspecies codes (e.g. 268+349+30175+15 = 30807 for 2020-21), which follows the stated species, season and valid-row definitions. I found no join fan-out, repeated rows, null counts or implausible outliers.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: species -> { where: common_name ~ '%umped Warbler%' or common_name ~ '%yrtle%' or common_name ~ '%udubon%' or species_level_code = 'yerwar' group_by: species_code, common_name, latin_name, species_level_code aggregate: n is count() }",
+    "shows": "Exactly four codes (yerwar, myrwar, audwar, yerwar3) roll up to yerwar, all of them Yellow-rumped Warbler, and only the Palm x Yellow-rumped hybrid is left out, as the species definition requires.",
+    "rows": [
+     {
+      "species_code": "x00461",
+      "common_name": "Palm x Yellow-rumped Warbler (hybrid)",
+      "latin_name": "Setophaga palmarum x coronata",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "audori1",
+      "common_name": "Audubon's Oriole (Audubon's)",
+      "latin_name": "Icterus graduacauda graduacauda/audubonii",
+      "species_level_code": "audori",
+      "n": 1
+     },
+     {
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "latin_name": "Setophaga coronata auduboni",
+      "species_level_code": "yerwar",
+      "n": 1
+     },
+     {
+      "species_code": "audori",
+      "common_name": "Audubon's Oriole",
+      "latin_name": "Icterus graduacauda",
+      "species_level_code": "audori",
+      "n": 1
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "latin_name": "Setophaga coronata coronata",
+      "species_level_code": "yerwar",
+      "n": 1
+     },
+     {
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "latin_name": "Setophaga coronata",
+      "species_level_code": "yerwar",
+      "n": 1
+     },
+     {
+      "species_code": "yerwar3",
+      "common_name": "Yellow-rumped Warbler (Myrtle x Audubon's)",
+      "latin_name": "Setophaga coronata coronata x auduboni",
+      "species_level_code": "yerwar",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.common_name ~ '%Yellow-rumped%' and season >= 2020 and season <= 2023 group_by: season, season_label, species_code, species.common_name, species.species_level_code aggregate: birds_counted, observation_count, checklist_count, mx is bird_count.max(), d0 is observation_date.min(), d1 is observation_date.max() order_by: season, species_code }",
+    "shows": "The birds counted per code add up to 30807, 29162, 36917 and 31877 by season, the dates run November to April with matching season labels, and the largest single count is 100.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 268,
+      "observation_count": 170,
+      "checklist_count": 170,
+      "mx": 10,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "birds_counted": 349,
+      "observation_count": 163,
+      "checklist_count": 163,
+      "mx": 12,
+      "d0": "2020-11-15T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "species_level_code": "yerwar",
+      "birds_counted": 30175,
+      "observation_count": 15922,
+      "checklist_count": 15922,
+      "mx": 100,
+      "d0": "2020-11-14T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "species_code": "yerwar3",
+      "common_name": "Yellow-rumped Warbler (Myrtle x Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 15,
+      "observation_count": 5,
+      "checklist_count": 5,
+      "mx": 8,
+      "d0": "2021-04-12T00:00:00.000Z",
+      "d1": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 473,
+      "observation_count": 193,
+      "checklist_count": 193,
+      "mx": 25,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "birds_counted": 488,
+      "observation_count": 237,
+      "checklist_count": 237,
+      "mx": 15,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "species_level_code": "yerwar",
+      "birds_counted": 28195,
+      "observation_count": 15210,
+      "checklist_count": 15210,
+      "mx": 40,
+      "d0": "2021-11-13T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "species_code": "yerwar3",
+      "common_name": "Yellow-rumped Warbler (Myrtle x Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 6,
+      "observation_count": 3,
+      "checklist_count": 3,
+      "mx": 3,
+      "d0": "2022-04-23T00:00:00.000Z",
+      "d1": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 551,
+      "observation_count": 296,
+      "checklist_count": 296,
+      "mx": 15,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "birds_counted": 520,
+      "observation_count": 276,
+      "checklist_count": 276,
+      "mx": 15,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "species_level_code": "yerwar",
+      "birds_counted": 35808,
+      "observation_count": 19278,
+      "checklist_count": 19278,
+      "mx": 100,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "species_code": "yerwar3",
+      "common_name": "Yellow-rumped Warbler (Myrtle x Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 38,
+      "observation_count": 9,
+      "checklist_count": 9,
+      "mx": 10,
+      "d0": "2023-04-22T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "species_level_code": "yerwar",
+      "birds_counted": 339,
+      "observation_count": 234,
+      "checklist_count": 234,
+      "mx": 11,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "birds_counted": 310,
+      "observation_count": 206,
+      "checklist_count": 206,
+      "mx": 8,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "species_level_code": "yerwar",
+      "birds_counted": 31228,
+      "observation_count": 17948,
+      "checklist_count": 17948,
+      "mx": 35,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.species_level_code = 'yerwar' and season >= 2020 and season <= 2023 group_by: season, checklist_id, species_code, bird_count aggregate: n is count() } -> { group_by: season aggregate: groups is count(), total_rows is n.sum(), deduped_birds is bird_count.sum(), big is sum(pick bird_count when bird_count > 50 else 0), nulls is sum(pick 1 when bird_count is null else 0) order_by: season}",
+    "shows": "Collapsing to one row per checklist, code and count gives the same row counts and the same totals, with no null counts, so no rows are duplicated.",
+    "rows": [
+     {
+      "season": 2020,
+      "groups": 16260,
+      "total_rows": 16260,
+      "deduped_birds": 30807,
+      "big": 180,
+      "nulls": 0
+     },
+     {
+      "season": 2021,
+      "groups": 15643,
+      "total_rows": 15643,
+      "deduped_birds": 29162,
+      "big": 0,
+      "nulls": 0
+     },
+     {
+      "season": 2022,
+      "groups": 19859,
+      "total_rows": 19859,
+      "deduped_birds": 36917,
+      "big": 100,
+      "nulls": 0
+     },
+     {
+      "season": 2023,
+      "groups": 18388,
+      "total_rows": 18388,
+      "deduped_birds": 31877,
+      "big": 0,
+      "nulls": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { group_by: species_code aggregate: n is count() } -> { aggregate: codes is count(), row_total is n.sum(), max_dup is n.max() }",
+    "shows": "The species list has 1092 rows and 1092 distinct codes, so the species join cannot count an observation twice.",
+    "rows": [
+     {
+      "codes": 1092,
+      "row_total": 1092,
+      "max_dup": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season >= 2019 and season <= 2024 group_by: season, m is month(observation_date) aggregate: observation_count, birds_counted, checklist_count order_by: season, m}",
+    "shows": "All four seasons have substantial data in every month from November to April, so no season is partial.",
+    "rows": [
+     {
+      "season": 2020,
+      "m": 1,
+      "observation_count": 607535,
+      "birds_counted": 2477986,
+      "checklist_count": 53665
+     },
+     {
+      "season": 2020,
+      "m": 2,
+      "observation_count": 535609,
+      "birds_counted": 2176005,
+      "checklist_count": 45392
+     },
+     {
+      "season": 2020,
+      "m": 3,
+      "observation_count": 534176,
+      "birds_counted": 1793047,
+      "checklist_count": 44158
+     },
+     {
+      "season": 2020,
+      "m": 4,
+      "observation_count": 377945,
+      "birds_counted": 1047902,
+      "checklist_count": 29741
+     },
+     {
+      "season": 2020,
+      "m": 11,
+      "observation_count": 340006,
+      "birds_counted": 1189699,
+      "checklist_count": 31006
+     },
+     {
+      "season": 2020,
+      "m": 12,
+      "observation_count": 545710,
+      "birds_counted": 2119460,
+      "checklist_count": 49205
+     },
+     {
+      "season": 2021,
+      "m": 1,
+      "observation_count": 566532,
+      "birds_counted": 2375504,
+      "checklist_count": 50864
+     },
+     {
+      "season": 2021,
+      "m": 2,
+      "observation_count": 470002,
+      "birds_counted": 1931991,
+      "checklist_count": 40911
+     },
+     {
+      "season": 2021,
+      "m": 3,
+      "observation_count": 477756,
+      "birds_counted": 1712170,
+      "checklist_count": 39403
+     },
+     {
+      "season": 2021,
+      "m": 4,
+      "observation_count": 415257,
+      "birds_counted": 1196949,
+      "checklist_count": 31903
+     },
+     {
+      "season": 2021,
+      "m": 10,
+      "observation_count": 8,
+      "birds_counted": 52,
+      "checklist_count": 1
+     },
+     {
+      "season": 2021,
+      "m": 11,
+      "observation_count": 278178,
+      "birds_counted": 956413,
+      "checklist_count": 28803
+     },
+     {
+      "season": 2021,
+      "m": 12,
+      "observation_count": 427542,
+      "birds_counted": 1629378,
+      "checklist_count": 42774
+     },
+     {
+      "season": 2022,
+      "m": 1,
+      "observation_count": 508104,
+      "birds_counted": 1983970,
+      "checklist_count": 46581
+     },
+     {
+      "season": 2022,
+      "m": 2,
+      "observation_count": 460890,
+      "birds_counted": 1743090,
+      "checklist_count": 40568
+     },
+     {
+      "season": 2022,
+      "m": 3,
+      "observation_count": 478479,
+      "birds_counted": 1618106,
+      "checklist_count": 39467
+     },
+     {
+      "season": 2022,
+      "m": 4,
+      "observation_count": 445422,
+      "birds_counted": 1229561,
+      "checklist_count": 34194
+     },
+     {
+      "season": 2022,
+      "m": 11,
+      "observation_count": 445807,
+      "birds_counted": 1492707,
+      "checklist_count": 42531
+     },
+     {
+      "season": 2022,
+      "m": 12,
+      "observation_count": 504250,
+      "birds_counted": 1906905,
+      "checklist_count": 46263
+     },
+     {
+      "season": 2023,
+      "m": 1,
+      "observation_count": 479695,
+      "birds_counted": 1904084,
+      "checklist_count": 43911
+     },
+     {
+      "season": 2023,
+      "m": 2,
+      "observation_count": 427262,
+      "birds_counted": 1547200,
+      "checklist_count": 38521
+     },
+     {
+      "season": 2023,
+      "m": 3,
+      "observation_count": 458124,
+      "birds_counted": 1496673,
+      "checklist_count": 37658
+     },
+     {
+      "season": 2023,
+      "m": 4,
+      "observation_count": 367842,
+      "birds_counted": 996955,
+      "checklist_count": 28595
+     },
+     {
+      "season": 2023,
+      "m": 11,
+      "observation_count": 400865,
+      "birds_counted": 1264879,
+      "checklist_count": 41773
+     },
+     {
+      "season": 2023,
+      "m": 12,
+      "observation_count": 432578,
+      "birds_counted": 1529507,
+      "checklist_count": 43292
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -90,6 +90,9 @@ function repository({
 }
 
 describe("sync-release-branch", () => {
+  // Many git starts per test, which a Windows runner is slow at: up to 3.2 s.
+  setDefaultTimeout(30_000);
+
   it("merges main into a sync branch with --no-ff, pushes it and opens a PR marked clean", () => {
     const r = repository({ conflict: false });
     const result = run(["0.30"], r.io);

@@ -31,7 +31,7 @@
  */
 
 /** A joined field returned as an output column. */
-export interface JoinedFieldOutput {
+interface JoinedFieldOutput {
    /** `[join, field]`. */
    path: string[];
 }

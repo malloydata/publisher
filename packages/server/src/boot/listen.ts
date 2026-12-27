@@ -27,7 +27,7 @@ export function longTimeouts<T extends http.Server>(
 }
 
 /** What a query socket outlasts a query's own timeout by, so the query's own 504 is answered first. */
-export const QUERY_SOCKET_MARGIN_MS = 30_000;
+const QUERY_SOCKET_MARGIN_MS = 30_000;
 
 /**
  * The socket timeout of a listener that runs queries: long enough for the

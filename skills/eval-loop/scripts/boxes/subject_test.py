@@ -1,4 +1,5 @@
 """Pin records what it takes to serve a Subject's model again, and the steps read only the record."""
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -11,6 +12,19 @@ from boxes.store import Store
 
 def git(repo, *args):
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+class QuietGit(unittest.TestCase):
+    def test_a_commit_in_a_test_starts_no_background_maintenance(self):
+        """Git tidied a test's repository after its commit, while the test deleted the folder: 'maintenance.lock'."""
+        with tempfile.TemporaryDirectory() as t:
+            git(t, "init", "-q")
+            said = subprocess.run(["git", "-C", t, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x",
+                                   "--allow-empty"], check=True, capture_output=True, text=True,
+                                  env={**os.environ, "GIT_TRACE": "1"}).stderr
+            self.assertIn("commit", said)
+            self.assertNotIn("maintenance run", said)
+            self.assertNotIn("gc --auto", said)
 
 
 class Rebuild(unittest.TestCase):

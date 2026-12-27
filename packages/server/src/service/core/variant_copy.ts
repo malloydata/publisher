@@ -8,7 +8,7 @@
  * extract's re-root included, model_runtime.ts).
  */
 export const VIEW_AUTHOR_COPY_SUFFIX = ".view-author.malloy";
-export const ROLLUP_COPY_SUFFIX = ".rollup-copy.malloy";
+const ROLLUP_COPY_SUFFIX = ".rollup-copy.malloy";
 export const ROLLUP_AUTHOR_COPY_SUFFIX = ".rollup-author.malloy";
 
 const COPY_SUFFIXES = [

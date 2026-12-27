@@ -315,7 +315,7 @@ function isForbiddenHost(hostname: string): boolean {
    return METADATA_HOSTS.has(host) || isForbiddenAddress(host);
 }
 
-export interface GuardedFetchOptions {
+interface GuardedFetchOptions {
    /** Resolves a host name to its addresses; the system resolver by default. */
    resolve?: (hostname: string) => Promise<dns.LookupAddress[]>;
    /** Extra trusted CA certificates, for a test server's own. */

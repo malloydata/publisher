@@ -513,18 +513,31 @@ export class ManifestCommitter {
     * run of the package but `excludeId` recorded, whatever its status: its
     * write records', those of the targets a reclaim dropped, and those its
     * manifest names, committed or not, which a standalone run mints past.
+    * With them, the package's generation marks: the highest any run record
+    * named at each address, kept when the record is deleted. The marks
+    * include `excludeId`'s own, so this is read before the run records any
+    * generation (derivation comes before its targets are recorded). A run
+    * deleted, archived or reclaimed takes its records with it, while the
+    * table it wrote may still carry its build's stamp.
     */
    async writtenGenerations(
       environmentId: string,
       packageName: string,
       excludeId: string,
    ): Promise<WrittenGeneration[]> {
-      const list =
-         (await readRunHistory(this.repository, environmentId, packageName)) ??
-         [];
-      return list
-         .filter((m) => m.id !== excludeId)
-         .flatMap((m) => generationsRecordedBy(m));
+      const [list, marks] = await Promise.all([
+         readRunHistory(this.repository, environmentId, packageName),
+         this.repository.listStoredGenerationMarks?.(
+            environmentId,
+            packageName,
+         ),
+      ]);
+      return [
+         ...(list ?? [])
+            .filter((m) => m.id !== excludeId)
+            .flatMap((m) => generationsRecordedBy(m)),
+         ...(marks ?? []),
+      ];
    }
 
    /**

@@ -429,6 +429,13 @@ class Runs(unittest.TestCase):
                          (5, 6, 7, 0))
         self.assertEqual(loop_rules.check_verdict("unverified"), "unverified")
 
+    def test_a_question_with_no_golden_to_score_it_by_is_in_no_runs_total(self):
+        # Its tries said "9 of 11 right" beside a total that counted the 4 it never asked.
+        check = {"verdict": "VALID", "role": "baseline", "selection": "all", "cases": 15, "no_golden": 4,
+                 "passed_a": 9, "passed_b": 9, "right_every": 9, "right_some": 0}
+        got = loop_rules.run_numbers([check], [], [])
+        self.assertEqual((got["quality_out_of"], got["baseline_out_of"]), (11, 11))
+
 
 class SearchAnswers(unittest.TestCase):
     """Fact 21: a question at a search check, beside its answers on the model version the check read."""
@@ -476,10 +483,8 @@ class Ranges(unittest.TestCase):
         self.assertLess(low95, low90)
         self.assertGreater(high95, high90)
         self.assertEqual((round(low90, 4), round(high90, 4)), (0.2693, 0.7307))
-        import predictions
         import record as record_py
         self.assertIs(record_py.wilson, score_rules.wilson)
-        self.assertFalse(hasattr(predictions, "wilson"))
 
     def test_a_replays_shares_are_the_models(self):
         fx = record("latency-run-3")

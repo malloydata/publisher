@@ -27,6 +27,11 @@ search, by a listing, or never. A listing is the sign of a search failure
 worth fixing: it does not scale to a large package. It also holds the
 evidence in one line (`said`) and the trace's rows about the field (`rows`).
 
+One cause is about a stored value, not a field (diagnose_rules.SEARCH_VALUE_CAUSE):
+the field came back, and the value a right answer filters it on did not. It is
+read from Score's `stored_values`, on every try, found by the first search or
+not (`value_causes`). A value no search looked for is no finding here.
+
 A field that came back on a published source built on the route's source,
 where the route's query gives the golden's value, is no finding: that source
 is another route for the question (golden_rules, "a route on a copy of its
@@ -68,6 +73,7 @@ FELL_SHORT = tuple(k for k in score_rules.SEARCH_OUTCOMES if k != "first_search"
 # How a try got a field its first search lacked, by its search outcome.
 GOT_WORDS = {"later_search": "a later search returned it", "listing": "only a listing returned it",
              "never": "no call returned it"}
+VALUE_WORDS = "the field came back, the value did not"
 NO_FIELD = "no field: the question asks for something the model lacks"
 UNKNOWN_DESCRIPTION = ("unknown: Pin stored no fields for this Subject, and the Measurement keeps the ids "
                        "search returned, not each field's own description")
@@ -229,9 +235,33 @@ def causes(reading: dict[str, Any], events: list[dict[str, Any]], routes: dict[s
     return out
 
 
+def value_causes(reading: dict[str, Any], events: list[dict[str, Any]]) -> list[tuple[str, str, dict[str, Any]]]:
+    """(cause, field, evidence) for each field of one try that came back without a stored value the route
+    filters it on (Score's `stored_values`, state `missed`). None when the count is not known."""
+    read = reading.get("stored_values") or {}
+    calls = [e for e in events if e.get("tool") == "get_context" and not e.get("error")]
+    missed: dict[str, list[dict[str, Any]]] = {}
+    for v in read.get("values") or [] if not read.get("unknown") else []:
+        if v["state"] == "missed":
+            missed.setdefault(v["field"], []).append(v)
+    out = []
+    for field, vs in missed.items():
+        v = vs[0]
+        came = "; ".join(f"\"{example}\" matched '{value}'" for value, example in v["got"][:FIRST_HITS])
+        out.append((diagnose_rules.SEARCH_VALUE_CAUSE, field, {
+            "searches": searches_for(field, calls[v["call"]] if v["call"] < len(calls) else None), "siblings": [],
+            "got": VALUE_WORDS, "run": reading.get("run") or "", "fell_short": None, "rows": [],
+            "said": f"the route filters it on {', '.join(repr(x['value']) for x in vs)}; the search looked for "
+                    + (", ".join(f'"{x}"' for x in v["looked_for"]) or "a value") + ", and "
+                    + (came or "no stored value came back")
+                    + ("; the server said it did not check this field's values" if v["not_checked"] else "")}))
+    return out
+
+
 def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
              fields: list[dict[str, Any]] | None = None, routes: values.Routes | None = None) -> list[values.Finding]:
-    """One Finding per (field the first search lacked, cause), largest first.
+    """One Finding per (field the first search lacked, cause), largest first, and one per field that came
+    back without the stored value a right answer filters it on (`value_causes`).
     Every item with a try whose first search fell short is in at least one.
     An item is named once on a Finding, by its worst try that shows the
     cause. `fields` are the served model's fields Pin stored for the Subject
@@ -253,10 +283,9 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
                        key=lambda nt: -score_rules.SEARCH_OUTCOMES.index(nt[1]["search_outcome"])
                        if nt[1]["search_outcome"] in score_rules.SEARCH_OUTCOMES else 1)
         for n, t in order:
-            if t["search_outcome"] not in FELL_SHORT:
-                continue
             events = (tried[n].get("calls") or []) if n < len(tried) else []
-            for cause, need, evidence in causes(t, events, by_route.get(v["qid"]), fields):
+            fell = causes(t, events, by_route.get(v["qid"]), fields) if t["search_outcome"] in FELL_SHORT else []
+            for cause, need, evidence in [*fell, *value_causes(t, events)]:
                 owner = diagnose_rules.search_owner(cause, item.get("searches_from"), evidence.get("with") or "")
                 named = groups.setdefault((need, cause, owner), [])
                 if all(i["qid"] != v["qid"] for i in named):

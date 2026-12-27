@@ -185,7 +185,7 @@ export function authorizeAnnotationRoute(text: string): string | undefined {
  * The canonical route of ONE gate note whose body is empty
  * (`#(authorize)` with no condition after it), or `undefined`. Never throws.
  */
-export function emptyGateRoute(text: string): string | undefined {
+function emptyGateRoute(text: string): string | undefined {
    const parsed = authorizeNoteContent(text);
    return parsed !== undefined && parsed.content.trim().length === 0
       ? parsed.route
@@ -306,7 +306,7 @@ let lastLexed: { text: string; prose: [number, number][] | undefined } = {
 };
 
 /** `no_lexer` is the Malloy parser failing to load, which is ours to fix; `whole_text` is text that would not lex, or a name. */
-export type CallerGuardRefusalKind = "lexed" | "whole_text" | "no_lexer";
+type CallerGuardRefusalKind = "lexed" | "whole_text" | "no_lexer";
 
 let lastRefusalKind: CallerGuardRefusalKind = "lexed";
 let lexerMissing = false;
@@ -439,6 +439,17 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       return block ? undefined : prose;
    } catch {
       return undefined;
+   }
+}
+
+/** Whether `body` is one the gate `route` accepts, whatever its givens' types. */
+export function isGateBody(body: string, route: string): boolean {
+   try {
+      parseAuthorizeGrammarBody("", body, new Map(), route);
+      return true;
+   } catch (error) {
+      if (error instanceof AuthorizeGrammarError) return false;
+      throw error;
    }
 }
 
@@ -825,6 +836,12 @@ export function gateNearMissOf(text: string): string | undefined {
            `the model will not load until it is spelled as the gate it means`;
 }
 
+/** The gate route one near-miss spelling meant, or `undefined` when `text` is none. */
+export function gateNearMissRoute(text: string): string | undefined {
+   const [first] = collectAuthorizeNearMissesAllRoutes([text]);
+   return first === undefined ? undefined : guessedNearMissRoute(first);
+}
+
 export function assertNoAuthorizeNearMisses(found: readonly string[]): void {
    if (found.length === 0) return;
    const unique = [...new Set(found)];
@@ -1068,7 +1085,7 @@ export type RowLevelGateClassification =
  * not export the expression node types from its root, and a deep-path import is
  * a liability in the package-load worker bundle.
  */
-export interface CompiledGateCondition {
+interface CompiledGateCondition {
    /** The gate as the author wrote it, carried through by the compiler. */
    code?: string;
    e?: unknown;
@@ -1388,7 +1405,7 @@ export function quotesAreBalanced(expr: string): boolean {
  * count. Classification is Malloy's ({@link noteRoute}); the body comes from
  * the note's CONTENT, already dedented for the block form.
  */
-export interface ParsedAuthorizeAnnotation {
+interface ParsedAuthorizeAnnotation {
    route: string;
    expr: string;
 }
@@ -1446,7 +1463,7 @@ export function collectAuthorizeExprsForRoute(
 /** A source carrying the legacy quoted-STRING form of a gate. `gates` holds
  *  each such OWN (not inherited) annotation's body as authored, quotes and
  *  all, in declaration order, with the route to write the rewrite under. */
-export interface LegacyStringGateFinding {
+interface LegacyStringGateFinding {
    sourceName: string;
    gates: { route: string; expr: string }[];
 }

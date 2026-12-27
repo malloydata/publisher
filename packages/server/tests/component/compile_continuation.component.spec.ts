@@ -247,7 +247,7 @@ describe("append scope on a shipped package still serves ordinary work", () => {
          path.join(rootDir, "env", "storefront", "storefront.malloy"),
          "utf8",
       );
-      const modelLines = modelText.split("\n").length;
+      const modelLines = modelText.split(/\r?\n/).length;
       const { problems } = await compileAppend(
          "storefront",
          "storefront.malloy",

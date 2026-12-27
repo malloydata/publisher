@@ -45,7 +45,29 @@ the load finishes:
 **Optional fields.** These are present only when non-empty, and absent means "none":
 `loadErrors`, `unrecoverable`, `connections`, `inputFindings`, `degraded`, `emptyReason`,
 `initError` and `duckdbMemoryOvercommit` at the top level, and `appliedGeneration` on a version
-entry.
+entry. `resourceUsage` (from 0.29) is absent only until the first sample, about 5 s after start.
+
+**Resource usage.** `resourceUsage` reports the process's memory and CPU, for placing work on the
+worker with the most headroom. The server samples them every 5 s on its own timer and stores the
+block, so a poll does no extra work:
+
+- `memory.currentBytes` is the process's RSS, the memory the memory governor throttles on, DuckDB's
+  included. `limitBytes` is the tightest cgroup memory limit on the process, else the host's memory
+  (`limitSource` `cgroup` or `host`). `highWaterBytes`, present only while back-pressure can start
+  (`memory.maxBytes` set and `memory.backpressureEnabled` not false), is where back-pressure starts: stop placing work above it, and without it,
+  near `limitBytes`. The cgroup's own count of memory (page cache, tmpfs) can be higher than RSS.
+- `cpu.limitCores` is the cgroup CPU quota, unrounded (`2.5`), when it binds below the host's CPUs,
+  else the host's CPUs. Use is in cores (CPU seconds per second, every thread included), so the share
+  is `avgCores / limitCores`.
+- `memory.windows` and `cpu.windows` hold one entry each for the last 60, 600 and 3600 seconds:
+  `avgBytes`/`peakBytes` or `avgCores`/`peakCores`. A peak is the largest 5 s sample.
+  `coveredSeconds` is the time actually sampled, less than `seconds` until the process has run that
+  long, and the average is over it alone. A new `bootId` means the windows started again.
+
+**The reduced body.** On a server with [a bearer token set](security-posture.md#bearer-token-authentication),
+a poll that sends no credential is not refused: it gets `200` with only `operationalState` and
+`redacted: true`. Check for `redacted` before you read an absent environment as missing, and send the
+token to get the whole body. A token that does not match gets `401`.
 
 **Parse leniently.** New fields appear in minor releases. `loadErrors[].sources` was removed in 0.25.
 The schema marks only `name` as required, so a generated client enforces nothing else. In practice:
@@ -159,8 +181,56 @@ body is retried once on another replica, which may hold a newer generation
     (`details.activeMaterializationId`, from 0.26.1) rather than starting another.
   - When you give up on a worker you cannot reach, defer dropping the tables it was building until
     you know its runs have stopped.
+  - From 0.29.0, send a fence ([below](#the-fence-an-epoch-per-placement)), so a worker you have
+    replaced cannot overwrite what the new one wrote.
 - **Do not retry in lockstep** on `Retry-After`. Add your own jitter. From 0.26 an
   `ADMISSION_REFUSED` answer's `Retry-After` is already drawn from 5 to 10 s; jitter anyway.
+
+## The fence: an epoch per placement
+
+From 0.29.0 a host that moves packages between workers can send an epoch with each run,
+`buildInstructions.fence`: an integer of 1 or more that you raise each time you place the package on
+another worker. It is opt-in. A run without one is exactly as before, and a server that does not
+know the field ignores it.
+
+- **Where it is checked.**
+  - At create: an epoch older than one a run of the package that this server still records carried
+    is refused with **422 `FENCE_STALE`**. That status is permanent, not a 409: do not retry the same epoch.
+  - At an extract's generation claim, inside its DuckLake transaction, against the epochs the
+    address's commits carry.
+  - At an in-place write on Postgres or DuckDB, inside the write's transaction, against the epoch the
+    `publisher_fences` table in the table's schema records for it. An in-place write is an incremental
+    delta, or the swap of a full refresh onto the table's name.
+  - Under a fence, an instruction whose `generation` is older than the build its table already holds
+    is refused too.
+  - A write refused this way fails its source with `code: fence_stale`. Nothing is written, and the
+    source is not `retryable`.
+  - An equal epoch is the same owner, and passes.
+- **What is not checked.** A stored table on BigQuery, Snowflake or any other warehouse has no epoch
+  check at its write: it relies on a fresh generation per placement, as before. The generation check
+  above still applies there under a fence. A run without a fence is not checked, even over a table
+  a fenced run wrote. Send the fence on every run of a fenced package.
+- **The echo.** A fenced run carries its epoch in `metadata.fence`. Before you commit a run's
+  manifest or advance a ledger from it, check the echo against your current epoch, and refuse a run
+  whose echo is older.
+- **Telling a server reads it.** The echo is the signal: a run created with a fence whose record
+  has no `metadata.fence` was built by a server that ignored the field (one older than 0.29.0, or one
+  rolled back to one). Treat such a run as unfenced. `GET /api/v0/status` `version` tells you the
+  same thing up front.
+- **Epochs only rise.** The create check compares against the newest epoch carried by the runs of
+  the package that the server still records, with no expiry. Deleting runs (a run delete, a package
+  delete, or a re-publish that clears a version's runs) can lower that newest epoch, so the create
+  check is an early answer, not the guard; the write-time checks are, and they do not read run
+  records. A host that resets its counter is refused with 422 on that worker until it sends an epoch
+  above the old ones.
+- **`fence_stale` from an older generation.** Under a fence, an instruction whose `generation` is
+  older than the build its table holds fails `fence_stale` even when its epoch is the newest: number
+  generations upward across placements.
+- **The `publisher_fences` table** holds one row per fenced table, `(table_name, fence)`. It is
+  Publisher's, and costs one row per table. A fenced run needs permission to create it in the
+  written table's schema, and it shows when that schema's tables are listed. Dropping it forgets the
+  epochs, so the next fenced write records its own. On DuckDB the table has no key, so two workers'
+  very first fenced writes to one table can both pass. Every later write is checked.
 
 ## When the host is absent
 

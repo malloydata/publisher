@@ -29,7 +29,7 @@ acting. This skill is the short list of what an agent is asked to do and how.
   it. Nothing releases on a schedule.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
-  A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
+  A breaking change is a `!` PR into the next minor's `release/<minor>` branch with its migration note.
 - `package.json` versions read `0.0.0-dev`; there is no `CHANGELOG.md`. Nobody sets a version or
   creates a release tag by hand.
 
@@ -69,11 +69,14 @@ The note: what they will notice, what to do, where the docs are.
 
 ## A breaking change
 
-Open it into `main` with a `!` title and a `minor` changeset whose note is the migration step; the
-next release is a minor, with the break first in its notes. Split out anything in the PR that
+Open it into the next minor's `release/<minor>` branch, never straight into `main`, with a `!` title and
+a `minor` changeset whose note is the migration step; the minor's notes list the break first. Split out anything in the PR that
 is not breaking (a fix, an additive field), so it is not read as part of the break.
 
 ## Ship now, or hold
+
+A patch is cut only for a serious problem, and not while a minor is close
+([the rules](../../../docs/release-process.md#4-patch-releases)).
 
 - **What ships next:** read the "Next release" issue, or run
   `node scripts/release/next-release.mjs` for the plan of `HEAD`.
@@ -141,14 +144,15 @@ a failure.
 Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand.
 It pins the head, waits for any queued or running run of a workflow that reports a required check,
 then for every check the base branch's rules require (passed or skipped), retries through GitHub
-outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR that touches a
-`.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
-commit, or an owner comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
+outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR
+[the maintainer is asked about](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks), or anyone else's PR into `main` that
+touches a `.github/CODEOWNERS` path, until the maintainer approved the pinned head (an approving review on that
+commit, or a comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
 head <the full 40-character sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
 review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
-landing needs the branch's tip green, nightly platform suites included
+landing needs the branch's tip green, release gates included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
 if any PR was held, a failed required check included: it never reruns one, so record a flake on its
 `ci:flake` issue first. It does nothing about labels or releases.

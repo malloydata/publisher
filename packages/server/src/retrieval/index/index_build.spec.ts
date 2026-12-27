@@ -26,6 +26,7 @@ import {
    scriptedChat,
    stubEmbeddingProvider,
 } from "../../test_helpers/get_context_llm_harness";
+import { RETIRED_TABLES } from "../../storage/duckdb/schema_shape";
 import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
 import { listItems, resolveDocParts, splitDocByRules } from "./doc_parts";
 import { buildFcjIndex } from "./index_build";
@@ -517,11 +518,27 @@ describe("index build", () => {
                   )
                )[0].n,
             );
-         expect(await count("dimension_values")).toBeGreaterThan(0);
+         expect(await count("dimension_value_reads")).toBeGreaterThan(0);
          expect(await count("value_embeddings")).toBeGreaterThan(0);
          await deleteEngineRows(db, "env", "fixture");
          for (const table of ENGINE_TABLES) {
             expect([table, await count(table)]).toEqual([table, 0]);
+         }
+      });
+
+      it("writes none of the retired tables, the catalog and value copies included (#2850)", async () => {
+         const built = await withValues();
+         expect(built.values.distinctValues()).toEqual(VALUES);
+         for (const table of RETIRED_TABLES) {
+            const present = await db.all(
+               "SELECT 1 FROM duckdb_tables() WHERE table_name = ?",
+               [table],
+            );
+            if (present.length === 0) continue;
+            const [row] = await db.all<{ n: number }>(
+               `SELECT CAST(count(*) AS INTEGER) AS n FROM ${table}`,
+            );
+            expect([table, row.n]).toEqual([table, 0]);
          }
       });
 

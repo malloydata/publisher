@@ -180,10 +180,6 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
          ["a body that is not JSON", () => send("not json", "text/plain")],
          ["malformed JSON", () => send("{", "application/json")],
          ["an empty contractLocation", () => send({ contractLocation: "" })],
-         [
-            "an https contractLocation",
-            () => send({ contractLocation: "https://h.test/c.json" }),
-         ],
       ];
       for (const [cause, call] of causes) {
          const res = await call();
@@ -199,13 +195,35 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
          contractLocation: path.join(root, "env", "no-such-contract.json"),
       });
       expect(missing.body.message).toContain("No contract at");
-      expect(missing.status).toBe(400);
+      expect(missing.status).toBe(424);
       expect(missing.body.reason).toBe("CONTRACT_UNREADABLE");
       const outside = await put(ENV, PKG, "1.0.0", {
          contractLocation: path.join(os.tmpdir(), "elsewhere.json"),
       });
-      expect(outside.status).toBe(400);
+      expect(outside.status).toBe(424);
       expect(outside.body.reason).toBe("CONTRACT_LOCATION_NOT_ALLOWED");
+      const link = await put(ENV, PKG, "1.0.0", {
+         contractLocation: "https://h.test/c.json?sig=s3cr3t",
+      });
+      expect(link.status).toBe(424);
+      expect(link.body.reason).toBe("CONTRACT_LOCATION_NOT_ALLOWED");
+      expect(JSON.stringify(link.body)).not.toContain("s3cr3t");
+   });
+
+   it("takes a contractHash and checks none: with a signed link it binds as if no contract were named", async () => {
+      await publish("1.0.0");
+      const bound = await put(ENV, PKG, "1.0.0", {
+         contractLocation: "https://h.test/c.json?sig=s3cr3t",
+         contractHash: "not the hash",
+      });
+      expect(bound.status).toBe(200);
+      const alone = await put(ENV, PKG, "1.0.0", { contractHash: 7 });
+      expect(alone.status).toBe(200);
+      const unread = await put(ENV, PKG, "1.0.0", {
+         contractLocation: path.join(root, "env", "no-such-contract.json"),
+         contractHash: "abc",
+      });
+      expect(unread.body.reason).toBe("CONTRACT_UNREADABLE");
    });
 
    it("a version id that is no version keeps VERSION_ID_INVALID, and an unreadable manifest keeps MANIFEST_UNAVAILABLE", async () => {

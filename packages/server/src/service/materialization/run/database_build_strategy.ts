@@ -9,6 +9,9 @@
  * text, which differs by dialect, is warehouse_sql.ts's.
  */
 
+import { runFence } from "../domain/fence";
+import { catalogFormatRefusal, FenceStaleError } from "../../../errors";
+import { fenceStaleOf, inPlaceFence } from "./fence_in_place";
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
 import {
@@ -17,6 +20,7 @@ import {
    persistSourceDeclaredColumns,
    wideIntegerColumns,
 } from "../stored_column_types";
+import { selectAsStored } from "../ducklake_column_types";
 import { isDuckLakeTable } from "./database_column_read";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -45,6 +49,7 @@ import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
    boundaryAfterSeed,
+   liveTypesFor,
    ledgerExtensionKeys,
    ledgerFields,
    mergeKeyNotUniqueFields,
@@ -66,8 +71,16 @@ import {
 } from "../domain/target_containers";
 import { readTargetContainerOrUnread } from "./target_container_read";
 import type { TargetCheckpoint } from "./target_checkpoints";
-import { ownedTableMarkSql, stampStagingTable } from "./table_ownership";
-import { stampSecondsNow, type BuildStamp } from "./table_mark_sql";
+import {
+   ownedTableMarkSql,
+   readBuildStamp,
+   stampStagingTable,
+} from "./table_ownership";
+import {
+   stampAddress,
+   stampSecondsNow,
+   type BuildStamp,
+} from "./table_mark_sql";
 import { databaseTableSite } from "./table_site";
 
 /**
@@ -122,7 +135,15 @@ export class DatabaseTier {
 
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
    async build(request: DatabaseBuildRequest): Promise<ManifestEntry> {
-      return (await buildDatabaseDelta(request)) ?? this.buildInFull(request);
+      await refuseGenerationNotNewer(request);
+      try {
+         const typed = await withDuckLakeTypes(request);
+         return (
+            (await buildDatabaseDelta(typed)) ?? (await this.buildInFull(typed))
+         );
+      } catch (err) {
+         throw catalogFormatRefusal(err) ?? err;
+      }
    }
 
    /**
@@ -218,6 +239,17 @@ export class DatabaseTier {
       });
 
       if (signal?.aborted) throw new BuildCancelledError();
+
+      // The upstream types its ledger entry records, read before the CTAS
+      // reads the rows: a column retyped between the two is seen by the next
+      // refresh, never missed.
+      if (incrementalRefresh) {
+         await liveTypesFor(
+            incrementalRefresh.context,
+            incrementalRefresh.lineage,
+            persistSource.sourceID,
+         );
+      }
 
       // An incremental source's old boundary stays on the manifest entry
       // in force through the rebuild; only the manifest this run commits
@@ -427,6 +459,39 @@ async function stampStaging(
    );
 }
 
+/**
+ * Under a host fence, refuse an instruction whose generation is older than
+ * the build the table's stamp names at the same address
+ * (docs/design/stored-generations.md, "A non-newer generation may be
+ * refused"): a newer owner's build is there. The same generation is a
+ * re-send, which already_built.ts answers. A stamp that cannot be read
+ * refuses nothing; an unfenced run reads none.
+ */
+async function refuseGenerationNotNewer(
+   request: DatabaseBuildRequest,
+): Promise<void> {
+   const fence = runFence();
+   const generation = generationOf(request.instruction);
+   if (fence === undefined || generation === undefined || !request.stampAs) {
+      return;
+   }
+   const { physicalTableName } = request.instruction;
+   const stamp = await readBuildStamp(
+      databaseTableSite(request.connection, request.runOptions),
+      physicalTableName,
+   );
+   if (
+      typeof stamp === "object" &&
+      stamp.address === stampAddress(request.stampAs.address) &&
+      stamp.generation > generation
+   ) {
+      throw new FenceStaleError(
+         `${physicalTableName} was not written: generation ${generation} is older than generation ${stamp.generation}, which its table already holds`,
+         fence,
+      );
+   }
+}
+
 /** The build a staging table is stamped with, or undefined when it names no generation. */
 function stagingStamp(request: DatabaseBuildRequest): BuildStamp | undefined {
    const generation = generationOf(request.instruction);
@@ -570,18 +635,35 @@ async function createStaging(
 }
 
 /**
- * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
- * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
- * other target. Read by describing the SELECT, which prepares it and runs
- * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ * `request` with its build SQL answering each column as the type a DuckLake
+ * table stores it as (ducklake_column_types.ts), for a full build and
+ * a delta alike; `request` itself for any other target.
  */
-async function ducklakeExactIntegers(
-   { connection, buildSQL, runOptions }: DatabaseBuildRequest,
-   stagingTableName: string,
-): Promise<string[]> {
-   // Only DuckDB's dialect names an attached catalog, so any other target
-   // answers false here without a read.
-   if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
+async function withDuckLakeTypes(
+   request: DatabaseBuildRequest,
+): Promise<DatabaseBuildRequest> {
+   const { connection, buildSQL, instruction } = request;
+   if (!(await isDuckLakeTable(connection, instruction.physicalTableName))) {
+      return request;
+   }
+   const described = await describedBuild(request);
+   return described
+      ? { ...request, buildSQL: selectAsStored(buildSQL, described) }
+      : request;
+}
+
+/**
+ * The columns of the build SELECT, which is prepared and not run; undefined
+ * when it does not describe, which the statement that runs it reports.
+ */
+async function describedBuild({
+   connection,
+   buildSQL,
+   runOptions,
+   instruction,
+}: DatabaseBuildRequest): Promise<
+   { name: string; type: string }[] | undefined
+> {
    try {
       // One row per column: bounded as a schema read is, never the
       // driver's default of 10 rows.
@@ -589,19 +671,38 @@ async function ducklakeExactIntegers(
          ...runOptions,
          rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
       });
-      return wideIntegerColumns(
-         (described.rows as Record<string, unknown>[]).map((r) => ({
-            name: String(r.column_name ?? ""),
-            type: String(r.column_type ?? ""),
-         })),
-      );
+      return (described.rows as Record<string, unknown>[]).map((r) => ({
+         name: String(r.column_name ?? ""),
+         type: String(r.column_type ?? ""),
+      }));
    } catch (err) {
       logger.warn(
-         "Could not describe a DuckLake build's computed columns; storing its integers as computed",
-         { stagingTableName, code: errorCodeOf(err) },
+         "Could not describe a DuckLake build's columns; storing them with the types the build computes",
+         {
+            physicalTableName: instruction.physicalTableName,
+            code: errorCodeOf(err),
+         },
       );
+      return undefined;
+   }
+}
+
+/**
+ * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
+ * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
+ * other target. Read by describing the SELECT, which prepares it and runs
+ * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ */
+async function ducklakeExactIntegers(
+   request: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<string[]> {
+   // Only DuckDB's dialect names an attached catalog, so any other target
+   // answers false here without a read.
+   if (!(await isDuckLakeTable(request.connection, stagingTableName))) {
       return [];
    }
+   return wideIntegerColumns((await describedBuild(request)) ?? []);
 }
 
 /**
@@ -763,21 +864,28 @@ async function swapInTransaction({
    const run = async (sql: string) => {
       await connection.runSQL(sql, runOptions);
    };
-   const swap = transactionalSwapSql(dialect, {
-      quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
-      quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
-      renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
-   });
+   // Unset until the swap's statements are made: a failure making the
+   // fence table opens no transaction, and still gives the staging back.
+   let rollback: string | undefined;
    try {
+      // A fenced run's epoch, checked and raised in the swap's transaction.
+      const prelude = await inPlaceFence({ dialect, physicalTableName, run });
+      const swap = transactionalSwapSql(dialect, {
+         quotedPhysical: TablePath.renderManifest(physicalTableName, dialect),
+         quotedStaging: TablePath.renderManifest(stagingTableName, dialect),
+         renameTarget: TablePath.renderRenameTarget(physicalTableName, dialect),
+         ...(prelude ? { prelude } : {}),
+      });
+      rollback = swap.rollback;
       // Publisher's own transaction, several statements in one call: admitted
       // past a locked instance's one-statement rule for this exact text only
       // (duckdb_lockdown.ts). It embeds no author SQL.
       await runAsInternalStatement(swap.sql, () => run(swap.sql));
       return;
    } catch (failure) {
-      if (swap.rollback !== undefined) {
+      if (rollback !== undefined) {
          try {
-            await run(swap.rollback);
+            await run(rollback);
          } catch (rollbackErr) {
             // Usually no transaction was left open, which is harmless.
             logger.warn("Failed to roll back a materialized table swap", {
@@ -798,7 +906,7 @@ async function swapInTransaction({
          stagingTableName,
          connectionName,
       });
-      throw failure;
+      throw fenceStaleOf(failure, physicalTableName) ?? failure;
    }
 }
 

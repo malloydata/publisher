@@ -133,6 +133,7 @@ describe("Environment.registeredManifests, unversioned slots", () => {
                status: "MANIFEST_FILE_READY",
                manifest: { entries: { [A]: gen(g) } },
                metadata: { mode: "auto" },
+               mode: "auto",
                createdAt: new Date(g * 3_600_000),
                completedAt: new Date(g * 3_600_000),
             }) as unknown as Materialization,

@@ -15,15 +15,62 @@ def decided(base, cand, aims, hidden=()):
     return decide.decide(comparison(base, cand), decide.SEARCH_RULE, aims, "cd-1", hidden=hidden)
 
 
+class AnEditThatChangesOnlyDescriptions(unittest.TestCase):
+    """Version 5. A replay of searches already sent cannot show what a better description does to an answer, so such
+    an edit is dropped here only when a question's fields are no longer found at all. Otherwise answers decide."""
+    FOUND = [("a", "never", 0.0), ("b", "first_search", 1.0), ("c", "first_search", 1.0)]
+
+    def both(self, cand, base=None, hidden=()):
+        """(the decision on an edit that changes only descriptions, the one on any other edit)."""
+        c = comparison(base or self.FOUND, cand)
+        return [decide.decide(c, decide.search_rule(only), ["a"], "cd-1", hidden=hidden) for only in (True, False)]
+
+    def test_found_later_but_still_found_waits_for_answers(self):
+        # The real case: no question got better, and one it did not aim at went from the first search to a listing.
+        d, other = self.both([("a", "never", 0.0), ("b", "first_search", 1.0), ("c", "listing", 1 / 3)])
+        self.assertEqual((d.result, decide.reason_code(d), d.lost), ("undecided", "answers_decide", ["c"]))
+        self.assertIn("c (first_search -> listing)", d.reason)
+        self.assertEqual((other.result, decide.reason_code(other)), ("dropped", "a_question_got_better"))
+
+    def test_no_gain_waits_for_answers_and_is_never_kept_for_it(self):
+        d, other = self.both(self.FOUND)
+        self.assertEqual((d.result, decide.reason_code(d)), ("undecided", "answers_decide"))
+        self.assertEqual(other.result, "dropped")
+
+    def test_a_gain_with_a_later_find_waits_too(self):
+        d, other = self.both([("a", "first_search", 1.0), ("b", "first_search", 1.0), ("c", "later_search", 2 / 3)])
+        self.assertEqual((d.result, decide.reason_code(d)), ("undecided", "answers_decide"))
+        self.assertEqual((other.result, decide.reason_code(other)), ("dropped", "no_question_got_worse"))
+
+    def test_fields_no_longer_found_at_all_still_drop_it(self):
+        for a in ("never", "first_search"):
+            d, _ = self.both([("a", a, 0.0), ("b", "listing", 1 / 3), ("c", "never", 0.0)])
+            self.assertEqual((d.result, decide.reason_code(d)), ("dropped", "no_question_got_worse"))
+            self.assertIn("c (first_search -> never)", d.reason)
+
+    def test_a_question_not_judged_on_both_sides_is_measured_again_not_held(self):
+        c = comparison(self.FOUND, self.FOUND)
+        c = dataclasses.replace(c, items=[{**i, "moved": "undecided"} if i["qid"] == "b" else i for i in c.items])
+        d = decide.decide(c, decide.search_rule(True), ["a"], "cd-1")
+        self.assertEqual((d.result, decide.reason_code(d)), ("undecided", "every_item_judged"))
+
+    def test_a_gain_with_nothing_worse_is_kept_and_a_held_out_question_is_only_counted(self):
+        d, _ = self.both([("a", "first_search", 1.0), *self.FOUND[1:]])
+        self.assertEqual((d.result, d.rule["version"]), ("kept", 5))
+        d, _ = self.both([("a", "never", 0.0), ("b", "first_search", 1.0), ("c", "listing", 1 / 3)], hidden={"c"})
+        self.assertNotIn("c (", d.reason)
+        self.assertIn("1 held out", d.reason)
+
+
 class TheSearchRule(unittest.TestCase):
-    """Version 4, the owner's ruling of 2026-12-15 ("if it helps, keep it"): an edit is kept at the search
+    """Since version 4, the owner's ruling of 2026-12-15 ("if it helps, keep it"): an edit is kept at the search
     check when a question's search outcome got better and no question's got worse, whether or not the
     questions it aimed at changed. From best to worst: the first search, a later search, a listing, never."""
 
     def test_kept_when_an_aimed_question_got_better_and_none_got_worse(self):
         d = decided([("a", "listing", 1 / 3), ("b", "first_search", 1.0)],
                     [("a", "first_search", 1.0), ("b", "first_search", 1.0)], ["a"])
-        self.assertEqual((d.result, d.lost, d.rule["version"]), ("kept", [], 4))
+        self.assertEqual((d.result, d.lost, d.rule["version"]), ("kept", [], 5))
         self.assertEqual(d.reason, "kept: every item judged on both sides or neither; 1 question(s) got a better "
                                    "search outcome: a (1 of the 1 it aimed at); no question's search outcome got worse")
         self.assertEqual(decide.reason_code(d), "search_rule_held")
@@ -64,6 +111,16 @@ class TheSearchRule(unittest.TestCase):
         self.assertEqual((down.result, down.lost), ("dropped", ["h2"]))
         self.assertEqual(down.reason, "dropped: 1 question(s) got a worse search outcome: 1 held out; items lost (1): 1 held out")
 
+    def test_every_condition_that_lists_items_counts_a_held_out_one(self):
+        c = comparison([("w", "found", 1.0), ("h1", "found", 1.0)], [("w", "lost", 0.0), ("h1", "lost", 0.0)])
+        one_side = dataclasses.replace(c, items=[{**i, "moved": "undecided"} for i in c.items])
+        for cond, got in (({"check": "no_move", "from": ["found"], "to": ["lost"]}, c),
+                          ({"check": "no_status", "statuses": ["lost"]}, c), ({"check": "all_judged"}, one_side)):
+            with self.subTest(cond["check"]):
+                said = decide.evaluate(cond, got, [], None, {"h1"})[1]
+                self.assertIn("w and 1 held out", said)
+                self.assertNotIn("h1", said)
+
     def test_each_better_search_outcome_is_an_improvement(self):
         worst_first = ["never", "listing", "later_search", "first_search"]
         for was, now in zip(worst_first, worst_first[1:]):
@@ -97,6 +154,17 @@ class TheSearchRule(unittest.TestCase):
         d = decided([("spend", "never", 0.0), ("net", "never", 0.0)], [("spend", "later_search", 2 / 3), ("net", "never", 0.0)],
                     ["spend", "net"])
         self.assertEqual(d.result, "kept")
+
+    def test_a_status_the_instrument_does_not_know_is_refused_never_read_as_no_change(self):
+        """A question that got worse, under a status from another version, was "the same", so the edit was kept."""
+        rule = {**decide.SEARCH_RULE, "conditions": [{"name": "aimed", "check": "aimed_scores"}]}
+        c = comparison([("a", "listing", 1 / 3), ("b", "first_search", 1.0)],
+                       [("a", "first_search", 1.0), ("b", "never", 0.0)])
+        for side in ("base_status", "candidate_status"):
+            with self.subTest(side):
+                odd = dataclasses.replace(c, items=[c.items[0], {**c.items[1], side: "found_somehow"}])
+                with self.assertRaisesRegex(ValueError, f"Refused: b has {side} 'found_somehow'.*\\nFix: "):
+                    decide.decide(odd, rule, ["a", "b"], "cd-1")
 
     def test_with_no_question_named_the_same_rule_holds(self):
         items = [("a", "listing", 1 / 3)]

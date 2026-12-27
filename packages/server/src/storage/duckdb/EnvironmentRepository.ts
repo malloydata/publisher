@@ -134,13 +134,16 @@ export class EnvironmentRepository {
          await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
             "version_contracts",
+            "version_input_checks",
             "materialization_targets",
+            "stored_generation_marks",
             "materializations",
             "connections",
             "syncs",
             "storage_destinations",
             "versions",
             "packages",
+            "failed_first_publishes",
          ]) {
             await tx.run(`DELETE FROM ${table} WHERE environment_id = ?`, [id]);
          }

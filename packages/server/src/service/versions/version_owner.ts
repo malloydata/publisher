@@ -83,34 +83,26 @@ export function isHostOwner(owner: VersionOwner): boolean {
 }
 
 /** The stored form: `standalone` or `host:<id>` (the `versions.owner` column). */
-export type VersionOwnerCode = "standalone" | `host:${string}`;
+type VersionOwnerCode = "standalone" | `host:${string}`;
 
 export function encodeOwner(owner: VersionOwner): VersionOwnerCode {
    return owner.kind === "standalone" ? "standalone" : `host:${owner.hostId}`;
 }
 
 /**
- * The owner a stored code names. A row the release before wrote after a
- * rollback has no code (NULL): it reads from `host_owned`, which every
- * release writes, as `host:legacy` or `standalone`.
+ * The owner a stored code names, read from `versions.owner` alone (#2852):
+ * `host_owned`, still written for the release before, is no longer read.
+ * Migration owner_and_run_columns gave every row an owner; one with none reads standalone.
  */
-export function decodeOwner(
-   code: string | null | undefined,
-   hostOwned: boolean,
-): VersionOwner {
-   if (code === null || code === undefined || code === "") {
-      return hostOwned ? LEGACY_HOST : STANDALONE;
-   }
-   // A host's mark wins over a `standalone` code: 0.26.x, rolled back to,
-   // adopts by setting `host_owned` alone, and the mark is never cleared on
-   // v0, nor written beside `standalone` by this release.
-   if (code === "standalone") return hostOwned ? LEGACY_HOST : STANDALONE;
+export function decodeOwner(code: string | null | undefined): VersionOwner {
+   if (code === null || code === undefined || code === "") return STANDALONE;
+   if (code === "standalone") return STANDALONE;
    if (code.startsWith("host:") && code.length > "host:".length) {
       return { kind: "host", hostId: code.slice("host:".length) };
    }
    // A form this release cannot read (a later one's): the host's, as the
    // safer reading, which never binds this server's own run store.
-   return hostOwned ? LEGACY_HOST : { kind: "host", hostId: code };
+   return { kind: "host", hostId: code };
 }
 
 /** Whether two owners are the same. */

@@ -5,7 +5,6 @@
   python3 eval.py simulate --set <set-dir> --from perf-01 --candidate <dir>  # one edited package, dry-run
   python3 eval.py simulate --set <set-dir> --check sim-01 --against perf-02  # prediction vs measurement
 
-Step 4 of the optimization loop (reference/optimization-loop.md), for speed.
 It reads a query replay (`--from`), whose results hold each query's time, how
 often it ran, what answered it and its shape (the path report's grouped-by,
 filtered-by and measures), and the speed objective in eval.toml's
@@ -120,12 +119,14 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import collections
 import csv
 import datetime
 import itertools
 import json
 import math
 import pathlib
+import posixpath
 import re
 import shutil
 import sys
@@ -139,11 +140,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
+import access_gates  # noqa: E402
 import config  # noqa: E402
 import costmodel  # noqa: E402
 import domains  # noqa: E402
 import dry_run_bytes  # noqa: E402
 import extracts  # noqa: E402
+import lookups  # noqa: E402
+import shared_keys  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
@@ -310,7 +314,7 @@ def objective(cfg: Any) -> dict[str, Any]:
                          f"{', '.join(OBJECTIVES)}, got {obj!r}. Fix: objective = \"latency\"")
     # The per-domain targets (domains.py). Their package freshness is the
     # staleness every table refreshes to unless its domain says otherwise.
-    targets = domains.settings(get)
+    targets = {**domains.settings(get), "serving": config.table_storage(cfg)}
     dialects = objective_dialects(cfg)
     # A package's own DuckDB runs one query at a time, so a surface's tiles
     # load one after another: its open time is their sum (domains.load_ms).
@@ -329,6 +333,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "min_table_saved_ms_per_day": get("min_table_saved_ms_per_day"),
             "min_table_gain": get("min_table_gain"),
             "max_staleness_hours": targets["freshness_hours"],
+            "freshness_set": config.freshness_set(cfg),
             "max_build_ms_per_day": get("max_build_ms_per_day"),
             "max_usd_per_day": get("max_usd_per_day"),
             "usd_per_compute_hour": get("usd_per_compute_hour"),
@@ -364,6 +369,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "stored_scan_rows_per_second": get("stored_scan_rows_per_second"),
             "stored_distinct_rows_per_second": get("stored_distinct_rows_per_second"),
             "table_storage": config.table_storage(cfg),
+            "table_storage_set": config.table_storage_set(cfg),
             "max_query_ms": get("max_query_ms")})
 
 
@@ -471,12 +477,13 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
 def kinds_of(defs: dict[str, str]) -> dict[str, str | None]:
     """measure_kinds over one set of definitions, name -> expression."""
     kinds: dict[str, str | None] = {}
+    guarded = lookups.read(defs)        # `count(x)` in a guard counts no distinct values (lookups.py)
 
     def kind(name: str, seen: frozenset[str] = frozenset()) -> str | None:
         if name in kinds:
             return kinds[name]
         expr = defs.get(name, "")
-        why = next((w for rx, w in NOT_MERGEABLE if rx.search(expr)), None)
+        why = lookups.WHY if name in guarded else next((w for rx, w in NOT_MERGEABLE if rx.search(expr)), None)
         if why is None:
             for other in re.findall(r"[A-Za-z_]\w*", expr):
                 if other in defs and other != name and other not in seen:
@@ -544,9 +551,36 @@ ROLLUP_TAGS = ("#(rollup)",)
 GRAIN = re.compile(r"""grain\s*=\s*(?:\[([^\]]*)\]|"([^"]*)"|'([^']*)')""")
 
 
+# A string, a bracket, a property's keyword, a name before `is`, or a quoted name.
+_LIST_PART = re.compile(r'''(?P<str>""".*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(?P<open>[({\[])|(?P<close>[)}\]])'''
+                        r"|(?P<key>\b[a-z_]+)\s*:(?!:)|(?P<name>`[^`\n]+`|\b\w+)(?=\s+is\b)|(?P<quoted>`[^`\n]+`)", re.S)
+
+
+def one_per_source(code: str) -> str:
+    """Model code (rules.code_only) with `source:` before each source of a list, and no backticks round a name (a
+    character no plain name has reads `_`), so one pattern reads every source. Its lines are the text's own."""
+    depth, key, first = 0, "", True
+
+    def part(m: re.Match) -> str:
+        nonlocal depth, key, first
+        kind, text = m.lastgroup, m.group(0)
+        if kind == "open":
+            depth += 1
+        elif kind == "close":
+            depth = max(0, depth - 1)
+        elif kind == "key" and not depth:
+            key, first = m["key"], True
+        elif kind in ("name", "quoted"):
+            text = re.sub(r"\W", "_", text.strip("`"))
+            if kind == "name" and not depth:
+                text, first = (text if first or key != "source" else f"source: {text}"), False
+        return text
+    return _LIST_PART.sub(part, code)
+
+
 def source_at(text: str, line: int) -> str | None:
     """The source declared last before 1-based `line` in a model's text."""
-    found = SOURCE_DEF.findall(rules.code_only("\n".join(text.splitlines()[:line])))
+    found = SOURCE_DEF.findall(plain_names(one_per_source(rules.code_only("\n".join(text.splitlines()[:line])))))
     return found[-1][0] if found else None
 
 
@@ -591,7 +625,33 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
 NAMED_DEF = re.compile(r"^[ \t]*(view|query)\s*:\s*([A-Za-z_]\w*)\s+is\b", re.M)
 NESTS = re.compile(r"\bnest\s*:")
 READS_GIVEN = re.compile(r"\$[A-Za-z_]")
-GATE_TAG = re.compile(r"#\((access_filter|authorize)\)")
+GATE_TAG = re.compile(r"#[(\[{<](access_filter|authorize)[)\]}>]")
+
+
+def groups_by_nothing(body: str) -> bool:
+    """Whether this query or view aggregates and has no `group_by:` in its last stage, read from its code. Publisher
+    answers one live even once its table is built: grouping an empty table again would still give a row
+    (view_variants.ts, regroupRefusal). A stage that names or refines a view cannot be read here: False."""
+    depth, top = 0, []
+    for m in re.finditer(r"""(\"{3}.*?\"{3}|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`[^`\n]*`)|->|[{}]|[^{}'"`-]+|-""", body, re.S):
+        w = "''" if m.group(1) else m.group(0)  # what a quoted text says is no code
+        if w == "}":
+            depth -= 1
+        if w == "->" and depth == 0:
+            top = []
+        elif depth == 0 and "+" in w:
+            return False
+        elif depth == 1:
+            top.append(w)
+        if w == "{":
+            depth += 1
+    last = " ".join(top)
+    return bool(re.search(r"\baggregate\s*:", last)) and not re.search(r"\b(?:group_by|nest)\s*:", last)
+
+
+ONE_ROW_FIX = ("write it as a source of one row and store that: `#(materialize)` over `source: <name> is <base> -> { "
+               "aggregate: ... }`, and have the caller select from <name>")
+ONE_ROW_WHY = f"it aggregates with no group_by, so Publisher builds its table and never reads it. Fix: {ONE_ROW_FIX}"
 
 
 def statement_end(text: str, at: int) -> int:
@@ -630,12 +690,13 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
         return out
     for f in config.malloy_files(repo):
         raw = f.read_text()
-        text = rules.code_only(raw)
+        text = plain_names(rules.code_only(raw))
         for m in NAMED_DEF.finditer(text):
             body = text[m.end():statement_end(text, m.end())]
             line = text.count("\n", 0, m.start()) + 1
             d = {"file": f.relative_to(repo).as_posix(), "line": line, "name": m.group(2),
-                 "nests": bool(NESTS.search(body)), "reads_given": bool(READS_GIVEN.search(body))}
+                 "nests": bool(NESTS.search(body)), "reads_given": bool(READS_GIVEN.search(body)),
+                 "one_row": groups_by_nothing(body)}
             if m.group(1) == "view":
                 src = source_at(raw, line)
                 if src:
@@ -646,6 +707,195 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
     return out
 
 
+GATED_NAME = re.compile(r"\s*(?:(?:public|internal|private)\s+)?source:\s*(\w+)\s+is\b")
+GATE_HERE = "source: gate__here is x\n"     # stands where a gate is written, to read what is declared next
+JOIN_TARGET = re.compile(r"\bjoin_(?:one|many|cross):\s*(\w+)(\s+is\b\s*\(?\s*(?:(\w+)(\s*\.)?)?)?")
+IMPORT = re.compile(r"""^\s*import\s+(?:\{([^}]*)\}\s*from\s+)?["']([^"']+)["']""", re.M)
+
+# A source as the files declare it: the file, and its name there. Two files may each declare one of the same name.
+Declared = tuple[str, str]
+
+
+def own_gates(raw: str) -> dict[str, list[tuple[str, str]]]:
+    """Each source of one file's text with a gate written on it (`access_filter`, `authorize`) and the gate's
+    expression, in its order."""
+    own: dict[str, list[tuple[str, str]]] = {}
+    lines = raw.splitlines()
+    for i, l in enumerate(lines):
+        g = GATE_TAG.match(l.strip())
+        if not g:
+            continue
+        # On the source the code after it declares, else the one it sits in.
+        before = rules.code_only("\n".join(lines[:i]))
+        listed = one_per_source(before + "\n" + GATE_HERE + rules.code_only("\n".join(lines[i + 1:])))
+        hit = GATED_NAME.match(listed.partition(GATE_HERE)[2])
+        src = hit.group(1) if hit else source_at(raw, i + 1)
+        if src:
+            own.setdefault(src, []).append((g.group(1), l.strip()[g.end():].strip()))
+    return own
+
+
+GATE_WORDS = ("in", "and", "or", "not", "is", "null", "true", "false")
+
+
+def gate_reads(exprs: list[str]) -> list[str]:
+    """The fields these gate expressions read: their names, less the givens, the literals and the operators."""
+    text = " ".join(e[1:-1] if e[:1] == e[-1:] == '"' else e for e in exprs)
+    names = re.findall(r"(?<![\w$.])[A-Za-z_][\w.]*(?!\s*\()", re.sub(r"'[^']*'|\$\w+", " ", text))
+    return sorted({n for n in names if n not in GATE_WORDS})
+
+
+def gate_fields(repo: pathlib.Path | None) -> dict[str, list[str]]:
+    """The fields each source's own gate reads: a rollup on it must keep them in its grain, or none is built."""
+    out: dict[str, set[str]] = {}
+    for (_, name), d in declared_sources(repo).items():
+        out.setdefault(name, set()).update(d["gate_fields"])
+    return {n: sorted(f) for n, f in out.items() if f}
+
+
+def declared_sources(repo: pathlib.Path | None) -> dict[Declared, dict[str, Any]]:
+    """Every source of the package by file and name: its `parent` and the sources it `joins`, each as declared,
+    the `gates` written on it, and whether its own text `reads_given`. A name is read as Malloy reads it: in its own
+    file, then in the files that one imports. An inline table (`join_one: customers is conn.table('c')`) is
+    no source, whatever its alias. Read from the text, so an estimate."""
+    if not repo or not repo.is_dir():
+        return {}
+    out: dict[Declared, dict[str, Any]] = {}
+    imports: dict[str, list[tuple[str, dict[str, str] | None]]] = {}
+    for f in config.malloy_files(repo):
+        file, raw = f.relative_to(repo).as_posix(), f.read_text()
+        text = one_per_source(rules.code_only(raw))
+        gates = own_gates(raw)
+        imports[file] = []
+        for m in IMPORT.finditer(text):
+            named = None
+            if m.group(1) is not None:      # `import { a, b is c } from`: only these, by their names here
+                pairs = [n.split() for n in m.group(1).split(",") if n.strip()]
+                named = {p[0]: p[-1] for p in pairs}
+            imports[file].append((posixpath.normpath(posixpath.join(posixpath.dirname(file), m.group(2))), named))
+        heads = list(SOURCE_FROM.finditer(text))
+        for i, h in enumerate(heads):
+            seg = text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+            joins = [m.group(1) if not m.group(2) else m.group(3) for m in JOIN_TARGET.finditer(seg)
+                     if not m.group(4)]
+            out[(file, h.group(1))] = {"parent": None if h.group(3) else h.group(2), "joins": joins,
+                                       "gates": [g for g, _ in gates.get(h.group(1), [])],
+                                       "gate_fields": gate_reads([e for _, e in gates.get(h.group(1), [])]),
+                                       "reads_given": bool(READS_GIVEN.search(seg))}
+
+    def find(file: str, name: str | None, seen: frozenset[str] = frozenset()) -> Declared | None:
+        if not name or file in seen:
+            return None
+        if (file, name) in out:
+            return file, name
+        for to, named in imports.get(file, []):
+            there = name if named is None else named.get(name)
+            hit = find(to, there, seen | {file})
+            if hit:
+                return hit
+        return None
+
+    for (file, name), d in out.items():
+        up = find(file, d["parent"])
+        d["parent"] = up if up != (file, name) else None
+        d["joins"] = sorted({j for j in (find(file, x) for x in d["joins"]) if j and j != (file, name)})
+    return out
+
+
+def by_name(why: dict[Declared, str], sources: dict[Declared, dict[str, Any]]) -> dict[str, str]:
+    """`why` by the source's name alone, which is how a replay names it. Where files share a name, a reason
+    stands only when every source of that name has one: a table is never ruled out for another file's source."""
+    names: dict[str, list[str | None]] = {}
+    for s in sources:
+        names.setdefault(s[1], []).append(why.get(s))
+    return {n: got[0] for n, got in names.items() if all(got)}
+
+
+def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
+    """The sources Publisher refuses a table over for a gate, with why, by form. Read from the text, so an
+    estimate.
+
+    - `extract`: the copied query passes through a gated source: the one it derives from, that one's own
+      chain, or a source any of them joins (docs/extracts.md, "Caller-independent queries"). The source's
+      own gate and its own joins are outside the copied query, so they refuse nothing.
+    - `stored` (`#(materialize)`, `#(rollup)`): a row filter it inherits from a source it extends or derives
+      from, or any gate on a source it or one of those joins (docs/materialization.md; server
+      materialization_eligibility.ts). A lock it inherits and its own gate are kept on every read.
+
+    `gates` has, by form, the fields the gate reads for each, and whether the source only inherits it (no join brings one).
+    """
+    sources = declared_sources(repo)
+
+    def gates(s: Declared) -> list[str]:
+        return sources[s]["gates"]
+
+    def chain(s: Declared | None) -> list[Declared]:
+        out: list[Declared] = []
+        while s and s not in out:
+            out.append(s)
+            s = sources[s]["parent"]
+        return out
+
+    def joined(s: Declared, seen: frozenset[Declared] = frozenset()) -> Declared | None:
+        """The first gated source reached through a join of `s` or of its chain, at any depth."""
+        for up in chain(s):
+            for j in sources[up]["joins"]:
+                if j in seen or j == s:
+                    continue
+                hit = next((x for x in chain(j) if gates(x)), None) or joined(j, seen | {s, j})
+                if hit:
+                    return hit
+        return None
+
+    def said(gate: Declared) -> str:
+        return f"{gate[1]}, which has #({gates(gate)[0]})"
+
+    extract: dict[Declared, str] = {}
+    stored: dict[Declared, str] = {}
+    reads: dict[str, dict[Declared, Any]] = {"extract": {}, "stored": {}}
+    for s in sources:
+        up = chain(s)[1:]
+        gate = next((x for x in up if gates(x)), None)
+        row_filter = next((x for x in up if "access_filter" in gates(x)), None)
+        via, above = joined(s), joined(up[0]) if up else None
+        if gate:
+            extract[s] = f"its query reads {said(gate)}"
+        elif above:
+            extract[s] = f"its query reads {up[0][1]}, which joins {said(above)}"
+        if row_filter:
+            stored[s] = f"it inherits the row filter of {row_filter[1]}" + (f", and it joins {said(via)}" if via else "")
+        elif via:
+            stored[s] = f"it joins {said(via)}"
+        for form, hit, other in (("extract", gate, above), ("stored", row_filter, via)):
+            of = [*(x for x in up if hit and gates(x)), *([other] if other else [])]
+            reads[form][s] = (sorted({f for x in of for f in sources[x]["gate_fields"]}), not other) if of else None
+    return {"extract": by_name(extract, sources), "stored": by_name(stored, sources),
+            "gates": {form: by_name(got, sources) for form, got in reads.items()}}
+
+
+GATE_SHAPE = {
+    "stored": "a table is allowed over a source that reads its database table directly, joins no gated source, and "
+              "declares the same gate itself",
+    "extract": "an extract is allowed on a source whose copied query reads the database table directly, and that "
+               "declares the same gate itself, on the source or in its `extend`, outside the copied `-> { ... }` part"}
+
+
+def gate_lines(refused: dict[str, dict[str, str]], stored: list[str], extract: list[str]) -> list[str]:
+    """What the access gates refuse of these sources (gate_refusals), as the model is written now, and once per
+    form the shape Publisher allows (docs/materialization.md, "Gated sources"; docs/extracts.md, "Gates on an
+    extract's source")."""
+    out = [f"as the model is written, no table on {s}: {refused['stored'][s]}, so Publisher builds none over it"
+           for s in stored if s in refused["stored"]]
+    out += [f"as the model is written, no extract of {s}: {refused['extract'][s]}, and an extract is built for no "
+            f"caller, so Publisher fails the package's load (extract-caller-dependent)"
+            for s in extract if s in refused["extract"]]
+    out += [f"the gate on {s} reads {', '.join(refused['gates'][f][s][0]) or 'no field'}"
+            for f, names in (("stored", stored), ("extract", extract)) for s in names if s in refused[f]]
+    forms = [f for f, names in (("stored", stored), ("extract", extract)) if set(names) & set(refused[f])]
+    return out + [f"what would change it: {GATE_SHAPE[f]}. That changes the model, and a gate left out or changed "
+                  f"shows rows to the wrong people: propose it for a person to approve" for f in forms]
+
+
 def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
     """Each source Publisher never stores a view or query result over, with
     why: one with a row-level gate (`#(access_filter)`, `#(authorize)`) or a
@@ -653,44 +903,21 @@ def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
     such a source, and one that joins one (persisted_view_compile.ts: "a
     persisted query is never built over a gated source"). Read from the
     model's text, so an estimate."""
-    if not repo or not repo.is_dir():
-        return {}
-    own: dict[str, str] = {}
-    for f in config.malloy_files(repo):
-        raw = f.read_text()
-        lines = raw.splitlines()
-        for i, l in enumerate(lines):
-            g = GATE_TAG.search(l)
-            if not g:
-                continue
-            # On the source the next code line declares, else the one it sits in.
-            nxt = next((x for x in lines[i + 1:] if x.strip() and not x.strip().startswith("#")), "")
-            hit = SOURCE_DEF.search(nxt)
-            src = hit.group(1) if hit else source_at(raw, i + 1)
-            if src:
-                own.setdefault(src, f"a row-level gate (#({g.group(1)}))")
-        code = rules.code_only(raw)
-        heads = list(SOURCE_DEF.finditer(code))
-        for k, h in enumerate(heads):
-            seg = code[h.end():heads[k + 1].start() if k + 1 < len(heads) else len(code)]
-            if READS_GIVEN.search(seg):
-                own.setdefault(h.group(1), "a given it reads ($NAME)")
-    parents = {s: d.get("parent") for s, d in source_filters(repo).items()}
-    joins = model_joins(repo)
-    out = dict(own)
+    sources = declared_sources(repo)
+    out = {s: f"a row-level gate (#({d['gates'][0]}))" if d["gates"] else "a given it reads ($NAME)"
+           for s, d in sources.items() if d["gates"] or d["reads_given"]}
     changed = True
     while changed:
         changed = False
-        for s in set(parents) | set(joins):
+        for s, d in sources.items():
             if s in out:
                 continue
-            p = parents.get(s)
-            j = next((x for x in sorted(joins.get(s, set())) if x in out), None)
-            if p in out:
-                out[s], changed = f"it derives from {p}, which has {out[p]}", True
+            j = next((x for x in d["joins"] if x in out), None)
+            if d["parent"] in out:
+                out[s], changed = f"it derives from {d['parent'][1]}, which has {out[d['parent']]}", True
             elif j:
-                out[s], changed = f"it joins {j}, which has {out[j]}", True
-    return out
+                out[s], changed = f"it joins {j[1]}, which has {out[j]}", True
+    return by_name(out, sources)
 
 
 def model_text(repo: pathlib.Path | None) -> str:
@@ -714,7 +941,10 @@ def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
 # p -> {...}`: the source and the one it derives from (a connection's
 # `duckdb.table(...)` is not one).
 SOURCE_FROM = re.compile(r"\bsource:\s*(\w+)\s+is\s+\(?\s*(\w+)\b(\s*\.)?")
-IMPORT = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s+from\s+)?["']([^"']+)["']""", re.M)
+
+
+# A `where:` condition as written: to the next property of its block (`measure:`), or the block's end.
+_CONDITION = re.compile(r"""(?:"[^"]*"|'[^']*'|\{[^{}]*\}|(?!\b[a-z_]+\s*:(?!:))[^{}])*""")
 
 
 def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
@@ -723,7 +953,7 @@ def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
     to the package) and whether its own definition declares a `where:` at
     its top level (in its `extend {...}`, or in the query that defines it;
     a filtered measure's or a view's `where:` is nested deeper and does not
-    count). Read from the .malloy files, so an estimate."""
+    count), and those conditions as written (`filters`). Read from the .malloy files, so an estimate."""
     if not repo or not repo.is_dir():
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -733,6 +963,7 @@ def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
         for i, h in enumerate(heads):
             seg = text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
             depth, where = 0, False
+            filters: list[str] = []
             for tok in re.finditer(r"[{}]|\bwhere\s*:", seg):
                 if tok.group(0) == "{":
                     depth += 1
@@ -740,12 +971,13 @@ def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
                     depth -= 1
                 elif depth == 1:
                     where = True
+                    filters.append(" ".join(_CONDITION.match(seg, tok.end()).group(0).split()).rstrip(" ,;"))
             parent = h.group(2) if h.group(2) != h.group(1) and not h.group(3) else None
             # `by`: a query over the parent (`p -> {...}`) holds what that query returns; `extend` holds
             # every field of the parent.
             by = ("query" if re.match(r"\s*->", seg) else "extend") if parent else None
             out.setdefault(h.group(1), {"parent": parent, "file": f.relative_to(repo).as_posix(),
-                                        "where": where, "by": by})
+                                        "where": where, "filters": filters, "by": by})
     return out
 
 
@@ -762,17 +994,17 @@ def model_imports(repo: pathlib.Path | None, model_path: str | None) -> set[str]
     out = set()
     for m in IMPORT.finditer(text):
         try:
-            out.add((f.parent / m.group(1)).resolve().relative_to(repo.resolve()).as_posix())
+            out.add((f.parent / m.group(2)).resolve().relative_to(repo.resolve()).as_posix())
         except ValueError:
-            out.add(m.group(1))
+            out.add(m.group(2))
     return out
 
 
 def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None:
     """The first source up `source`'s derivation chain (not `source` itself)
-    whose definition declares a `where:`, with its file, when the target
-    model (set.json targetModelPath) neither is that file nor imports it
-    directly. Publisher then refuses every query the rollup answers,
+    whose definition declares a `where:` in a file that is not the target
+    model (set.json targetModelPath) and that it does not import directly,
+    with that file. Publisher then refuses every query the rollup answers,
     403 INHERITED_FILTER_UNVERIFIED (#2388), while the dry run says it
     serves; an `import` of that file in the target model is the fix."""
     defs = obj.get("source_filters") or {}
@@ -782,11 +1014,45 @@ def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None
     parent, seen = (defs.get(source) or {}).get("parent"), {source}
     while parent and parent not in seen and parent in defs:
         d = defs[parent]
-        if d["where"]:
-            return None if d["file"] == target or d["file"] in imports else (parent, d["file"])
+        if d["where"] and d["file"] != target and d["file"] not in imports:
+            return parent, d["file"]
         seen.add(parent)
         parent = d.get("parent")
     return None
+
+
+def edit_tables(before: dict[str, str], after: dict[str, str]) -> dict[str, list[tuple]]:
+    """The rollups and stored results two sets of model files (file -> text) declare: those in `before`, and those the
+    edit `added` or changed. Each is (kind, source, name, grain, its tags); the source is None where it is not known."""
+    def read(files: dict[str, str]) -> collections.Counter:
+        out: collections.Counter = collections.Counter()
+        for text in files.values():
+            for a in rules.table_annotations(text):
+                kind = "rollup" if a["tag"] in ROLLUP_TAGS else "answer" if a["on"] in ("view", "query") else None
+                if kind:
+                    g = GRAIN.search(a["payload"])
+                    grain = tuple(sorted(x.strip().strip("'\"") for x in next(filter(None, g.groups()), "").split(",")
+                                         if x.strip())) if g else ()
+                    out[kind, None if a["on"] == "query" else source_at(text, a["line"]), a["name"], grain,
+                        f"{a['tag']} {' '.join(a['tags'].split())}"] += 1
+        return out
+    was, now = read(before), read(after)
+    return {"before": list(was), "added": list(now - was)}
+
+
+def was_there(t: dict[str, Any], obj: dict[str, Any]) -> bool:
+    """Whether the model had this dry-run table before the edit, as it is now (edit_tables)."""
+    edit = obj.get("edit_tables")
+    if edit is None or t.get("tier") != "dry-run":
+        return False
+    defs, chain, at = obj.get("source_filters") or {}, {None}, t["source"]
+    while at and at not in chain:
+        chain.add(at)
+        at = (defs.get(at) or {}).get("parent")
+    # A rollup is told by its grain, a stored result by its name.
+    mine = {w: [d for d in edit[w] if d[0] == t["kind"] and d[1] in chain] for w in edit}
+    same = lambda d: d[3] == tuple(sorted(t.get("grain") or [])) if t["kind"] == "rollup" else d[2] == t.get("view")  # noqa: E731
+    return not mine["added"] or any(map(same, mine["before"])) and not any(map(same, mine["added"]))
 
 
 def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> None:
@@ -805,7 +1071,10 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
     - inherited_filter_unverified: a rollup on a source that inherits a
       `where:` from a file the target model does not import directly
       (inherited_filter). Only a prediction until Publisher #2388 ships, so
-      the table is not marked refused; the line names the import to add."""
+      the table is not marked refused; the line names the import to add. In
+      a package with an access gate the import is a person's to write, so a
+      table the edit adds is marked refused there. One that `was_there` may
+      serve another model file, and stays."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     joins = obj.get("joins") or {}
     stored = set(declared) | {t["source"] for t in tables if t.get("kind") == "materialized"}
@@ -818,13 +1087,20 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
         if hit:
             base, file = hit
             what = "a rollup" if t.get("kind") == "rollup" else "a stored result"
+            line = f"`import \"{file}\"` in {obj['target_model']}"
+            stays = bool(obj.get("gated_package")) and was_there(t, obj)
+            todo = (f"This was already here, so leave it as it is; a person should add {line}" if stays else
+                    f"The package has an access gate, so leave this table out, and suggest it and {line} together for a "
+                    f"person to write" if obj.get("gated_package") else f"Add {line}")
+            if obj.get("gated_package") and not stays:
+                t["verdict"] = "refused"
+                t["verdict_message"] = f"predicted refusal (inherited_filter_unverified): {todo}"
             t.setdefault("predicted_refusals", []).append({
                 "code": "inherited_filter_unverified",
                 "why": (f"{what} on {t['source']} inherits the where: of {base}, declared in {file}, "
                         f"which {obj['target_model']} does not import; Publisher answers its "
-                        f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). Add `import \"{file}\"` "
-                        f"in {obj['target_model']}"),
-                "fix": f'import "{file}"', "in": obj["target_model"]})
+                        f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). {todo}"),
+                "fix": f'import "{file}"', "in": obj["target_model"], "stays": stays})
         if t.get("kind") != "materialized":
             continue
         notes = []
@@ -841,17 +1117,37 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
             notes.append(("cross_connection_join",
                           f"a query on {t['source']} that joins {', '.join(live_joins)} runs live while "
                           f"{'it is' if len(live_joins) == 1 else 'they are'} not stored"))
+        over = sorted(readers_of(t["source"], tables, obj))
+        if over:
+            notes.append(("upstream_table_unusable",
+                          f"storing {t['source']} may stop {', '.join(over)}: Publisher then builds "
+                          f"{'it' if len(over) == 1 else 'each'} over the table of {t['source']}, and refuses it when "
+                          f"it reads something that table does not hold, such as a measure of {t['source']}. The dry "
+                          f"run says which"))
         if notes:
             t["predicted_refusals"] = [{"code": c, "why": w} for c, w in notes]
 
 
+def readers_of(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> set[str]:
+    """The stored results and rollups, the model's own and these tables', over a source that joins `source`."""
+    joins, declared = obj.get("joins") or {}, obj.get("declared") or {}
+    queries = (obj.get("model_definitions") or {}).get("queries") or {}
+    over = [(table_name(t), t.get("source")) for t in tables if t.get("kind") in ("rollup", "answer")]
+    for key in declared.get("results") or []:
+        kind, _, name = key.partition(":")
+        over.append((f"the stored {kind} {name}", name.partition(".")[0] if kind == "view"
+                     else (queries.get(name) or {}).get("source")))
+    over += [(f"the rollup of {s} by {', '.join(cols)}", s) for s, cols in declared.get("rollups") or []]
+    return {name for name, s in over if source in joins.get(s, set())}
+
+
 def stored_upstream(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> str | None:
     """The first source up `source`'s extends chain that is read from an
-    extract: the model declares its `storage=` (rewritten into an extract at
-    load) or its `#(extract)`, or `tables` (one option's) extracts it. None
+    extract: the model declares an `#(extract)` (`storage=` is retired and
+    fails the load, so only an older snapshot carries one), or `tables` (one option's) extracts it. None
     when no ancestor is. A stored table of `source` would read that extract,
     and Publisher refuses it: upstream_table_unusable for a declared
-    `storage=` parent, extract_reader_stored otherwise."""
+    storage parent, extract_reader_stored otherwise."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     extends = obj.get("extends") or {}
     in_lake = ({s for s, dest in declared.items() if dest} | extracted_sources(obj)
@@ -1044,7 +1340,14 @@ def proposed_tables(rows: list[dict[str, Any]],
         by_source.setdefault(r["shape"]["sourceName"], []).append(r)
     out, seen = [], set()
     cut: dict[str, list[list[str]]] = {}
+    refused = (obj or {}).get("gate_refusals") or {"extract": {}, "stored": {}}
+    skipped: dict[str, list[str]] = {"stored": [], "extract": []}      # each source once, for the report
+    if obj is not None:
+        obj["gate_skips"] = []
     for src, rs in sorted(by_source.items()):
+        if src in refused["stored"]:
+            skipped["stored"].append(src)
+            continue
         declared = (obj or {}).get("declared") or {}
         rollups = []
         for g, origin in lattice_grains(rs):
@@ -1072,8 +1375,11 @@ def proposed_tables(rows: list[dict[str, Any]],
     if obj is not None:
         obj["lattice_cut"] = cut
     declared = (obj or {}).get("declared") or {}
-    for src in sorted({s for r in live_by_source for s in joined_sources(r, obj or {})} - set(by_source)
-                      - set(declared.get("materialized") or {})):
+    also = {s for r in live_by_source for s in joined_sources(r, obj or {})}
+    skipped["stored"] += sorted((also - set(by_source)) & set(refused["stored"]))
+    if obj is not None:
+        obj["gate_skips"] = gate_lines(refused, **skipped)
+    for src in sorted(also - set(by_source) - set(refused["stored"]) - set(declared.get("materialized") or {})):
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
     if not as_extracts:
@@ -1086,9 +1392,14 @@ def proposed_tables(rows: list[dict[str, Any]],
         obj["extract_skips"] = why
     for t in extracts.propose(live, (obj or {}).get("extract_model") or extracts.read_model(None),
                               skip=extracted_sources(obj), why=why):
+        if t["source"] in refused["extract"]:
+            skipped["extract"].append(t["source"])
+            continue
         t["freshness_window_hours"] = window
         t["annotation"] = extracts.annotation(t, window)
         out.append(t)
+    if obj is not None:
+        obj["gate_skips"] = gate_lines(refused, **skipped)
     return out
 
 
@@ -1303,6 +1614,11 @@ def answer_tables(rows: list[dict[str, Any]], obj: dict[str, Any] | None = None)
     return stored_results(rows, [], {**(obj or {}), "stored_results": True}, every=True)
 
 
+def plain_names(code: str) -> str:
+    """Code with no backticks round a name that needs none: `` `orders` `` is `orders`."""
+    return re.sub(r"`([A-Za-z_]\w*)`", r"\1", code)
+
+
 VIEW_CALL = re.compile(r"^\s*run\s*:\s*([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)\s*$")
 QUERY_CALL = re.compile(r"^\s*run\s*:\s*([A-Za-z_]\w*)\s*$")
 
@@ -1374,7 +1690,7 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             skips.append(f"{r['qid']}: {served}")
             continue
         text = r.get("query") or ""
-        code = rules.code_only(text).strip()
+        code = plain_names(rules.code_only(text)).strip()
         src = r["shape"].get("sourceName")
         view, query = VIEW_CALL.match(code), QUERY_CALL.match(code)
         d: dict[str, Any] | None = None
@@ -1399,6 +1715,8 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             why = f"the model already stores {key.split(':', 1)[1]}"
         elif (d["nests"] if d else bool(NESTS.search(code))):
             why = "its result nests (nested_result)"
+        elif d["one_row"] if d else groups_by_nothing(code):
+            why = ONE_ROW_WHY
         elif r.get("givens") or (d["reads_given"] if d else bool(READS_GIVEN.search(code))):
             why = "it reads a given (reads_given)"
         elif src in gated:
@@ -1625,7 +1943,7 @@ def stored_view_answers(tables: list[dict[str, Any]], rows: list[dict[str, Any]]
         if t.get("kind") != "answer" or t.get("tier") != "dry-run":
             continue
         for r in rows:
-            code = rules.code_only(rewritten.get(r["qid"], r.get("query") or "")).strip()
+            code = plain_names(rules.code_only(rewritten.get(r["qid"], r.get("query") or ""))).strip()
             v, q = VIEW_CALL.match(code), QUERY_CALL.match(code)
             hit = ((t["form"] == "view" and v and (v.group(1), v.group(2)) == (t["source"], t["view"]))
                    or (t["form"] == "query" and q and q.group(1) == t["view"]))
@@ -1916,8 +2234,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         fail = extracts.fails(r, model, extracted, joined_sources(r, obj)) if extracted else None
         if fail:
             failing.append(r["qid"])
-        elif src in extracted:
-            hit = extracted[src]
+        elif extracted:
+            # Its own copy, or the copy of the source it extends.
+            hit = extracted.get(extracts.copy_read(src, model, extracted) or "")
         evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
         gap, probed_out = (obj.get("probe_gaps") or {}).get(str(src)), False
         for t in [] if (fail or hit) else routed:
@@ -1946,6 +2265,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         already = rules.kind(r) not in (rules.LIVE, None)
         ms = r["median_ms"]
         cache = 0.0 if already else costmodel.cache_rate(r, obj)
+        missing = None      # why the table that answers it has no forecast
         # A table would have answered it but for the probe: say so, so the
         # report never calls it unknown.
         collation = f"probe: {gap}" if probed_out and not hit else None
@@ -1955,6 +2275,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         if hit and not already:
             f = costmodel.read_forecast(hit, {**r, "today_ms": was}, obj)
             new, lo, hi, method = f["ms"], f["low"], f["high"], f["method"]
+            missing = f.get("cannot_tell")
             # Whether the table compares this query's strings as the
             # warehouse does is known only from a replay in which a built
             # table of its kind answered it. Otherwise the stored read is
@@ -2016,7 +2337,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                                       else rules.kind(r)),
                       "table": (table_name(hit) if hit and not already
                                 else (r.get("served_by") or {}).get("tableId")),
-                      "why_not": None if hit or already else why})
+                      "why_not": None if hit or already else why,
+                      "cannot_tell": missing})
 
     def objective_value(xs: list[tuple[float, int]]) -> float | None:
         # `latency` ranks on several numbers (latency_key); its one stored
@@ -2160,6 +2482,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                  if obj.get("targets") else [])
     if obj["objective"] == "targets":
         why_not += domains.misses(by_domain)
+    blind = sum(bool(p["cannot_tell"]) for p in preds)
     option = {
         "option": label,
         "kind": ",".join(sorted({t["kind"] for t in tables})) or "none",
@@ -2192,8 +2515,10 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # Each surface the workload names: its p95, slow share and open time.
         "surfaces": surface_rows(rows, preds, obj),
         "mean_after_ms": round(sum(ms * c for ms, c in after) / runs, 1),
-        # Queries forecast faster by more than the noise band.
-        "faster_queries": sum(1 for p in preds if p["predicted_ms"] < p["before_ms"] * (1 - band)),
+        # Queries forecast faster by more than the noise band; None when no
+        # query a table answers has a forecast, which is not "0 faster".
+        "faster_queries": (None if blind and blind == sum(1 for p in preds if p["covered"]) else
+                           sum(1 for p in preds if p["predicted_ms"] < p["before_ms"] * (1 - band))),
         "saved_ms_per_day": round(saved, 1),
         # Building is a limit (max_build_ms_per_day), never subtracted from
         # the time saved: one build a day serves every run of every query.
@@ -2256,6 +2581,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # a query still over max_query_ms may be fixed by adding one.
         "blocked": [w for w in why_not if "max_query_ms" not in w and not w.startswith("domain ")],
         "domains": by_domain,
+        # What is missing to forecast the queries whose table has no forecast: their time above is today's, which is
+        # not a gain of nothing. `queries` of them, of `covered`.
+        "cannot_tell": ({"queries": blind,
+                         "missing": sorted({p["cannot_tell"] for p in preds if p["cannot_tell"]})}
+                        if blind else None),
     }
     option.update(tradeoff(option, serving, preds, obj))
     return option, preds
@@ -2672,7 +3002,8 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     first), feasible ones before the rest:
 
     - `baseline`: today, every query as it is answered now;
-    - each table alone, and every table together;
+    - each table alone, every extract together (`all-extracts`), and every
+      table together (`all`);
     - `fastest`: the lowest objective within every limit set;
     - `fastest-100`, `fastest-110`, `fastest-150`: the same, spending at most
       100%, 110% and 150% of today's cost, when no budget is set, so a person
@@ -2693,6 +3024,17 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         sets.append(("candidate", tables, None))
     else:
         sets += [(option_label(t), [t], None) for t in tables]
+        # An extract joined to a live table fails, so extracts are scored
+        # together too, apart from the warehouse tables they cannot be mixed
+        # with.
+        copies = [t for t in tables if t["kind"] == extracts.KIND]
+        if len(copies) > 1:
+            # A source that extends an extracted one reads its copy, so its own extract is left out when no more
+            # queries fail without it.
+            few = extracts.least(copies, obj.get("extract_model") or {})
+            fails = lambda ts: score(rows, ts, obj, "all-extracts")[0]["queries_failing"]  # noqa: E731
+            sets.append(("all-extracts", few if len(few) == len(copies) or fails(few) <= fails(copies) else copies,
+                         None))
         if len(tables) > 1:
             sets.append(("all", tables, None))
     failed: list[tuple[str, str]] = []
@@ -2774,6 +3116,11 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             continue
         opts.append({**score(rows, [], obj, name)[0], "feasible": False,
                      "why_not": how, "how_found": how})
+    # A search that chose nothing because no table had a forecast cannot tell either.
+    unknown = sorted({m for o in opts for m in (o.get("cannot_tell") or {}).get("missing") or []})
+    for o in opts:
+        if unknown and not o["feasible"] and not o.get("tables"):
+            o["cannot_tell"] = {"queries": 0, "missing": unknown}
     preds = [p for (_, ps), _ in got for p in ps]
     lead = "cheapest" if targets else "fastest"
     opts.sort(key=lambda o: (not o["feasible"] and o["option"] != "closest", o["option"] != lead,
@@ -3211,9 +3558,25 @@ DOMAIN_COLUMNS = ["option", "domain", "serving", "freshness_hours", "tail_ms", "
                   "option_usd_per_day", "price_basis", "meets", "why_not", "closest", "chosen"]
 
 
+# What an option with no forecast leaves empty in options.csv: its numbers are
+# today's times, which would read as "no change".
+FORECAST_COLUMNS = ("objective_after", "objective_low", "objective_high", "p50_after_ms", "p95_after_ms",
+                    "slow_share_after", "saved_ms_per_day", "faster_queries")
+
+
+def no_forecast(o: dict[str, Any]) -> bool:
+    """Whether an option's times are today's: no table has a forecast for any query it answers."""
+    return bool(o.get("cannot_tell")) and o["cannot_tell"]["queries"] in (0, o["covered"])
+
+
 def write_csvs(dir_: pathlib.Path, sim: dict[str, Any]) -> None:
-    for name, cols, rows in (("options.csv", OPTION_COLUMNS, sim["options"]),
-                             ("predictions.csv", PREDICTION_COLUMNS, sim["predictions"]),
+    stored = {**sim, "options": [{**o, **dict.fromkeys(FORECAST_COLUMNS)}
+                                 if no_forecast(o) else o
+                                 for o in sim["options"]],
+              "predictions": [{**p, "predicted_ms": None} if p.get("cannot_tell") else p
+                              for p in sim["predictions"]]}
+    for name, cols, rows in (("options.csv", OPTION_COLUMNS, stored["options"]),
+                             ("predictions.csv", PREDICTION_COLUMNS, stored["predictions"]),
                              ("domains.csv", DOMAIN_COLUMNS, domain_rows(sim))):
         with (dir_ / name).open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -3245,76 +3608,6 @@ def write_package(dir_: pathlib.Path, sim: dict[str, Any]) -> pathlib.Path:
         for a in sim["assumptions"]:
             w.writerow(["assumption", a])
     return pkg
-
-
-def history_options(sim: dict[str, Any], named: list[str] | None = None) -> list[str]:
-    """The options worth keeping as forecasts: the baseline and what the
-    chooser picked (an option with `how_found`), plus any named. A forecast
-    of every single-table candidate would bury the ones a change ships."""
-    names = {o["option"] for o in sim["options"]}
-    unknown = sorted(set(named or []) - names)
-    if unknown:
-        raise SystemExit(f"Invalid --history-option {', '.join(unknown)}: {sim['label']} has no such "
-                         f"option. Fix: one of {', '.join(sorted(names))}")
-    return [o["option"] for o in sim["options"]
-            if o["option"] == "baseline" or o.get("how_found") or o["option"] in (named or [])]
-
-
-def history_rows(sim: dict[str, Any], package: str | None, at: str,
-                 options: list[str] | None = None) -> tuple[list, list]:
-    """The simulation as forecast history: one prod_queries row per run of
-    each query a day (a query that ran 3 times is 3 rows) and one
-    prod_table_builds row per build a day, each with `scenario`
-    <simulation>:<option>. The history model reads them with the same
-    measures as what happened, so a forecast and its outcome compare in one
-    query, and every existing view still reads only `actual` rows."""
-    queries, builds = [], []
-    for o in sim["options"]:
-        if options is not None and o["option"] not in options:
-            continue
-        scenario = f"{sim['label']}:{o['option']}"
-        for p in (p for p in sim["predictions"] if p["option"] == o["option"]):
-            for i in range(int(p.get("count") or 1)):
-                queries.append({
-                    "execution_id": f"pred|{scenario}|{p['qid']}|{i}", "at": at,
-                    "package": package, "source": p.get("source"), "origin": "forecast",
-                    "served_by": p.get("answered_by"), "table_id": p.get("table"),
-                    "duration_ms": p["predicted_ms"], "low_ms": p.get("low_ms"),
-                    "high_ms": p.get("high_ms"),
-                    "bytes_scanned": p.get("bytes"),
-                    # A query an extract cannot answer fails: 409 or 400, never live.
-                    "status": "error" if p.get("fails") else "ok",
-                    # Where the query ran: where its table lives.
-                    "engine": rules.LAKE if p.get("ran_on") == LAKE else rules.WAREHOUSE,
-                    "shape_key": p["qid"], "scenario": scenario})
-        per_day = o.get("refreshes_per_day") or 0
-        for b in o.get("builds") or []:
-            for i in range(max(1, math.ceil(per_day))):
-                builds.append({
-                    "build_id": f"pred|{scenario}|{b['table']}|{i}", "package": package,
-                    "table_id": b["table"], "source": b["source"], "kind": b["kind"],
-                    "grain": b["grain"], "started_at": at, "build_ms": b["ms"],
-                    "bytes_scanned": b["bytes"], "status": "ok",
-                    "storage_destination": rules.LAKE if b.get("location") == LAKE else None,
-                    "scenario": scenario})
-    return queries, builds
-
-
-def to_history(cfg: Any, sim: dict[str, Any], at: str,
-               named: list[str] | None = None) -> tuple[int, int]:
-    """Append the simulation's forecast rows to the set's history tables.
-    Rows are keyed by simulation, option and query, so writing the same
-    simulation again adds nothing."""
-    from optimization_package import APPENDED, append, install_for, read
-    data = install_for(cfg)
-    q, b = history_rows(sim, cfg.get("model", "package"), at, history_options(sim, named))
-    counts = []
-    for table, key, rows in (("prod_queries", "execution_id", q), ("prod_table_builds", "build_id", b)):
-        have = {r[key] for r in read(data / f"{table}.csv")}
-        new = [r for r in rows if r[key] not in have]
-        append(data / f"{table}.csv", APPENDED[table][2], new)
-        counts.append(len(new))
-    return counts[0], counts[1]
 
 
 def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None,
@@ -3419,6 +3712,8 @@ def report(sim: dict[str, Any]) -> str:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
     for t in sim.get("row_grain_rollups") or []:
         lines.append(f"rollup not proposed: {t['why']}")
+    for t in sim.get("narrow_copies") or []:
+        lines.append(f"stored copy not proposed: {t['why']}")
     for t in sim.get("uncounted_rollups") or []:
         lines.append(f"rollup rows unknown: {t['source']} by {', '.join(t['grain'])} could not be counted"
                      + (f" (at most its source's {t['rows_at_most']:,} rows)"
@@ -3427,6 +3722,8 @@ def report(sim: dict[str, Any]) -> str:
     lines += collation_lines(sim.get("collation"))
     for w in sim.get("extract_skips") or []:
         lines.append(f"extract not proposed: {w}")
+    for w in sim.get("gate_skips") or []:
+        lines.append(f"not proposed (access gate): {w}")
     for src, grains in sorted((sim.get("lattice_cut") or {}).items()):
         lines.append(f"rollup candidates on {src}: the cap of {LATTICE_CAP} a source cut {len(grains)} "
                      f"(covering the least live time): " + "; ".join(", ".join(g) for g in grains[:6])
@@ -3468,6 +3765,17 @@ def report(sim: dict[str, Any]) -> str:
               if x.get("warehouse_bytes_per_day") is None
               else f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned")
         name = x["option"] + (f" (= {', '.join(x['also'])})" if x.get("also") else "")
+        blind = x.get("cannot_tell")
+        why = f"  ({x['why_not']})" if x["why_not"] else ""
+        if no_forecast(x):
+            now = (f"p50 {span(x['p50_before_ms'])}, p95 {span(x['p95_before_ms'])}" if latency
+                   else f"{o['objective']} {x['objective_before']}")
+            lines.append(f"  ?   {name:<40} cannot tell: {'; '.join(blind['missing'])}. Today {now}; "
+                         f"{x['covered']} queries would be answered by a table{why}")
+            continue
+        if blind:
+            why = (f"; cannot tell for {blind['queries']} of them, counted above at today's time: "
+                   f"{'; '.join(blind['missing'])}{why}")
         if latency:
             size = f", stores {x['stored_bytes'] / 1e9:.3g} GB" if x.get("stored_bytes") else ""
             build = ("" if not x.get("tables") else
@@ -3481,14 +3789,14 @@ def report(sim: dict[str, Any]) -> str:
                          f"p95 {span(x['p95_before_ms'])} -> {span(x['p95_after_ms'])}, "
                          f"over {span(x['slow_query_ms'])}: {x['slow_share_before']:.0%} -> "
                          f"{x['slow_share_after']:.0%} of runs; {x['faster_queries']} faster, "
-                         f"{x['covered']} answered by a table{build}{usd}"
-                         + (f"  ({x['why_not']})" if x["why_not"] else ""))
+                         f"{x['covered']} answered by a table{build}{usd}{why}")
             continue
         lines.append(f"  {'ok ' if x['feasible'] else 'NO '} {name:<40} "
                      f"{o['objective']} {x['objective_before']} -> {x['objective_after']}{band}, "
-                     f"{x['covered']} queries answered by a table{gb}{usd}"
-                     + (f"  ({x['why_not']})" if x["why_not"] else ""))
+                     f"{x['covered']} queries answered by a table{gb}{usd}{why}")
     best = next((x for x in sim["options"] if is_option(x, "fastest") and x["feasible"]), None)
+    if sim.get("beyond_fastest"):
+        lines += ["", sim["beyond_fastest"]]
     if latency:
         if best and best.get("tables"):
             lines += ["", "fastest stores or builds: " + "; ".join(
@@ -3496,7 +3804,9 @@ def report(sim: dict[str, Any]) -> str:
                 for t in best["tables"])]
         elif any(x.get("tables") for x in sim["options"]):
             lines += ["", "fastest is the model as it is: no table here is forecast to make a query faster by "
-                          "more than the noise band within the limits. Each option above says why."]
+                          "more than the noise band within the limits. Each option above says why."
+                      + (" An option marked ? is not ruled out: its time is unknown."
+                         if any(x.get("cannot_tell") for x in sim["options"]) else "")]
         lines += per_query(sim, best["option"] if best else "fastest")
     lines += surface_lines(best)
     lines += pareto_lines(sim.get("pareto"), latency)
@@ -3525,14 +3835,19 @@ def report(sim: dict[str, Any]) -> str:
         for r in stuck[:12]:
             c = copies.get(r["qid"])
             said = ("" if not c else
+                    f". A stored copy of {c['source']}: cannot tell: {c['cannot_tell']}" if c.get("cannot_tell") else
                     f". A stored copy of {c['source']}: {span(c['before_ms'])} -> {span(c['predicted_ms'])} "
                     f"({c['method']})" if c["covered"] else
                     f". A stored copy of {c['source']} alone does not answer it: {c['why_not']}")
             lines.append(f"  {r['qid']}: {r['why']}{said}")
+    lines += lookups.lines(sim.get("lookups") or [])
+    lines += access_gates.lines(sim.get("blocked_sources") or [])
+    lines += shared_keys.lines(sim.get("shared_keys") or [], ROW_GRAIN_SHARE)
     for x in sim["options"]:
         if x.get("how_found") and x["option"] in ("fastest", "cheapest"):
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
+    lines[1:1] = filter(None, (serving_line(o), freshness_line(o)))
     if calibration(o):
         # Second, after the goal: a forecast on the built-in speeds is read
         # with that in mind, not found at the end.
@@ -3625,6 +3940,22 @@ def is_option(o: dict[str, Any], name: str) -> bool:
     return o.get("option") == name or name in (o.get("also") or [])
 
 
+def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
+                   slow: float, band: float, blocked: list[dict[str, Any]] = ()) -> str | None:
+    """The key more slow runs share, or the source an access gate blocks that more of them read, than `fastest` speeds
+    up beyond the noise band, in words (shared_keys, access_gates). None when there is none, or `fastest` is not
+    feasible. With no table to propose there is no `fastest`, and nothing is sped up."""
+    best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
+    if not best and any(is_option(o, "fastest") for o in opts) or not (shared or blocked):
+        return None
+    runs = [(p["count"], p["predicted_ms"] < p["before_ms"] * (1 - band)) for p in preds
+            if best and p["option"] == best["option"] and p["before_ms"] > slow]
+    sped_up = sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1)
+    said = ". ".join(filter(None, (access_gates.beyond_fastest(blocked, sped_up),
+                                   shared_keys.beyond_fastest(shared, sped_up, ROW_GRAIN_SHARE)))) or None
+    return said if best or not said else said.replace("fastest speeds up 0%", "no table proposed speeds up any")
+
+
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
     """One option's forecast for each query, slowest today first: what the
     pull request or the reply quotes."""
@@ -3635,7 +3966,8 @@ def per_query(sim: dict[str, Any], option: str) -> list[str]:
     out = ["", f"{option}, query by query (today -> forecast, low to high; what would answer it):"]
     for p in preds:
         moved = p["predicted_ms"] != p["before_ms"]
-        out.append(f"  {p['qid'][:40]:40s} {span(p['before_ms']):>9} -> {span(p['predicted_ms']):>9}"
+        after = "cannot tell" if p.get("cannot_tell") else span(p["predicted_ms"])
+        out.append(f"  {p['qid'][:40]:40s} {span(p['before_ms']):>9} -> {after:>9}"
                    + (f" ({span(p['low_ms'])} to {span(p['high_ms'])})" if moved else "")
                    + (f"  {p['answered_by']}: {p['method']}" if p["covered"] else
                       f"  live: {p['why_not'] or 'no table in this option answers it'}"))
@@ -3646,11 +3978,40 @@ def per_query(sim: dict[str, Any], option: str) -> list[str]:
 # a stored copy is read. Their built-in values were measured on one data set
 # (costmodel.py says which), so a forecast on them is not calibrated.
 SPEED_KEYS = ("table_read_ms", "stored_scan_rows_per_second", "stored_distinct_rows_per_second")
-NOT_CALIBRATED = ("NOT CALIBRATED: the forecast reads tables at the built-in speeds (table_read_ms, "
-                  "stored_scan_rows_per_second, stored_distinct_rows_per_second), measured on one data set, "
-                  "and its build times are a guess. Run --check against a replay of a built option, then "
+NOT_CALIBRATED = ("NOT CALIBRATED: how fast this target reads a stored table was never measured. A small table is "
+                  "forecast at the built-in table_read_ms, measured on one data set; a large one is not forecast; "
+                  "and build times are a guess. Run --check against a replay of a built option, then "
                   "--calibrate with what it wrote, or set those speeds in [performance] from a measurement "
                   "of this target")
+
+
+SERVING_MEANS = {
+    "warehouse": "#(materialize) and #(rollup) tables in the owner's own warehouse, and no extract",
+    "lake": "#(extract) copies in the managed lake, and no table in the owner's warehouse",
+    "either": "#(materialize) and #(rollup) tables in the owner's own warehouse, and #(extract) copies in the "
+              "managed lake"}
+
+
+def serving_line(obj: dict[str, Any]) -> str | None:
+    """Which `serving` the options were built under, what it allows, and
+    whether the set says it or it is the default."""
+    if obj.get("table_storage") not in SERVING_MEANS:
+        return None
+    mode = obj["table_storage"]
+    return (f"serving = \"{mode}\"" + ("" if obj.get("table_storage_set") else " (ASSUMED: eval.toml does not say)")
+            + f": {SERVING_MEANS[mode]}"
+            + ("" if obj.get("table_storage_set") else ". Ask the owner where tables may live, and set "
+               "[performance] serving to warehouse, lake or either"))
+
+
+def freshness_line(obj: dict[str, Any]) -> str | None:
+    """How old stored data may be under these options, and whether the set says it or it is the default."""
+    if "freshness_set" not in obj:
+        return None
+    return (f"freshness_hours = {obj['max_staleness_hours']:g}"
+            + ("" if obj["freshness_set"] else " (ASSUMED: eval.toml does not say)")
+            + ": how old a stored answer may be"
+            + ("" if obj["freshness_set"] else ". Ask the owner, and set [performance] freshness_hours"))
 
 
 def calibration(obj: dict[str, Any]) -> str | None:
@@ -3668,15 +4029,12 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          "(--measured); a table of at most "
          f"{obj.get('small_table_rows') or costmodel.SMALL_TABLE_ROWS:,.0f} rows in "
          f"table_read_ms = {obj['table_read_ms']:g} ms; a larger stored copy of a source from its rows "
-         "(--count-rows) at "
-         f"{obj.get('stored_scan_rows_per_second') or costmodel.STORED_SCAN_ROWS_PER_SECOND:,.0f} rows a "
-         "second, or "
-         f"{obj.get('stored_distinct_rows_per_second') or costmodel.STORED_DISTINCT_ROWS_PER_SECOND:,.0f} "
-         "for a distinct count, within 4 times either way (rows a second: "
-         f"{costmodel.read_speed_source(obj, 'stored_scan_rows_per_second')}; for a distinct count: "
-         f"{costmodel.read_speed_source(obj, 'stored_distinct_rows_per_second')}; set "
-         "stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is "
-         "measured); any other large table, unmeasured, at its live time (no gain)"),
+         "(--count-rows), within 4 times either way, only at a speed measured on this target ("
+         + "; ".join(f"{what}: {obj[k]:,.0f} rows a second, {costmodel.read_speed_source(obj, k)}" if obj.get(k)
+                     else f"{what}: not known, set {k} once a copy is measured"
+                     for what, k in (("a scan", "stored_scan_rows_per_second"),
+                                     ("a distinct count", "stored_distinct_rows_per_second")))
+         + "). Any other large table has no forecast: build it and measure"),
         ("Publisher cannot simulate a read of a stored source: its dry run says whether the table "
          "would build and serve and how large it would be, not how long a query on it takes or how "
          "long its build runs. Both are measured over the built table: locally on a direct "
@@ -3757,102 +4115,310 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
     return out
 
 
+COUNT_GIVENS = 3        # how many of a gated source's given values a count is asked for
+
+
+def differs_by_given(source: str, obj: dict[str, Any] | None) -> bool:
+    """Whether the rows a caller sees of `source` depend on its givens; assumed so with no model text to read."""
+    gated = (obj or {}).get("gated_sources")
+    return gated is None or source in gated
+
+
+def given_sets(rows: list[dict[str, Any]], source: str,
+               obj: dict[str, Any] | None = None) -> tuple[list[dict[str, Any] | None], int]:
+    """The givens to count `source` with, and how many different ones its queries carry. A source with an access
+    gate refuses a query that carries none (403), and shows each caller its own rows, so it is counted for the
+    COUNT_GIVENS values that run most. Any other source holds the same rows for every one, so one does."""
+    runs: dict[str, int] = {}
+    for r in rows:
+        if (r.get("shape") or {}).get("sourceName") == source or source in joined_sources(r, obj or {}):
+            k = json.dumps(r.get("givens") or None, sort_keys=True)
+            runs[k] = runs.get(k, 0) + (r.get("count") or 1)
+    sets = [json.loads(k) for k in sorted(runs, key=lambda k: (k == "null", -runs[k], k))] or [None]
+    varies = len(sets) > 1 and differs_by_given(source, obj)
+    return sets[:COUNT_GIVENS if varies else 1], len(sets) if varies else 1
+
+
+def givens_said(sets: list[dict[str, Any] | None], of: int, source: str, obj: dict[str, Any] | None) -> str:
+    """Which given values a count was asked for, in words, or "" when no value matters."""
+    if not differs_by_given(source, obj):
+        return ""
+    said = "; ".join(" ".join(f"{k}={json.dumps(v)}" for k, v in sorted(g.items())) if g else "no givens" for g in sets)
+    return "" if sets == [None] else f"counted with {said}" + (f", {len(sets)} of {of} given values" if of > 1 else "")
+
+
+def first_where(text: str | None, source: str) -> str | None:
+    """The condition a query's first stage reads its source under: its `where:` as written, "" with none. None when
+    the text does not show it (a named view, a refinement, a query on another name)."""
+    code = rules.code_only(text or "")
+    m = re.match(rf"\s*run\s*:\s*{re.escape(source)}\s*->\s*\{{", code)
+    if not m:
+        return None
+    depth, at, body = 0, m.end(), code[m.end():]
+    marks: list[tuple[int, int, str]] = []          # each clause of the stage itself: start, end of its head, name
+    for tok in re.finditer(r"'(?:[^'\\]|\\.)*'|[{}()\[\]]|\b([a-z_]+)\s*:(?!:)", body):
+        if tok.group(0) in ("{", "(", "["):
+            depth += 1
+        elif tok.group(0) in ("}", ")", "]"):
+            if depth == 0:
+                at = tok.start()
+                break
+            depth -= 1
+        elif tok.group(1) and depth == 0:
+            marks.append((tok.start(), tok.end(), tok.group(1)))
+    else:
+        return None
+    ends = [x[0] for x in marks[1:]] + [at]
+    return ", ".join(body[s:e].strip().rstrip(";,").strip() for (_, s, n), e in zip(marks, ends) if n == "where")
+
+
+def grain_groups(source: str, grain: list[str], per_group: str, over: str) -> list[str]:
+    """The queries, best first, that group `source` by `grain`, work out `per_group` for each group, then `over`
+    the groups, in one row.
+
+    The grain is declared as dimensions in a refinement of the source (`run: s extend { dimension: g0__ is SUB_ID }
+    -> {...}`): a grain often holds a raw column a distinct count reads (`count(SUB_ID)`), which an `internal: *`
+    model hides from a query's `group_by` (400 "'SUB_ID' is internal") but lets an extension of the source use. A
+    server that refuses the refinement is asked the plain `group_by` next."""
+    names = ", ".join(f"g{i}__" for i in range(len(grain)))
+    by = ", ".join(f"g{i}__ is {g}" for i, g in enumerate(grain))
+    return [f"run: {source} extend {{ dimension: {by} }} -> {{ group_by: {names}; aggregate: {per_group} }} "
+            f"-> {{ aggregate: {over} }}",
+            f"run: {source} -> {{ group_by: {by}; aggregate: {per_group} }} -> {{ aggregate: {over} }}"]
+
+
+class Counter:
+    """Asks the live server a count, one row an answer. `known` keeps each answer by its question, in `cache`."""
+
+    def __init__(self, cfg: Any, rows: list[dict[str, Any]], cache: pathlib.Path | None,
+                 obj: dict[str, Any] | None) -> None:
+        self.cfg, self.rows, self.cache, self.obj = cfg, rows, cache, obj
+        self.known: dict[str, Any] = json.loads(cache.read_text()) if cache and cache.is_file() else {}
+        self.model_of: dict[str, Any] = {}
+        for r in rows:
+            src = (r.get("shape") or {}).get("sourceName")
+            if src and src not in self.model_of:
+                self.model_of[src] = r.get("modelPath")
+        # A source read only through a join is counted through the model file of
+        # a query that joins it.
+        for r in rows:
+            for src in joined_sources(r, obj or {}):
+                self.model_of.setdefault(src, r.get("modelPath"))
+        # Any other source is asked through the model most queries use: a package may have no index.malloy.
+        used = collections.Counter(r["modelPath"] for r in rows if r.get("modelPath"))
+        self.model = used.most_common(1)[0][0] if used else "index.malloy"
+
+    def ask(self, source: str, tries: list[str], givens: dict[str, Any] | None,
+            errs: list[str]) -> dict[str, Any] | None:
+        """The first row the first of `tries` that runs answers, or None, each reason in `errs`. An answer with no
+        row in it (a body rows_from_result could not read) is a failed count, never a count of None."""
+        import publisher_rest  # noqa: E402
+        for q in tries:
+            try:
+                got = publisher_rest.query(self.cfg.model_publisher(), self.cfg.get("model", "environment"),
+                                           self.cfg.get("model", "package"),
+                                           self.model_of.get(source) or self.model, q, givens=givens)
+            except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
+                body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
+                errs.append(f"{str(e)[:200]} {body}".strip())
+                continue
+            if got and isinstance(got[0], dict) and all(v is not None for v in got[0].values()):
+                return got[0]
+            errs.append("the answer held no row count")
+        return None
+
+    def key(self, *parts: Any, givens: dict[str, Any] | None = None) -> str:
+        return "|".join([str(self.cfg.get("model", "package")), *map(str, parts),
+                         *([json.dumps(givens, sort_keys=True)] if givens else [])])
+
+    def save(self) -> None:
+        if self.cache:
+            self.cache.parent.mkdir(parents=True, exist_ok=True)
+            self.cache.write_text(json.dumps(self.known, indent=1, sort_keys=True) + "\n")
+
+
 def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                cache: pathlib.Path | None = None, obj: dict[str, Any] | None = None) -> list[str]:
     """Count each candidate table's rows with one one-row query on the live
-    source: the groups of a rollup's grain, or the source's rows for a stored
+    source: the groups of a rollup's grain (grain_groups), or the source's rows for a stored
     copy. Each count scans about what the build would, so it is not free: a
-    count is kept in `cache` (by package, source and grain) and not repeated.
+    count is kept in `cache` (by package, source, grain and givens) and not repeated.
     Delete the file to count again after the data changes. Sets `rows` on
     each table; returns what failed.
 
-    The grain is declared as dimensions in a refinement of the source
-    (`run: s extend { dimension: g0__ is SUB_ID } -> {...}`): a grain often
-    holds a raw column a distinct count reads (`count(SUB_ID)`), which an
-    `internal: *` model hides from a query's `group_by` (400 "'SUB_ID' is
-    internal") but lets an extension of the source use. A server that refuses
-    the refinement is asked the plain `group_by` next.
+    A count carries the workload's givens (given_sets). A gated source counted for some of its callers holds at
+    least the most any of them sees, and `rows_method` says which were asked. The one query that counts a stored
+    copy also counts the rows each live query on it reads (`reads`), which narrow_copies compares.
 
-    A grain neither form can count (a `private` field, which not even an
+    A grain no form can count (a `private` field, which not even an
     extension may use) has rows unknown, never its source's rows: taking the
     source's rows as its own made row_grain_rollups drop it as a row-grain
     rollup, when its groups may be far fewer. The source's rows are kept as
     `rows_at_most`. A table whose count failed is marked `rows_count_failed`,
     so it is never taken for a small one, and is in what this returns."""
-    known: dict[str, Any] = json.loads(cache.read_text()) if cache and cache.is_file() else {}
-    sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
-    import publisher_rest  # noqa: E402
-    model_of = {}
-    for r in rows:
-        src = (r.get("shape") or {}).get("sourceName")
-        if src and src not in model_of:
-            model_of[src] = r.get("modelPath")
-    # A source read only through a join is counted through the model file of
-    # a query that joins it.
-    for r in rows:
-        for src in joined_sources(r, obj or {}):
-            model_of.setdefault(src, r.get("modelPath"))
+    c = Counter(cfg, rows, cache, obj)
     failed = []
     for t in tables:
         if t.get("rows") is not None:
             continue
-        grain = t.get("grain") or []
-        key = "|".join([str(cfg.get("model", "package")), t["kind"], t["source"], *grain])
-        # An entry an older count wrote when the grain could not be counted
-        # holds its source's rows, not the grain's: count it again.
-        if key in known and not (isinstance(known[key], dict)
-                                 and "could not be counted" in str(known[key].get("method"))):
-            got = known[key] if isinstance(known[key], dict) else {"rows": known[key]}
-            t["rows"] = got.get("rows")
-            t["rows_method"] = f"{got.get('method') or 'counted'} (cached)"
-            continue
-        whole = f"run: {t['source']} -> {{ aggregate: rows__ is count() }}"
-        tries = [whole]
-        if t["kind"] == "rollup" and grain:
-            names = ", ".join(f"g{i}__" for i in range(len(grain)))
-            by = ", ".join(f"g{i}__ is {g}" for i, g in enumerate(grain))
-            tries = [f"run: {t['source']} extend {{ dimension: {by} }} -> {{ group_by: {names}; "
-                     f"aggregate: n__ is count() }} -> {{ aggregate: rows__ is count() }}",
-                     f"run: {t['source']} -> {{ group_by: {by}; aggregate: n__ is count() }} "
-                     f"-> {{ aggregate: rows__ is count() }}"]
-        errs = []
-
-        def ask(q: str) -> Any:
-            """The count `q` answers, or None (the reason in `errs`). An
-            answer with no count in it (a body rows_from_result could not
-            read) is a failed count, never a count of None."""
-            try:
-                got = publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
-                                           cfg.get("model", "package"),
-                                           model_of.get(t["source"]) or "index.malloy", q)
-            except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
-                body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
-                errs.append(f"{str(e)[:200]} {body}".strip())
-                return None
-            n = got[0].get("rows__") if got and isinstance(got[0], dict) else None
-            if n is None:
-                errs.append("the answer held no row count")
-            return n
-        for q in tries:
-            got = ask(q)
-            if got is not None:
-                t["rows"] = got
+        src, grain = t["source"], t.get("grain") or []
+        whole = f"run: {src} -> {{ aggregate: rows__ is count() }}"
+        rollup = t["kind"] == "rollup" and bool(grain)
+        sets, of = given_sets(rows, src, obj)
+        counts, errs, cached = [], [], True
+        for givens in sets:
+            wheres = {} if t["kind"] != "materialized" else {
+                str(r["qid"]): w for r in rows if rules.kind(r) == rules.LIVE
+                and (r.get("shape") or {}).get("sourceName") == src and (of == 1 or (r.get("givens") or None) == givens)
+                for w in [first_where(r.get("query"), src)] if w is not None}
+            key = c.key(t["kind"], src, *grain, givens=givens)
+            got = c.known.get(key)
+            # An entry an older count wrote when the grain could not be counted
+            # holds its source's rows, not the grain's: count it again.
+            if isinstance(got, dict) and "could not be counted" in str(got.get("method")):
+                got = None
+            got = got if isinstance(got, dict) or got is None else {"rows": got}
+            if got is None or set(wheres) - set(got.get("reads") or {}):
+                cached = False
+                tries = grain_groups(src, grain, "n__ is count()", "rows__ is count()") if rollup else [whole]
+                if wheres:
+                    each = ", ".join(f"r{i}__ is count()" + (f" {{ where: {w} }}" if w else "")
+                                     for i, w in enumerate(wheres.values()))
+                    tries = [f"run: {src} -> {{ aggregate: rows__ is count(), {each} }}", whole]
+                row = c.ask(src, tries, givens, errs)
+                got = None if row is None else {"rows": row["rows__"], **(
+                    {"reads": {q: row[f"r{i}__"] for i, q in enumerate(wheres)}} if "r0__" in row else {})}
+                if got:
+                    c.known[key] = got if got.get("reads") else got["rows"]
+            if got:
+                counts.append(got)
+        if counts:
+            t["rows"] = max(x["rows"] for x in counts)
+            for x in counts:
+                t.setdefault("reads", {}).update(x.get("reads") or {})
+            t["reads"] = t.get("reads") or None
+            seen = givens_said(sets, of, src, obj)
+            if seen:
+                t["rows_method"] = f"at least: {seen}: " + ", ".join(f"{x['rows']:,}" for x in counts)
+            else:
                 t["rows_method"] = "counted"
-                known[key] = t["rows"]
-                break
-        else:
-            t["rows"], t["rows_count_failed"] = None, True
-            t["rows_method"] = "not counted (the grain could not be counted)"
-            if t["kind"] == "rollup" and grain:
-                # The most groups it can have, said beside it, never as its rows.
-                t["rows_at_most"] = ask(whole)
-            failed.append(f"{t['source']} [{', '.join(grain)}]: {errs[0]}"
-                          + (f"; kept with rows unknown (at most its source's {t['rows_at_most']:,})"
-                             if t.get("rows_at_most") is not None else "; kept with rows unknown"))
-    if cache:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(known, indent=1, sort_keys=True) + "\n")
+            t["rows_method"] += " (cached)" if cached else ""
+            if t["reads"] is None:
+                del t["reads"]
+            continue
+        t["rows"], t["rows_count_failed"] = None, True
+        t["rows_method"] = "not counted (the grain could not be counted)"
+        if rollup:
+            # The most groups it can have, said beside it, never as its rows.
+            t["rows_at_most"] = (c.ask(src, [whole], sets[0], errs) or {}).get("rows__")
+        failed.append(f"{src} [{', '.join(grain)}]: {errs[0]}"
+                      + (f"; kept with rows unknown (at most its source's {t['rows_at_most']:,})"
+                         if t.get("rows_at_most") is not None else "; kept with rows unknown"))
+    c.save()
     return failed
+
+
+KEY_FIELDS_TRIED = 20
+
+
+def key_fields(cfg: Any, rows: list[dict[str, Any]], t: dict[str, Any]) -> list[str]:
+    """The fields that may complete a lookup table's key: those other queries on its source read, then the source's
+    own dimensions as the server compiled it (a raw column is in no text), at most KEY_FIELDS_TRIED."""
+    from check_findable import current_entities  # noqa: E402
+    read_ = {f for r in rows if (r.get("shape") or {}).get("sourceName") == t["source"] for f in dims(r["shape"])}
+    try:
+        got, _ = current_entities(cfg.model_publisher(), cfg.get("model", "environment"), cfg.get("model", "package"))
+    except (OSError, ValueError):
+        got = None
+    own = {e.split(":", 1)[1] for e in (got or {}).get(t["source"]) or [] if e.startswith("dimension:") and "." not in e}
+    figures = {m["field"] for m in t["lookup"]["measures"].values()}
+    return [f for f in [*sorted(read_), *sorted(own - read_)] if f not in t["grain"] and f not in figures][:KEY_FIELDS_TRIED]
+
+
+def count_shared_keys(cfg: Any, rows: list[dict[str, Any]], found: list[dict[str, Any]],
+                      cache: pathlib.Path | None = None, obj: dict[str, Any] | None = None) -> None:
+    """Set `rows` (how many keys) and `source_rows` on each key the report names, with one query a key, kept in
+    `cache` as count_rows keeps its own. `failed` says why a key has none."""
+    c = Counter(cfg, rows, cache, obj)
+    for k in found[:shared_keys.SHOWN]:
+        givens = given_sets(rows, k["source"], obj)[0][0]
+        name, errs = c.key("shared_key", k["source"], *k["key"], givens=givens), []
+        got = c.known.get(name) or c.ask(k["source"], grain_groups(
+            k["source"], k["key"], "per_key__ is count()", "keys__ is count(), rows__ is per_key__.sum()"), givens, errs)
+        if got:
+            c.known[name] = got
+            k["rows"], k["source_rows"] = got["keys__"], got["rows__"]
+        else:
+            k["failed"] = "; ".join(errs) or "no answer"
+    c.save()
+
+
+def check_lookup_keys(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]],
+                      cache: pathlib.Path | None = None, obj: dict[str, Any] | None = None) -> None:
+    """Whether each lookup table's grain is the full key: the most rows any key holds must be 1. One query a table
+    (and per given value counted) says that and how many keys there are; a second, only when it is not, asks which
+    other field the source's queries or its model name would complete the key alone (as many different values as
+    rows in every key). Sets `rows` on the table and `most`, `seen_by`, `completes` or `failed` on its `lookup`."""
+    c = Counter(cfg, rows, cache, obj)
+    for t in tables:
+        src, grain, lk = t["source"], t["grain"], t["lookup"]
+        sets, of = given_sets(rows, src, obj)
+        errs: list[str] = []
+        got = []
+        for givens in sets:
+            key = c.key("lookup-key", src, *grain, givens=givens)
+            if key not in c.known:
+                row = c.ask(src, grain_groups(src, grain, "n__ is count()", "rows__ is count(), most__ is n__.max()"),
+                            givens, errs)
+                other = key_fields(cfg, rows, t) if row and row["most__"] > 1 else []
+                if other:
+                    each = ", ".join(f"d{i}__ is count({f})" for i, f in enumerate(other))
+                    short = ", ".join(f"s{i}__ is count() {{ where: n__ != d{i}__ }}" for i in range(len(other)))
+                    gaps = c.ask(src, grain_groups(src, grain, f"n__ is count(), {each}", short), givens, [])
+                    row["completes"] = [f for i, f in enumerate(other) if gaps and gaps[f"s{i}__"] == 0]
+                if row:
+                    c.known[key] = row
+            if key in c.known:
+                got.append(c.known[key])
+        if not got:
+            lk["failed"] = errs[0]
+            continue
+        t["rows"], lk["most"] = max(x["rows__"] for x in got), max(x["most__"] for x in got)
+        lk["seen_by"] = givens_said(sets, of, src, obj) or None
+        t["rows_method"] = f"at least: {lk['seen_by']}" if lk["seen_by"] else "counted"
+        broken = [set(x.get("completes") or []) for x in got if x["most__"] > 1]
+        lk["completes"] = sorted(set.intersection(*broken)) if broken else []
+    c.save()
+
+
+# A stored copy of a table past SMALL_TABLE_ROWS is not proposed when no query reads this share of its rows: a query
+# that reads a tenth of a large table live would scan all of the copy.
+FULL_COPY_READ_SHARE = 0.1
+
+
+def narrow_copies(tables: list[dict[str, Any]], rows: list[dict[str, Any]],
+                  obj: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The tables without each proposed full copy whose queries read a small part of a much larger table, and those
+    left out, each with its figures. Only a copy whose every live query was counted (`reads`) is left out."""
+    large = obj.get("small_table_rows") or costmodel.SMALL_TABLE_ROWS
+    kept, dropped = [], []
+    for t in tables:
+        on = [str(r["qid"]) for r in rows if rules.kind(r) == rules.LIVE
+              and (r.get("shape") or {}).get("sourceName") == t.get("source")]
+        reads = t.get("reads") or {}
+        if (t.get("kind") != "materialized" or t.get("tier") != "estimate" or (t.get("rows") or 0) <= large
+                or not on or set(on) - set(reads)
+                or max(reads[q] for q in on) >= FULL_COPY_READ_SHARE * t["rows"]):
+            kept.append(t)
+            continue
+        most = max(on, key=lambda q: reads[q])
+        dropped.append({"name": table_name(t), "source": t["source"], "rows": t["rows"], "most_read": reads[most],
+                        "why": (f"a full stored copy of {t['source']} would hold {t['rows']:,} rows, and the query that "
+                                f"reads the most of them ({most}) reads {reads[most]:,} ({reads[most] / t['rows']:.2%}). "
+                                f"Rule: no full copy over {large:,.0f} rows unless a query reads at least "
+                                f"{FULL_COPY_READ_SHARE:.0%} of it. Store a rollup, or a source holding only the "
+                                f"rows the queries read")})
+    return kept, dropped
 
 
 # A proposed rollup that keeps at least this share of its source's rows
@@ -3908,15 +4474,24 @@ def hand_tables(given: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for t in given]
 
 
+def one_row_results(results: list[str], defs: dict[str, dict[str, dict[str, Any]]]) -> str:
+    """Those of these stored results (`view:<source>.<name>`, `query:<name>`) that group by nothing, and why no
+    table of one is ever read; empty when there is none."""
+    bad = [k.replace(":", " ", 1) for k in results for kind, _, name in [k.partition(":")]
+           if (defs["views" if kind == "view" else "queries"].get(name) or {}).get("one_row")]
+    return f"{', '.join(bad)}: {ONE_ROW_WHY}" if bad else ""
+
+
 def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: dict[str, Any]) -> None:
     """Mark each replayed query with what a rollup cannot hold of it
-    (`unmergeable`), whether it counts distinct values (`distinct_count`),
+    (`unmergeable`), its measures that are `lookup`s, whether it counts distinct values (`distinct_count`),
     and the fields a grain needs to hold its distinct counts (`needs_grain`).
     Each query is read against its own source's measures, so a name two
     sources define differently is judged by the one the query ran on. Sets
     what proposed_tables reads on `obj`."""
     kinds = measure_kinds(repo)
     by_src = source_measure_kinds(repo)
+    read_as = {s: lookups.read(d) for s, d in source_measure_defs(repo).items()}
     on = bool(obj.get("rollup_distinct_counts"))
     distinct = distinct_needs(repo) if on else {}
     distinct_src = source_distinct_needs(repo) if on else {}
@@ -3930,11 +4505,19 @@ def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: di
         # reading missed) keeps the name-wide reading.
         k = {**kinds, **by_src.get(src, {})}
         d = {**distinct, **distinct_src.get(src, {})}
+        listed = (r.get("shape") or {}).get("measures") or []
+        found = {m: v for m, v in read_as.get(src, {}).items() if m in listed}
+        if found and all(m in found or not k.get(m) for m in listed):
+            grains = [set(g) for s_, g in (obj.get("declared") or {}).get("rollups") or [] if s_ == src]
+            if all(lookups.written(v) for v in found.values()) and any(dims(r.get("shape")) <= g for g in grains):
+                k.update(dict.fromkeys(found))       # the model already has its rollup
+            else:
+                r["lookup"] = found
         r["unmergeable"] = unmergeable(r.get("shape"), k)
         # A stored copy reads a distinct count far slower than a sum
         # (costmodel.stored_read_ms), so the forecast needs to know.
         r["distinct_count"] = any("distinct count" in w for w in r["unmergeable"])
-        if d and r["unmergeable"]:
+        if d and r["unmergeable"] and not r.get("lookup"):
             # A rollup keeping one row per counted value can hold a distinct
             # count (Publisher #2140): the query is in reach when every measure
             # it needs resolves to fields a grain can carry.
@@ -3947,7 +4530,6 @@ def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: di
             # the counted field. A dotted name that is a measure of some
             # source is read as that measure, as before.
             named = set(k) | {n for defs in by_src.values() for n in defs}
-            listed = (r.get("shape") or {}).get("measures") or []
             filters = [m for m in listed if "." in m and m.split(".")[-1] not in named]
             ms = [m.split(".")[-1] for m in listed if m not in filters]
             got = [d.get(m) for m in ms]
@@ -3973,6 +4555,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--server-log", action="append", default=[], type=pathlib.Path,
                     help="the log of the Publisher the replay ran on: a source whose collation probe it "
                          "logs as failed has each query comparing its strings forecast live (repeatable)")
+    ap.add_argument("--gates", action="store_true",
+                    help="only say which sources no table or extract can be built over because of an access gate, "
+                         "and what would change it: read from the model's text, before any replay")
     ap.add_argument("--check", help="a simulation's label, to compare with --against")
     ap.add_argument("--against", help="with --check: a replay of the built candidate")
     ap.add_argument("--option", help="with --check: the option to compare (default: the first "
@@ -4033,13 +4618,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="propose no stored result (on by default for each slow live query no rollup "
                          "or copy serves; [performance] stored_results = false does the same)")
     ap.add_argument("--label", default=None)
-    ap.add_argument("--to-history", action="store_true",
-                    help="also write each option's forecast into the set's history tables, as "
-                         "rows with scenario <label>:<option>, for the model to compare with what "
-                         "happens after the change ships")
-    ap.add_argument("--history-option", action="append", default=[],
-                    help="with --to-history: also keep this option's forecast (repeatable); the "
-                         "baseline and the chooser's picks are always kept")
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
     a = ap.parse_args(argv)
@@ -4102,6 +4680,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"measured {'a table' if c['answered_by_table'] else 'live'}"
                   + "".join(f"\n      router: {w[:200]}" for w in c.get("router_said") or []))
         return 0 if not got["coverage_wrong"] else 1
+    if a.gates:
+        obj = objective(cfg)
+        print(serving_line(obj))
+        print(freshness_line(obj))
+        repo = pathlib.Path(cfg.get("model", "repo") or "")
+        if not cfg.get("model", "repo") or not repo.is_dir():
+            raise SystemExit("--gates reads the model's text, and [model] repo names no folder. Fix: set [model] repo")
+        refused = gate_refusals(repo)
+        warehouse, lake = proposes(obj)
+        lines = gate_lines(refused, sorted(refused["stored"]) if warehouse else [],
+                           sorted(refused["extract"]) if lake else [])
+        print("\n".join(lines) or "no access gate stops a table or an extract on any source")
+        print("this is an estimate read from the model's text: the dry run and the load are what refuse")
+        return 0
     if not a.from_run:
         raise SystemExit("--from <replay label> is required")
     obj = objective(cfg)
@@ -4137,6 +4729,7 @@ def main(argv: list[str] | None = None) -> int:
     # import (predicted_refusals: inherited_filter_unverified).
     obj["source_filters"] = source_filters(text)
     obj["target_model"] = cfg.set_meta.get("targetModelPath")
+    obj["gated_package"] = bool(text) and access_gates.gated(access_gates.model_files(text))
     imports = model_imports(text, obj["target_model"])
     obj["target_imports"] = None if imports is None else sorted(imports)
     # Whether the target model limits what it publishes with an `export { }`:
@@ -4150,8 +4743,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.extracts and obj.get("table_storage") == "warehouse":
         raise SystemExit("Invalid --extracts: [performance] serving is \"warehouse\", which keeps "
                          "every table in the source's own warehouse, and an extract lives in the lake. "
-                         "Fix: drop --extracts, or set serving = \"lake\" (or table_storage = "
-                         "\"either\") if the owner allows tables outside the warehouse")
+                         "Fix: drop --extracts, or set serving = \"either\" (or \"lake\") "
+                         "if the owner allows tables outside the warehouse")
     obj["propose_extracts"] = a.extracts
     if a.no_answers and a.answers:
         raise SystemExit("Invalid --answers with --no-answers: one proposes a stored result for every "
@@ -4161,7 +4754,9 @@ def main(argv: list[str] | None = None) -> int:
     # The model's named views and queries, and the sources a stored result is
     # never built over (stored_results).
     obj["model_definitions"] = model_definitions(pathlib.Path(repo) if repo else None)
+    obj["gate_refusals"] = gate_refusals(pathlib.Path(repo) if repo else None)
     obj["gated_sources"] = gated_sources(pathlib.Path(repo) if repo else None)
+    obj["gate_fields"] = gate_fields(pathlib.Path(repo) if repo else None)
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
@@ -4179,6 +4774,14 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --candidate {a.candidate}: " + " ".join(checked["refused"])
                              + " (an annotation is added when [model] repo does not hold it)")
         legacy = checked["legacy"]
+        in_place = not repo or pathlib.Path(repo).resolve() == a.candidate.resolve()
+        before = access_gates.last_commit(a.candidate) if in_place else access_gates.model_files(pathlib.Path(repo))
+        after = access_gates.model_files(a.candidate)
+        if why := access_gates.refusal(before, after):
+            raise SystemExit(f"Invalid --candidate {a.candidate}: {why}")
+        obj["edit_tables"] = edit_tables(before or {}, after)
+        # Said, not refused: the model may have had it before the edit. R refuses one the edit adds (option_checks).
+        never_read = one_row_results(declared_tables(a.candidate)["results"], model_definitions(a.candidate))
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(
             f"--candidate dry-runs a publish of the directory by its path, which only a server on "
@@ -4193,6 +4796,14 @@ def main(argv: list[str] | None = None) -> int:
         stored_view_answers(tables, rows, rewritten_text(a.rewritten_workload))
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
+        answers = [t for t in tables if t.get("kind") == "answer"]
+        if bad := one_row_results([f"{t.get('form')}:{str(t.get('name') or '').split(' ')[-1]}" for t in answers],
+                                  obj["model_definitions"]):
+            raise SystemExit(f"Invalid --tables {a.tables}: {bad}")
+        for t in answers:
+            if t.get("rows") == 1:
+                print(f"note: {table_name(t)} holds one row. When its query aggregates with no group_by, Publisher never "
+                      f"reads its table: {ONE_ROW_FIX}. Its kind here is then `materialized`", file=sys.stderr)
     else:
         tables = proposed_tables(rows, obj)
     if a.extracts and (a.candidate or a.tables):
@@ -4223,7 +4834,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"{', source ' + x['source'] if x['source'] else ''}). A built table is "
                   f"refused the same way: fix it before building"
                   + (" (INHERITED_FILTER_UNVERIFIED with unresolved_declaration: import the "
-                     "file that declares the inherited where: in the target model path)"
+                     "file that declares the inherited where: in the target model path. In a package with an "
+                     "access gate, a person writes that: take out only a table this edit added)"
                      if x["reason"] == "INHERITED_FILTER_UNVERIFIED"
                      and x["reason_class"] in (None, "unresolved_declaration") else ""),
                   file=sys.stderr)
@@ -4238,6 +4850,10 @@ def main(argv: list[str] | None = None) -> int:
     blocked = rules.string_gate_blocks(gate_rows)
     tables = block_tables(tables, blocked)
     predicted_refusals(tables, obj)
+    if a.candidate and obj["gated_package"] and (left_out := [
+            f"{table_name(t)}: {p['why']}" for t in tables for p in t.get("predicted_refusals") or []
+            if p["code"] == "inherited_filter_unverified" and not p["stays"]]):
+        raise SystemExit(f"Invalid --candidate {a.candidate}: " + "\n  ".join(["", *left_out]))
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
@@ -4265,7 +4881,26 @@ def main(argv: list[str] | None = None) -> int:
     if a.count_rows:
         for e in count_rows(cfg, rows, tables, sims / "row-counts.json", obj):
             print(f"  ! could not count {e}", file=sys.stderr)
+    found = [] if a.candidate or a.tables else lookups.propose(
+        [r for r in rows if rules.kind(r) == rules.LIVE], obj)
+    if found and a.count_rows:
+        check_lookup_keys(cfg, rows, found, sims / "row-counts.json", obj)
+    # A dry run or a hand-written table is past this question.
+    shared = [] if a.candidate or a.tables else shared_keys.find(
+        rows, obj["extract_model"], source_distinct_needs(pathlib.Path(repo) if repo else None),
+        obj.get("slow_query_ms") or SLOW_QUERY_MS)
+    if shared and a.count_rows:
+        count_shared_keys(cfg, rows, shared, sims / "row-counts.json", obj)
+    behind_gate = [] if a.candidate or a.tables else access_gates.blocked(
+        rows, obj["gate_refusals"], [f for f, on in zip(("stored", "extract"), proposes(obj)) if on],
+        obj.get("slow_query_ms") or SLOW_QUERY_MS)
+    tables, narrow = narrow_copies(tables, rows, obj)
     tables, row_grain = row_grain_rollups(tables)
+    # After row_grain_rollups: a lookup's rollup holds one row per key by design.
+    tables += [t for t in found if t["lookup"].get("most") == 1 and not t["lookup"]["blocked"] and proposes(obj)[0]]
+    if found and not proposes(obj)[0]:
+        print("note: [performance] serving keeps every table out of the warehouse, so a lookup rollup is described "
+              "and is no option. Fix: serving = \"warehouse\" or \"either\"", file=sys.stderr)
     # Exact stored results, after the counts: a copy that serves a slow query
     # fast (by its rows) leaves no stored result to propose for it.
     added: list[dict[str, Any]] = []
@@ -4288,7 +4923,7 @@ def main(argv: list[str] | None = None) -> int:
     label = a.label or sim_label(a.from_run, bool(a.candidate))
     sim_stuck = [{"qid": r["qid"], "why": "; ".join(r["unmergeable"]),
                   "weighted_ms": r["median_ms"] * (r.get("count") or 1)}
-                 for r in rows if r.get("unmergeable")]
+                 for r in rows if r.get("unmergeable") and not r.get("lookup")]
     sim = {"label": label, "from": a.from_run, "candidate": str(a.candidate) if a.candidate else None,
            "served": a.served,
            "unmergeable": sim_stuck,
@@ -4318,6 +4953,7 @@ def main(argv: list[str] | None = None) -> int:
            # Why a source or a query was left out of the extracts (none when
            # serving proposes no extract).
            "extract_skips": obj.get("extract_skips"),
+           "gate_skips": obj.get("gate_skips") or [],
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
            "dry_run_bytes": dry,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
@@ -4325,6 +4961,17 @@ def main(argv: list[str] | None = None) -> int:
            "row_grain_rollups": row_grain,
            # Rollups kept with rows unknown: their grain could not be counted.
            "uncounted_rollups": uncounted_rollups(tables),
+           # Full copies left out: their queries read a small part of them.
+           "narrow_copies": narrow,
+           # Measures that read one stored row for the full key, and what to write for them (lookups.py).
+           "lookups": found,
+           # Keys several slow queries on one source share: evidence for a new source, never an option (shared_keys.py).
+           "shared_keys": shared,
+           # Sources slow queries read that an access gate allows no table over, and the fields it reads (access_gates.py).
+           "blocked_sources": behind_gate,
+           # The one that covers more of the slow runs than `fastest` speeds up, in words: R options and R end say it.
+           "beyond_fastest": beyond_fastest(opts, preds, shared, obj.get("slow_query_ms") or SLOW_QUERY_MS,
+                                            obj.get("latency_band") or 0.0, behind_gate),
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,
@@ -4341,15 +4988,12 @@ def main(argv: list[str] | None = None) -> int:
                         "extracts": sorted(obj.get("declared", {}).get("extracts") or [])}}
     write(sims / label, sim)
     print(report(sim))
-    if a.to_history:
-        import datetime
-        nq, nb = to_history(cfg, sim, datetime.datetime.now(datetime.timezone.utc)
-                            .isoformat(timespec="seconds"), a.history_option)
-        print(f"\nforecast history: {nq} query rows and {nb} build rows, scenario {label}:<option>")
     if a.package:
         print(f"\noptions app: {write_package(sims / label, sim)}")
     for e in errors:
         print(f"  ! the candidate package reports: {e}")
+    if a.candidate and never_read:
+        print(f"  ! never read, though the dry run says it would serve: {never_read}")
     print(f"\n{sims / label / 'options.json'}")
     return 0
 

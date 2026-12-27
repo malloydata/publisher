@@ -27,7 +27,7 @@ export interface Column {
    type: ColumnType;
 }
 
-export interface EventTable {
+interface EventTable {
    /** `schema.table` in the store. */
    table: string;
    /** The attribute prefix: a column's attribute is `<prefix>.<column>`. */

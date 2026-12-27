@@ -50,7 +50,7 @@ export const PERSIST_VIEW_NOT_BUILT = "persist-view-not-built";
 export const PERSIST_QUERY_NOT_BUILT = "persist-query-not-built";
 
 /** A mechanism's route and its two refusal codes. */
-export interface RefusalCodes {
+interface RefusalCodes {
    /** The annotation route its findings are on. */
    route: string;
    /** A valid declaration's code when it is not built (`unservable`). */
@@ -135,7 +135,7 @@ export function originOfNotBuiltCode(code: string): TableOrigin | undefined {
  * record; `refused`, a valid one Publisher refuses alone, serves live and is
  * recorded in `refusedSources` under its key.
  */
-export type RefusalOutcome =
+type RefusalOutcome =
    | { malformed: string; whenRelaxed?: RefusalKey }
    | { refused: RefusalKey };
 

@@ -35,5 +35,226 @@
   "note": "agree on name"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:39Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "f2095f202e8f485a",
+  "query": "run: observations -> { group_by: season order_by: season }\n-> { select: `name` is concat(substr(cast(`season` as string), 1, 4), '-', substr(cast(`season` + 1 as string), 3, 2)); order_by: `name` }",
+  "costUsd": 0.19276,
+  "verdict": "confirmed",
+  "why": "The valid observations hold exactly four seasons with no null season. Each has 2.5 to 2.9 million rows, dates that match its label, and a formatted name equal to the model's own season_label. The only oddity is 8 rows dated October 2022 filed under 2021-22, which does not change the list.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: n is count(), checklist_count, birds_counted, site_count, first_date is min(observation_date), last_date is max(observation_date), null_dates is count() { where: observation_date is null }; order_by: season }",
+    "shows": "Only seasons 2020 to 2023 exist, labelled 2020-21 to 2023-24 by the model, each with over 230,000 checklists, no null dates, and dates starting in November of the named year.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 2940981,
+      "checklist_count": 253167,
+      "birds_counted": 10804099,
+      "site_count": 17893,
+      "first_date": "2020-11-07T00:00:00.000Z",
+      "last_date": "2021-04-30T00:00:00.000Z",
+      "null_dates": 0
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 2635275,
+      "checklist_count": 234659,
+      "birds_counted": 9802457,
+      "site_count": 16319,
+      "first_date": "2021-11-12T00:00:00.000Z",
+      "last_date": "2022-10-31T00:00:00.000Z",
+      "null_dates": 0
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "n": 2842952,
+      "checklist_count": 249604,
+      "birds_counted": 9974339,
+      "site_count": 18273,
+      "first_date": "2022-11-01T00:00:00.000Z",
+      "last_date": "2023-04-29T00:00:00.000Z",
+      "null_dates": 0
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "n": 2566366,
+      "checklist_count": 233750,
+      "birds_counted": 8739298,
+      "site_count": 17185,
+      "first_date": "2023-11-01T00:00:00.000Z",
+      "last_date": "2024-04-29T00:00:00.000Z",
+      "null_dates": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, ym is observation_date.month; aggregate: n is count(); order_by: ym, season }",
+    "shows": "Each of the four seasons has observations in every month from November to April, so none is a stray or mislabelled season; the only out-of-range rows are 8 in October 2022.",
+    "rows": [
+     {
+      "season": 2020,
+      "ym": "2020-11-01T00:00:00.000Z",
+      "n": 340006
+     },
+     {
+      "season": 2020,
+      "ym": "2020-12-01T00:00:00.000Z",
+      "n": 545710
+     },
+     {
+      "season": 2020,
+      "ym": "2021-01-01T00:00:00.000Z",
+      "n": 607535
+     },
+     {
+      "season": 2020,
+      "ym": "2021-02-01T00:00:00.000Z",
+      "n": 535609
+     },
+     {
+      "season": 2020,
+      "ym": "2021-03-01T00:00:00.000Z",
+      "n": 534176
+     },
+     {
+      "season": 2020,
+      "ym": "2021-04-01T00:00:00.000Z",
+      "n": 377945
+     },
+     {
+      "season": 2021,
+      "ym": "2021-11-01T00:00:00.000Z",
+      "n": 278178
+     },
+     {
+      "season": 2021,
+      "ym": "2021-12-01T00:00:00.000Z",
+      "n": 427542
+     },
+     {
+      "season": 2021,
+      "ym": "2022-01-01T00:00:00.000Z",
+      "n": 566532
+     },
+     {
+      "season": 2021,
+      "ym": "2022-02-01T00:00:00.000Z",
+      "n": 470002
+     },
+     {
+      "season": 2021,
+      "ym": "2022-03-01T00:00:00.000Z",
+      "n": 477756
+     },
+     {
+      "season": 2021,
+      "ym": "2022-04-01T00:00:00.000Z",
+      "n": 415257
+     },
+     {
+      "season": 2021,
+      "ym": "2022-10-01T00:00:00.000Z",
+      "n": 8
+     },
+     {
+      "season": 2022,
+      "ym": "2022-11-01T00:00:00.000Z",
+      "n": 445807
+     },
+     {
+      "season": 2022,
+      "ym": "2022-12-01T00:00:00.000Z",
+      "n": 504250
+     },
+     {
+      "season": 2022,
+      "ym": "2023-01-01T00:00:00.000Z",
+      "n": 508104
+     },
+     {
+      "season": 2022,
+      "ym": "2023-02-01T00:00:00.000Z",
+      "n": 460890
+     },
+     {
+      "season": 2022,
+      "ym": "2023-03-01T00:00:00.000Z",
+      "n": 478479
+     },
+     {
+      "season": 2022,
+      "ym": "2023-04-01T00:00:00.000Z",
+      "n": 445422
+     },
+     {
+      "season": 2023,
+      "ym": "2023-11-01T00:00:00.000Z",
+      "n": 400865
+     },
+     {
+      "season": 2023,
+      "ym": "2023-12-01T00:00:00.000Z",
+      "n": 432578
+     },
+     {
+      "season": 2023,
+      "ym": "2024-01-01T00:00:00.000Z",
+      "n": 479695
+     },
+     {
+      "season": 2023,
+      "ym": "2024-02-01T00:00:00.000Z",
+      "n": 427262
+     },
+     {
+      "season": 2023,
+      "ym": "2024-03-01T00:00:00.000Z",
+      "n": 458124
+     },
+     {
+      "season": 2023,
+      "ym": "2024-04-01T00:00:00.000Z",
+      "n": 367842
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: season; aggregate: n is count(); order_by: season }",
+    "shows": "The separate sites table holds the same four seasons, 2020 to 2023.",
+    "rows": [
+     {
+      "season": 2020,
+      "n": 13462
+     },
+     {
+      "season": 2021,
+      "n": 11709
+     },
+     {
+      "season": 2022,
+      "n": 19347
+     },
+     {
+      "season": 2023,
+      "n": 16864
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

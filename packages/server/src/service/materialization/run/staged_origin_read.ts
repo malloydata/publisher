@@ -256,7 +256,7 @@ export async function assertStagingSpace(
 }
 
 /** A directory a build stages its reads in, and how it is removed. */
-export interface StagingDirectory {
+interface StagingDirectory {
    readonly dir: string;
    remove(): Promise<void>;
 }
@@ -277,7 +277,7 @@ export async function stagingDirectory(): Promise<StagingDirectory> {
 }
 
 /** The column the staged read adds: the read's own row count, on every row. */
-export const TOTAL_COLUMN = "__publisher_total";
+const TOTAL_COLUMN = "__publisher_total";
 
 /**
  * How an origin's SQL nests a query: the `FROM (…) AS <alias>` clause and
@@ -285,10 +285,7 @@ export const TOTAL_COLUMN = "__publisher_total";
  * materialization/subselect.ts `SqlSubselect`, whose registry the build
  * passes in).
  */
-export type Subselect = (
-   sql: string,
-   alias: string,
-) => { with: string; from: string };
+type Subselect = (sql: string, alias: string) => { with: string; from: string };
 
 /** A subselect most SQL dialects read: the select on lines of its own. */
 const plainSubselect: Subselect = (sql, alias) => ({

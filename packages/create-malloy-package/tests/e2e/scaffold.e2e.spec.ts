@@ -257,18 +257,18 @@ describe("generated project serves against a real server", () => {
       );
       expect(status.operationalState).toBe("serving");
 
-      // A package the server refused to load is simply missing from this list
-      // while the status stays "serving" and the reason goes only to the server
-      // log, so the package list is the assertion that catches a config the
-      // server accepted but could not mount.
-      const packages = await getJson<{ name: string }[]>(
-         `${api()}/environments/default/packages`,
-      );
-      const names = packages.map((p) => p.name);
-      if (!names.includes("sales")) {
+      // The status stays "serving" when a package does not load, so the package
+      // list is the assertion that catches a config the server accepted but
+      // could not mount. A package that failed to load is listed too, so its
+      // last compile must have succeeded.
+      const packages = await getJson<
+         { name: string; lastCompile?: { result: string } }[]
+      >(`${api()}/environments/default/packages`);
+      const sales = packages.find((p) => p.name === "sales");
+      if (sales?.lastCompile?.result !== "succeeded") {
          throw new Error(
             `Server is serving but did not mount "sales". Packages: ` +
-               `${JSON.stringify(names)}. Log:\n${serverLog}`,
+               `${JSON.stringify(packages)}. Log:\n${serverLog}`,
          );
       }
    });

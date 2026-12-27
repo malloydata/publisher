@@ -16,7 +16,7 @@
 // (major, minor).
 
 /** A parsed DuckLake catalog format version, e.g. `1.0` or `0.3-dev1`. */
-export interface CatalogFormat {
+interface CatalogFormat {
    major: number;
    minor: number;
    /** e.g. `dev1` in `0.3-dev1`; a pre-release sorts BELOW the same release. */
@@ -24,7 +24,7 @@ export interface CatalogFormat {
 }
 
 /** The inclusive `[min, max]` catalog-format range for a given engine. */
-export interface CatalogFormatRange {
+interface CatalogFormatRange {
    min: string;
    max: string;
    /** The engine minor line the range was derived from (for error messages). */
@@ -45,7 +45,12 @@ export const MIN_CATALOG_FORMAT = "1.0";
 export const ENGINE_MAX_FORMAT: ReadonlyArray<{
    engine: { major: number; minor: number };
    maxFormat: string;
-}> = [{ engine: { major: 1, minor: 5 }, maxFormat: "1.0" }];
+}> = [
+   { engine: { major: 1, minor: 5 }, maxFormat: "1.0" },
+   // DuckDB 2.0's DuckLake creates a new catalog at 1.1, and attaches a 1.0
+   // one as it is, without migrating it.
+   { engine: { major: 2, minor: 0 }, maxFormat: "1.1" },
+];
 
 const CATALOG_FORMAT_RE = /^(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?$/;
 

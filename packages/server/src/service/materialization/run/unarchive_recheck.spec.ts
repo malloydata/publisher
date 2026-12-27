@@ -78,6 +78,8 @@ function run(
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date(Date.parse("2026-12-01T00:00:00Z") + Number(id)),
       completedAt: new Date(Date.parse("2026-12-01T00:00:00Z") + Number(id)),

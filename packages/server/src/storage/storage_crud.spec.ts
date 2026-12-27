@@ -281,18 +281,15 @@ describe("PackageRepository (through the repository)", () => {
       const z = await repo.createPackage({
          environmentId: env.id,
          name: "z",
-         manifestPath: "/e/z",
       });
       const a = await repo.createPackage({
          environmentId: env.id,
          name: "a",
          description: "pkg",
-         manifestPath: "/e/a",
       });
       await repo.createPackage({
          environmentId: other.id,
          name: "elsewhere",
-         manifestPath: "/o/x",
       });
 
       expect(a.id).toMatch(ID_FORMAT);
@@ -309,12 +306,10 @@ describe("PackageRepository (through the repository)", () => {
 
       const updated = await repo.updatePackage(z.id, {
          description: "now",
-         manifestPath: "/e/z2",
       });
       expect(updated).toMatchObject({
          name: "z",
          description: "now",
-         manifestPath: "/e/z2",
       });
       await expect(repo.updatePackage("missing", {})).rejects.toThrow(
          "Package with id missing not found",
@@ -330,7 +325,6 @@ describe("PackageRepository (through the repository)", () => {
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "p",
-         manifestPath: "/e/p",
       });
       const m = await repo.createMaterialization(env.id, "p", "FAILED");
       const kept = await repo.createMaterialization(env.id, "q", "FAILED");
@@ -349,7 +343,8 @@ describe("ConnectionRepository (through the repository)", () => {
          environmentId: env.id,
          name: "pg",
          type: "postgres",
-         config: { host: "h", port: 5432 },
+         // An entry carries its name and type, as every caller writes it.
+         config: { name: "pg", type: "postgres", host: "h", port: 5432 },
       });
       await repo.createConnection({
          environmentId: env.id,
@@ -396,7 +391,6 @@ describe("deleteEnvironment", () => {
          await repo.createPackage({
             environmentId: env.id,
             name: "p",
-            manifestPath: "/m",
          });
          await repo.createConnection({
             environmentId: env.id,
@@ -439,7 +433,6 @@ describe("generated ids", () => {
             await repo.createPackage({
                environmentId: env.id,
                name: "p",
-               manifestPath: "/m",
             })
          ).id,
          (

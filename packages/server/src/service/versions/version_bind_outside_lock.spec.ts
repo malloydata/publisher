@@ -16,6 +16,7 @@ import * as path from "path";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { heldLocks } from "../locks";
+import { pollUntil } from "../../test_helpers/poll";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    disposeTempStorage,
@@ -28,6 +29,8 @@ import { VersionStore } from "./version_store";
 const ENV_ID = "env-1";
 const PKG = "sales";
 const MANIFEST = "gs://host/build-1.json";
+/** How long a step may take on a slow machine before it counts as stuck. */
+const STUCK_MS = 30_000;
 
 interface Loaded {
    id: number;
@@ -77,7 +80,10 @@ function fetched(location: string): string {
    return bytes;
 }
 
-const slots = standaloneVersionSlots();
+/** New in each test, so that a lock a failed test left held stops no other. */
+let slots: ReturnType<typeof standaloneVersionSlots>;
+/** How often a version's lock has been asked for, granted yet or not. */
+let versionLockAsks: number;
 
 function host(): VersionHost<Loaded> {
    return {
@@ -136,7 +142,9 @@ function host(): VersionHost<Loaded> {
             failNextVersionLock = undefined;
             throw fail;
          }
-         return slots.versionSlotLock(packageName, versionId, kind);
+         const slot = slots.versionSlotLock(packageName, versionId, kind);
+         if (kind === "versionSlot") versionLockAsks++;
+         return slot;
       },
       withPackageLock: (_packageName, fn) => fn(),
       assertNoPackageCaseConflict: async () => {},
@@ -181,10 +189,24 @@ async function coldVersion(): Promise<VersionService<Loaded>> {
    return svc;
 }
 
+/**
+ * Bind `MANIFEST` to `versionId`, whose lock another holds. Returns once the
+ * bind waits for that lock, with all it does ahead of it done.
+ */
+async function bindUntilItWaits(
+   svc: VersionService<Loaded>,
+   versionId: string,
+): Promise<{ bind: Promise<Loaded> }> {
+   const asks = versionLockAsks;
+   const bind = svc.setManifest(PKG, versionId, MANIFEST);
+   expect(await pollUntil(() => versionLockAsks > asks, STUCK_MS)).toBe(true);
+   return { bind };
+}
+
 /** `promise`'s outcome, or "still waiting" once `ms` pass. */
 async function within<T>(
    promise: Promise<T>,
-   ms = 2_000,
+   ms = STUCK_MS,
 ): Promise<T | "still waiting"> {
    let timer: ReturnType<typeof setTimeout> | undefined;
    const timeout = new Promise<"still waiting">((resolve) => {
@@ -204,6 +226,8 @@ beforeEach(async () => {
       name: "env",
    }));
    store = new VersionStore(envPath);
+   slots = standaloneVersionSlots();
+   versionLockAsks = 0;
    loads = 0;
    copies = [];
    heldDuringLoads = [];
@@ -272,8 +296,10 @@ describe("a manifest bind loads and fetches before the version's lock", () => {
       const read = svc.getLoaded(PKG, "1.0.0");
       await loading;
       const bind = svc.setManifest(PKG, "1.0.0", MANIFEST);
-      // The bind reaches its wait on the read's load.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // The bind joins the read's load in the step that starts its fetch.
+      expect(
+         await pollUntil(() => prefetched.includes(MANIFEST), STUCK_MS),
+      ).toBe(true);
       opened();
       const [loaded, bound] = await Promise.all([within(read), within(bind)]);
       expect(tookLock).toBe("took it");
@@ -322,8 +348,7 @@ describe("a manifest bind loads and fetches before the version's lock", () => {
       const first = svc.setManifest(PKG, "1.1.0", OTHER);
       await bindStarted;
       // This bind fetches ahead of the lock, then waits for it.
-      const second = svc.setManifest(PKG, "1.1.0", MANIFEST);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      const { bind: second } = await bindUntilItWaits(svc, "1.1.0");
       expect(prefetched).toContain(MANIFEST);
       // The manifest is rewritten in place before the second bind runs.
       bytesAt.set(MANIFEST, "new bytes");
@@ -375,8 +400,7 @@ describe("a manifest bind loads and fetches before the version's lock", () => {
       });
       await committing;
       // The bind fetches and loads ahead of the lock, then waits for it.
-      const bind = svc.setManifest(PKG, "1.0.0", MANIFEST);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      const { bind } = await bindUntilItWaits(svc, "1.0.0");
       expect(copies).toHaveLength(1);
       bytesAt.set(MANIFEST, "new bytes");
       finishCommit();
@@ -403,8 +427,7 @@ describe("a manifest bind loads and fetches before the version's lock", () => {
          await finishing;
       });
       await reading;
-      const bind = svc.setManifest(PKG, "1.0.0", MANIFEST);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      const { bind } = await bindUntilItWaits(svc, "1.0.0");
       finishRead();
       await read;
       const bound = await bind;

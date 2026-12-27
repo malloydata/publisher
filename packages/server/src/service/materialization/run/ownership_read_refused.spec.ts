@@ -91,6 +91,8 @@ function run(): Materialization {
       status: "MANIFEST_FILE_READY",
       manifest: { entries: { orders: entry } },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date(),
       completedAt: new Date(),

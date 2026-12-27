@@ -20,14 +20,14 @@ export const REQUIRED_NODE_RANGE = `>=${MIN_NODE_MAJOR}`;
 /** Machine-readable prefix, matching PUBLISHER_READY / PUBLISHER_INIT_FAILED. */
 export const UNSUPPORTED_NODE_TOKEN = "PUBLISHER_UNSUPPORTED_NODE";
 
-export interface RuntimeVersions {
+interface RuntimeVersions {
    /** `process.version`, e.g. "v18.20.8". */
    nodeVersion: string;
    /** `process.versions.bun` under Bun, undefined under Node. */
    bunVersion?: string | undefined;
 }
 
-export interface RuntimeVerdict {
+interface RuntimeVerdict {
    supported: boolean;
    /** Operator-facing text. Populated only when unsupported. */
    message?: string;
@@ -82,7 +82,7 @@ function unsupportedMessage(nodeVersion: string): string {
    ].join("\n");
 }
 
-export interface AssertNodeVersionOptions extends Partial<RuntimeVersions> {
+interface AssertNodeVersionOptions extends Partial<RuntimeVersions> {
    /** Test seam. Defaults to writing to stderr. */
    write?: (text: string) => void;
    /** Test seam. Defaults to exiting the process with a non-zero code. */

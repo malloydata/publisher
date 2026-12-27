@@ -209,7 +209,7 @@ export function markedStagesOf(
  * whatever its filters (only a re-root writes a marker), and a target
  * whose shape could not be read admits no refinement `where:`.
  */
-export function refinementWhereProblem(
+function refinementWhereProblem(
    root: Node,
    modelDef: Pick<ModelDef, "contents">,
    targets: readonly ExtractQueryTarget[],

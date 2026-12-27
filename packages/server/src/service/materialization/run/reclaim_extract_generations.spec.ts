@@ -98,6 +98,8 @@ function run(
          ),
       },
       metadata: { mode: "auto", scope: "version" },
+      mode: "auto",
+      scope: "version",
       error: null,
       createdAt: new Date(),
       completedAt: new Date(),

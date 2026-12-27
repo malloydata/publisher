@@ -94,6 +94,7 @@ export const RECORD_CODE = [
   "scripts/release/gate-reuse.mjs",
   "scripts/release/github.mjs",
   "scripts/release/statuses.mjs",
+  "scripts/release/unavailable-macs.mjs",
 ];
 
 /**

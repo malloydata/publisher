@@ -80,6 +80,7 @@ owner lives, so there is no lock map to prune.
 | `tableName` (60)        | a `KeyedLock` in `materialization/run/table_ownership.ts`, by `leafKey`                                       |
 | `themeStore` (85)       | `ThemeStore` (`server_root/theme_store.ts`)                                                                   |
 | `duckdbInstance` (93)   | one DuckDB instance's exclusive lane: lockdown, DuckLake attach, memory release (`duckdb/duckdb_lockdown.ts`) |
+| `duckdbSetup` (94)      | the setups of the connections Malloy locks one DuckDB instance for (`duckdb/duckdb_instance_sharing.ts`)      |
 | `storeConn` (95)        | the store's own DuckDB or Postgres connection (`storage/`); a leaf                                            |
 | `statementGate` (96)    | a DuckDB connection's statement gate (`duckdb/duckdb_statement_gate.ts`); a leaf                              |
 

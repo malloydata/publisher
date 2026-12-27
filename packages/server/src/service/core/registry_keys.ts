@@ -7,10 +7,11 @@
  * a branded string made only by its codec, so a registry cannot be read or
  * written with a name that skipped it.
  *
- * Environments keep the name as spelled in 0.27.0, because config
- * deliberately loads case-variant environments (config.ts,
- * warnOnCaseVariantEnvironments); that is revisited with the 0.28.0 breaking
- * set. Packages are keyed by the folded name (SD-A6): a package's folder is
+ * Environments keep the name as spelled (SD-Q1). Since 0.29.0 a config
+ * declaring two that differ only in case fails the boot, and a create or a
+ * first load of a case variant is refused (ENVIRONMENT_NAME_CASE_CONFLICT),
+ * but a store written by an earlier release may still hold such a
+ * pair, so folding would merge two served environments. Packages are keyed by the folded name (SD-A6): a package's folder is
  * named after it and folds on macOS and Windows, so two names that differ
  * only in case are one package, and a publish of the second is refused.
  * Display keeps the case, on the copy and the node; a registry read checks

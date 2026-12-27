@@ -24,6 +24,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { parsePackageName, VersionRef } from "../core/identity";
@@ -79,21 +80,24 @@ async function newEnvironment(): Promise<Environment> {
 }
 
 async function publish(env: Environment, location: string): Promise<Package> {
-   return (
-      await env.getVersionService()!.publish(
-         PKG,
-         async (stagingPath) => {
-            await fs.promises.cp(location, stagingPath, { recursive: true });
-         },
-         { sourceLocation: location, promotion: "on-publish" },
-      )
-   ).loaded;
+   const { loaded } = await env.getVersionService()!.publish(
+      PKG,
+      async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      { sourceLocation: location, promotion: "on-publish" },
+   );
+   await inputChecksSettled(env, PKG, loaded.getVersionId()!);
+   return loaded;
 }
 
+/** The version, loaded, once the background check of its inputs has ended. */
 async function version(env: Environment, versionId: string): Promise<Package> {
-   return env.getPackage(parsePackageName(PKG), false, {
+   const loaded = await env.getPackage(parsePackageName(PKG), false, {
       versionId: VersionRef.parse(versionId),
    });
+   await inputChecksSettled(env, PKG, versionId);
+   return loaded;
 }
 
 /** A published, loaded version 1.0.0 and the handle its source reads. */
@@ -387,8 +391,9 @@ describe("a host's push of a version's binding record", () => {
       // The host owns the refusal: a timer would reload the version for
       // nothing until the host heals it.
       expect(timers.has(key)).toBe(false);
-      // A reload whose check does not finish keeps the host's refusal, and
+      // A load whose check does not finish keeps the host's refusal, and
       // still starts no timer.
+      loaded.bindingFacts.storeUnread = true;
       const original = refusal.verdictsOf;
       const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
          (contract, findings, previous, at) =>
@@ -875,6 +880,8 @@ describe("a later check of a copy that captured its contract", () => {
       const bound = await env
          .getVersionService()!
          .setManifest(PKG, "1.0.0", manifest);
+      // The bind answers first; the check of what it installed follows it.
+      await inputChecksSettled(env, PKG, "1.0.0");
       expect(bound.refusedInputCount()).toBe(1);
    });
 });

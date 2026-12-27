@@ -12,15 +12,25 @@
  * (served_copy_serve.ts).
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import { compileFacts, type CompileFacts } from "../../model/compile_facts";
-import { queryTimezoneOf, sameZone } from "../../model/ir/compiled_model";
+import {
+   fixedZoneOf,
+   nestsOf,
+   queryTimezoneOf,
+   sameZone,
+} from "../../model/ir/compiled_model";
+import { activeName } from "../../model/ir/fields";
+import { argumentsBoundOver, parametersOf } from "../../model/ir/source_graph";
 import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
+   queriesRun,
    queryFieldUsagePaths,
    queryTimezones,
    structRefName,
    type PreparedQueryView,
+   type QueryStages,
    type readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
@@ -28,7 +38,12 @@ import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
 import { lexAll } from "../../core/malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
-import { entryPointGateExprs, gateReadNames } from "../reads/gate_reads";
+import { fieldPathsIn } from "../reads/gate_paths";
+import {
+   entryPointGateExprs,
+   gateReadNames,
+   gateReads,
+} from "../reads/gate_reads";
 import type {
    AnswerAttempt,
    Compiled,
@@ -219,7 +234,9 @@ export function sourceZoneDiffers(
  * the zone the source it runs on sets or inherits from anything on its chain,
  * `ny is orders extend { timezone: … }`, which its text never names, else the
  * default); `set`, every zone its text sets, a later stage's or a nest's
- * included; and `chain`, the `sourceID`s the source derives from. A joined
+ * included, with the source's when it nests (a nest that sets none runs in
+ * the source's zone, whatever its stage sets) or has an `extend:` block (which
+ * sets that zone aside, so only a table built in both is read); and `chain`, the `sourceID`s the source derives from. A joined
  * source's own `timezone:` is not applied through the join, so a table read
  * through one is read in `read` too. `stage`: the zone the query's first
  * stage computes in on the served copy, as Malloy resolves it (its own
@@ -249,11 +266,8 @@ export function readZonesOf(
       const chain = map.chainOf(struct);
       const first = (
          Array.isArray(view.pipeline) ? view.pipeline[0] : undefined
-      ) as { queryTimezone?: unknown } | undefined;
-      const own =
-         typeof first?.queryTimezone === "string"
-            ? first.queryTimezone
-            : undefined;
+      ) as { extendSource?: unknown } | undefined;
+      const own = fixedZoneOf(first);
       // The author's source of the same name keeps a zone it inherits, which
       // its re-root in the copy can drop.
       const name = structRefName(view.structRef);
@@ -264,14 +278,19 @@ export function readZonesOf(
                  compiled.authorModelDef as never,
               )
             : undefined;
+      const sourceZone =
+         chainZoneOf(map, struct) ??
+         (author !== undefined
+            ? chainZoneOf(SourceMap.of(compiled.authorModelDef), author)
+            : undefined);
+      const nestsOrExtends =
+         nestsOf(first).length > 0 || first?.extendSource !== undefined;
       return {
-         read:
-            own ??
-            chainZoneOf(map, struct) ??
-            (author !== undefined
-               ? chainZoneOf(SourceMap.of(compiled.authorModelDef), author)
-               : undefined),
-         set: queryTimezones(view.query),
+         read: own ?? sourceZone,
+         set: [
+            ...queryTimezones(view.query),
+            ...(sourceZone && nestsOrExtends ? [sourceZone] : []),
+         ],
          chain: new Set(chain),
          ...((struct as { query?: unknown }).query === undefined
             ? {
@@ -288,6 +307,121 @@ export function readZonesOf(
       };
    } catch {
       return undefined;
+   }
+}
+
+/** One query the answer runs ({@link queriesRun}), with the zones it reads in. */
+interface StageRead extends QueryStages {
+   zones: ReadZones | undefined;
+}
+
+/**
+ * Every query the answer runs, each with its own zones: the caller's, and
+ * the query of each query-shaped source it reads. `by_day is visits ->
+ * { group_by: visit_day }` reads `visits`' table in its own stage, whose zone
+ * the caller's query neither sets nor shows.
+ */
+export async function stageReadsOf(
+   attempt: Pick<AnswerAttempt, "compiled" | "prepared">,
+): Promise<StageRead[]> {
+   const { compiled, prepared } = attempt;
+   const view = await prepared();
+   return queriesRun(
+      view,
+      compiled.modelDef as ModelDef,
+      gateNamesOf(compiled, view),
+   ).map((q) => ({ ...q, zones: readZonesOf(compiled, q.view) }));
+}
+
+/**
+ * The queries among `stages` whose own stages read `table`: those that
+ * decide the zone it is read in. All of them when none is found to, so a
+ * read this cannot place is checked against every one.
+ */
+export function readersOf(
+   stages: readonly StageRead[],
+   table: Binding,
+): readonly StageRead[] {
+   const readers = stages.filter((s) =>
+      s.relations.some(
+         (r) => r.type === "virtual" && r.name === table.virtualHandle,
+      ),
+   );
+   return readers.length > 0 ? readers : stages;
+}
+
+/**
+ * The tables an answer is checked against: `tablesRead`, and every re-rooted
+ * table one of its stages reaches ({@link stageReadsOf}).
+ */
+export async function tablesReached(
+   attempt: Pick<AnswerAttempt, "compiled" | "prepared">,
+   tablesRead: readonly Binding[],
+): Promise<Binding[]> {
+   const rest = attempt.compiled.rerooted.filter(
+      (b) => !tablesRead.includes(b),
+   );
+   if (rest.length === 0) return [...tablesRead];
+   const reached = new Set(
+      (await stageReadsOf(attempt))
+         .flatMap((s) => s.relations)
+         .filter((r) => r.type === "virtual")
+         .map((r) => r.name),
+   );
+   return [...tablesRead, ...rest.filter((b) => reached.has(b.virtualHandle))];
+}
+
+/**
+ * Declines a query that reads a stored source with an argument other than its
+ * default (`s(cat is 'B')`), itself, through an extension or a join, however
+ * deep: the table holds the rows of the defaults. The rule rollups apply
+ * (`argumentsBoundOver`), over every definition between the read and the stored
+ * source. A chain or an argument that cannot be read, or a table no read
+ * accounts for, declines too.
+ */
+export async function checkArguments(
+   attempt: AnswerAttempt,
+   reached: readonly Binding[],
+): Promise<void> {
+   const { compiled } = attempt;
+   const tables = reached.filter((b) =>
+      compiled.parameterized?.has(b.tablePath),
+   );
+   if (tables.length === 0) return;
+   const map = SourceMap.of(compiled.modelDef);
+   const maps = [map, SourceMap.of(compiled.authorModelDef)];
+   const reads = (await stageReadsOf(attempt)).flatMap((s) => s.reads);
+   for (const table of tables) {
+      const { sourceID, authorDef } = compiled.parameterized!.get(
+         table.tablePath,
+      )!;
+      const own = reads.filter(
+         ({ source }) =>
+            (source.type === "virtual" &&
+               source.name === table.virtualHandle) ||
+            map.chainOf(source).includes(sourceID),
+      );
+      const declared = parametersOf(authorDef);
+      const atDefaults = own.every((read) => {
+         const chains = maps
+            .map((m) => m.definitionsAbove(read.source, sourceID))
+            .filter((chain) => chain !== undefined);
+         const structs = [
+            ...read.arguments.map((args) => ({ arguments: args })),
+            ...chains.flat(),
+         ];
+         return (
+            chains.length > 0 &&
+            !argumentsBoundOver(structs, authorDef).some((p) => p in declared)
+         );
+      });
+      if (own.length > 0 && atDefaults) continue;
+      attempt.decline(
+         "the query reads a stored source with arguments other than its defaults",
+         "served_copy_other_arguments",
+         "The query reads a stored source with arguments other than its defaults, whose rows its table holds, so it is answered live.",
+         [table.virtualHandle],
+      );
    }
 }
 
@@ -490,8 +624,11 @@ function readsJoinStar(
  * dimension, a restated timestamp truncation) in another zone than the table
  * was built in ({@link readsInAnotherZone}) is answered live. Decided per
  * column: a query that reads none of them stays on the table, whatever zone it
- * reads in. A column of the table the query runs on is read by a field path of
- * one name; a joined table's, by a longer path ending in its name (an
+ * reads in. Asked twice, and either declines: of the caller's query, for
+ * every table, and of each query the answer runs ({@link stageReadsOf}), for
+ * the tables it reads: a source that reads the column in a query of its own
+ * cuts it in that query's zone, not the caller's. A column of the table a query runs on is read by a field
+ * path of one name; a joined table's, by a longer path ending in its name (an
  * unrelated field of the same name is declined too, never served wrong).
  *
  * The entry point's row-level gate reads columns too, and is grafted on this
@@ -508,34 +645,80 @@ export async function checkZonedColumns(
    tablesRead: readonly Binding[],
 ): Promise<void> {
    const { compiled, prepared } = attempt;
-   const zonedOf = (b: Binding) =>
-      compiled.zonedColumns?.get(b.sourceIDs?.[0] ?? "");
-   const stagedOf = (b: Binding) =>
-      compiled.stageZonedTruncations?.get(b.sourceIDs?.[0] ?? "");
-   const zoned = tablesRead.filter((b) => zonedOf(b) !== undefined);
-   const staged = tablesRead.filter((b) => stagedOf(b) !== undefined);
-   if (zoned.length === 0 && staged.length === 0) return;
+   const idOf = (b: Binding) => b.sourceIDs?.[0] ?? "";
+   const read = tablesRead.filter((b) =>
+      [
+         compiled.zonedColumns,
+         compiled.stageZonedTruncations,
+         compiled.joinedTruncations,
+      ].some((m) => m?.has(idOf(b))),
+   );
+   if (read.length === 0) return;
    const view = await prepared();
    const zones = readZonesOf(compiled, view);
-   // A query-shaped re-root's zoned truncation is truncated again in the
-   // zone the query's first stage computes in: the identity only in the one
-   // its query truncated it in, and only when every zone the query sets is
-   // that one too.
-   const stagedElsewhere = staged.flatMap((b) => {
-      const { zone, names } = stagedOf(b)!;
-      return zones?.stage === undefined ||
-         !sameZone(zones.stage.zone, zone) ||
-         zones.set.some((z) => !sameZone(z, zone))
-         ? [{ binding: b, names }]
-         : [];
+   declineZonedReads(
+      attempt,
+      view,
+      zones,
+      ownCutElsewhere(compiled, zones, read),
+   );
+   const stages = await stageReadsOf(attempt);
+   for (const stage of stages) {
+      const tables = read.filter((b) => readersOf(stages, b).includes(stage));
+      declineZonedReads(attempt, stage.view, stage.zones, [
+         ...ownCutElsewhere(compiled, stage.zones, tables),
+         // One a joined source's query cut, in that query's zone.
+         ...tables.flatMap((b) =>
+            (compiled.joinedTruncations?.get(idOf(b)) ?? [])
+               .filter(
+                  ({ cutIn }) =>
+                     cutIn === undefined || !cutsIn(stage.zones, cutIn.zone),
+               )
+               .map(({ names }) => ({ binding: b, names: new Set(names) })),
+         ),
+      ]);
+   }
+}
+
+/**
+ * Whether a query with `zones` truncates a stored truncation again in
+ * `zone`: its first stage computes there, and every zone it sets is that one.
+ */
+function cutsIn(
+   zones: ReadZones | undefined,
+   zone: string | undefined,
+): boolean {
+   return (
+      zones?.stage !== undefined &&
+      sameZone(zones.stage.zone, zone) &&
+      zones.set.every((z) => sameZone(z, zone))
+   );
+}
+
+/**
+ * The zone-dependent columns of `tables` that a query with `zones` reads in
+ * another zone than the table's own build did: a stored value it was built
+ * with, or a query-shaped re-root's truncation, cut again in the zone the
+ * query's first stage computes in.
+ */
+function ownCutElsewhere(
+   compiled: Compiled,
+   zones: ReadZones | undefined,
+   tables: readonly Binding[],
+): { binding: Binding; names: ReadonlySet<string> }[] {
+   return tables.flatMap((binding) => {
+      const id = binding.sourceIDs?.[0] ?? "";
+      const zoned = compiled.zonedColumns?.get(id);
+      const staged = compiled.stageZonedTruncations?.get(id);
+      return [
+         ...(zoned && readsInAnotherZone(compiled, zones, binding)
+            ? [{ binding, names: zoned }]
+            : []),
+         ...(staged && !cutsIn(zones, staged.zone)
+            ? [{ binding, names: staged.names }]
+            : []),
+      ];
    });
-   const elsewhere = zoned
-      .filter((b) => readsInAnotherZone(compiled, zones, b))
-      .map((b) => ({ binding: b, names: zonedOf(b) ?? new Set<string>() }));
-   await declineZonedReads(attempt, view, zones, [
-      ...elsewhere,
-      ...stagedElsewhere,
-   ]);
 }
 
 /**
@@ -543,15 +726,15 @@ export async function checkZonedColumns(
  * columns: each a table's zone-dependent columns read in another zone than
  * it was built in ({@link checkZonedColumns}).
  */
-async function declineZonedReads(
+function declineZonedReads(
    attempt: AnswerAttempt,
-   view: Awaited<ReturnType<AnswerAttempt["prepared"]>>,
+   view: PreparedQueryView,
    zones: ReadZones | undefined,
    elsewhere: readonly {
       binding: Binding;
       names: ReadonlySet<string>;
    }[],
-): Promise<void> {
+): void {
    const { compiled, decline } = attempt;
    if (elsewhere.length === 0) return;
    const usage = queryFieldUsagePaths(view);
@@ -641,9 +824,66 @@ function gateNamesOf(
       return undefined;
    }
    const exprs = entryPointGateExprs(struct, compiled.modelDef);
-   return exprs === undefined
-      ? undefined
-      : gateReadNames(struct, exprs, compiled.modelDef);
+   if (exprs === undefined) return undefined;
+   if (gateReads(struct, exprs, compiled.modelDef).unresolved) return undefined;
+   const names = gateReadNames(struct, exprs, compiled.modelDef);
+   addJoinKeys(struct, names);
+   return names;
+}
+
+/**
+ * Add to `names` every field the condition of a join it names reads, and
+ * what each is computed from: the join's rows follow them.
+ */
+function addJoinKeys(struct: unknown, names: Set<string>): void {
+   const done = new Set<unknown>();
+   const read = (from: unknown, path: readonly string[]): boolean => {
+      let at = from;
+      let added = false;
+      for (const part of path) {
+         added ||= !names.has(part);
+         names.add(part);
+         const field = fieldNamed(at, part);
+         if (field?.e !== undefined && !done.has(field)) {
+            done.add(field);
+            for (const p of fieldPathsIn(field.e)) added = read(at, p) || added;
+         }
+         at = field;
+      }
+      return added;
+   };
+   const walk = (source: unknown): boolean => {
+      let added = false;
+      for (const f of fieldsOf(source)) {
+         if (f.join === undefined || !names.has(activeName(f))) continue;
+         if (!done.has(f)) {
+            done.add(f);
+            for (const p of fieldPathsIn(f.onExpression)) {
+               added = read(source, p) || added;
+            }
+         }
+         added = walk(f) || added;
+      }
+      return added;
+   };
+   while (walk(struct));
+}
+
+interface NamedField {
+   name?: unknown;
+   as?: unknown;
+   e?: unknown;
+   join?: unknown;
+   onExpression?: unknown;
+}
+
+function fieldsOf(source: unknown): NamedField[] {
+   const fields = (source as { fields?: unknown } | undefined)?.fields;
+   return Array.isArray(fields) ? (fields as NamedField[]) : [];
+}
+
+function fieldNamed(source: unknown, name: string): NamedField | undefined {
+   return fieldsOf(source).find((f) => activeName(f) === name);
 }
 
 /**

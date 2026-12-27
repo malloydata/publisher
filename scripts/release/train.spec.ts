@@ -594,6 +594,9 @@ describe("small parts", () => {
 // build, a conflict, resume and interdiff on a real repository whose `origin`
 // is a local bare repository with refs/pull/<n>/head, and a fake gh.
 describe("build on a real repository", () => {
+  // Real repositories and dozens of git spawns: bun's 5 s default is too short
+  // on Windows CI. Applies to the tests registered below.
+  setDefaultTimeout(60_000);
   let root: string;
   let work: string;
   const git = (cwd: string, ...args: string[]) => {
@@ -855,9 +858,6 @@ describe("the incremental train: pure parts", () => {
 // add, a conflict, add --resume, a delta, main merged in, then replay from a
 // newer main with an empty rerere cache: the replay ends on the train's tree.
 describe("add and replay on a real repository", () => {
-  // Real repositories and dozens of git spawns: bun's 5 s default is too short
-  // on Windows CI. Applies to the tests registered below.
-  setDefaultTimeout(60_000);
   let root: string;
   let origin: string;
   let seed: string;

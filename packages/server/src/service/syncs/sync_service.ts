@@ -27,7 +27,7 @@ import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 type ApiSync = components["schemas"]["Sync"];
 
 /** A dlt source with its settings and write-only secrets, in the environment that holds it. */
-export interface Sync {
+interface Sync {
    name: string;
    source: string;
    /** The package that owns the sync; nothing reads it yet. */

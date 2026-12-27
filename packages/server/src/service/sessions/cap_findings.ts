@@ -11,9 +11,6 @@
  */
 
 import { sessionBroker } from "./instance";
-import { SESSIONS_CAP_TOO_SMALL } from "./cap_messages";
-
-export { SESSIONS_CAP_TOO_SMALL };
 
 /** The environment each environment's Malloy config serves, for its packages' findings. */
 const configured = new WeakMap<object, string>();

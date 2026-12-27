@@ -50,7 +50,7 @@ export type ReportDiscoveryDuring = "load" | "reload" | "compile";
 export type ReportFileStatus = "served" | "tileless" | "invalid" | "dropped";
 
 /** What one discovery found: the info log line and the counters both read it. */
-export interface ReportDiscoverySummary {
+interface ReportDiscoverySummary {
    /** Served reports, by layout. */
    reports: Record<ReportLayout, number>;
    /** Tagged files, by what discovery made of them. */
@@ -132,7 +132,7 @@ export function recordReportDiscovery(summary: ReportDiscoverySummary): void {
 // ---------------------------------------------------------------------------
 
 /** `list` is `GET …/reports`; `get` is `GET …/reports/{path}`. */
-export type ReportReadRoute = "list" | "get";
+type ReportReadRoute = "list" | "get";
 
 const readDuration = lazyHistogram(
    "publisher_report_read_duration_ms",

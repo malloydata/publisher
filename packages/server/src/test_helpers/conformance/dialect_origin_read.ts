@@ -18,7 +18,7 @@ import {
 } from "../../service/materialization/run/extract_origin_read";
 
 /** One finding a flagged row raises, as a row states it. */
-export interface LostRow {
+interface LostRow {
    readonly column: string;
    readonly message: string;
    readonly why: string;
@@ -27,7 +27,7 @@ export interface LostRow {
 }
 
 /** A read's conformance, as data. */
-export interface OriginReadCases {
+interface OriginReadCases {
    readonly planned: PlannedExtract;
    readonly described: readonly ExtractDescribedColumn[];
    /** The dialect's read, given the plan and its described columns. */

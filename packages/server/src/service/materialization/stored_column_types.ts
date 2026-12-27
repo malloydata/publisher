@@ -44,7 +44,7 @@ export interface DeclaredColumn {
 }
 
 /** One stored column whose type does not serve as the type Malloy declares. */
-export interface StoredColumnTypeMismatch {
+interface StoredColumnTypeMismatch {
    /** The column, under the author's spelling. */
    column: string;
    /** The destination's type for it, as `DESCRIBE` reports it. */
@@ -311,7 +311,7 @@ export function wideIntegerColumns(
 }
 
 /** The DuckDB type a declared Malloy type is cast to at build, or undefined. */
-export function buildCastTarget(
+function buildCastTarget(
    declaredType: string,
    options: BuildCastOptions = {},
 ): string | undefined {
@@ -1017,7 +1017,7 @@ export function ducklakeStoresAsDouble(storedType: string): boolean {
  * (`array`) or anything unrecognized (nested, struct, enum, blob). Pure; see
  * {@link storedMalloyType} for how a stored column is declared.
  */
-export function duckdbTypeToMalloyType(
+function duckdbTypeToMalloyType(
    duckdbType: string,
 ): { type: string } | { unmapped: "array" | "unrecognized" } {
    const raw = duckdbType.trim();

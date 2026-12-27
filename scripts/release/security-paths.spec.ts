@@ -3,11 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { patternToRegex } from "./merge-when-green.mjs";
-import { SECURITY_PATHS } from "./security-paths.mjs";
+import { ASK_PATHS, SECURITY_PATHS } from "./security-paths.mjs";
 
-// The SECURITY_PATHS list names real files: a pattern left behind by a rename
+// The SECURITY_PATHS and ASK_PATHS lists name real files: a pattern left behind by a rename
 // or a deletion would quietly stop guarding whatever replaced it.
 
 const ROOT = path.resolve(import.meta.dir, "..", "..");
@@ -17,6 +18,55 @@ const tracked = execFileSync("git", ["ls-files"], {
 })
   .split("\n")
   .filter(Boolean);
+
+describe("ASK_PATHS", () => {
+  it.each(ASK_PATHS)("%s is anchored, listed once and tracked", (pattern) => {
+    expect(ASK_PATHS.filter((p) => p === pattern)).toEqual([pattern]);
+    const rel = pattern.replace(/^\//, "");
+    expect(rel).not.toBe(pattern);
+    expect(
+      rel.endsWith("/")
+        ? tracked.some((f) => f.startsWith(rel))
+        : tracked.includes(rel),
+    ).toBe(true);
+  });
+});
+
+describe("workflows that can publish", () => {
+  // The release and ci-evidence environments hold the publishing tokens and the
+  // key that posts gate marks: a workflow that names one, or calls one that does, can use them.
+  const holds = (text: string) =>
+    [
+      ...text.matchAll(/^\s*environment:\s*(?:\n\s*name:\s*)?(.*)$/gm),
+    ].some((m) =>
+      /(?:^|["'\s])(?:release|ci-evidence)(?:["'\s]|$)/.test(m[1]),
+    );
+
+  it("reads each way a workflow names an environment", () => {
+    for (const text of [
+      "    environment: release\n",
+      "    environment:\n      name: 'release'\n",
+      "    environment: ${{ x && 'ci-evidence' || '' }}\n",
+    ])
+      expect(holds(text)).toBe(true);
+    expect(holds("    environment: warehouse-conformance\n")).toBe(false);
+  });
+
+  it("are all in ASK_PATHS", () => {
+    const files = tracked.filter((f) =>
+      /^\.github\/workflows\/.*\.ya?ml$/.test(f),
+    );
+    const text = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
+    const named = files.filter((f) => holds(text(f)));
+    const callers = files.filter((f) =>
+      named.some((n) => text(f).includes(`uses: ./${n}`)),
+    );
+    expect(named).toContain(".github/workflows/release.yml");
+    expect(
+      [...named, ...callers].filter((f) => !ASK_PATHS.includes(`/${f}`)),
+    ).toEqual([]);
+  });
+});
 
 describe("SECURITY_PATHS", () => {
   it("anchors every pattern at the repository root", () => {
@@ -59,9 +109,14 @@ describe("SECURITY_PATHS", () => {
       ".github/workflows/build.yml",
       ".github/CODEOWNERS",
       "scripts/release/merge-when-green.mjs",
+      "scripts/release/process-decisions.mjs",
+      "scripts/release/upgrade-guide.mjs",
       "scripts/ci/test-gate.mjs",
       "packages/server/src/storage/migrations/0028_x.ts",
       "packages/server/src/mcp/package_scope.ts",
+      "packages/server/src/listener_auth.ts",
+      "packages/server/src/otel_span_redaction.ts",
+      "packages/server/src/service/server_root/health.ts",
       "docs/security-posture.md",
     ]) {
       expect([file, covered(file)]).toEqual([file, true]);

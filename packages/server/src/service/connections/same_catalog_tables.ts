@@ -29,7 +29,7 @@ import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import { quoteIdentifier, sqlString } from "../core/quoting";
 
 /** A `[catalog, schema, table]` read through a destination, plain names. */
-export type DestinationTable = readonly [string, string, string];
+type DestinationTable = readonly [string, string, string];
 
 /** What runs a statement on the session that reads the tables: its rows. */
 type Run = (sql: string) => Promise<Record<string, unknown>[]>;
@@ -95,10 +95,7 @@ export async function fileOutsideScope(
  * What a verdict depends on besides the tables: the managed connection's
  * configured data path and metadata schema, and the scope its secret holds.
  */
-export function scopeIdentity(
-   config: unknown,
-   prefixes: readonly string[],
-): string {
+function scopeIdentity(config: unknown, prefixes: readonly string[]): string {
    const ducklake = (
       config as {
          ducklakeConnection?: {
@@ -115,7 +112,7 @@ export function scopeIdentity(
 }
 
 /** The tables a copy reads through one destination for one managed connection. */
-export interface SameCatalogRead {
+interface SameCatalogRead {
    /** The destination's served-copy alias. */
    alias: string;
    /** The managed connection the tables are its. */

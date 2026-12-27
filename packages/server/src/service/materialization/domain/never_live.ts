@@ -21,7 +21,7 @@
  */
 
 /** The wire field for an entry whose table is never live (`neverLive`), or nothing for a cache of a live source. */
-export function neverLiveField(neverLive: boolean): { neverLive?: true } {
+function neverLiveField(neverLive: boolean): { neverLive?: true } {
    return neverLive ? { neverLive: true } : {};
 }
 
@@ -52,7 +52,7 @@ export const EXTRACT_FALLBACK = "refuse" as const;
  * cleared by a later plan (docs/addressing-design.md §4.1). A terminal
  * refusal (a gate, a given, a dialect) answers live, as before 0.28.0.
  */
-export const REFUSED_UNTIL_ADDRESSED: ReadonlySet<string> = new Set([
+const REFUSED_UNTIL_ADDRESSED: ReadonlySet<string> = new Set([
    "address_unresolved",
    "upstream_unread",
 ]);

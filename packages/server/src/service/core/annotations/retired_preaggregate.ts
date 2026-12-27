@@ -35,7 +35,7 @@ import { guardRefusal } from "../../../deprecations/deprecation_notes";
 const RETIRED = "preaggregate";
 
 /** `preaggregate-retired`: every note in a retired spelling fails with it. */
-export const PREAGGREGATE_RETIRED_CODE = deprecatedRouteCode(RETIRED);
+const PREAGGREGATE_RETIRED_CODE = deprecatedRouteCode(RETIRED);
 
 /**
  * A bracketed route spaced inside its brackets (`#(Preaggregate )`), which

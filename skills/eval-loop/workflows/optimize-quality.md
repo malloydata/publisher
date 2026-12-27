@@ -8,7 +8,9 @@ model edits that answer them better.
 
 This workflow adds no steps of its own. It runs three workflows from this
 folder, in order, inside one workflow run (`R begin` keeps the run open from
-one to the next). Follow each file as written, with the changes below.
+one to the next). Follow each file as written, with the changes below. An
+objective other than the default (`improve-quality.md`, "The objective") goes
+on the first `R begin`, the one that opens the run.
 
 1. **`sample-logs.md`**, whole. Its last step says to go on to
    `measure-quality`; go on to step 2 here instead.

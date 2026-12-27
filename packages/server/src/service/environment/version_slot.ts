@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { InputVerdict } from "../inputs/verdict";
+import type { InputCheckState, InputVerdict } from "../inputs/verdict";
 import { Lock } from "../locks";
 import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
@@ -60,7 +60,7 @@ export type VersionPhase =
      };
 
 /** The moves of a version's phase ({@link VersionSlot.apply}). */
-export type VersionPhaseEvent =
+type VersionPhaseEvent =
    /** A load started; `generation` is the cache's for the version. */
    | { type: "beginLoad"; generation: number }
    /** The load that started under `generation` was cached. */
@@ -162,7 +162,7 @@ export const LEGAL_FROM: Readonly<
 const strictPhaseMoves = externalEnv("NODE_ENV") === "test";
 
 /** A binding record's applied state and the verdicts a version keeps (docs/inputs.md). */
-export interface VersionSlotInputs<C extends object = object> {
+interface VersionSlotInputs<C extends object = object> {
    /** The generation of the binding record last applied. */
    appliedGeneration?: number;
    /** A digest of that record: a retry of it applies nothing again. */
@@ -174,6 +174,8 @@ export interface VersionSlotInputs<C extends object = object> {
       contentHash: string | undefined;
       verdicts: ReadonlyMap<string, InputVerdict>;
    };
+   /** What its last check found, until the store has it. */
+   unsavedCheck?: { contentHash: string; state: InputCheckState };
    /** The refusals its applied records set, for that content only. */
    hostRefusals?: {
       contentHash: string | undefined;
@@ -185,8 +187,16 @@ export interface VersionSlotInputs<C extends object = object> {
    refusedCarried?: number;
    /** A re-check under way. */
    recheck?: {
-      /** The re-check a second joins. */
+      /** The one running now. */
       running?: Promise<C>;
+      /** The one after it, shared by all who asked while it ran and need reads newer than that. */
+      next?: Promise<C>;
+      /** Whether `next` was asked for by runs alone, which load nothing. */
+      nextForRun?: { only: boolean };
+      /** The running one is a background check or a run's, which never loads the version. */
+      background?: true;
+      /** Something asked for a check since the running one read. */
+      again?: true;
       /** The verdicts of the copy it replaces, kept by the load. */
       previous?: { verdicts: ReadonlyMap<string, InputVerdict> | undefined };
       /** A query's warehouse rejection started it. */
@@ -304,6 +314,7 @@ export class VersionSlot<C extends object = object> {
          i.appliedRecordDigest !== undefined ||
          i.passedOverGeneration !== undefined ||
          i.lastVerdicts !== undefined ||
+         i.unsavedCheck !== undefined ||
          i.hostRefusals !== undefined ||
          i.queryRecheck !== undefined ||
          i.refusedCarried !== undefined ||
@@ -387,6 +398,7 @@ export class VersionSlot<C extends object = object> {
       i.passedOverGeneration = undefined;
       i.hostRefusals = undefined;
       i.lastVerdicts = undefined;
+      i.unsavedCheck = undefined;
       this.copies.accepted = undefined;
    }
 

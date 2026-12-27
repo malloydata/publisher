@@ -386,6 +386,23 @@ describe("the roster this file checks", () => {
     ]);
   });
 
+  it("runs every server ratchet in test:drift", () => {
+    // A ratchet reads the whole tree, so no diff names the one it trips, and a
+    // PR's review runs it only through test:drift (review-tier.mjs, ALWAYS).
+    const server = path.join(REPO_ROOT, "packages/server");
+    const ratchets = readdirSync(path.join(server, "src"), {
+      recursive: true,
+      encoding: "utf8",
+    })
+      .filter((f) => f.endsWith("_ratchet.spec.ts"))
+      .map((f) => `./src/${f.replaceAll("\\", "/")}`);
+    const drift = SCRIPT_INVOCATIONS.filter(
+      (i) => i.pkg === "packages/server" && i.script === "test:drift",
+    ).flatMap((i) => i.filters);
+    expect(ratchets).toContain("./src/export_ratchet.spec.ts");
+    expect(ratchets.filter((f) => !drift.includes(f))).toEqual([]);
+  });
+
   it("reads every workflow that runs bun test directly", () => {
     const files = [...new Set(WORKFLOW_INVOCATIONS.map((i) => i.pkg))].sort();
     expect(files).toEqual([

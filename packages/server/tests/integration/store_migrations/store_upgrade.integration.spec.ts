@@ -88,6 +88,13 @@ function migratedLine(out: string): { applied: string[]; newer: string[] } {
 const DROPPED = new Set(["workload_log"]);
 
 /**
+ * Tables a migration empties on purpose and keeps: 0035 (#2850) deletes the
+ * rows of the retrieval copies nothing reads, `dimension_values` among them,
+ * which holds warehouse values. The tables stay for a rollback to 0.28.x.
+ */
+const EMPTIED = new Set(["catalog_nodes", "catalog_edges", "dimension_values"]);
+
+/**
  * 0.24.0: a release with the ledger. It recorded 0001, 0009, 0010, 0011 and
  * 0016 before they were rewritten to run on Postgres too, so its ledger holds
  * their earlier checksums.
@@ -145,6 +152,11 @@ describe("opening a store a release with the ledger wrote", () => {
       const after = await readAll(store);
       expectCleared(after);
       for (const [table, rows] of before) {
+         if (EMPTIED.has(table)) {
+            // Present and empty: a dropped table reads as undefined here.
+            expect([table, after.get(table)]).toEqual([table, []]);
+            continue;
+         }
          const now = after.get(table) ?? [];
          expect([table, now.length >= rows.length]).toEqual([table, true]);
          rows.forEach((row, i) => {
@@ -180,6 +192,11 @@ describe("upgrading a store a released server wrote", () => {
          for (const [table, rows] of before) {
             if (DROPPED.has(table)) {
                expect([table, after.has(table)]).toEqual([table, false]);
+               continue;
+            }
+            if (EMPTIED.has(table)) {
+               // Present and empty: a dropped table reads as undefined here.
+               expect([table, after.get(table)]).toEqual([table, []]);
                continue;
             }
             const now = after.get(table) ?? [];

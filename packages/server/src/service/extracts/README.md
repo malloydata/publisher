@@ -7,7 +7,9 @@ The load-time and query-time half of the **extract** mechanism. An extract
 named query, a view, or a query-shaped source) in a managed DuckLake
 catalog. It is read in place of its origin and never answered live. It is
 one of materialization's two mechanisms; the other is a stored table. The
-contract is [`docs/extracts.md`](../../../../../docs/extracts.md).
+contract is [`docs/extracts.md`](../../../../../docs/extracts.md), and the rule
+for what a reader is bound to is
+[`docs/design/bindings.md`](../../../../../docs/design/bindings.md).
 
 This directory holds the extract's **scan, describe, binding, re-root and
 query checks**. It does not:

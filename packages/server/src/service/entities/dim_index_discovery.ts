@@ -126,7 +126,7 @@ export const throwRefusal: Refuse = (error) => {
  * and gets no fingerprint, rather than a wrong index.
  * Gate columns derived from ``#(access_filter)`` are not counted.
  */
-export class MultipleRequiredFiltersOnIndexedDimensionError extends DimIndexRejectionError {
+class MultipleRequiredFiltersOnIndexedDimensionError extends DimIndexRejectionError {
    readonly reason = "multiple_required_filters" as const;
    constructor(message: string) {
       super(message);
@@ -178,7 +178,7 @@ export function assertAtMostOneRequiredFilterPerIndexedDimension(
  * count query can run) or remove the ``#(index)`` tag and use a ``#(filter)``
  * annotation for query-time scoping instead — the supported, indexable pattern.
  */
-export class IndexedDimensionOnParameterizedSourceError extends DimIndexRejectionError {
+class IndexedDimensionOnParameterizedSourceError extends DimIndexRejectionError {
    readonly reason = "parameterized_source" as const;
    constructor(message: string) {
       super(message);
@@ -328,7 +328,7 @@ function isQueryableDimensionPath(
 }
 
 /** Why a source's `#(access_filter)` gate was not reduced to terms. */
-export type GateTermsWithheldReason =
+type GateTermsWithheldReason =
    | "composite"
    | "unparsed_gate"
    | "gate_column_unqueryable";
@@ -382,7 +382,7 @@ export function accessFilterTermsForGates(args: {
 
 // The given types a gate term can key an index by. A host that matches a caller's
 // givens against gate terms must treat the same set as scalar.
-export const SCALAR_GIVEN_TYPES: ReadonlySet<string> = new Set([
+const SCALAR_GIVEN_TYPES: ReadonlySet<string> = new Set([
    "number",
    "string",
    "boolean",

@@ -181,11 +181,13 @@ describe("every input of the text address moves it", () => {
          rollup: { grain: ["a"], measures: ["m"] },
          materialize: { inline: ["j"], lanes: ["j", "k"] },
          inheritedView: "v",
+         links: [["", "", [["a", 1]], []]],
       },
       tableFold: "name=a.b",
       upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]],
       packageFiles: [{ path: "data/o.csv", size: 1, sha256: "aa" }],
       versionId: "1.0.0",
+      readsOriginals: true,
    };
 
    const INPUTS: Record<
@@ -204,6 +206,7 @@ describe("every input of the text address moves it", () => {
          packageFiles: [{ path: "data/o.csv", size: 1, sha256: "bb" }],
       },
       versionId: { versionId: "2.0.0" },
+      readsOriginals: { readsOriginals: undefined },
    };
 
    const TEXT: Record<keyof StoredText, Partial<StoredText>> = {
@@ -216,6 +219,7 @@ describe("every input of the text address moves it", () => {
       rollup: { rollup: { grain: ["b"], measures: ["m"] } },
       materialize: { materialize: { inline: ["j", "k"] } },
       inheritedView: { inheritedView: "w" },
+      links: { links: undefined },
    };
 
    it("pins the inputs, each with its mutation", () => {

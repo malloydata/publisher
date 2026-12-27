@@ -681,12 +681,13 @@ export const previewUnrecorded = <T>(
    prepare: (audit: QueryAudit) => Promise<T>,
 ): Promise<T> => prepare(mintAudit());
 
-/** The kinds whose recorded text is what the HTTP path answered (ConnectionError and its subclasses, and rejected credentials). */
+/** The kinds whose recorded text is what the HTTP path answered (ConnectionError and its subclasses, rejected credentials, and an unreadable stored secret). */
 const ANSWERED_TEXT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
    "connection",
    "connection_failed",
    "connection_pool_exhausted",
    "connection_auth",
+   "connection_secret_unreadable",
 ]);
 
 /** A connection error's text is what the HTTP path answers, since a driver quotes the statement back and given values are literals in it. */

@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
+import {
+   BadRequestError,
+   EnvironmentNotFoundError,
+   PackageVersionError,
+} from "../../errors";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
@@ -125,7 +129,7 @@ describe("an environment's writes are serialized", () => {
       await store!.addEnvironment({ name: "Sales", connections: [] } as never);
       await expect(
          store!.addEnvironment({ name: "sales", connections: [] } as never),
-      ).rejects.toBeInstanceOf(BadRequestError);
+      ).rejects.toMatchObject({ reason: "ENVIRONMENT_NAME_CASE_CONFLICT" });
    });
 
    it("refuses a create whose name is not a string with a 400, not a coercion error", async () => {
@@ -145,7 +149,7 @@ describe("an environment's writes are serialized", () => {
       const refused = outcomes.filter((o) => o.status === "rejected");
       expect(refused).toHaveLength(1);
       expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(
-         BadRequestError,
+         PackageVersionError,
       );
       expect(
          store!

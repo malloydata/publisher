@@ -17,5 +17,457 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:30:02Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "92a39298f4d5eb16",
+  "query": "run: observations -> { where: observation_date.month = @2023-12; aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.2805154,
+  "verdict": "confirmed",
+  "why": "The model defines checklist_count as distinct checklists with valid rows only, and the query applies it to counts that started in December 2023. The one-row-per-checklist source also gives 43,292, with no null dates or ids. The 41 repeated site-days have separate checklist ids, so they count as separate checklists under the model's definition.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-11-28 and observation_date < @2024-01-04; group_by: observation_date; aggregate: n is count(), c is count(checklist_id), sites_n is count(site_id), null_ids is count() {where: checklist_id is null}; order_by: observation_date }",
+    "shows": "The data covers every day from December 1 to 31, 2023, with no null checklist ids, and the days either side fall in the neighbouring months.",
+    "rows": [
+     {
+      "observation_date": "2023-11-28T00:00:00.000Z",
+      "n": 9844,
+      "c": 1008,
+      "sites_n": 1008,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-11-29T00:00:00.000Z",
+      "n": 12441,
+      "c": 1278,
+      "sites_n": 1278,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-11-30T00:00:00.000Z",
+      "n": 8862,
+      "c": 899,
+      "sites_n": 899,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-01T00:00:00.000Z",
+      "n": 10092,
+      "c": 1028,
+      "sites_n": 1028,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-02T00:00:00.000Z",
+      "n": 34134,
+      "c": 3475,
+      "sites_n": 3469,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-03T00:00:00.000Z",
+      "n": 10310,
+      "c": 1073,
+      "sites_n": 1073,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-04T00:00:00.000Z",
+      "n": 11626,
+      "c": 1211,
+      "sites_n": 1209,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-05T00:00:00.000Z",
+      "n": 9159,
+      "c": 956,
+      "sites_n": 956,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-06T00:00:00.000Z",
+      "n": 12500,
+      "c": 1275,
+      "sites_n": 1273,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-07T00:00:00.000Z",
+      "n": 9643,
+      "c": 989,
+      "sites_n": 987,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-08T00:00:00.000Z",
+      "n": 9035,
+      "c": 923,
+      "sites_n": 922,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-09T00:00:00.000Z",
+      "n": 34890,
+      "c": 3457,
+      "sites_n": 3451,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-10T00:00:00.000Z",
+      "n": 10219,
+      "c": 1046,
+      "sites_n": 1045,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-11T00:00:00.000Z",
+      "n": 12199,
+      "c": 1237,
+      "sites_n": 1235,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-12T00:00:00.000Z",
+      "n": 8938,
+      "c": 931,
+      "sites_n": 930,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-13T00:00:00.000Z",
+      "n": 11850,
+      "c": 1204,
+      "sites_n": 1202,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-14T00:00:00.000Z",
+      "n": 9253,
+      "c": 962,
+      "sites_n": 962,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-15T00:00:00.000Z",
+      "n": 8801,
+      "c": 897,
+      "sites_n": 896,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-16T00:00:00.000Z",
+      "n": 33759,
+      "c": 3359,
+      "sites_n": 3356,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-17T00:00:00.000Z",
+      "n": 9828,
+      "c": 1012,
+      "sites_n": 1011,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-18T00:00:00.000Z",
+      "n": 11600,
+      "c": 1183,
+      "sites_n": 1183,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-19T00:00:00.000Z",
+      "n": 10205,
+      "c": 1021,
+      "sites_n": 1020,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-20T00:00:00.000Z",
+      "n": 11324,
+      "c": 1145,
+      "sites_n": 1145,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-21T00:00:00.000Z",
+      "n": 9087,
+      "c": 909,
+      "sites_n": 909,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-22T00:00:00.000Z",
+      "n": 9169,
+      "c": 902,
+      "sites_n": 902,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-23T00:00:00.000Z",
+      "n": 31528,
+      "c": 2994,
+      "sites_n": 2991,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-24T00:00:00.000Z",
+      "n": 9506,
+      "c": 948,
+      "sites_n": 947,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-25T00:00:00.000Z",
+      "n": 8545,
+      "c": 885,
+      "sites_n": 885,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-26T00:00:00.000Z",
+      "n": 9100,
+      "c": 912,
+      "sites_n": 911,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-27T00:00:00.000Z",
+      "n": 11559,
+      "c": 1160,
+      "sites_n": 1159,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-28T00:00:00.000Z",
+      "n": 9599,
+      "c": 971,
+      "sites_n": 971,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-29T00:00:00.000Z",
+      "n": 8847,
+      "c": 876,
+      "sites_n": 875,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-30T00:00:00.000Z",
+      "n": 34320,
+      "c": 3224,
+      "sites_n": 3222,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2023-12-31T00:00:00.000Z",
+      "n": 11953,
+      "c": 1127,
+      "sites_n": 1126,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2024-01-01T00:00:00.000Z",
+      "n": 12832,
+      "c": 1258,
+      "sites_n": 1257,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2024-01-02T00:00:00.000Z",
+      "n": 9661,
+      "c": 956,
+      "sites_n": 956,
+      "null_ids": 0
+     },
+     {
+      "observation_date": "2024-01-03T00:00:00.000Z",
+      "n": 11959,
+      "c": 1194,
+      "sites_n": 1193,
+      "null_ids": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: observation_date >= @2023-12-01 and observation_date < @2024-01-01; aggregate: rows_n is count(), ids is count(checklist_id), site_days is count(concat(site_id, \"|\", observation_date::string)), seasons is count(season), no_birds is count() {where: birds_on_checklist = 0 or birds_on_checklist is null} }",
+    "shows": "The checklists source, filtered by an explicit date range, has 43,292 rows and 43,292 distinct ids for December 2023, all in one season; they cover 43,251 distinct site-days.",
+    "rows": [
+     {
+      "rows_n": 43292,
+      "ids": 43292,
+      "site_days": 43251,
+      "seasons": 1,
+      "no_birds": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { group_by: m is observation_date.month; aggregate: rows_n is count(), ids is count(checklist_id); order_by: m }",
+    "shows": "In every month the checklist row count equals the distinct id count, and December 2023 is in line with other Decembers (42,774 to 49,205).",
+    "rows": [
+     {
+      "m": "2020-11-01T00:00:00.000Z",
+      "rows_n": 31006,
+      "ids": 31006
+     },
+     {
+      "m": "2020-12-01T00:00:00.000Z",
+      "rows_n": 49205,
+      "ids": 49205
+     },
+     {
+      "m": "2021-01-01T00:00:00.000Z",
+      "rows_n": 53665,
+      "ids": 53665
+     },
+     {
+      "m": "2021-02-01T00:00:00.000Z",
+      "rows_n": 45392,
+      "ids": 45392
+     },
+     {
+      "m": "2021-03-01T00:00:00.000Z",
+      "rows_n": 44158,
+      "ids": 44158
+     },
+     {
+      "m": "2021-04-01T00:00:00.000Z",
+      "rows_n": 29741,
+      "ids": 29741
+     },
+     {
+      "m": "2021-11-01T00:00:00.000Z",
+      "rows_n": 28803,
+      "ids": 28803
+     },
+     {
+      "m": "2021-12-01T00:00:00.000Z",
+      "rows_n": 42774,
+      "ids": 42774
+     },
+     {
+      "m": "2022-01-01T00:00:00.000Z",
+      "rows_n": 50864,
+      "ids": 50864
+     },
+     {
+      "m": "2022-02-01T00:00:00.000Z",
+      "rows_n": 40911,
+      "ids": 40911
+     },
+     {
+      "m": "2022-03-01T00:00:00.000Z",
+      "rows_n": 39403,
+      "ids": 39403
+     },
+     {
+      "m": "2022-04-01T00:00:00.000Z",
+      "rows_n": 31903,
+      "ids": 31903
+     },
+     {
+      "m": "2022-10-01T00:00:00.000Z",
+      "rows_n": 1,
+      "ids": 1
+     },
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "rows_n": 42531,
+      "ids": 42531
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "rows_n": 46263,
+      "ids": 46263
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "rows_n": 46581,
+      "ids": 46581
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "rows_n": 40568,
+      "ids": 40568
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "rows_n": 39467,
+      "ids": 39467
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "rows_n": 34194,
+      "ids": 34194
+     },
+     {
+      "m": "2023-11-01T00:00:00.000Z",
+      "rows_n": 41773,
+      "ids": 41773
+     },
+     {
+      "m": "2023-12-01T00:00:00.000Z",
+      "rows_n": 43292,
+      "ids": 43292
+     },
+     {
+      "m": "2024-01-01T00:00:00.000Z",
+      "rows_n": 43911,
+      "ids": 43911
+     },
+     {
+      "m": "2024-02-01T00:00:00.000Z",
+      "rows_n": 38521,
+      "ids": 38521
+     },
+     {
+      "m": "2024-03-01T00:00:00.000Z",
+      "rows_n": 37658,
+      "ids": 37658
+     },
+     {
+      "m": "2024-04-01T00:00:00.000Z",
+      "rows_n": 28595,
+      "ids": 28595
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { aggregate: rows_n is count(), null_dates is count() {where: observation_date is null}, null_ids is count() {where: checklist_id is null}, ids is count(checklist_id) }",
+    "shows": "No valid observation has a null date or a null checklist id, so the month filter and the distinct count drop nothing.",
+    "rows": [
+     {
+      "rows_n": 10985574,
+      "null_dates": 0,
+      "null_ids": 0,
+      "ids": 971180
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: observation_date >= @2023-12-01 and observation_date < @2024-01-01; group_by: site_id, observation_date; aggregate: n is count(), species_lo is species_on_checklist.min(), species_hi is species_on_checklist.max(), birds_lo is birds_on_checklist.min(), birds_hi is birds_on_checklist.max(); having: n > 1 } -> { aggregate: site_days is count(), extra is sum(n - 1), identical_totals is count() {where: species_lo = species_hi and birds_lo = birds_hi} }",
+    "shows": "Only 41 site-days have a second checklist id, and just 9 of those have matching species and bird totals, so there is no large-scale duplication.",
+    "rows": [
+     {
+      "site_days": 41,
+      "extra": 41,
+      "identical_totals": 9
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

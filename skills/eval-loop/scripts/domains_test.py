@@ -34,6 +34,7 @@ class Settings(unittest.TestCase):
         s = domains.settings(lambda k: {"max_staleness_hours": 6.0}.get(k))
         self.assertEqual((s["serving"], s["freshness_hours"], s["tail_ms"], s["lake_slots"]),
                          ("lake", 6.0, 1000.0, 4))
+        self.assertEqual(domains.settings(lambda k: {"serving": "either"}.get(k))["serving"], "either")
         with self.assertRaises(SystemExit) as e:
             domains.settings(lambda k: {"serving": "pond"}.get(k))
         self.assertIn("Fix: serving = \"lake\"", str(e.exception))

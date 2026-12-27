@@ -28,7 +28,7 @@ export enum EntityTypeEnum {
    Unknown = "unknown",
 }
 
-export interface TableInfo {
+interface TableInfo {
    connection_name?: string | null;
    catalog_name?: string | null;
    schema_name?: string | null;
@@ -43,7 +43,7 @@ export interface JoinSourceMetadata {
    relationship?: Relationship;
 }
 
-export interface DimIndexFingerprint {
+interface DimIndexFingerprint {
    sql_fingerprint: string;
    required_filter_dimensions: string[];
    /** Internal: see `DimIndexFingerprintInputs.recordedBuildIds`. */
@@ -100,7 +100,7 @@ export interface SourceAddress {
    sourceName: string;
 }
 
-export type SourceMetadataType =
+type SourceMetadataType =
    | "DOCS"
    | "FILTERS"
    | "GIVENS"

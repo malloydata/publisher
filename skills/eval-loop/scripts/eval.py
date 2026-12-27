@@ -5,7 +5,6 @@
   python3 eval.py serve model --set <set-dir>      # the server the answerer queries
   python3 eval.py serve truth --set <set-dir>      # the golden's server
   python3 eval.py publish  --set <set-dir>         # an edit, served and built
-  python3 eval.py experiment start tip-fix --set <set-dir>   # a variant beside it
   python3 eval.py verify   --set <set-dir>         # goldens still re-derive
   python3 eval.py run      --set <set-dir> --label baseline-01
   python3 eval.py replay   --set <set-dir> --label replay-01   # retrieval only, no answerer
@@ -13,24 +12,16 @@
   python3 eval.py simulate --set <set-dir> --from perf-01   # predict what a table would do, before building it
   python3 eval.py accept   --set <set-dir> --run fix-01 --run fix-02   # the acceptance rules
   python3 eval.py diagnose --set <set-dir> --label baseline-01
-  python3 eval.py improve  --set <set-dir> --label baseline-01 --experiment fix1   # one edit per cluster
   python3 eval.py package  --set <set-dir> --label baseline-01
-  python3 eval.py history  --set <set-dir>         # every run as one servable page
   python3 eval.py optimize --set <set-dir> --budget-usd 80   # a whole improve-quality run, to a decision, unattended
-  python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, history, share
-  python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, history, share
+  python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, share
+  python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, share
   python3 eval.py push     --set <set-dir> --label baseline-01   # share a run ([store])
   python3 eval.py pull     --set <set-dir>         # every shared run missing here
   python3 eval.py runs     --set <set-dir>         # every run of the set, by kind and version
   python3 eval.py versions --set <set-dir>         # how each package version scored
   python3 eval.py export   --set <set-dir> --label baseline-01   # a run as CSV tables to share
   python3 eval.py import-run --set <set-dir> --from <dir>         # a run rebuilt from those tables
-  python3 eval.py ingest   --set <set-dir> --turns t.jsonl --queries q.jsonl   # production logs into the history tables
-  python3 eval.py local-history --set <set-dir> --publisher http://localhost:4000 --out d/  # a local Publisher's history, for ingest (--log <root>/publisher.log for a server without the logs store)
-  python3 eval.py judge-sample pick --set <set-dir> --label prod-01   # draw production turns to judge; `collect` keeps the verdicts
-  python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
-  python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production
-  python3 eval.py outcomes --set <set-dir>         # what it did, once published and due
 
 Each verb runs one script's `main` with the arguments given, after `--set`
 has picked up the set's eval.toml (skills/eval-answer/scripts/config.py). Any
@@ -55,10 +46,10 @@ for d in ("eval-answer", "eval-loop", "eval-diagnose"):
 
 import config  # noqa: E402
 
-VERBS = ("check", "serve", "publish", "experiment", "verify", "run", "replay",
-         "query-replay", "accept", "diagnose", "improve", "package", "history", "push", "pull",
-         "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
-         "history-export", "optimize")
+VERBS = ("check", "serve", "publish", "verify", "run", "replay",
+         "query-replay", "accept", "diagnose", "package", "push", "pull",
+         "routine", "runs", "versions", "export", "import-run", "simulate",
+         "optimize")
 
 
 def flag_value(args: list[str], flag: str) -> str | None:
@@ -151,16 +142,6 @@ def drop_flag(args: list[str], flag: str) -> list[str]:
     return out
 
 
-def with_experiment(verb: str, args: list[str]) -> list[str]:
-    """`--experiment <name>` becomes the flags that point a verb at it."""
-    name = flag_value(args, "--experiment")
-    if name is None:
-        return args
-    import experiment
-    cfg = config.load(pathlib.Path(flag_value(args, "--set")))
-    return [*drop_flag(args, "--experiment"), *experiment.run_flags(cfg, name, verb)]
-
-
 def record_baseline(args: list[str], kind: str) -> list[str]:
     """`--baseline record` becomes the newest record run's directory, after
     pulling anything new from the store."""
@@ -197,7 +178,7 @@ def run_then_share(verb: str, args: list[str], main) -> int:
 
 def pull_shared(args: list[str]) -> None:
     """Pull the runs the store holds and the workdir does not, before a verb
-    that reads every run. Without it `runs`, `versions` and `history` showed
+    that reads every run. Without it `runs` and `versions` showed
     one laptop's runs under a heading that reads as the team's. A store that
     cannot be reached is said and skipped: the local runs are still worth
     listing."""
@@ -251,16 +232,9 @@ def dispatch(argv: list[str]) -> int:
     if verb == "publish":
         import publish
         return publish.main(rest)
-    if verb == "experiment":
-        import experiment
-        return experiment.main(rest)
     if verb == "accept":
         import accept
         return accept.main(rest)
-    if verb == "history":
-        import build_history
-        pull_shared(rest)
-        return build_history.main(rest)
     if verb == "routine":
         import routine
         return routine.main(rest)
@@ -270,31 +244,6 @@ def dispatch(argv: list[str]) -> int:
     if verb == "simulate":
         import simulate
         return simulate.main(rest)
-    if verb == "ingest":
-        import ingest_logs
-        return ingest_logs.main(rest)
-    if verb == "local-history":
-        import local_history
-        return local_history.main(rest)
-    if verb == "hosted-history":
-        print("hosted history comes from your host's skill: it writes prod_queries and "
-              "prod_table_builds rows as JSONL (optimization_package.py's TABLES), and "
-              "`eval.py ingest --queries q.jsonl --builds b.jsonl` takes them.", file=sys.stderr)
-        return 2
-    if verb in ("predict", "outcomes"):
-        import predictions
-        return predictions.main([verb, *rest])
-    if verb == "judge-sample":
-        import judge_sample
-        return judge_sample.main(rest)
-    if verb == "build-set":
-        import build_set
-        return build_set.main(rest)
-    if verb == "history-export":
-        import history_export
-        return history_export.main(rest)
-    if verb in ("run", "replay", "query-replay"):
-        rest = with_experiment(verb, rest)
     if verb == "verify":
         import verify_goldens
         return verify_goldens.main(rest)
@@ -330,10 +279,6 @@ def dispatch(argv: list[str]) -> int:
         import run_index
         pull_shared(rest)
         return run_index.main([verb, *rest])
-    if verb == "improve":
-        sys.path.insert(0, str(SKILLS / "eval-improve" / "scripts"))
-        import improve
-        return improve.main(run_dir_from_label(rest))
     if verb == "diagnose":
         import diagnose
         return diagnose.main(run_dir_from_label(rest))

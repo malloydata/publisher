@@ -132,6 +132,7 @@ const SITES: Site[] = [
                   },
                },
                metadata: { mode: "orchestrated" },
+               mode: "orchestrated",
                error: null,
                createdAt: new Date("2026-12-01T00:00:00Z"),
                completedAt: null,

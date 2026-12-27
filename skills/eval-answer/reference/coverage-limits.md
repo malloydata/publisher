@@ -34,13 +34,39 @@ So:
 `COVERAGE` is `MISSING`, `NO-DISAMBIG` is `AMBIGUOUS`, `CONVENTION` is
 `RULE_UNWRITTEN`.)
 
-## It stops running at about 3,500 lines, on Linux only
+## A model over 400,000 characters is read in parts
+
+One prompt cannot hold it (`MAX_PROMPT`), so each question is judged on the
+sources it could use, at most 100,000 characters at a time:
+
+1. The sources `get_context` returns for the question, or when it returns none
+   the ones its words name, with everything they join or are built on.
+2. `MODELLED` or `UNDERSPECIFIED` from those stands.
+3. Any gap is checked against every other part of the model first: could a
+   source there close it? Sources named are read in full with the first ones,
+   and that verdict is the case's. A gap leaves the case undecided when a part
+   cannot be read, or when a source named or read first did not fit in that
+   last read.
+
+So search only chooses what is read first, and a gap never rests on what search
+missed. Each such case's `read` says which sources were read, how they were
+chosen, how many characters of the model, in how many calls, and whether the
+whole model was read. The summary's `readInParts` counts them. One thing is not
+seen: a second source that makes a `MODELLED` question ambiguous, when it was
+not among those read first. The report says how many questions that is
+(`restUnread`).
+
+This is not the same as files the server did not give: with part of the model
+unread, a gap is undecided whatever its size, and the run's coverage is not
+measured.
+
+## Between about 3,500 lines and that size it fails on Linux
 
 The whole model goes into one prompt per case, passed in `argv`. Linux caps one
 argument at 131,072 bytes (`MAX_ARG_STRLEN`); macOS does not, so a model that
 works on a laptop fails in CI. Malloy runs about 37 chars per line and 2.70
-chars per token, so the cap is about 3,500 lines. `MAX_PROMPT` (400,000
-characters) does not catch it.
+chars per token, so the cap is about 3,500 lines. `MAX_PROMPT` does not catch
+it. A model read in parts stays under it.
 
 The failure looks like a rate limit: each case reports `no reply from the model
 ([Errno 7] Argument list too long)` after retries, and every case comes back
@@ -63,17 +89,18 @@ packages), and those rows predate today's `support_desk` fixture, which reads
 | 100 KB model | $0.181 | $0.016 |
 | 370 KB model, 10k lines | $0.55 | $0.08 |
 
-The 49-case run cost about $5.72 and took about 11 minutes at `--parallel 8`.
+| over 400,000 characters, no gap | about 37,000 tokens, one call | |
+| over 400,000 characters, a gap | the whole model and up to 37,000 tokens more: 5 to 7 calls at 490,000 characters | |
+
+The last two rows are estimates from character counts, not bills. The 49-case run cost about $5.72 and took about 11 minutes at `--parallel 8`.
 The script prints neither. The "model cached" column is what moving the model
 into a cached system block would cost; the script does not do that today.
 
 ## Do NOT narrow to one file to get under the cap
 
-The over-size message suggests pointing `--model` at one `.malloy` file. Do
-not. `model_text()` concatenates every `*.malloy` under the tree and does not
+Do not point `--model` at one `.malloy` file. `model_text()` concatenates every `*.malloy` under the tree and does not
 resolve `import`, so one file drops every imported source and produces false
-`MISSING` verdicts that look like real ones. If the model does not fit, the
-honest outcome is a failed measurement.
+`MISSING` verdicts that look like real ones.
 
 ## Open fixes for the script
 
@@ -82,6 +109,3 @@ honest outcome is a failed measurement.
 - Put the model in a cached block and the question in its own, with structured
   output. `--append-system-prompt` caches but is also `argv`, so the two cheap
   fixes conflict through `claude -p`.
-- For a large package, rule out `MISSING` against an inventory of names and
-  one-line docs, then send full text only for the candidate sources. Do not
-  use retrieval ranking for this: coverage must stay separate from recall.

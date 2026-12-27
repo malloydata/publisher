@@ -1,7 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   mock,
+   spyOn,
+} from "bun:test";
+import v8 from "v8";
 
 import {
    checkHeapConfiguration,
@@ -125,12 +134,75 @@ describe("checkHeapConfiguration", () => {
          expect(value).toBeGreaterThan(0);
       });
 
-      it("publisher_heap_used_bytes reports the live V8 used_heap_size", async () => {
+      it("a scrape never walks the heap: no v8 heap statistics call per collection", async () => {
+         // Under Bun both v8 calls count every live object on the main
+         // thread, seconds at a large heap: one per scrape stalls the server.
+         checkHeapConfiguration({ log: makeLogStub() });
+         const stats = spyOn(v8, "getHeapStatistics");
+         const spaces = spyOn(v8, "getHeapSpaceStatistics");
+         const usage = spyOn(process, "memoryUsage");
+         try {
+            for (let i = 0; i < 3; i++) {
+               expect(
+                  await harness.collectGauge("publisher_heap_size_limit_bytes"),
+               ).toBeGreaterThan(0);
+               expect(
+                  await harness.collectGauge("publisher_heap_used_bytes"),
+               ).toBeGreaterThan(0);
+            }
+            expect(stats).not.toHaveBeenCalled();
+            expect(spaces).not.toHaveBeenCalled();
+            // Under Bun `heapUsed` lags to the last collection.
+            if (process.versions.bun) expect(usage).not.toHaveBeenCalled();
+         } finally {
+            stats.mockRestore();
+            spaces.mockRestore();
+            usage.mockRestore();
+         }
+      });
+
+      it("publisher_heap_size_limit_bytes is the limit read at startup", async () => {
+         checkHeapConfiguration({
+            getHeapStatistics: () => ({ heap_size_limit: 3 * 1024 ** 3 }),
+            log: makeLogStub(),
+         });
+         expect(
+            await harness.collectGauge("publisher_heap_size_limit_bytes"),
+         ).toBe(3 * 1024 ** 3);
+      });
+
+      it("publisher_heap_used_bytes reports the live JS heap in use", async () => {
          const log = makeLogStub();
          checkHeapConfiguration({ log });
          const value = await harness.collectGauge("publisher_heap_used_bytes");
          expect(typeof value).toBe("number");
          expect(value).toBeGreaterThan(0);
+      });
+
+      it("publisher_heap_used_bytes counts the load workers' heaps with the main thread's (#2454)", async () => {
+         const workers = 5 * 1024 * 1024 * 1024;
+         checkHeapConfiguration({
+            log: makeLogStub(),
+            loadWorkerHeapUsedBytes: async () => workers,
+         });
+         const total = await harness.collectGauge("publisher_heap_used_bytes");
+         expect(total).toBeGreaterThan(workers);
+         // The part that is the workers', so the main thread's is the rest.
+         expect(
+            await harness.collectGauge("publisher_load_worker_heap_used_bytes"),
+         ).toBe(workers);
+      });
+
+      it("publisher_heap_used_bytes still reports the main thread when the workers cannot be read", async () => {
+         checkHeapConfiguration({
+            log: makeLogStub(),
+            loadWorkerHeapUsedBytes: async () => {
+               throw new Error("no pool");
+            },
+         });
+         expect(
+            await harness.collectGauge("publisher_heap_used_bytes"),
+         ).toBeGreaterThan(0);
       });
 
       it("does not register the gauges before checkHeapConfiguration is called (lazy install)", async () => {

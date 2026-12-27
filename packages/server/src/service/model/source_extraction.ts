@@ -56,7 +56,7 @@ import { gateGroupsForRoute } from "../governance/gate_registry_walk";
 import { derivedStructsReachable } from "./ir/source_graph";
 
 /** A `#(filter)` definition enriched with the dimension's Malloy type. */
-export interface ExtractedFilter {
+interface ExtractedFilter {
    name: string;
    dimension: string;
    type: string;
@@ -65,7 +65,7 @@ export interface ExtractedFilter {
    dimensionType: string | undefined;
 }
 
-export interface ExtractedView {
+interface ExtractedView {
    name: string;
    annotations: string[] | undefined;
 }

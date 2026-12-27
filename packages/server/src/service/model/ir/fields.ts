@@ -7,7 +7,7 @@
  */
 
 /** A compiled field, as far as its name goes. */
-export interface NamedField {
+interface NamedField {
    name?: unknown;
    as?: unknown;
 }

@@ -57,7 +57,7 @@ interface Registration {
 /** Per environment (its destination root), its current generation's count. */
 const registrations = new Map<string, Registration>();
 
-export interface DestinationSessionLimits {
+interface DestinationSessionLimits {
    sessionsPerDestination: number;
    nativePool: number;
 }

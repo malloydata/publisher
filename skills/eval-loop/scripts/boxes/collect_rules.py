@@ -1,7 +1,7 @@
 """Collect's rules: what counts as a question, which questions are one
 question, the sample, and which group a question goes in. Stdlib only.
 
-Each rule is defined here once. sample_logs.py, derive_keys.py, build_set.py,
+Each rule is defined here once. sample_logs.py, derive_keys.py,
 set_audit.py, set_store.py, workload_from_logs.py and record.py ask these
 functions; none keeps a copy. Collect never looks at a golden.
 

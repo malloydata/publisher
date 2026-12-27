@@ -32,6 +32,8 @@ export interface BindingPorts<C extends BindableCopy = BindableCopy> {
    ownerExcludesRunStore(pkg: C): boolean;
    /** Check the plan for containers that appeared, before a bind admits tables built elsewhere. */
    replan(pkg: C): Promise<unknown>;
+   /** `pkg`'s models may have been compiled again: record how that ended. */
+   recompiled(pkg: C): Promise<void>;
    /** Whether simulated materialization is on. */
    simulationActive(): boolean;
    /** Log an error the coordinator does not throw. */
@@ -114,6 +116,7 @@ export class BindingCoordinator<C extends BindableCopy = BindableCopy> {
       if (source.kind === "run_store" && result.skipped === undefined) {
          pkg.materialization().binding.markStoreBound();
       }
+      if (result.databaseApplied) await this.ports.recompiled(pkg);
       return result;
    }
 
@@ -226,6 +229,7 @@ export class BindingCoordinator<C extends BindableCopy = BindableCopy> {
          return false;
       }
       mz.binding.markServingLive();
+      await this.ports.recompiled(pkg);
       return true;
    }
 

@@ -277,6 +277,28 @@ describe("a run's lease", () => {
       expect(next.leaseOwner).toBe("host-a:100:boot-1");
    });
 
+   it("stops once another process has taken the store, and tells every listener, a late one too", async () => {
+      const { manager, tick } = await open(
+         policyAt({ ms: Date.parse("2030-01-01T00:00:00Z") }),
+      );
+      const heard: string[] = [];
+      manager.onStoreTakenOver(() => heard.push("first"));
+      manager.onStoreTakenOver(() => heard.push("second"));
+      const sweep = spyOn(MaterializationRepository.prototype, "failExpired");
+      try {
+         await tick();
+         expect(sweep).toHaveBeenCalledTimes(1);
+         // As the Postgres driver reports it.
+         (manager as unknown as { storeTakenOver(): void }).storeTakenOver();
+         await tick();
+         expect(sweep).toHaveBeenCalledTimes(1);
+         manager.onStoreTakenOver(() => heard.push("late"));
+         expect(heard).toEqual(["first", "second", "late"]);
+      } finally {
+         sweep.mockRestore();
+      }
+   });
+
    it("lets the periodic sweep free the slots when the open-time sweep failed", async () => {
       const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
       const first = await open(policyAt(clock));

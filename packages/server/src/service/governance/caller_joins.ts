@@ -96,7 +96,7 @@ export class CallerJoinWalkError extends Error {}
 /** Caller joins nested deeper than this are refused rather than walked. */
 export const CALLER_JOIN_MAX_DEPTH = 16;
 /** More caller joins than this in one query are refused rather than walked. */
-export const CALLER_JOIN_MAX_COUNT = 256;
+const CALLER_JOIN_MAX_COUNT = 256;
 /** Objects the completeness scan visits before it gives up and refuses. */
 const IR_SCAN_MAX_NODES = 200_000;
 /** Budget for one derivation-chain walk over caller text. */
@@ -143,9 +143,11 @@ export interface PreparedQueryIr {
 }
 
 /** What only `Model` knows about the on-disk model. */
-export interface CallerJoinContext {
+interface CallerJoinContext {
    /** The on-disk model declares a source by this name. */
    isModelSource(name: string): boolean;
+   /** The name the on-disk model holds the source with this `sourceID` (declared as `name`) under. */
+   modelSourceNameOf(sourceID: string, name: string): string | undefined;
    /** The on-disk model declares a named query by this name. */
    isModelQuery(name: string): boolean;
    /** The model source a named query runs against; `undefined` for any other name or an import-hop query. */
@@ -595,14 +597,14 @@ export function resolveCallerJoin(
       );
    };
 
-   // The name a model source off the namespace is declared under, by its
-   // sourceID (`name@url`) in one of the model's own files.
+   // The name the model holds a source off the namespace under, by its
+   // sourceID (`name@url`) in one of the model's own files. By the whole id:
+   // another file's source may have the same name and other gates. In a model
+   // that reaches no gate the name is enough.
    const heldModelSource = (sourceID: string): string | undefined => {
       const parsed = parseSourceID(sourceID);
-      return parsed &&
-         context.authorUrls.has(parsed.url) &&
-         context.isModelSource(parsed.name)
-         ? parsed.name
+      return parsed && context.authorUrls.has(parsed.url)
+         ? context.modelSourceNameOf(sourceID, parsed.name)
          : undefined;
    };
 

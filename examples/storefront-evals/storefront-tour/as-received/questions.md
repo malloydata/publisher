@@ -55,3 +55,15 @@ answer that the model cannot produce, and the two numbers it CAN produce are
 both wrong. The `customers` source is documented as "People who have placed
 orders", which is wrong for the 26 rows that never ordered and wronger still
 against the definition the business uses.
+
+## Clarified later
+
+Not part of what arrived. The text above is as it came.
+
+- **2026-12-23, the set's owner:** the **customer** convention applies only when
+  customers are counted (question 12). It does not apply to an average per
+  customer (question 4) or to revenue from customers (question 7).
+- **2026-12-23, the set's owner:** a **transaction** is an order (question 13).
+- **2026-12-23, the set's owner:** question 8 has three right answers: the discount
+  weighted by dollars, the discount averaged over the lines, or the average
+  dollars off a line. The answer must say which it used.

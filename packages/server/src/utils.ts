@@ -378,7 +378,7 @@ function hrefOf(url: string): string | undefined {
  * is located in (the model's own file among them). Each was read through the
  * package's reader when the model compiled, so each is inside the package.
  */
-export function compiledFileUrls(modelDef: unknown): Set<string> {
+function compiledFileUrls(modelDef: unknown): Set<string> {
    const urls = new Set<string>();
    const add = (url: unknown) => {
       const href = typeof url === "string" ? hrefOf(url) : undefined;
@@ -596,7 +596,7 @@ export async function listPackageTree(
  * Skip dotfiles and dotdirs when walking a package tree: they hold no models
  * or data, and editor/VCS churn makes them vanish mid-scan (spurious ENOENT).
  */
-export function ignoreDotfiles(file: string): boolean {
+function ignoreDotfiles(file: string): boolean {
    return path.basename(file).startsWith(".");
 }
 

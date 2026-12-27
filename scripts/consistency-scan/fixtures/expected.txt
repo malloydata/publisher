@@ -14,9 +14,9 @@ FAILS org/env/declarations
   org/env/declarations/model.malloy:30 rollup-invalid
 FAILS org/env/deletions
   org/env/deletions/model.malloy:2 index-unknown-key
-  org/env/deletions/model.malloy:17 annotation-deleted-key-reset
-  org/env/deletions/model.malloy:23 materialize-unknown-key
-  org/env/deletions/model.malloy:26 persist-retired
+  org/env/deletions/model.malloy:15 annotation-deleted-key-reset
+  org/env/deletions/model.malloy:21 materialize-unknown-key
+  org/env/deletions/model.malloy:24 persist-retired
 FAILS org/env/mixed
   org/env/mixed/model.malloy:3 index-retired-key
   org/env/mixed/model.malloy:5 doc-invalid

@@ -6,21 +6,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import rules  # noqa: E402
 
 
-class AnsweredBy(unittest.TestCase):
-    def test_access_record(self):
-        self.assertEqual(rules.answered_by_record({"outcome": "ok"}), "live")
-        self.assertEqual(rules.answered_by_record(
-            {"outcome": "ok", "path": {"servedBy": {"kind": "rollup"}}}), "rollup")
-        self.assertIsNone(rules.answered_by_record({"outcome": "ok", "pathUnavailable": True}))
-        self.assertIsNone(rules.answered_by_record({"outcome": "error"}))
-        self.assertIsNone(rules.answered_by_record({"outcome": "ok", "path": {}}))
-
-    def test_rest_path(self):
-        self.assertIsNone(rules.answered_by_path(None))
-        self.assertEqual(rules.answered_by_path({"servedBy": {"kind": "live"}}), "live")
-
-
-
 class Percentile(unittest.TestCase):
     def test_interpolates(self):
         self.assertEqual(rules.percentile([1, 2, 3, 4], 0.5), 2.5)

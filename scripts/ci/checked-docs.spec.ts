@@ -33,9 +33,19 @@ const NOT_THE_REPOS_COPY: Record<string, string[]> = {
     "packages/create-malloy-package/src/index.spec.ts",
     "packages/create-malloy-package/src/scaffold.spec.ts",
   ],
-  // The merge helper's spec names these as CODEOWNERS and changed-file fixtures; it reads neither.
+  // The merge helper's spec names these as CODEOWNERS and changed-file fixtures; it reads none.
+  ".changeset/README.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/authorize.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/givens.md": ["scripts/release/merge-when-green.spec.ts"],
+  // Its spec writes a file of this name into a repository it made.
+  "docs/process-decisions/older-lines/0.27.5.md": [
+    "scripts/release/older-line.spec.ts",
+  ],
+  "docs/security-posture.md": [
+    "scripts/release/merge-when-green.spec.ts",
+    // Names it as a listed path; reads only workflows.
+    "scripts/release/security-paths.spec.ts",
+  ],
 };
 
 /** Test files tracked in the repository, except this directory's, whose inputs name docs on purpose. */

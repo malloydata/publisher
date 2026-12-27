@@ -43,5 +43,239 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:28Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "3d69cfc6c189ada5",
+  "query": "run: observations -> { group_by: season aggregate: checklist_count where: season >= 2020 and season <= 2023 order_by: season }\n-> { select: `name` is concat(substr(cast(`season` as string), 1, 4), '-', substr(cast(`season` + 1 as string), 3, 2)), `value` is `checklist_count`; order_by: `name` }",
+  "costUsd": 0.32935260000000005,
+  "verdict": "confirmed",
+  "why": "Each season's value is the number of distinct checklist IDs on valid rows, and it matches a count from the one-row-per-checklist source. There are no null IDs, no ID falls in two seasons, dates and labels fit the named seasons, and the four values add up to the overall 971,180. Checklists with no valid row are left out, as the stated definition requires.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season, season_label aggregate: ids is count(checklist_id), r is count(), null_sub is count() { where: checklist_id is null }, first_day is observation_date.min(), last_day is observation_date.max(), site_days is count(concat(site_id, \"|\", cast(observation_date as string))) order_by: season }",
+    "shows": "The season labels match the years, the dates run from November to April apart from a stray late date in 2021-22, no checklist ID is null, and distinct IDs per season equal the answer although there are 2.5 to 2.9 million rows per season.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "ids": 253167,
+      "r": 2940981,
+      "null_sub": 0,
+      "first_day": "2020-11-07T00:00:00.000Z",
+      "last_day": "2021-04-30T00:00:00.000Z",
+      "site_days": 252975
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "ids": 234659,
+      "r": 2635275,
+      "null_sub": 0,
+      "first_day": "2021-11-12T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z",
+      "site_days": 234446
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "ids": 249604,
+      "r": 2842952,
+      "null_sub": 0,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "site_days": 249442
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "ids": 233750,
+      "r": 2566366,
+      "null_sub": 0,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "site_days": 233400
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { group_by: season aggregate: checklist_count, ids is count(checklist_id) order_by: season }",
+    "shows": "The checklists source, with one row per checklist, gives the same four counts, and its row count equals its distinct ID count, so nothing is counted twice.",
+    "rows": [
+     {
+      "season": 2020,
+      "checklist_count": 253167,
+      "ids": 253167
+     },
+     {
+      "season": 2021,
+      "checklist_count": 234659,
+      "ids": 234659
+     },
+     {
+      "season": 2022,
+      "checklist_count": 249604,
+      "ids": 249604
+     },
+     {
+      "season": 2023,
+      "checklist_count": 233750,
+      "ids": 233750
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, m is month(observation_date) aggregate: checklist_count order_by: season, m }",
+    "shows": "Every season has checklists in all six months from November to April, so no season is partial; only one checklist, dated October in season 2021, falls outside those months.",
+    "rows": [
+     {
+      "season": 2020,
+      "m": 1,
+      "checklist_count": 53665
+     },
+     {
+      "season": 2020,
+      "m": 2,
+      "checklist_count": 45392
+     },
+     {
+      "season": 2020,
+      "m": 3,
+      "checklist_count": 44158
+     },
+     {
+      "season": 2020,
+      "m": 4,
+      "checklist_count": 29741
+     },
+     {
+      "season": 2020,
+      "m": 11,
+      "checklist_count": 31006
+     },
+     {
+      "season": 2020,
+      "m": 12,
+      "checklist_count": 49205
+     },
+     {
+      "season": 2021,
+      "m": 1,
+      "checklist_count": 50864
+     },
+     {
+      "season": 2021,
+      "m": 2,
+      "checklist_count": 40911
+     },
+     {
+      "season": 2021,
+      "m": 3,
+      "checklist_count": 39403
+     },
+     {
+      "season": 2021,
+      "m": 4,
+      "checklist_count": 31903
+     },
+     {
+      "season": 2021,
+      "m": 10,
+      "checklist_count": 1
+     },
+     {
+      "season": 2021,
+      "m": 11,
+      "checklist_count": 28803
+     },
+     {
+      "season": 2021,
+      "m": 12,
+      "checklist_count": 42774
+     },
+     {
+      "season": 2022,
+      "m": 1,
+      "checklist_count": 46581
+     },
+     {
+      "season": 2022,
+      "m": 2,
+      "checklist_count": 40568
+     },
+     {
+      "season": 2022,
+      "m": 3,
+      "checklist_count": 39467
+     },
+     {
+      "season": 2022,
+      "m": 4,
+      "checklist_count": 34194
+     },
+     {
+      "season": 2022,
+      "m": 11,
+      "checklist_count": 42531
+     },
+     {
+      "season": 2022,
+      "m": 12,
+      "checklist_count": 46263
+     },
+     {
+      "season": 2023,
+      "m": 1,
+      "checklist_count": 43911
+     },
+     {
+      "season": 2023,
+      "m": 2,
+      "checklist_count": 38521
+     },
+     {
+      "season": 2023,
+      "m": 3,
+      "checklist_count": 37658
+     },
+     {
+      "season": 2023,
+      "m": 4,
+      "checklist_count": 28595
+     },
+     {
+      "season": 2023,
+      "m": 11,
+      "checklist_count": 41773
+     },
+     {
+      "season": 2023,
+      "m": 12,
+      "checklist_count": 43292
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: checklist_id aggregate: n_season is count(season), n_day is count(observation_date), n_loc is count(site_id) } -> { aggregate: ids is count(), multi_season is count() { where: n_season > 1 }, multi_day is count() { where: n_day > 1 }, multi_loc is count() { where: n_loc > 1 } }",
+    "shows": "There are 971,180 distinct checklists overall, which is the sum of the four values, and no checklist ID spans more than one season, date or site.",
+    "rows": [
+     {
+      "ids": 971180,
+      "multi_season": 0,
+      "multi_day": 0,
+      "multi_loc": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

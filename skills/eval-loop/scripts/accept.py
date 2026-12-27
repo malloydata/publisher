@@ -107,10 +107,58 @@ def resolve(cfg: config.Config, name: str, kind: str = "run") -> pathlib.Path:
     return p
 
 
-def identity(run: pathlib.Path) -> tuple:
+@dataclasses.dataclass(frozen=True)
+class StoredRun:
+    """An answer run this machine holds no folder of, read from the Scorecard its workflow stored (R measure):
+    its label, its `measurement` row, the Subject it measured and that Scorecard."""
+    name: str
+    row: dict[str, Any]
+    subject: Any
+    card: Any
+
+
+STORED = "stored:"
+
+
+def stored_run(folders: list[pathlib.Path], label: str) -> StoredRun:
+    """The run named `label` from these folders of stored rows."""
+    from boxes import store as box_store
+    if not folders:
+        raise CannotCheck(f"{STORED}{label} names a run of the record. Fix: name its folder of rows with --rows")
+    st = box_store.Store(folders[0], "", also=folders[1:])
+    row = st.run_scorecard_row(label)
+    if row is None:
+        raise CannotCheck(f"no Scorecard of {label} in {', '.join(map(str, folders))}. "
+                          f"Fix: name the folder that holds the rows of its workflow run")
+    m = st.measurement_row(row["measurement_id"])
+    if m.get("status") != "complete":
+        raise CannotCheck(f"{label} is {m.get('status')!r}, not complete, so it measures nothing. "
+                          f"Fix: name a run that finished, or run it again")
+    try:
+        return StoredRun(label, m, st.subject(row["subject_id"]), st.scorecard(row["scorecard_id"]))
+    except box_store.NoVerdicts as e:
+        raise CannotCheck(str(e).removeprefix("Refused: ")) from e
+
+
+def stored_card(r: StoredRun, w: Any) -> Any:
+    """Its Scorecard, when the set asks today what it asked then. A folder's answers are scored again on every check;
+    a stored verdict cannot be, so after any change to a question, its split or its golden the run is refused."""
+    changed = [what for what, was, now in (
+        ("a question or its dev/test split", r.card.items_version, w.items_version),
+        ("a golden", r.card.goldens_version, w.goldens_version)) if not was or was != now]
+    if changed:
+        raise CannotCheck(f"{r.name} is read from the record, and {' and '.join(changed)} changed since it was judged. "
+                          f"Fix: measure the base and the edit again on the set as it is now (R reject the candidate, "
+                          f"then begin a new workflow run)")
+    return r.card
+
+
+def identity(run: pathlib.Path | StoredRun) -> tuple:
     """What a run is, wherever its folder sits: the run id and start its
     run.json recorded. A copy of a run is the same run. A run.json with
     neither (an old or hand-made folder) is known by its resolved path."""
+    if isinstance(run, StoredRun):
+        return ("run", run.name)
     r = run_config(run)
     rid = r.get("runId") or r.get("label")
     return ("run", rid, r.get("started")) if rid else ("path", str(run.resolve()))
@@ -138,6 +186,15 @@ MODEL_CONTENT = (
     ("modelSha", lambda r: r.get("modelSha")))
 
 
+def subject_of(run: pathlib.Path | StoredRun) -> Any:
+    if isinstance(run, StoredRun):
+        return run.subject
+    try:
+        return pin.subject_of_run(run_config(run))
+    except pin.PinRefused as e:
+        raise CannotCheck(f"{run.name}: {e}") from e
+
+
 def one_model(candidates: list[pathlib.Path]) -> None:
     """Refuse candidates that served different models. "Twice" is two runs of ONE
     edit: a run of edit A and a run of edit B are one measurement of each.
@@ -145,7 +202,11 @@ def one_model(candidates: list[pathlib.Path]) -> None:
     Compared on every content pin all the candidates recorded. `modelGitSha` is
     not one: the commit moves with unrelated changes in the repository.
     """
-    shared = [(k, [get(run_config(c)) for c in candidates]) for k, get in MODEL_CONTENT]
+    if any(isinstance(c, StoredRun) for c in candidates):
+        # The record holds one hash of what a run measured: its Subject's.
+        shared = [("the model's content", [subject_of(c).content_hash for c in candidates])]
+    else:
+        shared = [(k, [get(run_config(c)) for c in candidates]) for k, get in MODEL_CONTENT]
     shared = [(k, vs) for k, vs in shared if None not in vs]
     if not shared:
         raise CannotCheck(f"none of {', '.join(c.name for c in candidates)} records the model's "
@@ -230,7 +291,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
           targets: list[str] | None, replay: pathlib.Path | None,
           aa: pathlib.Path | None = None, final: bool = False,
           first_pin: dict[str, str] | None = None, record: pathlib.Path | None = None,
-          record_names: tuple[str, str] = ("", "")) -> dict[str, Any]:
+          record_names: tuple[str, str] = ("", ""), rows: list[pathlib.Path] = ()) -> dict[str, Any]:
     """Score each run, pool the two sides (Compare), and apply the keep rule
     (boxes/keep_answer.py) to the Comparison. `first_pin` is the workflow
     run's first pin of each golden: a question whose golden changed since is
@@ -240,11 +301,12 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     is the one Decide makes of the same Comparison (keep_answer.read). The
     result holds that Comparison whole.
 
-    `record` is a record folder (R's out folder, or the routine's): each
+    `record` is a record folder (R's out folder): each
     Scorecard read here that it does not hold is stored there, with its
     Scorer, so the Comparison's parents are in the record and the decision
     made on it can be made again (box.py redo). `record_names` are the
-    target and the workflow run those rows are stored under (R's own)."""
+    target and the workflow run those rows are stored under (R's own).
+    `rows` are more folders of its rows, read and never written."""
     bases = list(baseline) if isinstance(baseline, list) else [baseline]
     bases += [aa] if aa is not None else []
     try:
@@ -257,16 +319,20 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     if record is not None:
         from boxes import store as box_store
         st = box_store.Store(record, record_names[0] or str(cfg.get("model", "package") or ""),
-                             workflow_run_id=record_names[1])
+                             workflow_run_id=record_names[1], also=rows)
 
     def cards(runs: list[pathlib.Path]) -> list[Any]:
         # One side is one model (one_model): its runs are tries of one Subject.
-        try:
-            s = pin.subject_of_run(run_config(runs[0]))
-        except pin.PinRefused as e:
-            raise CannotCheck(f"{runs[0].name}: {e}") from e
+        # A stored one's first, so its Scorecard is read as stored.
+        s = subject_of(next((r for r in runs if isinstance(r, StoredRun)), runs[0]))
         out = []
         for r in runs:
+            if isinstance(r, StoredRun):
+                if (r.subject.package, r.subject.model_path) != (s.package, s.model_path):
+                    raise CannotCheck(f"{r.name} measured {r.subject.package}/{r.subject.model_path}, and another run "
+                                      f"of its side {s.package}/{s.model_path}. Fix: name runs of one model")
+                out.append(stored_card(r, w))
+                continue
             m, sc, by = chain.run_scorecard(cfg.set_dir, r, w, k, s, st)
             if st is not None:
                 chain.keep_scorecard(st, m, sc, by, s, w, r.name)
@@ -337,7 +403,8 @@ def main(argv: list[str] | None = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--run", action="append", required=True,
-                    help="a candidate run, by label or path; give it at least twice")
+                    help="a candidate run, by label or path; give it at least twice. `stored:<label>` is a run this "
+                         "machine holds no folder of, read from the Scorecard stored for it in a --rows folder")
     ap.add_argument("--baseline", action="append", default=None,
                     help="a run of the model before the edit; repeat it to pool more (the first "
                          "is the one compared for set changes and pins). Default: record, the "
@@ -365,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
                          "folder)")
     ap.add_argument("--record-target", default=None, help="with --record: the target those rows are stored under")
     ap.add_argument("--record-run", default=None, help="with --record: the workflow run that stores them")
+    ap.add_argument("--rows", action="append", type=pathlib.Path, default=[],
+                    help="a folder of the record's rows (repeatable), where a `stored:<label>` run is read")
     ap.add_argument("--issue", action="append", default=None,
                     help="the diagnosed issue this edit is for (recorded with the attempt)")
     ap.add_argument("--patch", type=pathlib.Path, default=None,
@@ -377,8 +446,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     cfg = config.load(a.set_dir)
     try:
-        bases = [resolve(cfg, b) for b in (a.baseline or ["record"])]
-        candidates = [resolve(cfg, r) for r in a.run]
+        def named(name: str) -> pathlib.Path | StoredRun:
+            return stored_run(a.rows, name.removeprefix(STORED)) if name.startswith(STORED) else resolve(cfg, name)
+        bases = [named(b) for b in (a.baseline or ["record"])]
+        candidates = [named(r) for r in a.run]
         replay = resolve(cfg, a.replay, "perf") if a.replay else None
         for b in bases:
             distinct(b, candidates)
@@ -386,27 +457,39 @@ def main(argv: list[str] | None = None) -> int:
         if len(bases) > 1:
             one_model(bases)
         aa = (None if a.aa == "none" else resolve(cfg, a.aa) if a.aa
-              else find_aa(cfg, bases[0], candidates) if len(bases) == 1 else None)
+              else find_aa(cfg, bases[0], candidates) if len(bases) == 1 and not isinstance(bases[0], StoredRun) else None)
         if aa is not None and identity(aa) in {identity(c) for c in candidates}:
             raise CannotCheck(f"{aa.name} is a candidate, so it cannot also be the second "
                               f"run of the baseline")
+        if aa is not None and isinstance(bases[0], StoredRun):
+            raise CannotCheck(f"{bases[0].name} is read from the record, which holds not every pin of it, so {aa.name} "
+                              f"cannot be shown to be a second run of it. Fix: name both with --baseline")
         if aa is not None and not same_measurement(run_config(bases[0]), run_config(aa)):
             raise CannotCheck(f"{aa.name} is not a second run of {bases[0].name}: their pins "
                               f"differ, so a case that differs between them is not noise. "
                               f"Fix: name a run made with nothing changed, or --aa none")
-    except CannotCheck as e:
+        targets = a.targets.split(",") if a.targets else None
+        first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
+        r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
+                  record_names=(a.record_target or "", a.record_run or ""), rows=a.rows)
+    except (CannotCheck, SystemExit) as e:
+        # A reader of the record or the set refuses with SystemExit, whose exit would be 1: a rule that failed.
+        e = str(e).removeprefix("Refused: ")
         print(f"could not check: {e}", file=sys.stderr)
         # The reason goes to --result too, so a caller that ran this check
-        # (improve mode) can record it with the attempt.
+        # can record it with the attempt.
         if a.result:
             a.result.parent.mkdir(parents=True, exist_ok=True)
             a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",
-                                            "detail": str(e)}, indent=1) + "\n")
+                                            "detail": e}, indent=1) + "\n")
         return 3
-    targets = a.targets.split(",") if a.targets else None
-    first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
-    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
-              record_names=(a.record_target or "", a.record_run or ""))
+    # What this prints is read by whoever conducts the run: a held-out question is counted, never named.
+    # The result's lists keep the ids, for the record and for --rerun.
+    hidden = keep_answer.held_out_of(r["comparison"])
+
+    def names(words: Any) -> str:
+        by = {w.split(" (", 1)[0]: w for w in words}
+        return decide_rules.names_of(list(by), hidden, by.get)
     print(f"acceptance: {', '.join(r['candidates'])} against {', '.join(r['baselines'])}")
     for name, rule in r["rules"].items():
         tag = "ok  " if rule["ok"] else "MORE" if rule["ok"] is None else "FAIL"
@@ -417,10 +500,10 @@ def main(argv: list[str] | None = None) -> int:
     if r["unstableAtBase"]:
         print(f"  set aside, {decide_rules.UNSTABLE_WORDS}: {', '.join(r['unstableAtBase'])}")
     for k, qs in r["explain"].items():
-        print(f"  EXPLAIN {k}: {', '.join(qs)}")
+        print(f"  EXPLAIN {k}: {names(qs)}")
     if r["unstable"]:
         print(f"  unstable in the baseline (passed in one run, failed in another): "
-              f"{', '.join(r['unstable'])}")
+              f"{names(r['unstable'])}")
     if len(r["baselines"]) == 1:
         print("  noise: one baseline run only. A target that fails by itself now and then "
               "needs a second run to show anything. Fix: run the baseline once more with "
@@ -428,28 +511,28 @@ def main(argv: list[str] | None = None) -> int:
     if r["testCasesLeftOut"]:
         print(f"  {r['testCasesLeftOut']} case(s) on the test split left out of every rule")
     if r["notDevTargets"]:
-        print(f"  not counted as targets (holdout or test): {', '.join(r['notDevTargets'])}")
+        print(f"  not counted as targets (holdout or test): {names(r['notDevTargets'])}")
     if r["setAside"]:
         print(f"  set aside (the question or its golden changed since the baseline, or a try of it had its fields "
-              f"served unpicked): {', '.join(r['setAside'])}")
+              f"served unpicked): {names(r['setAside'])}")
         if r["setAsideTargets"]:
-            print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
+            print(f"    not counted as targets (set aside): {names(r['setAsideTargets'])}")
     if r["doubtedGoldens"]:
-        print(f"  UNDECIDED: the judge doubts the golden on {', '.join(r['doubtedGoldens'])}, and the decision "
+        print(f"  UNDECIDED: the judge doubts the golden on {names(r['doubtedGoldens'])}, and the decision "
               f"hinges on it: {r['haltWhy']}. Settle each through the golden side door first "
               f"(golden-side-door.md).")
     before = [q for q in r["heldForRepair"] if q not in r["doubtedWithEdit"]]
     if before:
         print(f"  held for repair (the judge doubted the golden before this edit too, so it blocks only "
-              f"itself): {', '.join(before)}")
+              f"itself): {names(before)}")
     if r["doubtedWithEdit"]:
         print(f"  held for repair (doubted only with the edit; counted as the edit's loss where it was "
-              f"lost, and the decision does not hinge on it): {', '.join(r['doubtedWithEdit'])}. "
+              f"lost, and the decision does not hinge on it): {names(r['doubtedWithEdit'])}. "
               f"Repair its golden; a person reviews it")
         if r["heldTargets"]:
-            print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
-    for q, m in r["doubtedButMatched"].items():
-        print(f"  {q}: doubted, but matched in {', '.join(m)}. Not undecided: the golden was "
+            print(f"    not counted as targets (held): {names(r['heldTargets'])}")
+    for q, m in sorted(r["doubtedButMatched"].items()):
+        print(f"  {names([q])}: doubted, but matched in {', '.join(m)}. Not undecided: the golden was "
               f"reachable, so the case counts by its results. No repair is started for it: follow this line, "
               f"not the run's own line about a doubted golden. If its tries disagree, R show lists it as "
               f"unstable, with a finding that says whether the model or the rubric is fixed")
@@ -471,15 +554,16 @@ def main(argv: list[str] | None = None) -> int:
         where = attempts.append(cfg.set_dir, attempts.row(
             what=a.what or "", outcome=r["result"],
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
-            targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
+            # The next edit is proposed from this file, so no held-out question is named in it either.
+            targets=[q for q in r["targets"] + r["setAsideTargets"] + r["heldTargets"] if q not in hidden],
             issue_ids=a.issue,
             # Why it was not kept: the rules that failed when it was dropped, the ones that could not be
             # read when it is undecided. A rule that could not be read is never listed as failed.
             failed={k: v["detail"] for k, v in r["rules"].items()
                     if v["ok"] is (None if r["result"] == "undecided" else False)}
-            | ({"doubted goldens": ", ".join(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
+            | ({"doubted goldens": names(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
             effect={"targets": len(r["targets"]), "targetsFixed": len(r["targetsFixed"]),
-                    "regressions": r["regressions"], "unstable": len(r["unstable"])},
+                    "regressions": [names([x]) for x in r["regressions"]], "unstable": len(r["unstable"])},
             diff=diff, lesson=a.lesson))
         print(f"  recorded in {where}")
     if a.rules_only:
@@ -497,12 +581,17 @@ def main(argv: list[str] | None = None) -> int:
         tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
 
         def times(t: dict[str, int]) -> str:
-            return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
+            return keep_answer.times_words(t, hidden)
         print("\nmore runs needed: rerun"
               + (f" {times(tb)} on the baseline model" if tb else "")
               + (" and" if tb and tc else "")
               + (f" {times(tc)} on the candidate" if tc else "")
               + ", then check again naming every run.")
+        for side, t, model in (("baseline", tb, "the baseline model"), ("candidate", tc, "the candidate")):
+            if t:
+                n = max(t.values())
+                print(f"  with {model} served, {f'{n} times' if n != 1 else 'once'}, each under its own label: eval.py "
+                      f"run --rerun {out / f'{stamp}.json'} --rerun-side {side} --label <label>")
     elif r["result"] == "undecided":
         unread = [f"{k} ({v['detail']})" for k, v in r["rules"].items() if v["ok"] is None]
         print("\nundecided, not dropped: "

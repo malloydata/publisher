@@ -4,7 +4,7 @@ A fixture of the history tests is written as rows of the older record (an answer
 `timing` rows, a check with its tries), which is quicker to read than the values the boxes store. These are the
 maps from those rows to the values the loop stores today: a replay's Measurement and Scorecard, an answer
 run's, a check's, a flip's Finding, a confirm's Comparison and Decision, a decision's. No record is converted
-with them: nothing of an older record migrates (record.RECORD_SCHEMA_VERSION); start a new record."""
+with them: nothing of an older record migrates (record_schema.RECORD_SCHEMA_VERSION); start a new record."""
 
 from __future__ import annotations
 import csv
@@ -18,6 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import record  # noqa: E402
+import record_schema  # noqa: E402
 import set_store  # noqa: E402
 from boxes import decide_rules, diagnose_rules, measure_search, score_rules, search_loop  # noqa: E402
 csv.field_size_limit(sys.maxsize)
@@ -541,7 +542,11 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
         "scorecard": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
                        "workload_version": sc.workload_version, "search_mode": sc.search_mode,
                        "statuses_json": j(sc.statuses), "totals_json": j(sc.totals, sort_keys=True),
-                       "items": len(verdicts), "at": sc.at, "scorer_id": by.id}],
+                       "items": len(verdicts), "at": sc.at, "scorer_id": by.id,
+                       **dict(zip(("items_version", "goldens_version"), values.versions(sorted(
+                           ({"qid": v["qid"], "item_sha": values.sha(v["qid"]),
+                             "golden_sha": values.sha(v["golden_revision"])} for v in verdicts),
+                           key=lambda x: x["qid"]))))}],
         "verdict": [{**base, "scorecard_id": sc.id, "measurement_id": ms.id, "instrument": "answer",
                      "qid": v["qid"], "seq": n, "status": v["status"], "score": v["score"],
                      "flags": "doubted" if v["doubted"] else "",
@@ -662,7 +667,7 @@ def decision_values(rows: list[dict]) -> tuple[str, str, dict[str, list[dict]]]:
 
 def confirm_base(confirm: dict, runs: list[dict], replays: dict[str, dict]) -> tuple[str, str] | None:
     """The base an old confirm replay was shown against, and its kind
-    (record.BASE_KINDS), as the history model chose it before the confirm
+    (record_schema.BASE_KINDS), as the history model chose it before the confirm
     stored its Comparison: the run replayed beside it, else the newest replay
     of its workflow run that no other candidate measured, else the newest
     baseline of its candidate. `replays` maps a replay's run to its
@@ -706,7 +711,7 @@ def confirm_values(confirm: dict, base: tuple[str, str], events: dict[str, list[
         "comparison_item": [{**row, "comparison_id": c.id, "seq": k,
                              **{x: j(v) if isinstance(v, list) else v for x, v in i.items()}}
                             for k, i in enumerate(c.items, 1)]}
-    if outcome and outcome.get("event") in record.OUTCOMES:
+    if outcome and outcome.get("event") in record_schema.OUTCOMES:
         # The outcome is the one recorded then, by the rule of that day: today's rule is not applied to it,
         # and the row does not say it was (no version, no condition, marked converted).
         rule = {"name": decide.replay_rule(band, floor)["name"], "instrument": "replay", "conditions": [],
@@ -741,7 +746,7 @@ def old_confirms(runs: list[dict], replays: dict[str, dict], events: dict[str, l
             continue
         since = (replays.get(r["run_id"]) or {}).get("started_at") or ""
         outcome = next((e for e in outcomes if e.get("candidate_id") == r.get("candidate_id")
-                        and (e.get("at") or "") >= since and e.get("event") in record.OUTCOMES), None)
+                        and (e.get("at") or "") >= since and e.get("event") in record_schema.OUTCOMES), None)
         out.append((r, confirm_values(r, base, events, replays.get(r["run_id"]) or {}, outcome)))
     return out
 

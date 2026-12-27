@@ -56,7 +56,7 @@ import type { RunTargets } from "./target_checkpoints";
 export const ALREADY_BUILT = "already_built";
 
 /** What a re-sent instruction's proof decided. */
-export type AlreadyBuilt =
+type AlreadyBuilt =
    /**
     * Built before: commit this entry, build nothing. `readBack`: the entry
     * was read back from the table, so it carries no key checks of its build.

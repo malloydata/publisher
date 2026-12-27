@@ -148,6 +148,40 @@ export interface PlannedExtract {
       unlocated?: boolean;
    }[];
    /**
+    * Each relation its own query reaches, by input key (`inputKey`): what a
+    * build of it reads. The served models read its target instead, so they
+    * do not say. Absent when its model could not be read. Never on the wire.
+    */
+   inputs?: string[];
+   /**
+    * The sources its compiled query reads with an argument other than their
+    * default, by name and file, with those parameters, and the query-shaped
+    * sources each read is inside (model/ir/extract_view_reads.ts). A stored
+    * table holds the rows of the defaults. Never on the wire.
+    */
+   argumentReads?: {
+      modelPath: string;
+      source: string;
+      arguments: string[];
+      within: { modelPath: string; source: string }[];
+   }[];
+   /**
+    * Its query passes an argument and does not compile, so which rows it asks
+    * for is not known: for the query itself, or only because its origin does
+    * not answer now. It is planned only to be refused: when it reads a stored
+    * table, and for an origin that does not answer, when its text may ask the
+    * table's source for another value than its default. Else it is left out.
+    */
+   argumentsUnread?: "query" | "origin";
+   /** What kept its query from being read, for `argumentsUnread`. Never on the wire. */
+   unreadWhy?: string;
+   /**
+    * Its query does not compile now, and these are the extracts it copies
+    * (`<connection>.<name>`, lower case). It is planned only to be refused
+    * with one of them, and is else left out of the plan. Never on the wire.
+    */
+   copiesUnread?: string[];
+   /**
     * The package's stored tables its query reads (a `#(materialize)` or
     * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
     * calls or query it reads): its build reads their tables, never its
@@ -184,6 +218,11 @@ export interface PlannedExtract {
       message: string;
       why?: string;
       fix?: ExtractFinding["fix"];
+      /**
+       * Set while it is not decided, and planned again until it is: its
+       * `build` waits, or its readers too (`read`, 503). Never on the wire.
+       */
+      undecided?: "build" | "read";
    };
 }
 
@@ -300,7 +339,7 @@ export interface ExtractBuildOrder {
  * generation that is no longer its table's head (`head_mismatch`), or one
  * whose table the destination no longer lists (`base_snapshot_missing`).
  */
-export type ExtractFullReason =
+type ExtractFullReason =
    | "no_boundary"
    | "forced"
    | "upstream_generation_skipped"

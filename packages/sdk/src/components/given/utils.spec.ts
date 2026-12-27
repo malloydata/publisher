@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { renderGivenDefault } from "./utils";
+import { deprecatedDescriptionNote, renderGivenDefault } from "./utils";
 
 describe("renderGivenDefault", () => {
    it("unquotes a single-quoted string literal", () => {
@@ -62,4 +62,37 @@ describe("renderGivenDefault", () => {
       // Defensive: a malformed/already-rendered default isn't mangled.
       expect(renderGivenDefault("string", "WN")).toBe("WN");
    });
+});
+
+describe("deprecatedDescriptionNote", () => {
+   it.each([
+      ['#(description="Pick one")', "Pick one"],
+      ["#(description='Pick one')", "Pick one"],
+      ['#(description="The \\"current\\" one")', 'The "current" one'],
+      ["#(description) Pick one", "Pick one"],
+      ['#(description) "Pick one"', "Pick one"],
+      ['#(description="")', ""],
+   ])("reads %s", (note, text) => {
+      expect(deprecatedDescriptionNote(note)).toBe(text);
+   });
+
+   it("reads a long run of backslashes after an open quote at once", () => {
+      // Thirty-four took 100 ms, and 2.6 times more with every two more, when
+      // a backslash matched both branches of the quoted text.
+      for (const n of [34, 4000]) {
+         const runs = [1, 2, 3].map(() => {
+            const started = performance.now();
+            deprecatedDescriptionNote(`#(description="${"\\".repeat(n)}`);
+            return performance.now() - started;
+         });
+         expect(Math.min(...runs)).toBeLessThan(50);
+      }
+   });
+
+   it.each(["#(doc) Pick one", '# description="Pick one"', "#(secure)"])(
+      "leaves %s alone",
+      (note) => {
+         expect(deprecatedDescriptionNote(note)).toBeUndefined();
+      },
+   );
 });

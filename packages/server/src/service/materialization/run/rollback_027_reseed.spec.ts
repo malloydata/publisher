@@ -93,6 +93,7 @@ describe("a rebuild 0.28.0 swaps in, read by 0.27.x after a rollback", () => {
          id: "f028",
          status: "RUNNING",
          metadata: { mode: "auto" },
+         mode: "auto",
          createdAt: new Date("2026-12-20T00:00:00Z"),
       } as unknown as Materialization);
       const before = Date.now();

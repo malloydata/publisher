@@ -23,6 +23,11 @@ import {
    isLoopbackHost,
    normalizeAllowedHost,
 } from "./host_origin_guard";
+import {
+   configuredBearerTokens,
+   listenerAuthMiddleware,
+   metricsOpen,
+} from "../listener_auth";
 import { httpMetricsMiddleware } from "../http_metrics";
 import { logger, loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
@@ -40,7 +45,7 @@ import {
    unhandledErrorMiddleware,
 } from "./json_route";
 
-export const ADMIN_API_PREFIX = "/api/v0";
+const ADMIN_API_PREFIX = "/api/v0";
 
 /** An admin refusal answers its own status with `{code, message, reason}`, logged once. */
 function sendAdminRefusal(
@@ -122,7 +127,7 @@ function listAfter(req: express.Request): string | undefined {
    return raw;
 }
 
-export function registerAdminRoutes(
+function registerAdminRoutes(
    app: express.Express,
    apiPrefix: string,
    catalogs: CatalogAdmin | null,
@@ -302,7 +307,7 @@ export function registerAdminRoutes(
  * DELETE turns it off. The live-reload event stream a dashboard listens to stays
  * on the main API.
  */
-export function registerWatchModeRoutes(
+function registerWatchModeRoutes(
    app: express.Express,
    apiPrefix: string,
    watchMode: WatchModeController,
@@ -369,11 +374,14 @@ export function createAdminApp(
       loadProblems,
       unrecoverable,
       allowedHosts = [],
+      bearerTokens = configuredBearerTokens(),
    }: {
       metrics?: express.RequestHandler;
       loadProblems?: () => readonly LoadProblem[];
       unrecoverable?: () => readonly UnrecoverableProblem[];
       allowedHosts?: readonly string[];
+      /** Defaults to `auth.bearerTokens`; empty asks for none. */
+      bearerTokens?: readonly string[];
    } = {},
 ): express.Express {
    const adminApp = express();
@@ -401,7 +409,20 @@ export function createAdminApp(
          ? guard(req, res, next)
          : next(),
    );
-   registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
+   registerHealthEndpoints(adminApp, {
+      loadProblems,
+      unrecoverable,
+      bearerTokens,
+   });
+   // Before /metrics and every route, after the probes. Unlike the main app,
+   // /metrics sits ahead of the logger here, so the guard logs its own 401s.
+   adminApp.use(
+      listenerAuthMiddleware(bearerTokens, {
+         exemptPreflight: false,
+         exemptMetrics: metricsOpen(),
+         logRefusals: true,
+      }),
+   );
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);

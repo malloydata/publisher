@@ -81,7 +81,7 @@ import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
 export function persistedReach(
    persistSource: PersistSource,
    environment: Pick<BuildEnvironment, "getPackagePath">,
-   planFacts: Pick<ChainedPlanFacts, "persistSourceIds">,
+   planFacts: Pick<ChainedPlanFacts, "persistSourceIds" | "originalsSourceIds">,
 ): {
    lift: ReturnType<typeof authorModelLiftContext>;
    reached: ReturnType<typeof reachPersisted>;
@@ -97,7 +97,10 @@ export function persistedReach(
    // upstream and the entry's `upstreamReuse`.
    const isPersisted = (_name: string, sourceID: string) =>
       planFacts.persistSourceIds.has(sourceID);
-   const reached = reachPersisted(lift, persistSource.name, isPersisted);
+   const walked = reachPersisted(lift, persistSource.name, isPersisted);
+   const reached = planFacts.originalsSourceIds?.has(persistSource.sourceID)
+      ? { ...walked, persisted: [] }
+      : walked;
    // An upstream the render inlines (its table absent) is compiled through to
    // what it reads, so the compiler can look up any persisted source below
    // it: those keys belong to this source's reach too.

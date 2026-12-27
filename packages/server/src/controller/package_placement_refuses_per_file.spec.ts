@@ -240,6 +240,7 @@ describe("a publish's answer", () => {
                      name: PKG,
                      versionId: "1.0.0",
                   }),
+                  contentHashOf: () => undefined,
                }),
          },
       });

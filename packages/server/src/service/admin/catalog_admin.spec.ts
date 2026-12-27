@@ -36,11 +36,10 @@ import {
    CommittedLoadError,
    FlushOutcomeUnknownError,
    LOAD_RECORD_PREFIX,
-   LoadRefusalError,
    PostApplyError,
-   loadLayout,
    objectUnreadable,
 } from "./storage_table_load";
+import { LoadRefusalError, loadLayout } from "./storage_table_sql";
 import { ownedTableComment } from "../materialization/run/table_ownership";
 import { DUCKDB_STATEMENT_SEPARATOR } from "../duckdb/single_select";
 
@@ -1542,9 +1541,17 @@ describe("the admin API's documented reasons", () => {
          "service/admin/catalog_admin.ts",
          /CatalogAdminError\(\s*\d+,\s*"([A-Z_]+)"/g,
       ],
+      [
+         "service/admin/catalog_admin_request.ts",
+         /CatalogAdminError\(\s*\d+,\s*"([A-Z_]+)"/g,
+      ],
       ["routes/admin.ts", /CatalogAdminError\(\s*\d+,\s*"([A-Z_]+)"/g],
       [
          "service/admin/storage_table_load.ts",
+         /LoadRefusalError\(\s*"([A-Z_]+)"/g,
+      ],
+      [
+         "service/admin/storage_table_sql.ts",
          /LoadRefusalError\(\s*"([A-Z_]+)"/g,
       ],
    ] as const) {
@@ -1581,10 +1588,15 @@ describe("the admin API's documented reasons", () => {
 
    it("lists every contract violation the code gives, and no other", () => {
       const violations = [
-         ...read(
-            resolve(SERVER_SRC, "service/admin/storage_table_load.ts"),
-         ).matchAll(/contractRefusal\(\s*"([a-z_]+)"/g),
-      ].map((m) => m[1]);
+         "service/admin/storage_table_load.ts",
+         "service/admin/storage_table_sql.ts",
+      ].flatMap((file) =>
+         [
+            ...read(resolve(SERVER_SRC, file)).matchAll(
+               /contractRefusal\(\s*"([a-z_]+)"/g,
+            ),
+         ].map((m) => m[1]),
+      );
       expect(violations.length).toBeGreaterThan(5);
       expect([...new Set(violations)].sort()).toEqual(
          [...schemas.ColumnMismatchDetail.properties.violation.enum].sort(),

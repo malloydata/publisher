@@ -27,7 +27,7 @@ suites, the skills, examples, scripts, CLI and create-malloy-package tests, and 
 integration and scaffolder e2e suites. Its callers pick one of two shapes with its inputs:
 
 - **`linux: true`** (`build.yml`, every PR and every push to `main`): the whole suite on Linux, split
-  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/2, 2/2)`,
+  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/4..4/4)`,
   `Linux: server integration`, and `Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder`. On the PR that introduced the split each ran 6-9 minutes, about 2 of them setup, and a PR waited about 12 minutes in all, against about 29 for the single Linux leg before.
   A gate job, `Platform: (ubuntu-latest)`, needs all of them and fails unless every one passed. It
   is the **only** required check for the suite (`Cross Platform Tests / Platform: (ubuntu-latest)`,
@@ -45,16 +45,36 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on a release candidate, as a release gate, and marks
-  each commit it tests with the result (see _Publishing_); `cross-platform-nightly.yml` runs it on a PR that
-  carries the `cross-platform` label (when it is added and on every push while it stays), and on
-  `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
+  each commit it tests with the result (see _Publishing_). `cross-platform-nightly.yml` runs it on
+  `workflow_dispatch` against any ref, on a push to `release/**` whose coalesced diff (from the last
+  push run's commit) the shared rule matches. On a PR into `main` it never runs on a push: its
+  `select` job labels a ready PR whose diff the rule matches `cross-platform`, for display only, and
+  the suite runs once per flagged PR, on its reviewed head. `merge-when-green.mjs` runs the same
+  rule on the diff at the pinned head and, with no run of `Platform: (macOS, Windows)` on that
+  commit, dispatches the workflow on the PR's branch: at the pin, beside that head's Linux CI, when
+  the review marker names the full pinned sha, otherwise once Linux passes. It refuses the merge unless the check passes there (a pass at an
+  older head counts for nothing; a diff the rule cannot read is refused). The rule is data, `scripts/ci/cross-platform-rules.json`:
+  path globs, and patterns matched against the changed lines of code files (paths as text, file
+  URLs, links, processes and signals, permissions, renames and syncs, DuckDB `ATTACH`, wall-clock
+  limits), each naming the release-gate failures it comes from; `cross-platform-match.mjs` applies
+  it in both lanes, and its spec pins it against those failures. The label is display only: removing it
+  opts nothing out, since `merge-when-green.mjs` runs the rule itself and `select` labels a match
+  again on the PR's next event; only a PR the rule does not match and nobody labelled skips the
+  platform run. None of the others is a required check, which is what lets
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets two jobs to Windows' five. In a gate run that cancellation is retried, never passed:
-  `rerun-preempted.yml` reruns it (see _Publishing_). The Windows shards are the long pole; the unit and
+  macOS gets three jobs to Windows' five. In a gate run that cancellation is retried
+  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; the unit and
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
+
+`landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
+`scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
+and fails only on a conflict with `main` or a report that did not run. It reads the branch's own
+runs and the release gates' record at the tip and never dispatches the gates. Its check, `Landing
+dry run`, is advisory (`IGNORED` in `branch-watch.mjs`); docs/release-process.md, "The landing dry
+run".
 
 The setup every test job shares (Bun, a frozen install, API types, the build that also bakes the
 DuckDB extensions) is the local composite action `.github/actions/setup-workspace`. The SDK time-zone
@@ -159,9 +179,11 @@ integration job), because one job kept hitting its limit
 on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
 catalog specs, the Postgres-gated materialization, component and integration specs, and the
 conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
-Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
-in exactly one job; a new Postgres-gated spec goes in the job whose step it
-fits, and a part that again nears 15 minutes is split the same way.
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every gated spec
+runs in exactly one job, except that the `Postgres store` job runs the crash matrix, and the version and
+run route specs, again with the server's store in Postgres (`store.backend=postgres`); a new Postgres-gated spec goes in the job whose step it
+fits, and a part that again nears 15 minutes is split the same way. The `Postgres store` job names
+its specs one by one: add a new version or run route spec to its list, or it runs on `publisher.db` only.
 
 **A red scheduled or `main` run opens an issue.** `red-run-issue.yml` runs on `workflow_run` when a
 watched workflow's run completes: every workflow with a schedule, and `build`. For a run on this
@@ -266,7 +288,7 @@ or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `
 `hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
 start on it without re-initializing and serve the same, and the pull request's build then reopens it
 without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
-request's build: a server stopped, its store read and edited, moved to another mount path and started on other
+request's build, with the store in `publisher.db` and again in Postgres: a server stopped, its store read and edited, moved to another mount path and started on other
 ports, refused and repaired. Together they are the release-to-release half of `docs/migrations.md`;
 the in-process half (every migration against every release's schema, three released stores upgraded by
 a second process) runs on every pull request in `test:unit` and `test:integration`.
@@ -281,10 +303,10 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-`load-test.yml` runs the fleet load test (`docs/load-test.md`): the `tenants`, `scale` and `churn`
-scenarios, or the old-versus-new comparison, with the catalog on a throwaway Postgres so it can count
-catalog statements per request. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
-(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
+`load-test.yml` runs the fleet load test (`docs/load-test.md`): any of its scenarios (`tenants`, `scale`,
+`churn`, `duckdb`, `storage`), or the old-versus-new comparison. A throwaway Postgres holds the catalog, so
+it can count catalog statements per request, and the managed database of the `duckdb` scenario's extract. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
+(`workflow_call`). It holds no secret and runs only on Credible's on-demand runners.
 
 `nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
 other jobs are hooks, each off on the schedule until its repository variable is `'true'`:
@@ -301,10 +323,11 @@ Two workflows hold real warehouse credentials, and each should be treated as suc
 carrying the `warehouse-conformance` label). The second uploads an artifact from a public repository,
 so it names the `warehouse-conformance` environments for its secrets (main only, or a reviewer's
 approval for a labelled PR), uploads only the spec's scrubbed report, and fails the job rather than
-upload a file holding any piece of either key or the Snowflake account. The environments protect
-nothing until an admin creates both with those rules and moves the `SNOW_CI_*` secrets into them:
-until then a job naming a missing environment gets an unprotected one created on the fly, and reads
-the repository and organization secrets as before.
+upload a file holding any piece of either key, the Snowflake account, or the BigQuery key's project
+or account. Both environments exist with those rules. The BigQuery key,
+`WAREHOUSE_CONFORMANCE_BQ_KEY` (a service account used by this workflow alone), is held only in
+them. The `SNOW_CI_*` secrets are still read from outside them, so the environments protect the
+Snowflake key only once those are moved in.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight. A push to `main` is grouped by its ref in the
@@ -312,8 +335,7 @@ workflows that run on it and mark nothing (see _Runner load_), so a newer push c
 one; every other event (`workflow_run`, schedule, dispatch, the queue) is grouped by its own run id,
 so it is never cancelled or replaced. `app-playwright.yml` keeps a draft's runs apart from a
 ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
-`cross-platform-nightly.yml` runs on the `labeled` event a PR opened with its label fires, not on
-`opened` too. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
+`cross-platform-nightly.yml` runs only its labelling job on a PR, so a new push cancels it freely. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.
@@ -363,7 +385,7 @@ When it skips:
 - `Release` and `DCO` are untouched: they run on every change.
 
 **A draft pull request runs a quick tier.** While `github.event.pull_request.draft` is true, only
-`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the two server unit shards
+`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the four server unit shards
 test; `Release`, `DCO` and the Trivy source scans run as always. Every other test job is skipped by
 its `if:`: `npx test` and `bun-direct test` come from `runtime_test_skipped`, `cross-platform-tests.yml`
 takes `unit_only: true` (its gate then requires only the unit shards), and the Playwright gate passes
@@ -373,14 +395,27 @@ run on the same head; its check runs replace the draft run's. The queue never re
 named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
 shards) are not `success` there, so keep such a job in each `checks:` list. `Lint and check formatting`
 also runs the drift tier (`bun run test:drift`, the specs that cross-check the whole codebase), so a
-draft catches a stale code map, ratchet or generated reference. A `cross-platform` label still
-runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
+draft catches a stale code map, ratchet or generated reference. A `cross-platform` label runs
+nothing on a PR's push, draft or ready: macOS and Windows run once, at merge. A heavy new `pull_request` workflow follows the same pattern.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
 output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, connection read and `sqlQuery`
 code it drives (the pattern is in `test_gate`), and on a push or a diff the gate cannot read. A `paths:` filter
 would leave the required `npx test` pending instead. `Setup uv` sits directly before it, after the DuckDB CLI
 install, which skips whenever uv is on PATH: earlier, uv would stop the pinned CLI being installed on a hosted runner.
+
+Two more slow steps are scoped the same way, by the gate job's `slow_steps` step: "Run skills Python
+tests" in `Lint and check formatting` (about 12 minutes; output `skills_python`) and "History model
+through Publisher" in `npx test` (about 15 minutes; output `history`). The skills Python tests run when
+the diff reaches `skills/`, `examples/`, `manifests/`, `docs/dlt-child-protocol.yaml`, the root
+`package.json`, or the server files they cross-check (`src/constants.ts`, `src/settings/registry/`,
+`src/service/package_sources/`, `src/service/ingest/`, `src/retrieval/`, `src/logs-package/`). The
+history model runs when it reaches `skills/`, anything under `packages/server/` but its specs and
+`tests/`, `bun.lock`, a `package.json`, or `scripts/duckdb-version.js`. Both also run when `build.yml`
+or `.github/actions/setup-workspace/` changes, on every push, and on a diff the step cannot read. A
+skipped step leaves its job, and so the required check, passing. `scripts/ci/slow-steps.spec.ts` runs
+the step over file lists, and fails when a skills Python test names a repository path the pattern
+misses.
 
 The action runs `test-gate.mjs` and `docs-only.mjs` as the target branch has them: the merge's first
 parent on a pull request, and `main` itself (`origin/<base_ref>`) in the queue, never an entry queued
@@ -447,9 +482,10 @@ of them:
 - **A draft runs the quick tier** (below). The spec lists every workflow a pull request triggers as
   one whose suites wait for `ready_for_review` (each of its jobs but the quick tier, gates and
   stand-ins guards on `github.event.pull_request.draft`) or one that runs on a draft as on a ready PR
-  (the `Release` check, the Trivy source scans, and the label-driven `cross-platform` and
-  `warehouse-conformance` suites), so a new heavy workflow has to choose. A draft that needs the full
-  run is marked ready, or takes the `cross-platform` label for macOS and Windows.
+  (the `Release` check, the Trivy source scans, `cross-platform-nightly.yml`, whose only PR job
+  labels, and the label-driven `warehouse-conformance` suite), so a new heavy workflow has to choose.
+  A draft that needs the full run is marked ready; macOS and Windows run on a flagged PR's reviewed
+  head, or by `gh workflow run cross-platform-nightly.yml --ref <branch>`.
 
 These rules serve throughput, not only cost: agents run independent work in parallel and start a
 step when its inputs are ready, and use the scarce runners once, at a reviewed head
@@ -486,7 +522,8 @@ goes back to GitHub's runners with no PR. On them: `build.yml`'s jobs, every Lin
 `cross-platform-tests.yml` (seven test jobs and the gate per PR), `app-playwright.yml`, the Trivy jobs in `security-scan.yml` and
 `image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check,
 `hammer-nightly.yml`, and every job of `connection-integration-tests.yml` except `connections`, which
-reads secrets.
+reads secrets. `load-test.yml` runs only there, on the on-demand label with no fallback, since it holds
+a machine for hours.
 `docker_smoke_test` reads a registry layer cache there and writes it only from
 `main`, through the `layer-cache-writer` identity bound to `main`'s OIDC subject.
 
@@ -548,13 +585,19 @@ it is the merge base and not the tag.
   release-branch tip (`--ref release/<minor>`), and the landing merge commit
   (`--ref main -f commit=<merge sha>`). `reuse` resolves the commit to test: the `commit` input, a full sha that
   must be on the ref's history (`git merge-base --is-ancestor`, or the run fails and nothing is
-  marked), else `github.sha`. Each gate checks that commit out (the called workflows' `ref` input)
+  marked), else `github.sha`. The one commit off `main` it takes is an older line's that an entry in
+  `docs/process-decisions/older-lines/` on `main` names (`older-line.mjs gate`); its upgrade gate
+  starts from that line's last release, and its platform gate runs without the flake quarantine and
+  the test report, which that tree does not have. `release.yml` releases it on the same entry. Each gate checks that commit out (the called workflows' `ref` input)
   and runs it under the gate workflows of the ref's head, and **`mark`** marks that commit
   `publisher/cross-platform`, `publisher/main-thread` and `publisher/upgrade` with the result. The
   run's name, `Release gates on <sha>`, names the commit it tested, and its `concurrency` group
   (`release-gates-<ref>-<sha>`, `cancel-in-progress: false`) is that commit's, so two dispatches of
   one commit run one after the other (the second reuses the first) and dispatches of different
-  commits do not displace each other. A cancelled gate leaves no mark, and so does a gate whose
+  commits do not displace each other. A platform gate that lacks only Macs that never got a machine passes,
+  and its mark names them (`unavailable-macs.mjs`): none of them failed the last time it ran, on this commit or one in its
+  history, and every Windows job passed. `mark` runs in a cancelled run too, so a run left with only queued Macs is
+  cancelled to post its marks. Otherwise a cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
@@ -568,7 +611,7 @@ it is the merge base and not the tag.
   dispatched the gates on a `main` head a skipped push had left untested, is retired with the push
   trigger: no commit is gated unless someone names it. So `main` gets no macOS, Windows,
   main-thread or upgrade run between candidates; a break that merges is found at the next
-  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939, once merged).
+  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939).
   Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
   landing reads them there. A gate `reuse` skipped still gets its roll-up check run
   (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by
@@ -583,7 +626,7 @@ it is the merge base and not the tag.
   commit's history (`git merge-base --is-ancestor`): the branch a run reports is whatever its
   dispatcher named (a tag called `release/9.9`, a new `release/*` branch), and only history the
   tested commit holds ran reviewed code. A landing's tip is a parent of its merge commit. For each such run it hashes `release-gates.yml`, every local workflow it calls, and the code
-  that writes and reads the record (`RECORD_CODE`: `gate-reuse.mjs`, `github.mjs`, `statuses.mjs`) at
+  that writes and reads the record (`RECORD_CODE`: `gate-reuse.mjs`, `github.mjs`, `statuses.mjs`, `unavailable-macs.mjs`) at
   the run's head commit, from git, never from the run's record, and skips the run unless that hash
   and the record's both equal the hash of this run's own checkout (a head commit the clone cannot
   read skips it too). Then it reads each one's `gate-marks` artifact and, for each context, picks
@@ -608,11 +651,11 @@ it is the merge base and not the tag.
 
 - **`release.yml`** routes each event to its jobs (`route`):
 
-  | Event | Jobs |
-  |---|---|
-  | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
-  | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | Event                                  | Jobs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+  | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | push to `main`                         | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+  | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+  | `workflow_dispatch`                    | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -640,7 +683,11 @@ was staged).
   plan's `override` and the `computed_version` output carry both versions, and `tag` writes them
   into the record (`override <computed> <chosen>`). A resumed release keeps its record's version,
   and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
-  fails, where any other release run stops green. Only a token that can write
+  fails, where any other release run stops green. A `version` that an entry in
+  `docs/process-decisions/older-lines/` on `main` names is that older line's, and `older-line.mjs`
+  decides instead: an admin, the entry's commit named by hand, the head of a protected
+  `release/<line>`, the line's next patch and all three marks. It releases the Publisher packages
+  alone, under the dist-tag `release-<line>`, and `latest` moves nowhere. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`deprecation-gate`** runs before both stage jobs, which need it: it checks out the planned
   commit and runs `PUBLISHER_RELEASE_VERSION=<version> bun test
@@ -653,7 +700,7 @@ was staged).
   them (`pack-npm.mjs`). It holds no key at all.
 - **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
   tags: it builds, pushes, signs and verifies the image, and returns the signed digest. With
-  `update_description` it then copies the commit's `README.md` to the `ms2data/malloy-publisher`
+  `update_description` (off for an older line) it then copies the commit's `README.md` to the `ms2data/malloy-publisher`
   page on Docker Hub, with a one-line description naming Credible, so the page is written with the
   image and says what that commit's README says. A canary leaves the page alone; a failed write
   leaves the image as it is.

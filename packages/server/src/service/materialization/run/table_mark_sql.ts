@@ -57,7 +57,7 @@ export interface BuildStamp {
 }
 
 /** How much of an address a build stamp keeps. */
-export const STAMP_ADDRESS_LEN = 12;
+const STAMP_ADDRESS_LEN = 12;
 
 /** `address` as a build stamp names it. */
 export function stampAddress(address: string): string {

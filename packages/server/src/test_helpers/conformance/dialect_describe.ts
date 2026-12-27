@@ -34,7 +34,7 @@ import type { TextComparison } from "../../service/extracts/extract_types";
  * its expression (`set_query_column`) or `compare=<value>`
  * (`set_column_compare`). `[]` when the finding offers no fix.
  */
-export function fixEdits(f: ExtractFinding): string[] {
+function fixEdits(f: ExtractFinding): string[] {
    return f.fix.flatMap((x) =>
       x.edits.map((e) =>
          e.kind === "set_query_column" ? e.expression : `compare=${e.value}`,
@@ -99,7 +99,7 @@ export interface TypeRow<N = string> {
  * A row, or its short form: `[native, stored]`, or `[native, refusal]`
  * (see {@link refused}).
  */
-export type TypeRowLike<N = string> =
+type TypeRowLike<N = string> =
    | TypeRow<N>
    | readonly [native: N, verdict: string | Refusal];
 
@@ -115,7 +115,7 @@ function rowOf<N>(row: TypeRowLike<N>): TypeRow<N> {
 }
 
 /** Describes one column, named `column`, of native type `native`. */
-export type DescribeOne<N> = (
+type DescribeOne<N> = (
    native: N,
    column: string,
 ) => Promise<ExtractDescription>;
@@ -254,7 +254,7 @@ export interface FakeOrigin {
 }
 
 /** The session behaviour every connection-level describer shares. */
-export interface SessionCases {
+interface SessionCases {
    /** `origin` describing `sql` sends exactly `statements`. */
    readonly sends?: {
       readonly origin: FakeOrigin;

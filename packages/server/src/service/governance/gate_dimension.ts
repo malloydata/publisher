@@ -19,7 +19,7 @@ import { ModelCompilationError } from "../../errors";
 
 /** A Malloy `Given`, the value type of `Model.givens`, which the package root
  *  does not re-export. */
-export type SurfaceGiven =
+type SurfaceGiven =
    MalloyModel["givens"] extends ReadonlyMap<string, infer G> ? G : never;
 
 /**
@@ -44,7 +44,7 @@ export function surfaceGivensById(
  * as "zero givens": the expansion is incomplete, and treating it as empty
  * would silently bypass G4 and the request-time given-unbound backstop.
  */
-export type GivenIdExpansion =
+type GivenIdExpansion =
    | { ok: true; givenIds: Set<string> }
    | { ok: false; unresolvedPath: string };
 
@@ -194,7 +194,7 @@ export function containsNegatedMembership(node: unknown): boolean {
 
 /** Non-fatal {@link validateSourceLineGateGivenUsage} findings, reported on
  *  the same metric channel as `RowLevelGateRejectionCause`. */
-export type SourceLineGateWarningCause =
+type SourceLineGateWarningCause =
    | "source_line_gate_no_given_reference"
    | "source_line_gate_negated_membership"
    | "source_line_gate_unchecked";

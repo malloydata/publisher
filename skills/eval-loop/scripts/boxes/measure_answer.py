@@ -31,14 +31,16 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from boxes import measure_rules, values
+from boxes import measure_rules, pin_rules, values
 from boxes.measure_search import key_fields_in
 
 import agent_harness  # noqa: E402
 import ledger  # noqa: E402
+import record_text  # noqa: E402
 from agent_harness import build_workspace  # noqa: E402
 from check_contamination import check as path_check  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+from publisher_rest import as_givens, package_identity  # noqa: E402
 from mcp_payload import (doc_tokens, entity_hits, entity_ids, search_targets, search_terms,  # noqa: E402
                          target_shapes)
 
@@ -100,12 +102,11 @@ def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
     calls (the host's count, else its searches and queries added up), what
     the answerer cost, and its tokens (read, cache included, and written).
     None for what the attempt did not record."""
-    import record  # here: record imports the boxes
     e = event or {}
     calls = _num(e.get("host_tool_uses"))
     whole = lambda x: None if x is None else int(x)  # noqa: E731
-    return {"final_query": record.clip("measurement_item", "final_query", e.get("final_query")),
-            "answer_text": record.clip("measurement_item", "answer_text", e.get("answer_text")),
+    return {"final_query": record_text.clip("measurement_item", "final_query", e.get("final_query")),
+            "answer_text": record_text.clip("measurement_item", "answer_text", e.get("answer_text")),
             "seconds": _num(e.get("wall_seconds")), "turns": whole(_num(e.get("num_turns"))),
             "tool_calls": whole(calls if calls is not None else _sum(e.get("n_get_context"), e.get("n_execute"))),
             "cost_usd": _num(e.get("cost_usd")),
@@ -627,26 +628,65 @@ version, even if get_context suggests one.
 """
 
 
+def givens_line(case: dict[str, Any]) -> str:
+    """What an agent asking a question's searches and queries is told of the caller: the case's `givens`,
+    which a real host sets from who is asking. Empty for a question that has none."""
+    g = as_givens(case.get("givens"))
+    return (f"\n\nThis question is asked by a caller with these givens: {json.dumps(g, ensure_ascii=False)}. Pass "
+            f"them as `givens`, unchanged, on every call to a tool that takes them.") if g else ""
+
+
 def server_alive(a: argparse.Namespace) -> bool:
     """Is the thing the answerer is about to talk to actually up?
 
     A dead Publisher returns an empty body that the answerer reads as a bad
     answer and the judge scores as a miss (Publisher's own friction log, item
     7; a past run's server died mid-session and a raw probe caught it,
-    not the harness). So every attempt asks first. Local: the REST root.
+    not the harness). So every attempt asks first. Local: the server's status,
+    whose `bootId` must be the one the run began with (`a.boot_id`): another
+    server on the port stops the run (pin_rules.other_server).
     Platform: any HTTP answer from the MCP URL -- it says 405 to a bare GET,
     which is fine; refusal or timeout is not.
     """
     url = (a.mcp_url if a.target == "platform"
-           else a.publisher.rstrip("/") + "/api/v0/projects")
+           else a.publisher.rstrip("/") + "/api/v0/status")
     try:
-        urllib.request.urlopen(urllib.request.Request(url, method="GET"),
-                               timeout=8)
-        return True
+        with urllib.request.urlopen(urllib.request.Request(url, method="GET"),
+                                    timeout=8) as r:
+            body = r.read() if a.target != "platform" else b""
     except urllib.error.HTTPError as e:
         return e.code < 500
     except Exception:  # noqa: BLE001 -- refused, reset, timed out
         return False
+    try:
+        now = json.loads(body).get("bootId")
+    except (ValueError, AttributeError):
+        now = None
+    other = pin_rules.other_server(a.publisher, getattr(a, "boot_id", None), now)
+    if other:
+        raise SystemExit(f"stopped: {other}")
+    return True
+
+
+class ModelMoved(Exception):
+    """The model changed under the run: the call this was raised before was not made."""
+
+
+def served_moved(a: argparse.Namespace) -> str | None:
+    """Why the server no longer serves what it did when this run began (`a.served_at_start`), or None. Asked
+    before each paid call, so a run that can have no one model to report stops paying. A run R conducts is
+    refused at its end for any new load (record.moved_during), so any new load stops it; another run is stopped
+    by other content only. None when the server does not say, and for a host, which serves a pinned version."""
+    was = getattr(a, "served_at_start", None) or {}
+    if not was or a.target == "platform":
+        return None
+    now = package_identity(a.publisher, a.environment, a.package)
+    keys = ("sourceContentSha", *(("servedRevision",) if getattr(a, "conducted", False) else ()))
+    moved = [k for k in keys if was.get(k) and now.get(k) and now[k] != was[k]]
+    if not moved:
+        return None
+    return (f"the server loaded {a.package} again while the run was answering ("
+            + ("another model" if "sourceContentSha" in moved else "the same model, a new load") + ")")
 
 
 def wait_alive(a: argparse.Namespace, tries: int = 3, pause: float = 10.0) -> bool:
@@ -752,20 +792,6 @@ def _model_path_of(query: str, runs: list[dict[str, Any]]) -> str | None:
     hits = [c for c in runs if _norm(c.get("query") or "") == _norm(query)]
     ok = [c for c in hits if not c.get("error")]
     return next((c.get("modelPath") for c in reversed(ok or hits)), None)
-
-
-def as_givens(raw: Any) -> dict[str, Any] | None:
-    """A call's `givens` argument as a non-empty dict, else None.
-
-    A client may send the object as a JSON string; anything that does not
-    decode to an object is treated as absent rather than guessed at.
-    """
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            return None
-    return raw if isinstance(raw, dict) and raw else None
 
 
 def _givens_of(query: str, runs: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1058,7 +1084,7 @@ def capture_answerer(case: dict[str, Any], a: argparse.Namespace,
                           if version else SCOPE_LINE.format(env=env, pkg=pkg))
         prompt = (PLATFORM_PROMPT if platform else ANSWER_PROMPT).format(
             environment=a.environment, package=a.package,
-            question=case["question"], scope_line=scope_line)
+            question=case["question"], scope_line=scope_line) + givens_line(case)
         t0 = time.time()
         session, prompt = replay_prior(case, a, work, mcp, d, prompt)
         events = agent_harness.claude(
@@ -1094,19 +1120,19 @@ def prior_turns(d: pathlib.Path) -> list[list[dict[str, Any]]]:
 
 
 def prior_breaches_and_cost(turns: list[list[dict[str, Any]]], a: argparse.Namespace
-                            ) -> tuple[list[str], float]:
-    """What a follow-up's earlier turns breached and cost. They are never
+                            ) -> tuple[list[str], float, float]:
+    """What a follow-up's earlier turns breached, what they cost, and how much of that is an estimate. They are never
     judged, but they ran in the session the judged turn resumed: what they
     read carries into its answer, and they were paid for."""
-    out, cost = [], 0.0
+    out, cost, estimated = [], 0.0, 0.0
     for n, ev in enumerate(turns, 1):
         out += [f"earlier turn {n}: {b}"
                 for b in isolation_breaches(ev, answer_tools(a))
                 + path_breaches(ev, a.set_dir, getattr(a, "package", None),
                                  getattr(a, "model_path", None))]
-        res = next((e for e in reversed(ev) if e.get("type") == "result"), {})
-        cost += res.get("total_cost_usd") or 0.0
-    return out, cost
+        usd, guess = agent_harness.cost_of(ev)
+        cost, estimated = cost + (usd or 0.0), estimated + guess
+    return out, cost, estimated
 
 
 def prior_cut_off(turns: list[list[dict[str, Any]]]) -> list[int]:
@@ -1116,6 +1142,10 @@ def prior_cut_off(turns: list[list[dict[str, Any]]]) -> list[int]:
     return [n for n, ev in enumerate(turns, 1)
             if next((e for e in reversed(ev) if e.get("type") == "result"), {}).get("subtype")
             == measure_rules.TURN_CAP_ERROR]
+
+
+# What a query whose response the transcript never held says in `error`.
+NO_RESPONSE = "no response was recorded for this call"
 
 
 def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
@@ -1145,13 +1175,14 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     # A follow-up's earlier turns, from beside the transcript (as --rebuild
     # reads it): checked and costed with the judged turn.
     turns = prior_turns(d)
-    prior_breached, prior_cost = prior_breaches_and_cost(turns, a)
+    prior_breached, prior_cost, prior_guess = prior_breaches_and_cost(turns, a)
     prior_cut = prior_cut_off(turns)
 
     calls, answer, queries = [], [], []
-    # Each query the server answered, with the rows the transcript stored for
-    # it: what says which query an answer rests on (pick_final_query).
-    results: list[tuple[str, Any]] = []
+    # Each query the server answered, by its place in `calls`, with the rows
+    # the transcript stored for it: what says which query an answer rests on
+    # (pick_final_query).
+    answered: dict[int, tuple[str, Any]] = {}
     query_givens: list[dict[str, Any] | None] = []
     n_get, n_exec, n_err, host_tools = 0, 0, 0, 0
     foreign_skills: list[str] = []
@@ -1161,7 +1192,19 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     # by guessing. An eval that claims to test an agent "with these skills"
     # should say how many it used.
     used_skills: list[str] = []
-    pending: dict[str, dict[str, Any]] = {}
+    # Every call gets its place in `calls` when it is SENT, and its response
+    # fills that place by id. Results of parallel calls come back in any order,
+    # and one may never come back: neither may move a call or drop it, because
+    # which call was the first is something Score reads (first_call_complete).
+    pending: dict[str, int] = {}
+
+    def sent(call_id: str, info: dict[str, Any]) -> None:
+        pending[call_id] = len(calls)
+        # What it says until a response arrives: nothing was recorded. For a
+        # search that is unmeasured (search_rows.unmeasured), never an empty
+        # answer. A query says so in `error`, so it is not read as answered.
+        calls.append({**info, "error": NO_RESPONSE if info["tool"] == "execute_query" else None,
+                      "rankedSummary": None})
 
     for e in events:
         if e.get("type") == "assistant":
@@ -1184,7 +1227,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                     if (name.endswith("malloy_getContext")
                             or name.endswith("__get_context")):
                         n_get += 1
-                        pending[c["id"]] = {
+                        sent(c["id"], {
                             "tool": "get_context",
                             "targets": search_terms(c["input"]),
                             # The SCOPE the call was made under. Decisive and
@@ -1204,7 +1247,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                             # The targets as sent, one row each: type, text
                             # and example values. The two fields above each
                             # keep only half of a target.
-                            "search_targets": search_targets(c["input"])}
+                            "search_targets": search_targets(c["input"])})
                     elif (name.endswith("malloy_executeQuery")
                             or name.endswith("__execute_query")):
                         n_exec += 1
@@ -1236,28 +1279,28 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                         # kept as parallel lists drift the moment the answer
                         # and the last probe are different calls.
                         inp = c["input"]
-                        pending[c["id"]] = {"tool": "execute_query",
-                                            "targets": None,
-                                            "query": q,
-                                            "modelPath": (
-                                                inp.get("modelPath")
-                                                or inp.get("model_path")),
-                                            # Runtime filters the answerer
-                                            # scoped this query with. They are
-                                            # an argument beside the text, so
-                                            # the text alone is a different
-                                            # (unfiltered) query.
-                                            "givens": as_givens(
-                                                inp.get("givens")),
-                                            # Where it ran, from its own
-                                            # arguments. A logged session is not
-                                            # bound to the run's --scope: one
-                                            # question in a real pull was
-                                            # answered from three packages.
-                                            "environment": inp.get("environment"),
-                                            "package": inp.get("package"),
-                                            "version": (inp.get("version")
-                                                        or inp.get("version_id"))}
+                        sent(c["id"], {"tool": "execute_query",
+                                       "targets": None,
+                                       "query": q,
+                                       "modelPath": (
+                                           inp.get("modelPath")
+                                           or inp.get("model_path")),
+                                       # Runtime filters the answerer
+                                       # scoped this query with. They are
+                                       # an argument beside the text, so
+                                       # the text alone is a different
+                                       # (unfiltered) query.
+                                       "givens": as_givens(
+                                           inp.get("givens")),
+                                       # Where it ran, from its own
+                                       # arguments. A logged session is not
+                                       # bound to the run's --scope: one
+                                       # question in a real pull was
+                                       # answered from three packages.
+                                       "environment": inp.get("environment"),
+                                       "package": inp.get("package"),
+                                       "version": (inp.get("version")
+                                                   or inp.get("version_id"))})
                     else:
                         # The CLI ships ~17 skills of its own (batch, loop,
                         # code-review, dataviz ...) that no flag removes from
@@ -1279,19 +1322,19 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
             for c in e["message"].get("content") or []:
                 if c.get("type") != "tool_result":
                     continue
-                info = pending.pop(c.get("tool_use_id"), None)
-                if info is None:
+                at = pending.pop(c.get("tool_use_id"), None)
+                if at is None:
                     continue
+                call = calls[at]
                 text = result_text(c)
                 failed = bool(c.get("is_error"))
                 payload = resource_json(text)
-                if info["tool"] == "execute_query":
+                if call["tool"] == "execute_query":
                     if failed or payload is None:
                         n_err += 1
-                    elif info.get("query"):
-                        results.append((info["query"], result_rows(payload)))
-                    calls.append({**info, "error": text[:300] if failed else None,
-                                  "rankedSummary": None})
+                    elif call.get("query"):
+                        answered[at] = (call["query"], result_rows(payload))
+                    call["error"] = text[:300] if failed else None
                 else:
                     if failed:
                         # The call errored (an answerer that left out `scopes`
@@ -1300,10 +1343,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                         # file that cannot be read, with no summary, so the
                         # retrieval score never counts it as a search that
                         # found nothing.
-                        calls.append({**info, "error": text[:300],
-                                      "retrieval_mode":
-                                          (payload or {}).get("retrieval"),
-                                      "rankedSummary": None})
+                        call.update(error=text[:300],
+                                    retrieval_mode=(payload or {}).get("retrieval"))
                         continue
                     # The host may have spilled the body to a file. Read it
                     # back rather than scoring the notice as an empty response.
@@ -1316,9 +1357,6 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                         # response no log held. Record NO summary
                         # rather than an empty one: unmeasured is the truth,
                         # and a zero here is a miss the run did not observe.
-                        calls.append({**info,
-                                      "error": text[:300] if failed else None,
-                                      "rankedSummary": None})
                         continue
                     ids = entity_ids(payload or {})
                     # Which retriever answered, from the response that answered
@@ -1327,7 +1365,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                     # Local retrieval is lexical without an embedding key, which reads as a model regression when two
                     # runs are compared across it, so a run that cannot say
                     # which retriever it used cannot anchor a comparison.
-                    calls.append({**info, "error": text[:300] if failed else None,
+                    call.update({
                                   "retrieval_mode": (payload or {}).get("retrieval"),
                                   **retrieval_models(payload),
                                   "picked": measure_rules.picked(payload),
@@ -1355,13 +1393,18 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                                       # lists: Score reads a field on a
                                       # joined source's own card by them
                                       # (measure_rules.cards_of)
-                                      "cards": measure_rules.cards_of(payload or {})}})
+                                      "cards": measure_rules.cards_of(payload or {}),
+                                      # the stored values each field came
+                                      # with, by example (values_of)
+                                      **measure_rules.values_of(payload)}})
 
     res = next((e for e in reversed(events) if e.get("type") == "result"), {})
     usage = res.get("usage") or {}
+    paid, guess = agent_harness.cost_of(events)
     text = "\n\n".join(answer).strip()
     (d / "answer.md").write_text(text)
 
+    results = [answered[k] for k in sorted(answered)]
     final_query, final_source, final_path = pick_final_query(
         queries, calls, text, results)
     final_givens = _givens_of(final_query, [
@@ -1388,6 +1431,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "lead_queries": lead_queries(final_query, results, text),
         "queried_packages": queried,
         "answer_text": text,
+        # The turn ended on a promise to answer (measure_rules.unfinished). Absent when it did not.
+        **({"unfinished": True} if measure_rules.unfinished(answer) else {}),
         "n_get_context": n_get,
         "n_execute": n_exec,
         "n_execute_errors": n_err,
@@ -1395,8 +1440,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "skills_invoked": sorted(set(used_skills)),
         "mcp_tool_uses": n_get + n_exec,
         **usage_fields(usage),
-        "cost_usd": (None if res.get("total_cost_usd") is None and not prior_cost
-                     else (res.get("total_cost_usd") or 0.0) + prior_cost),
+        "cost_usd": None if paid is None and not prior_cost else (paid or 0.0) + prior_cost,
+        **({"cost_estimated_usd": guess + prior_guess} if guess + prior_guess else {}),
         "num_turns": res.get("num_turns"),
         "wall_seconds": elapsed,
         "error": res.get("subtype") if res.get("is_error") else None,
@@ -1424,6 +1469,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         # no host log at all.
         "answer_captured": bool(prov.get("answer_captured", True)),
         "host_log": host_log,
+        # The transcript has its last event: one cut off before it may have made calls it does not show.
+        "finished": bool(res),
     }
 
 
@@ -1438,9 +1485,19 @@ def progress_line(i: int, n: int, flag: str, qid: str, att: dict) -> str:
             + (f" ! earlier turn {', '.join(map(str, cut))} hit the turn cap" if cut else ""))
 
 
+def told(case: dict[str, Any]) -> str:
+    """How a line of a run names a question: a held-out one is never named with what happened to it, because the
+    conductor reads the run's output."""
+    return "a held-out question" if ledger.is_held_out(case) else str(case["qid"])
+
+
 def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                  art: pathlib.Path) -> dict[str, Any]:
-    """Answer one case and derive its attempt. The composition of the two above."""
+    """Answer one case and derive its attempt. The composition of the two above. Raises ModelMoved, with
+    nothing spawned and no folder made, when the served model is no longer the one the run began on."""
+    moved = None if a.rebuild else served_moved(a)
+    if moved:
+        raise ModelMoved(moved)
     qid = case["qid"]
     d = art / qid
     d.mkdir(parents=True, exist_ok=True)
@@ -1465,11 +1522,11 @@ voided_reason = measure_rules.void_kind
 
 def recovery_reason(attempt: dict[str, Any], run_picks: bool = False) -> str | None:
     """Why an answer is answered once more by the run's recovery pass (recover_voided), or None: it is
-    void (voided_reason), or its search was served unpicked on a server set to pick the fields
+    void (voided_reason), its turn ended before the answer was written (measure_rules.unfinished), or its search was served unpicked on a server set to pick the fields
     (measure_rules.attempt_unpicked; `run_picks`: a model picked for another answer of the run). The
-    second is not void: it has a verdict. It was measured another way than the rest of the run, and one
+    last is not void: it has a verdict. It was measured another way than the rest of the run, and one
     more answer is the cheap way to make the run whole."""
-    return voided_reason(attempt) or ("unpicked" if measure_rules.attempt_unpicked(attempt, run_picks) else None)
+    return voided_reason(attempt) or (measure_rules.UNFINISHED if attempt.get("unfinished") else None) or ("unpicked" if measure_rules.attempt_unpicked(attempt, run_picks) else None)
 
 
 def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
@@ -1483,7 +1540,9 @@ def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
 def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, Any]],
                    a: argparse.Namespace, art: pathlib.Path) -> list[str]:
     """Answer each voided case once more, and return the qids answered again. So is a case whose search
-    was served unpicked (recovery_reason), with the same settings.
+    was served unpicked or whose answer was never written (recovery_reason), with the same settings. The
+    last is answered again whether or not the run asked for `--recover`: one more try is what tells an agent
+    that stopped once from a question it never answers.
 
     A truncated case gets double the turn cap: the cap is a harness setting,
     and the same cap would cut it off at the same place. A contaminated or
@@ -1502,15 +1561,15 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     picks = measure_rules.run_picks(attempts.values())
     todo = [(c, recovery_reason(attempts[c["qid"]], picks)) for c in cases]
     todo = [(c, why) for c, why in todo
-            if why and not (a.out / "voided" / c["qid"]).exists()]
+            if why and (why == measure_rules.UNFINISHED or a.recover) and not (a.out / "voided" / c["qid"]).exists()]
     if not todo:
         return []
     if measure_rules.too_void(len(todo), len(cases)):
-        print(f"  ! {len(todo)} of {len(cases)} cases are voided. That is the harness, "
+        print(f"  ! {len(todo)} of {len(cases)} cases are voided or unfinished. That is the harness, "
               f"not the cases, so none is answered again. Read the reasons below.",
               flush=True)
         return []
-    print(f"recovering {len(todo)} voided case(s), once each", flush=True)
+    print(f"recovering {len(todo)} voided or unfinished case(s), once each", flush=True)
 
     def again(c: dict[str, Any], why: str) -> dict[str, Any] | None:
         qid, first = c["qid"], attempts[c["qid"]]
@@ -1525,6 +1584,7 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
         else:
             kept.mkdir()
         marker = {"reason": why, "cost_usd": first.get("cost_usd"),
+                  **({"cost_estimated_usd": first["cost_estimated_usd"]} if first.get("cost_estimated_usd") else {}),
                   "num_turns": first.get("num_turns"),
                   "breaches": first.get("breaches") or [],
                   "max_turns": b.max_turns}
@@ -1554,12 +1614,12 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
             c, why = fut[f]
             att = f.result()
             if att is None:
-                print(f"  {c['qid']}: was {why}, and no answerer could be started. "
+                print(f"  {told(c)}: was {why}, and no answerer could be started. "
                       f"Left as it was", flush=True)
                 continue
             attempts[c["qid"]] = att
             now = recovery_reason(att, picks)
-            print(f"  {c['qid']}: was {why}, now "
+            print(f"  {told(c)}: was {why}, now "
                   f"{now + ' again' if now else 'answered'}", flush=True)
             done.append(c["qid"])
     if (a.out / "voided").is_dir() and not any((a.out / "voided").iterdir()):
@@ -1571,7 +1631,7 @@ def _answer_of(f: futures.Future, c: dict[str, Any]) -> dict[str, Any]:
     """One answerer's attempt, or an errored attempt when it raised."""
     try:
         return f.result()
-    except futures.CancelledError:
+    except (futures.CancelledError, ModelMoved):
         raise
     except Exception as e:
         return {"qid": c["qid"], "submitted": False, "final_query": None,
@@ -1595,7 +1655,7 @@ def failures_said(attempts: list[dict[str, Any]]) -> str:
 def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                art: pathlib.Path) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
     """Answer every item, `a.parallel` at a time, stopping early on four
-    strikes or the cost cap. Returns the attempts, whether the run aborted, and
+    strikes, the cost cap or a served model that moved (served_moved). Returns the attempts, whether the run aborted, and
     why. The items carry no golden (refuse_goldens)."""
     refuse_goldens(cases)
     attempts: dict[str, dict[str, Any]] = {}
@@ -1615,12 +1675,18 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                 att = _answer_of(f, c)
             except futures.CancelledError:
                 continue
+            except ModelMoved as moved:
+                aborted, abort_reason = True, "model_moved"
+                ex.shutdown(wait=False, cancel_futures=True)
+                print(f"  !! {moved} -- aborting the run; no more answers are started, and the "
+                      f"ones already paid for are kept", flush=True)
+                break
             attempts[c["qid"]] = att
             strikes = (strikes + 1 if measure_rules.void_kind(att) in ("truncated", "failed")
                        else 0)
             struck = [*struck, att] if strikes else []
             flag = "!" if att.get("error") else ("." if att["submitted"] else "?")
-            print(progress_line(i, len(cases), flag, c["qid"], att), flush=True)
+            print(progress_line(i, len(cases), flag, told(c), att), flush=True)
             spent += att.get("cost_usd") or 0
             if strikes >= measure_rules.ABORT_AFTER_IN_A_ROW and not aborted:
                 aborted, abort_reason = True, "four_strikes"
@@ -1643,7 +1709,10 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
     # their cost never reached `answererCostUsd`, which a budget reads.
     for f, c in fut.items():
         if c["qid"] not in attempts and f.done() and not f.cancelled():
-            attempts[c["qid"]] = _answer_of(f, c)
+            try:
+                attempts[c["qid"]] = _answer_of(f, c)
+            except ModelMoved:
+                pass
     return attempts, aborted, abort_reason
 
 

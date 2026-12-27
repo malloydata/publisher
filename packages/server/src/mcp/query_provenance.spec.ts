@@ -293,7 +293,7 @@ describe("compactQueryPath", () => {
 describe("buildQueryEnvelope with provenance", () => {
    const result = { schema: { fields: [] }, connection_name: "c" } as never;
 
-   it("carries servedFrom and path, and counts them against the payload cap", () => {
+   it("carries servedFrom and path, and counts them against the payload cap", async () => {
       const provenance = {
          servedFrom: null,
          path: { servedBy: { kind: "live", mode: "local" as const } },
@@ -301,12 +301,12 @@ describe("buildQueryEnvelope with provenance", () => {
       const rows = Array.from({ length: 50 }, (_, i) => ({ i }));
       // A cap the envelope without provenance fits exactly.
       const limit = JSON.stringify(
-         buildQueryEnvelope(rows, 1000, result),
+         await buildQueryEnvelope(rows, 1000, result),
          null,
          2,
       ).length;
-      const without = buildQueryEnvelope(rows, 1000, result, [], limit);
-      const withIt = buildQueryEnvelope(
+      const without = await buildQueryEnvelope(rows, 1000, result, [], limit);
+      const withIt = await buildQueryEnvelope(
          rows,
          1000,
          result,
@@ -323,8 +323,8 @@ describe("buildQueryEnvelope with provenance", () => {
       expect(JSON.stringify(withIt, null, 2).length).toBeLessThanOrEqual(limit);
    });
 
-   it("adds neither when there is no provenance", () => {
-      const envelope = buildQueryEnvelope([], 1000, result);
+   it("adds neither when there is no provenance", async () => {
+      const envelope = await buildQueryEnvelope([], 1000, result);
       expect("servedFrom" in envelope).toBe(false);
       expect("path" in envelope).toBe(false);
    });

@@ -29,7 +29,7 @@ import datetime
 import math
 import re
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 # ---------------------------------------------------------------- the answerer's limits
 
@@ -573,6 +573,53 @@ def voided_in_run(meta: dict[str, Any]) -> dict[str, str]:
     return {q: kind for kind in VOID_KINDS for q in meta.get(kind) or []}
 
 
+# ---------------------------------------------------------------- an answer that was never written
+
+# An answerer sometimes ends its turn on a promise ("Everything checks out. I'll write the answer now.") and
+# writes nothing. That is the agent stopping, not what the model led it to say: the case is answered once
+# more (measure_answer.recovery_reason), and one that stops again counts as not right, under its own tag
+# (score_rules.WRONG_TAGS), beside the model's failures and never among them.
+UNFINISHED = "unfinished"
+
+_LEAD_IN = r"^(?:(?:ok(?:ay)?|good|great|perfect|now|next|so|and|then|alright)\b[,.]?\s+)*"
+_SOON = (r"(?:let me|let's|i'll|i will|i'm going to|i am going to|i can now|time to)\b"
+         r"(?:\s+(?:now|just|then|also))*\s+")
+_THE_ANSWER = (r"(?:\s+\w+){0,4}?\s+(?:answer|summary|report|response|reply|write-?up|results|findings|up)"
+               r"(?:\s+(?:now|below|for|to|in|with|from|using|and)\b.*)?$")
+# The answer itself as what comes next: "write up the final answer", never "report that North leads".
+PROMISES_ANSWER = re.compile(
+    _LEAD_IN + "(?:" + _SOON + r"(?:write|compose|draft|prepare|put|compile|finali[sz]e|present|give|deliver|provide)"
+    + _THE_ANSWER + "|" + _SOON + r"(?:summari[sz]e(?:\s+\w+){0,3}|answer(?:\s+(?:the|this|your)(?:\s+question)?)?)"
+    r"(?:\s+now)?$|(?:writing|composing|drafting|preparing|putting|compiling|finali[sz]ing)" + _THE_ANSWER + ")", re.I)
+PROMISES_LOOK = re.compile(
+    _LEAD_IN + _SOON + r"(?:query|run|check|verify|confirm|pull|fetch|look|search|get|build|compute|calculate)\b", re.I)
+# What may stand before the promise and still be no answer: that the work is done, and nothing of its result.
+READY = re.compile(r"^(?:ok(?:ay)?|good|great|perfect|done|alright|"
+                   r"i (?:now )?have (?:everything|all|enough|what i need|the (?:data|numbers|figures|results))\b[^,:;\d]*|"
+                   r"(?:all |both )?(?:of )?(?:the |my )?(?:numbers|figures|queries|checks|results|data|rows|totals|"
+                   r"everything|it all)\b[^,:;\d]*\b(?:agrees?|match(?:es)?|checks? out|verified|confirmed|"
+                   r"in hand|ready|consistent|lines? up|reconciles?|adds? up))$", re.I)
+# A sentence that asks, refuses or sets a condition is an answer of its own kind, however it starts.
+ASKS_OR_REFUSES = re.compile(r"\?|n't\b|\bnot\b|\bno\b|\bcannot\b|\bunable\b|\bunless\b|\bif\b|\bonce you\b|"
+                             r"\bwhen you\b|\blet me know\b", re.I)
+
+
+def unfinished(blocks: Sequence[str]) -> bool:
+    """Did an answerer stop before it answered? `blocks` is every text it wrote, in order.
+
+    Only when all of it is nothing but promises: each sentence says the work is ready or that something
+    comes next, and the last says what. A sentence of any other kind, in any block, may be a result, a
+    refusal or a question back to the person, so the judge reads it: a full answer followed by "I'll write
+    the answer now." was answered."""
+    text = re.sub(r"[*_`#>]+", "", "\n".join(blocks)).replace("\u2019", "'").strip()
+    said = [s.strip(" .!:") for s in re.split(r"(?<=[.!:])\s+|\n+", text) if s.strip(" .!:")]
+    if not said or any(ASKS_OR_REFUSES.search(s) for s in said):
+        return False
+    kinds = ["next" if PROMISES_ANSWER.search(s) or PROMISES_LOOK.search(s)
+             else "ready" if READY.search(s) else "" for s in said]
+    return all(kinds) and kinds[-1] == "next" and lead_figure(text) is None
+
+
 # ---------------------------------------------------------------- did it finish
 
 # More than this share of a measurement's items void, and it measured the
@@ -642,6 +689,59 @@ def cards_of(payload: Any) -> list[list[Any]]:
             joins = [j["name"] for j in info.get("joins") or [] if isinstance(j, dict) and j.get("name")]
             out.append([rid["source"], rid.get("package"), rid.get("model_path"), joins])
     return out
+
+
+# The most stored values a call keeps per field. The server sends at most ten per target, so a field reaches
+# this only when many targets found it. A value cut by it is counted (`values_cut`), never dropped in silence.
+MAX_VALUES_KEPT = 50
+# The most characters kept of one stored value or example. Score compares values cut the same way.
+MAX_VALUE_CHARS = 200
+# The server says in a response's `warnings`, and nowhere else, that it did not check a field's values
+# (retrieval/search/format.ts). `{field}` is `source.field` as the card names it.
+_VALUES_NOT_CHECKED = ("{field} was picked for ", "The values of {field} were not searched")
+
+
+def values_of(payload: Any) -> dict[str, Any]:
+    """The stored values a response carried, and nothing else of the data: {"values": {entity id: [[stored
+    value, the example or search text it matched], ...]}} for each field that came with any, in the order
+    sent. `values` is always there, so an empty one says the response carried none, and a call stored
+    without the key was stored before values were kept. Beside it, only when there is something to say:
+    `values_cut`, how many MAX_VALUES_KEPT left out; `values_clipped`, the fields with a stored value longer
+    than MAX_VALUE_CHARS, kept by its start alone; `values_not_checked`, the fields a warning says were
+    returned with their values not checked. That last is a note read off the server's words: no rule decides
+    by it."""
+    kept: dict[str, list[list[str]]] = {}
+    unchecked: list[str] = []
+    clipped: list[str] = []
+    cut = 0
+    warned = [str(w) for w in (payload.get("warnings") if isinstance(payload, dict) else None) or []]
+    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
+        info = (node.get("source_info") or {}) if isinstance(node, dict) else {}
+        src = (info.get("resource_id") or {}).get("source")
+        for ent in (node.get("entities") or []) if src else []:
+            if not isinstance(ent, dict) or not ent.get("name") and not ent.get("entity_id"):
+                continue
+            eid = ent.get("entity_id") or f"{str(ent.get('entity_type') or 'field').lower()}:{src}:{ent['name']}"
+            for v in ent.get("values") or []:
+                if not isinstance(v, dict) or v.get("value") is None:
+                    continue
+                if len(str(v["value"])) > MAX_VALUE_CHARS and eid not in clipped:
+                    clipped.append(eid)
+                pair = [str(v["value"])[:MAX_VALUE_CHARS], str(v.get("search_text") or "")[:MAX_VALUE_CHARS]]
+                have = kept.setdefault(eid, [])
+                if pair in have:
+                    continue
+                if len(have) >= MAX_VALUES_KEPT:
+                    cut += 1
+                else:
+                    have.append(pair)
+            field = ".".join(eid.split(":", 2)[1:])
+            starts = tuple(x.format(field=field) for x in _VALUES_NOT_CHECKED)
+            if eid not in unchecked and any(w.startswith(starts) for w in warned):
+                unchecked.append(eid)
+    return {"values": kept, **({"values_cut": cut} if cut else {}),
+            **({"values_clipped": clipped} if clipped else {}),
+            **({"values_not_checked": unchecked} if unchecked else {})}
 
 
 def card_joins(event: dict[str, Any]) -> dict[str, list[str]]:

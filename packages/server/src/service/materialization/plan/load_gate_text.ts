@@ -108,7 +108,7 @@ export function invalidFindingLines(
       );
 }
 
-export interface PersistedResultNames {
+interface PersistedResultNames {
    persistedViews?: Readonly<Record<string, { spelling?: "materialize" }>>;
    persistedQueries?: Readonly<Record<string, { spelling?: "materialize" }>>;
 }

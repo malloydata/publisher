@@ -15,7 +15,7 @@ import "changes.malloy"
 import "latency.malloy"
 import "questions.malloy"
 
-#(doc) Each step with the place of its status among a kind's outcomes (5 stopped, 4 lost, 3 running, 2 skipped, 1 anything else), and its place among the kind's workflow steps, or its commands, newest first.
+#(doc) Each step with the place of its status among a kind's outcomes (6 blocked, 5 stopped, 4 lost, 3 running, 2 skipped, 1 anything else), and its place among the kind's workflow steps, or its commands, newest first.
 source: kind_step_rows is steps -> {
   group_by: workflow_run_id, target, kind, seq, command, status, reason, end_why,
     has_reason is (reason ?? '') != ''
@@ -24,11 +24,11 @@ source: kind_step_rows is steps -> {
     newest_reasoned is row_number() { partition_by: workflow_run_id, kind, command, has_reason; order_by: seq desc }
 } extend {
   dimension: rank is
-    pick 5 when status = 'stopped' pick 4 when status = 'lost' pick 3 when status = 'running'
+    pick 6 when status = 'blocked' pick 5 when status = 'stopped' pick 4 when status = 'lost' pick 3 when status = 'running'
     pick 2 when status = 'skipped' else 1
 }
 
-#(doc) One row per workflow run and kind of work. Its status is its last workflow step's (a run may stop a step, then begin the same task again and finish it); a kind with no workflow step takes its commands' worst: stopped, lost, running, skipped, done. A command that failed inside a workflow that went on is not the kind's status. Its reason is the last workflow step's, when that step stopped, was lost or was skipped; when it stored none and the kind stopped or was lost, the reason its last command failed with, if that command was not run again.
+#(doc) One row per workflow run and kind of work. Its status is its last workflow step's (a run may stop a step, then begin the same task again and finish it); a kind with no workflow step takes its commands' worst: stopped, lost, running, skipped, done. A command that failed inside a workflow that went on is not the kind's status. Its reason is the last workflow step's, when that step stopped, was lost or was skipped; when it stored none and the kind stopped or was lost, the reason its last command failed with, if that command was not run again. A kind whose open workflow step is blocked takes the error that blocked it.
 source: kind_status is kind_step_rows -> {
   group_by: workflow_run_id, kind
   aggregate:
@@ -41,6 +41,7 @@ source: kind_status is kind_step_rows -> {
       where: not command and newest = 1 }
     workflow_why is max(pick end_why when (status = 'stopped' | 'lost' | 'skipped') else null) {
       where: not command and newest = 1 }
+    crash_why is max(end_why) { where: command and status = 'stopped' and reason = 'crashed' }
     last_command_status is max(status) { where: command and newest = 1 }
     last_command_reason is max(reason) { where: command and reason != '' and newest_reasoned = 1 }
 } extend {
@@ -48,14 +49,16 @@ source: kind_status is kind_step_rows -> {
   dimension:
     #(doc) The row's key: its workflow run and kind.
     kind_key is concat(workflow_run_id, '|', kind)
-    #(doc) stopped, lost, running, skipped or done.
-    status is pick 'stopped' when (workflow_rank ?? worst_rank) = 5 pick 'lost' when (workflow_rank ?? worst_rank) = 4
+    #(doc) blocked, stopped, lost, running, skipped or done.
+    status is pick 'blocked' when (workflow_rank ?? worst_rank) = 6 pick 'stopped' when (workflow_rank ?? worst_rank) = 5 pick 'lost' when (workflow_rank ?? worst_rank) = 4
       pick 'running' when (workflow_rank ?? worst_rank) = 3 pick 'skipped' when (workflow_rank ?? worst_rank) = 2
       else 'done'
-    #(doc) What its last workflow step's end said beside the reason: for a run the golden audit voided, the call it found (the tool, the place it named, the transcript's file and line). Null when the end stored none.
-    reason_why is workflow_why
+    #(doc) What its last workflow step's end said beside the reason: what blocked it, or, for a run the golden audit voided, the call it found (the tool, the place it named, the transcript's file and line). For a blocked one, the error of the command that blocked it. Null when none was stored.
+    reason_why is pick crash_why when status = 'blocked' else workflow_why
+    #(doc) An error stopped it that a person must clear: it is blocked, or its run was ended with the reason `blocked`.
+    is_blocked is status = 'blocked' or (status = 'stopped' and (workflow_reason ?? '') = 'blocked')
     #(doc) Why it stopped, was lost or was skipped, as a code.
-    reason is workflow_reason ?? (
+    reason is pick 'crashed' when status = 'blocked' else workflow_reason ?? (
       pick last_command_reason when (status = 'stopped' | 'lost') and last_command_status = 'stopped' else null)
 }
 
@@ -158,11 +161,12 @@ source: timeline_steps is timeline_step_rows extend {
     measurement_label is pick m.label when measures else null
 }
 
-#(doc) A check as a timeline row: the two tries compared, how many each got right and how many flipped, and why it is not a valid number when it is not. Its first run is a confirm run when the check measured every kept change.
+#(doc) A check as a timeline row: the two tries compared, how many each got right of the questions that had a golden to score by, how many flipped and how many were left out, and why it is not a valid number when it is not. Its first run is a confirm run when the check measured every kept change.
 source: timeline_checks is check extend {
   join_one: r is check_run_lists on r.workflow_run_id = workflow_run_id and r.check_n = check_n
 } -> {
-  select: workflow_run_id, `at`, check_n, role, candidate_id, passed_a, passed_b, cases, flips, failed_test is reasons,
+  select: workflow_run_id, `at`, check_n, role, candidate_id, passed_a, passed_b,
+    scorable is cases - (no_golden ?? 0), left_out is no_golden ?? 0, flips, failed_test is reasons,
     verdict is pick 'VALID' when result = 'valid' pick 'INVALID' when result = 'invalid' else result, first_run is r.first_run
 } extend {
   join_one: kcn is candidate_named on kcn.candidate_id = candidate_id
@@ -176,14 +180,15 @@ source: timeline_checks is check extend {
       pick kcn.name ?? 'the change' when role = 'candidate'
       pick 'the published version' when role = 'confirm'
       else 'the model')
-    detail is concat(passed_a::string ?? '?', ' and ', passed_b::string ?? '?', ' of ', cases::string ?? '?', ' right',
-      pick concat(', ', flips::string, ' flipped') when (flips ?? 0) > 0 else '')
-    // why it is not a valid number, as codes (record.TEST_LABEL): the app adds them to the detail in words
+    detail is concat(passed_a::string ?? '?', ' and ', passed_b::string ?? '?', ' of ', scorable::string ?? '?', ' right',
+      pick concat(', ', flips::string, ' flipped') when (flips ?? 0) > 0 else '',
+      pick concat(', ', left_out::string, pick ' question' when left_out = 1 else ' questions', ' left out') when left_out > 0 else '')
+    // why it is not a valid number, as codes (record_schema.TEST_LABEL): the app adds them to the detail in words
     failed_test is pick failed_test when (failed_test ?? '') != '' else null
     verdict, first_run
 }
 
-#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record.py EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
+#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record_schema.EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
 source: candidate_event_order is workflow_event -> {
   where: from_table = 'candidate_event'
   where: event != 'serve_owed' and event != 'owed_served'

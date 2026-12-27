@@ -105,7 +105,9 @@ export const SOURCE_FAILURE_CODES = [
    "table_ownership_unverified",
    "incremental_merge_key_null",
    "cut_swap_unsettled",
+   "fence_stale",
    "extract_finding",
+   "source_refused",
 ] as const;
 
 export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
@@ -123,12 +125,12 @@ export type RefusedReason = RefusedSource["reason"];
 
 /**
  * Which build an entry is, as an incremental run reads it off a bound
- * entry: when it finished, its ledger, its generation and the address it
- * was built at.
+ * entry: when it finished, its ledger, its generation, the address it was
+ * built at and the upstream columns it recorded.
  */
 export type BoundBuild = Pick<
    ManifestEntry,
-   "builtAt" | "ledger" | "generation" | "builtAddress"
+   "builtAt" | "ledger" | "generation" | "builtAddress" | "upstreamSchemas"
 >;
 
 /**
@@ -138,7 +140,7 @@ export type BoundBuild = Pick<
  * Distinct from {@link BuildManifestResult} (the wire build output, which also
  * carries caller bookkeeping like materializedTableId and rowCount).
  */
-export interface BuildManifestEntry {
+interface BuildManifestEntry {
    tableName: string;
 }
 
@@ -264,6 +266,12 @@ export interface FreshnessAwareManifestEntry {
     * (`address_moved`, serve/bind.ts `addressMoved`).
     */
    builtAddress?: string;
+   /**
+    * The wire entry's `upstreamSchemas`, on an entry with a `ledger`: the
+    * upstream types an incremental refresh compares when that ledger records
+    * none (run/live_upstream_types.ts, `typesOfEntry`).
+    */
+   upstreamSchemas?: ManifestEntry["upstreamSchemas"];
 }
 
 /** See {@link FreshnessAwareManifestEntry.heldRead}. */

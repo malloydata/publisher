@@ -33,11 +33,16 @@ export type { NotLoadedCause } from "../environment/version_slot";
 /** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
 export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
 
-export interface VersionCacheHooks<T> {
+interface VersionCacheHooks<T> {
    /** Load one version. Runs at most once at a time per version. */
    load(packageName: string, versionId: string): Promise<T>;
    /** Release a loaded version that leaves the cache (close its connections). */
    release(packageName: string, versionId: string, loaded: T): void;
+   /**
+    * A copy entered the cache, by any way in: called in the step that makes
+    * it findable, before anything can read it from here.
+    */
+   entered?(value: T): void;
    /**
     * A load was cached: it finished and no evict overtook it. Not called for
     * a load whose result was released instead.
@@ -92,6 +97,13 @@ export type VersionPhaseCell = Pick<
  */
 export class VersionCache<T> {
    private readonly loaded = new Map<string, T>();
+   /**
+    * The loaded version ids of each package, kept beside {@link loaded} by
+    * {@link setLoaded} and {@link deleteLoaded}, so one package's versions
+    * are found without scanning every loaded version (`/status` asks for
+    * each package's).
+    */
+   private readonly loadedByPackage = new Map<string, Set<string>>();
    private readonly loading = new Map<string, Promise<T>>();
    /** Bumped by every evict, so a load in flight can tell it was overtaken. */
    private readonly generations = new Map<string, number>();
@@ -280,7 +292,7 @@ export class VersionCache<T> {
                      versionId,
                   );
                }
-               this.loaded.set(k, value);
+               this.setLoaded(packageName, versionId, value);
                this.move(packageName, versionId, {
                   type: "loaded",
                   generation,
@@ -319,7 +331,7 @@ export class VersionCache<T> {
          this.hooks.release(packageName, versionId, value);
          return;
       }
-      this.loaded.set(k, value);
+      this.setLoaded(packageName, versionId, value);
       this.move(packageName, versionId, { type: "placed" });
       this.lastUsed.set(k, this.now());
    }
@@ -339,7 +351,7 @@ export class VersionCache<T> {
       const value = this.loaded.get(k);
       if (value === undefined) return;
       this.move(packageName, versionId, { type: "evicted", cause });
-      this.loaded.delete(k);
+      this.deleteLoaded(packageName, versionId);
       this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
    }
@@ -362,7 +374,7 @@ export class VersionCache<T> {
       if (value !== undefined) {
          this.move(packageName, versionId, { type: "detached", cause });
       }
-      this.loaded.delete(k);
+      this.deleteLoaded(packageName, versionId);
       this.lastUsed.delete(k);
       return value;
    }
@@ -391,7 +403,7 @@ export class VersionCache<T> {
       this.generations.set(k, generation + 1);
       this.loading.delete(k);
       const previous = this.loaded.get(k);
-      this.loaded.set(k, value);
+      this.setLoaded(packageName, versionId, value);
       this.move(packageName, versionId, { type: "replaced" });
       this.lastUsed.set(k, this.now());
       return { previous };
@@ -463,10 +475,29 @@ export class VersionCache<T> {
 
    /** The versions of one package loaded now. */
    loadedVersionsOf(packageName: string): string[] {
-      const prefix = `${packageName}@`;
-      return [...this.loaded.keys()]
-         .filter((k) => k.startsWith(prefix))
-         .map((k) => k.slice(prefix.length));
+      const versions = this.loadedByPackage.get(packageName);
+      return versions ? [...versions] : [];
+   }
+
+   /** The one way into {@link loaded}: keeps {@link loadedByPackage} in step. */
+   private setLoaded(packageName: string, versionId: string, value: T): void {
+      this.loaded.set(key(packageName, versionId), value);
+      let versions = this.loadedByPackage.get(packageName);
+      if (!versions) {
+         versions = new Set();
+         this.loadedByPackage.set(packageName, versions);
+      }
+      versions.add(versionId);
+      this.hooks.entered?.(value);
+   }
+
+   /** The one way out of {@link loaded}: keeps {@link loadedByPackage} in step. */
+   private deleteLoaded(packageName: string, versionId: string): void {
+      this.loaded.delete(key(packageName, versionId));
+      const versions = this.loadedByPackage.get(packageName);
+      if (!versions) return;
+      versions.delete(versionId);
+      if (versions.size === 0) this.loadedByPackage.delete(packageName);
    }
 
    /**

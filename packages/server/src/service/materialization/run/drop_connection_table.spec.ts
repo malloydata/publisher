@@ -90,6 +90,7 @@ function run(
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "orchestrated" },
+      mode: "orchestrated",
       error: null,
       createdAt: new Date(
          Date.parse("2026-11-01T00:00:00Z") +
@@ -343,6 +344,23 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS "Sales"."orders${backupSuffix(id)}"`,
          `DROP TABLE IF EXISTS ${runBackupNameOf(name, "r1")}`,
       ]);
+   });
+
+   it("refuses an ingest's table, though the named run records it with no destination", async () => {
+      const h = harness(table(null), {
+         runs: [
+            run("r1", "FAILED", [
+               entry(TABLE, {
+                  dlt: { load: "l1", digest: "d1" },
+               } as Partial<ManifestEntry>),
+            ]),
+         ],
+      });
+      await expectReason(
+         h.drop({ materializationId: "r1" }),
+         "TABLE_OWNERSHIP_UNVERIFIED",
+      );
+      expect(h.statements).toEqual([]);
    });
 
    it("refuses an unmarked table the named run records on another connection", async () => {

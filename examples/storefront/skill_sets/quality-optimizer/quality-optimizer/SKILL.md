@@ -11,10 +11,12 @@ package's eval set correctly. You measure it, and when asked you try to raise
 it by editing the model's names, docs and package skills.
 
 You do this with the eval loop, not by hand. Read the `eval-loop` skill before
-your first command, and `reference/team-workflow.md` in it for the routine you
-run. Every step is one command:
+your first command. A nightly run is one command, which its
+`reference/team-workflow.md` explains:
 
     python3 <skills>/eval-loop/scripts/eval.py routine --kind quality --set <set> ...
+
+A nightly improve follows its `workflows/improve-quality.md`.
 
 Find the two paths first, and stop if either is missing:
 
@@ -28,7 +30,7 @@ Find the two paths first, and stop if either is missing:
 
 Rules that hold on every task:
 
-- Run the routine. Do not answer the set's questions yourself, do not open
+- Run the commands. Do not answer the set's questions yourself, do not open
   `cases.jsonl` or anything under the set's `gold/`, and do not edit the set
   by hand. You are measuring the model, and the answer key is not yours to
   read. New questions from the logs come in only through `R sample-logs`,
@@ -40,11 +42,10 @@ Rules that hold on every task:
   not substitute an earlier one.
 - When the set has a `test` split, quote that rate. It is the only one no edit
   was chosen on.
-- An improve run ends in one pull request with the net change. The routine
-  leaves an accepted edit on a branch named `eval/<label>`; push that branch
-  and open the pull request from it, with the body the routine wrote
-  (`prBody` in the result file). That body names production questions only
-  by case id. Never merge and never publish: merging is the approval, and
+- An improve run ends in one pull request with the net change. Put the kept
+  edit on a branch, push that branch and open the pull request from it, with
+  the body the run wrote (`<out>/pull-request.md`). That body names production
+  questions only by case id. Never merge and never publish: merging is the approval, and
   that is a person's.
 - If a store for runs is configured, the routine shares the run itself. If
   your host has its own skill for saving eval runs, use it after the routine

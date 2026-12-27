@@ -275,6 +275,13 @@ class SearchTargets(unittest.TestCase):
                  "view:order_items:brand_performance"]]}}])), [])
 
 
+class Givens(unittest.TestCase):
+    def test_a_case_names_its_givens_as_an_object(self):
+        self.assertEqual(findings(case(givens={"REGION": "West"})), [])
+        for wrong in ("REGION=West", ["REGION"], {}):
+            self.assertIn("Invalid `givens`", findings(case(givens=wrong))[0])
+
+
 class AMalformedSealIsItsOwnFinding(unittest.TestCase):
     """Malformed is a finding about the SET, not a harness that could not run.
 

@@ -669,6 +669,9 @@ export function splitManifestEntries(
          // (`generation`, `seededGeneration`, `advances`), what an extension over it
          // compares with the build it last read (incremental_upstream.ts).
          ...(entry.ledger ? { ledger: entry.ledger } : {}),
+         ...(entry.ledger && entry.upstreamSchemas
+            ? { upstreamSchemas: entry.upstreamSchemas }
+            : {}),
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
          ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),

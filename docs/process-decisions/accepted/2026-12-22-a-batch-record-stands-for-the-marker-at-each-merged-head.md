@@ -1,0 +1,6 @@
+---
+date: 2026-12-22
+decision: The landing report accepts one batch record in place of a review marker at each merged head, for PRs merged into a release branch as a batch and checked once on their combined commit. Each PR still needs its own passing markers at the head that was reviewed, and the report verifies the record against git and GitHub before it counts. The rule is in [The batch record](../../release-process.md#3-release). This takes effect with the maintainer's approval of the pull request that adds this entry, and not before. `merge-when-green.mjs` still needs each PR's own markers at its head.
+why: A batch's checks run once, on the combined commit, so no run exists at a PR's own merged head and a marker there would claim one that did not happen. Without a record, the landing report lists every PR of a batch as a gap. What stays on the poster's word is that a merged head is the reviewed change moved onto the new tip, and the result of the check run. The landing's own checks and release gates still run on the tip.
+reopen: A record is accepted for a PR whose merged change its review did not read, or whose checks did not pass; or `merge-when-green.mjs` merges a batch itself and can post the evidence.
+---

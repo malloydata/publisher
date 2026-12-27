@@ -176,13 +176,13 @@ export interface TrinoTypeSignature {
 }
 
 /** A result column as the protocol describes it. */
-export interface TrinoColumn {
+interface TrinoColumn {
    readonly name: string;
    readonly type: string;
    readonly typeSignature?: TrinoTypeSignature;
 }
 
-export interface TrinoPage {
+interface TrinoPage {
    readonly columns?: readonly TrinoColumn[];
    readonly rows: readonly (readonly unknown[])[];
    /** `X-Trino-Added-Prepare`, when the statement was a `PREPARE`. */
@@ -282,7 +282,7 @@ const SOCKET_CODES: Readonly<Record<string, string>> = {
  * reads as unreachable (`transient_database_errors.ts`), never as the
  * coordinator's answer to the query.
  */
-export class TrinoUnreachableError extends Error {
+class TrinoUnreachableError extends Error {
    /** The HTTP status a gateway answered with, when one answered. */
    readonly status?: number;
    /** The wait its Retry-After asked for, in ms. */

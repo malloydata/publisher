@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Config may load two environments whose names differ only in letter case
- * (`Prod` and `prod`), which are registered as spelled until 0.28 (SD-Q1).
- * On a case-insensitive file system (macOS's and Windows's defaults) the two
+ * A store written by an earlier release may hold two environments whose names
+ * differ only in letter case (`Prod` and `prod`), which a config could
+ * declare until 0.29.0 refused it at boot; they are registered as spelled
+ * (SD-Q1). On a case-insensitive file system (macOS's and Windows's defaults) the two
  * share one folder, so deleting one would remove the other's files and
  * leave it registered with its folder gone. The delete is refused, 409
  * `ENVIRONMENT_FOLDER_SHARED`, with nothing removed. On a case-sensitive
@@ -56,13 +57,22 @@ beforeEach(async () => {
       JSON.stringify({
          environments: [
             { name: "Prod", packages: [{ name: "a", location: "./a" }] },
-            { name: "prod", packages: [{ name: "b", location: "./b" }] },
          ],
       }),
    );
    restoreSettings = installSettings({ cwd: serverRoot }).restore;
    store = startedStore(new EnvironmentStore(serverRoot));
    await store.finishedInitialization;
+   // `prod` as a store from an earlier release restores it: through the
+   // boot's path, which a create's case check does not run on.
+   await store.addEnvironment(
+      {
+         name: "prod",
+         packages: [{ name: "b", location: path.join(serverRoot, "b") }],
+         connections: [],
+      } as never,
+      true,
+   );
 });
 
 afterEach(async () => {

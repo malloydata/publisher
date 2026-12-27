@@ -13,7 +13,7 @@ import { API_PREFIX } from "../constants";
 import { RoleNotServingError } from "../errors";
 import { logRefusal, sendRouteError } from "./json_route";
 
-export interface BuildRoute {
+interface BuildRoute {
    method: "GET" | "POST" | "PATCH" | "PUT";
    /** The path, `:name` standing for any one non-empty segment. */
    path: string;

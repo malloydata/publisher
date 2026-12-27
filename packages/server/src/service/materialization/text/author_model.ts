@@ -71,7 +71,7 @@ export function authorModelLiftContext(
  * `contents` by source name, hidden dependencies included, and a sourceID
  * index. Pure; reads no file.
  */
-export function authorModelReachContext(
+function authorModelReachContext(
    modelDef: unknown,
 ): Pick<AuthorModelLiftContext, "contents" | "sourceNameById"> {
    type Def = DerivedSourceDef & { sourceID?: unknown };

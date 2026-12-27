@@ -6,6 +6,11 @@ import type * as Malloy from "@malloydata/malloy-interfaces";
 import { bigIntReplacer } from "../service/query/json_utils";
 import type { QueryRowLimitSource } from "../service/query/model_limits";
 import type { McpQueryPath, QueryProvenance } from "./query_provenance";
+import {
+   resultColumns,
+   type ColumnTimezones,
+   type ResultColumn,
+} from "./result_columns";
 
 const rowLimitHits = lazyCounter(
    "publisher_mcp_row_limit_hits_total",
@@ -15,8 +20,10 @@ const rowLimitHits = lazyCounter(
 /**
  * The agent-facing shape for a query result. Field names (leading underscores,
  * `renderLogErrors` casing) match Credible's `execute_query` on purpose, so an
- * agent and a shared skill see one shape locally and in production. As in
- * Credible, truncation fields appear only when truncation happened.
+ * agent and a shared skill see one shape locally and in production. The one
+ * exception is `_columns`, which only Publisher sends: a shared skill must read
+ * `_meta.schema` until Credible carries it too. As in Credible, truncation
+ * fields appear only when truncation happened.
  *
  * Three things can shorten a result: the query row cap pushed into the SQL
  * (silent, hence `_limit_hit`), the hard maxRows/maxBytes ceiling (a loud 413),
@@ -24,6 +31,15 @@ const rowLimitHits = lazyCounter(
  */
 interface QueryEnvelope {
    rows: unknown;
+   /**
+    * What each column is, read from the schema: type, numeric subtype, date
+    * grain, label, whether it is an aggregate, its declared display format,
+    * and the zone a timestamp reads in. Always present, whatever the answer's
+    * size: over the result budget, rows go and this stays. Publisher only, for
+    * now: Credible's envelope carries the same facts only inside
+    * `_meta.schema`, so shared skills must not rely on this field.
+    */
+   _columns: ResultColumn[];
    /** Malloy metadata the flat rows drop: field types, render tags, timezone. */
    _meta: {
       schema: Malloy.Schema;
@@ -112,13 +128,16 @@ export function serializeEnvelope(envelope: QueryEnvelope): string {
 }
 
 /**
- * Build the envelope, applying the payload cap.
+ * Build the envelope, applying the payload cap. Its shape does not depend on
+ * its size: only rows are ever dropped, and `_rows_truncated` says so.
  *
  * @param rows      compactResult: flat row objects, straight from the driver.
  * @param rowLimit  the cap pushed into the SQL.
  * @param result    the full Malloy result, read only for its metadata.
+ * @param timezones the zone each timestamp column reads in; without it
+ *                  `_columns` names none.
  */
-export function buildQueryEnvelope(
+export async function buildQueryEnvelope(
    rows: unknown,
    rowLimit: number,
    result: Malloy.Result,
@@ -127,7 +146,8 @@ export function buildQueryEnvelope(
    rowLimitSource: QueryRowLimitSource = "server_default",
    queryCorrelationId: string | null = null,
    provenance?: QueryProvenance,
-): QueryEnvelope {
+   timezones?: ColumnTimezones,
+): Promise<QueryEnvelope> {
    const rowCount = Array.isArray(rows) ? rows.length : 0;
    // Equality, not >=: the cap is pushed into the SQL, so the database cannot
    // return more than it. Only the server default counts, because
@@ -140,6 +160,7 @@ export function buildQueryEnvelope(
 
    const envelope: QueryEnvelope = {
       rows,
+      _columns: await resultColumns(result, timezones),
       _meta: {
          schema: result.schema,
          annotations: result.annotations ?? [],
@@ -171,27 +192,31 @@ export function buildQueryEnvelope(
          `This is not a complete result: add an explicit limit, aggregate, or filter rather than reporting these rows as the whole set.`;
    }
 
-   return fitToBudget(envelope, limit);
+   return serializeEnvelope(envelope).length > limit
+      ? fitToBudget(envelope, limit)
+      : envelope;
 }
 
 /**
- * Drop rows until the serialized envelope fits, by binary search on the row
- * count.
+ * Drop rows until an envelope over the limit fits, keeping the longest run of
+ * rows from the start that does.
  *
- * The marker fields and warning are set BEFORE the search so their size counts
- * against the limit; `_returned_rows` is measured at `total`, the widest value
- * it can hold, so the finished payload stays under the cap.
+ * The marker fields and warning are set BEFORE the rows are measured so their
+ * size counts against the limit; `_returned_rows` is measured at `total`, the
+ * widest value it can hold, so the finished payload stays under the cap.
  *
  * Zero rows gets its own wording, because "Showing 0 of N rows" reads as an
  * empty result. It is reachable: one row with a large text column passes the
- * upstream maxBytes ceiling. The search measures the longer of the two wordings.
+ * upstream maxBytes ceiling. The longer of the two wordings is measured.
  *
  * When the envelope without rows already exceeds the limit (a very wide
- * schema), the result is returned over-limit rather than emptied further.
+ * schema), it is returned over the limit with every row dropped and marked so,
+ * its `_meta` and `_columns` whole.
+ *
+ * Everything but the rows is measured once, and each row once, up to the first
+ * that does not fit, so a wide schema or a long tail of rows adds no more work.
  */
 function fitToBudget(envelope: QueryEnvelope, limit: number): QueryEnvelope {
-   if (serializeEnvelope(envelope).length <= limit) return envelope;
-
    const rows = envelope.rows;
    if (!Array.isArray(rows) || rows.length === 0) return envelope;
    const total = rows.length;
@@ -213,20 +238,19 @@ function fitToBudget(envelope: QueryEnvelope, limit: number): QueryEnvelope {
          : sizeWarning(total);
    truncating.warning = [envelope.warning, measured].filter(Boolean).join(" ");
 
-   let low = 0;
-   let high = total;
+   const sizeOf = (kept: unknown[]) =>
+      JSON.stringify({ rows: kept }, bigIntReplacer, 2).length;
+   // What the first row costs beyond its own text (the line breaks and indents
+   // around it), and what each later one does (a comma, a line break, an indent).
+   const wrapping = sizeOf([0]) - sizeOf([]) - 1;
+   const separator = sizeOf([0, 0]) - sizeOf([0]) - 1;
+   let room = limit - serializeEnvelope({ ...truncating, rows: [] }).length;
    let best = 0;
-   while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      if (
-         serializeEnvelope({ ...truncating, rows: rows.slice(0, mid) })
-            .length <= limit
-      ) {
-         best = mid;
-         low = mid + 1;
-      } else {
-         high = mid - 1;
-      }
+   while (best < total) {
+      const row = sizeOf([rows[best]]) - sizeOf([]) - wrapping;
+      room -= row + (best === 0 ? wrapping : separator);
+      if (room < 0) break;
+      best++;
    }
 
    return {

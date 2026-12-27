@@ -130,7 +130,7 @@ describe("plan diagnostics", () => {
          "utf8",
       );
       const row = reference
-         .split("\n")
+         .split(/\r?\n/)
          .find((line) =>
             line.includes(
                "`publisher_materialization_plan_findings_total{code}`",

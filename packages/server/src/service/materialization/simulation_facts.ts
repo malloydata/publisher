@@ -476,7 +476,7 @@ export async function predictKeys(
 }
 
 /** Why a run refuses a table for its inlined join_ones, as its note says it. */
-export interface InlineRefusal {
+interface InlineRefusal {
    /** The run's SourceFailure code (`inlined_join_not_unique`). */
    code: string;
    message: string;

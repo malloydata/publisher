@@ -1961,6 +1961,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--duckdb-temp-directory",
    "--ducklake-row-group-size-bytes",
    "--ducklake-target-file-size-bytes",
+   "--ducklake-new-catalog-format",
    "--store-backend",
    "--store-on-unusable",
    "--materialization-scheduler-interval-ms",

@@ -4,11 +4,10 @@ Every number the cost model and the history app use, with its unit, the step
 that writes it, and what a missing value means. `scripts/costmodel.py` and the
 history model (`scripts/history_model.py`) cite this page.
 
-`SCHEMA` in `scripts/record.py` declares these tables, their columns, types,
+`SCHEMA` in `scripts/record_schema.py` declares these tables, their columns, types,
 keys and allowed values; `R` writes the rows and the history model reads them.
 An unknown column is dropped, or refused when `R_REFUSE_UNKNOWN_COLUMNS=1` is
-set. The local optimization package (`scripts/optimization_package.py`) still
-declares its own production tables and run views.
+set.
 
 **Null is unknown, never zero.** Zero is a measurement: a query that read 0
 bytes was answered by a result cache. A sum over some unknown values is null,
@@ -81,7 +80,7 @@ not what decides.
 | `comparison.candidate_id` | the candidate the Comparison is of. Decide refuses to decide another candidate from it (`decide_rules.candidate_refusal`) |
 | `scorecard.totals_json` `settings` | how the replay was measured (`cold`, `repeats`, `as_of`, `rows_kept`, `rows_sha_digits`, and `narrowed` or `materialization_mode` when they apply): what Compare holds two sides to (`compare_rules.SETTING_RULES`) |
 | `comparison_item.move` | `faster`, `slower` or `within`, by the run's band, floor and its noise (`decide_rules.query_move`: slower past its noise only for a query answered live, faster past its noise whatever answered it); `within` for a query the change cannot have touched. Null: either side did not time the query |
-| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster; `aim_not_measured` when a query it aimed at was not in both replays). `rule_json` holds the rule's version |
+| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster; `aim_not_measured` when a query it aimed at was not in both replays; `needs_approval` when every rule held and the edit changes the model's code, not only its annotations, or its gain needs callers to change, so a person must approve it). `rule_json` holds the rule's version |
 | `decision.detail`, `regressions` | the rule's words with each query it counted, and those queries |
 | `decision.rule_version`, `conditions_json`, `aims_json`, `lost_json` | the version of the rule that decided, each condition and its outcome, the queries the candidate aimed at, and the queries it counted lost. Every confirm stores a decision, an undecided one too (aborted, simulated, or no Comparison to read) |
 
@@ -145,7 +144,7 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 The prices a workflow run priced its options with (`R options`): the
 simulation's own objective in `options.json`, else the set's `[performance]`.
 They are columns of the run's `workflow` row: `price_card_at` (when) and
-`costmodel.PRICE_CARD`. Readers take the newest card per target. The history model's `prices` source gives every target a row: its
+`costmodel.PRICE_CARD`. Readers take the newest card per target. In the history model, `prices` gives every target a row: its
 newest card (`basis` `price_card`), or, with no card, BigQuery on demand's
 public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`). The
 newest card decides even when it leaves a price unset: `R options` always
@@ -154,7 +153,9 @@ whose prices are empty, and that price is unknown, not a list price.
 
 The simulator fills prices the same way (`costmodel.with_list_prices`): a
 warehouse whose billing the set does not name bills by bytes, and an unset
-byte or storage price is the list price. A price the set gives wins. Time or
+byte or storage price is the list price, when a config names a BigQuery
+connection for the model and leaves none of its connections' types unknown.
+Otherwise the options report bytes and no dollars. A price the set gives wins. Time or
 fixed-fee billing, and the managed lake, get no list price: unset stays
 unknown. `price_basis` is `list_price` when any price came from the list, and
 `list_priced` names those prices.
@@ -169,7 +170,7 @@ unknown. `price_basis` is `list_price` when any price came from the list, and
 | `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
 | `lake_usd_per_compute_hour`, `lake_usd_per_gb_month` | USD per hour the managed lake reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
 | `lake_free_compute_hours_per_month`, `lake_free_storage_gb` | the organization's monthly free allowance | none |
-| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
+| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: a large stored copy has no forecast |
 | `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
 | `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
 

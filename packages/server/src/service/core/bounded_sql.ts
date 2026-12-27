@@ -33,7 +33,7 @@ type RunOptions = { rowLimit: number } & Record<string, unknown>;
 type BoundedOptions = { maxRows?: number } & Record<string, unknown>;
 
 /** The rows of a `runSQL` result: drivers return `{rows}` or a bare array. */
-export function rowsOf(result: unknown): Record<string, unknown>[] {
+function rowsOf(result: unknown): Record<string, unknown>[] {
    if (Array.isArray(result)) return result as Record<string, unknown>[];
    const rows = (result as { rows?: unknown } | null | undefined)?.rows;
    return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];

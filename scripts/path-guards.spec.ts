@@ -31,7 +31,12 @@ import { MODULE_PUBLIC } from "../packages/server/module_public.mjs";
 import { SCRIPTS_DIR } from "./ci/os-sensitive.mjs";
 import { HUB_MODULES, SECURITY_TEST_PATHS } from "./ci/flake-security.mjs";
 import { ALLOWED as WINDOWS_ALLOWED } from "./ci/windows-hazards.mjs";
-import { parseCodeowners } from "./release/merge-when-green.mjs";
+import {
+  ownersOf,
+  parseCodeowners,
+  patternToRegex,
+} from "./release/merge-when-green.mjs";
+import { BESIDE_ANNOTATIONS } from "./release/review-tier.mjs";
 import { MESSAGE_DIRS, MESSAGE_FILES, PATHS } from "./release/patch-gate.mjs";
 import {
   MIGRATIONS,
@@ -121,20 +126,20 @@ type Rule = { id: string; from: (f: string) => boolean };
  * same pull request, saying which; a file that moved out of a rule's reach is
  * the bug this catches, fixed by widening the rule's `from`. R18, R21 (`from`
  * is every file) and R19 (every file outside service/locks/) have none; R10's
- * `from` is every file outside service/materialization/, 653 of 938 today, so
+ * `from` is every file outside service/materialization/, 652 of 937 today, so
  * it has one.
  */
 const FROM_FLOORS: Record<string, number> = {
-  R1: 728,
+  R1: 727,
   R2: 31,
   R3: 45,
-  R4: 666,
+  R4: 665,
   R5: 65,
   R6: 15,
   R7: 45,
   R8: 138,
   R9: 45,
-  R10: 653,
+  R10: 652,
   R11: 8,
   R12: 285,
   R13: 33,
@@ -291,6 +296,18 @@ describe("path-keyed guards", () => {
         .filter((r) => !tracked.some((f) => r.regex.test(f)))
         .map((r) => r.pattern),
     ).toEqual([]);
+  });
+
+  it("every review-tier.mjs BESIDE_ANNOTATIONS pattern matches a tracked file with no code owner", () => {
+    const rules = parseCodeowners(
+      readFileSync(path.join(ROOT, ".github/CODEOWNERS"), "utf8"),
+    );
+    expect(BESIDE_ANNOTATIONS.length).toBeGreaterThan(0);
+    for (const p of BESIDE_ANNOTATIONS) {
+      const files = tracked.filter((f) => patternToRegex(p).test(f));
+      expect([p, files.length > 0]).toEqual([p, true]);
+      expect(files.filter((f) => ownersOf(rules, f))).toEqual([]);
+    }
   });
 });
 

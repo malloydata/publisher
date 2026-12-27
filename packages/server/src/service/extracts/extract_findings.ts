@@ -53,6 +53,7 @@ export const DESCRIBE_REPORTS: Readonly<Record<ExtractFindingCode, boolean>> = {
    // failure, never a load finding.
    "extract-precision-lost": false,
    "extract-caller-dependent": false,
+   "extract-invalid": false,
    "extract-connection-identity-incomplete": false,
    "extract-key-not-output": false,
    "extract-watermark-unsupported": false,

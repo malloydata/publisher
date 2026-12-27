@@ -31,7 +31,7 @@ import {
    type PlanAddresses,
    withheldKeysOf,
 } from "./run_plan";
-import { type MaterializePlan } from "../domain/table_plans";
+import { readsOriginals, type MaterializePlan } from "../domain/table_plans";
 import type { PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
 import {
@@ -63,6 +63,11 @@ export interface ChainedPlanFacts extends UpstreamFacts {
     * because a name is not unique across a package's models.
     */
    persistSourceIds: ReadonlySet<string>;
+   /**
+    * The sources, by `sourceID`, whose builds read the original data
+    * (`MaterializePlan.readsOriginals`): none reads a stored upstream.
+    */
+   originalsSourceIds?: ReadonlySet<string>;
    /** The names sharing one table, keyed by each of them (groupAliasesByName). */
    aliasesBySourceName: Record<string, string[]>;
    /**
@@ -304,7 +309,12 @@ export function presentedSourceName(
 export function chainedPlanFacts(
    /** The plan's tables, with what it addresses them by. */
    plan: Parameters<typeof plannedAddressOf>[0] & {
-      tables: Readonly<Record<string, { source: PersistSource }>>;
+      tables: Readonly<
+         Record<
+            string,
+            { source: PersistSource } & Parameters<typeof readsOriginals>[0]
+         >
+      >;
    },
 ): ChainedPlanFacts {
    const planSources: { name: string; sourceEntityId?: string }[] = [];
@@ -350,6 +360,11 @@ export function chainedPlanFacts(
    return {
       // With each `#(materialize)` table's compiled sourceID, as above.
       persistSourceIds: new Set(Object.keys(planSourcesById)),
+      originalsSourceIds: new Set(
+         Object.entries(tables).flatMap(([sourceID, table]) =>
+            readsOriginals(table) ? [sourceID, table.source.sourceID] : [],
+         ),
+      ),
       aliasesBySourceName: groupAliasesByName(planSources),
       addressBySourceId,
       compilerKeyBySourceId,

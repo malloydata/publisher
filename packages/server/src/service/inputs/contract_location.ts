@@ -62,12 +62,19 @@ function isReadableLocation(value: string): boolean {
 }
 
 /**
- * `value` as a request's `contractLocation`: undefined only when absent, else
+ * `value` as a request's `contractLocation`: undefined when absent, else
  * a location this server can read, or a 400. An empty string or a null is a
  * 400, never read as absent, on every carrier (the publish body, a reload's
  * query parameter, the manifest bind body): omit the field to name none.
+ * This release reads no `https://` link: one sent with a `contractHash`
+ * (`hash`, never checked here) is read as absent, and one without is refused
+ * (424 `CONTRACT_LOCATION_NOT_ALLOWED`). Neither names the link, which may
+ * hold a signature.
  */
-export function requestContractLocation(value: unknown): string | undefined {
+export function requestContractLocation(
+   value: unknown,
+   hash?: unknown,
+): string | undefined {
    if (value === undefined) return undefined;
    if (value === null || value === "") {
       throw new BadRequestError(
@@ -75,6 +82,18 @@ export function requestContractLocation(value: unknown): string | undefined {
       );
    }
    if (typeof value === "string" && isReadableLocation(value)) return value;
+   if (typeof value === "string" && /^https:\/\/[^/]/i.test(value)) {
+      if (hash === undefined || hash === null || hash === "") {
+         throw new ContractLocationNotAllowedError(
+            "`contractLocation` is an https:// link this server does not read. Name " +
+               `${CONTRACT_LOCATION_FORMS}.`,
+         );
+      }
+      logger.warn(
+         "Ignored a contractLocation that is an https:// link: this release does not read one, so the request names no contract",
+      );
+      return undefined;
+   }
    throw new BadRequestError(
       `\`contractLocation\` must be ${CONTRACT_LOCATION_FORMS}.`,
    );
@@ -237,7 +256,7 @@ function inObjectRoot(location: string, root: string): boolean {
 }
 
 /**
- * Refuse (400 `CONTRACT_LOCATION_NOT_ALLOWED`) a `contractLocation` outside a root this server owns or was
+ * Refuse (424 `CONTRACT_LOCATION_NOT_ALLOWED`) a `contractLocation` outside a root this server owns or was
  * configured with: its environment's package storage, and the
  * `contractLocationRoots` setting (gs://, s3:// and Azure prefixes and
  * absolute paths). A location a request names (a build manifest's included) is never
@@ -311,7 +330,7 @@ export type LocationContract =
 
 /**
  * The contract at `location`. Throws {@link ContractLocationUnreadableError}
- * (400) when nothing usable is there: no object, one over the size limit,
+ * (424) when nothing usable is there: no object, one over the size limit,
  * bytes that are not UTF-8 JSON, JSON that is not a contract, or a contract
  * whose declared type the check cannot declare; and a plain error (500) for
  * a read that failed otherwise. A contract in a later format is answered,

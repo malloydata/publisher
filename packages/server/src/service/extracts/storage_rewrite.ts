@@ -111,7 +111,7 @@ export type SourceRoots = ReadonlyMap<
 >;
 
 /** A file whose sources declare `storage=`, as the compile of their roots reads it. */
-export interface StorageSourceFile {
+interface StorageSourceFile {
    url: string;
    modelPath: string;
    /** Each source, with the name it is built on when it is copied over one. */
@@ -141,7 +141,7 @@ export interface StorageRewriteContext {
 }
 
 /** A finding that fails the load, in the extract scan's shape. */
-export interface StorageFinding {
+interface StorageFinding {
    code: string;
    modelPath: string;
    line: number;
@@ -325,7 +325,7 @@ export function extractSources(
 }
 
 /** A hand-written extract source whose shape its origin's state left undecided. */
-export interface UndecidedExtract {
+interface UndecidedExtract {
    modelPath: string;
    name: string;
    code: "extract-origin-unreachable" | "extract-origin-incompatible";

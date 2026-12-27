@@ -147,6 +147,10 @@ function harness(
             createdAt: run.createdAt,
             error: null,
             metadata: run.metadata,
+            mode:
+               typeof run.metadata?.mode === "string"
+                  ? run.metadata.mode
+                  : null,
          };
       },
       getLatestScheduledFireAt: async () => {

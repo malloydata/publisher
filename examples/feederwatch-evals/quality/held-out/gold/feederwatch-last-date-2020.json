@@ -18,5 +18,891 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:40:30Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "f23f6f1f70d0638c",
+  "query": "run: observations -> { where: season = 2020; aggregate: last_count_date is max(observation_date) }\n-> { select: `value` is cast(`last_count_date`::date as string) }",
+  "costUsd": 0.283993,
+  "verdict": "confirmed",
+  "why": "The latest valid count in season 2020 (2020-21) started on 2021-04-30. It rests on one ordinary 29-species checklist from Maryland, falls within the November to April season, and no later valid count exists before the next season opens on 2021-11-12.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season; aggregate: lo is min(observation_date), hi is max(observation_date), n is count(), nulldates is count() { where: observation_date is null }; order_by: season }",
+    "shows": "Season 2020 runs from 2020-11-07 to 2021-04-30 with no null dates, so the season number maps to the 2020-21 winter and no row is lost to a missing date.",
+    "rows": [
+     {
+      "season": 2020,
+      "lo": "2020-11-07T00:00:00.000Z",
+      "hi": "2021-04-30T00:00:00.000Z",
+      "n": 2940981,
+      "nulldates": 0
+     },
+     {
+      "season": 2021,
+      "lo": "2021-11-12T00:00:00.000Z",
+      "hi": "2022-10-31T00:00:00.000Z",
+      "n": 2635275,
+      "nulldates": 0
+     },
+     {
+      "season": 2022,
+      "lo": "2022-11-01T00:00:00.000Z",
+      "hi": "2023-04-29T00:00:00.000Z",
+      "n": 2842952,
+      "nulldates": 0
+     },
+     {
+      "season": 2023,
+      "lo": "2023-11-01T00:00:00.000Z",
+      "hi": "2024-04-29T00:00:00.000Z",
+      "n": 2566366,
+      "nulldates": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2021-04-01 and observation_date < @2021-11-20; group_by: observation_date, season, season_label; aggregate: n is count(), c is count(checklist_id), s is count(site_id), st is count(state_province); order_by: observation_date, season }",
+    "shows": "Daily counts labelled 2020-21 continue through 2021-04-29 (968 checklists) and 2021-04-30 (1 checklist, 29 rows); the next valid count is 2021-11-12, in season 2021-22, so no late count is filed under another season.",
+    "rows": [
+     {
+      "observation_date": "2021-04-01T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 9465,
+      "c": 748,
+      "s": 748,
+      "st": 55
+     },
+     {
+      "observation_date": "2021-04-02T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 8253,
+      "c": 667,
+      "s": 667,
+      "st": 53
+     },
+     {
+      "observation_date": "2021-04-03T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 48957,
+      "c": 3751,
+      "s": 3749,
+      "st": 64
+     },
+     {
+      "observation_date": "2021-04-04T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 13098,
+      "c": 1030,
+      "s": 1030,
+      "st": 60
+     },
+     {
+      "observation_date": "2021-04-05T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 14366,
+      "c": 1155,
+      "s": 1155,
+      "st": 60
+     },
+     {
+      "observation_date": "2021-04-06T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 11211,
+      "c": 918,
+      "s": 918,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-04-07T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 7376,
+      "c": 608,
+      "s": 608,
+      "st": 55
+     },
+     {
+      "observation_date": "2021-04-08T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 8739,
+      "c": 708,
+      "s": 708,
+      "st": 55
+     },
+     {
+      "observation_date": "2021-04-09T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 5914,
+      "c": 498,
+      "s": 498,
+      "st": 52
+     },
+     {
+      "observation_date": "2021-04-10T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 37890,
+      "c": 2979,
+      "s": 2978,
+      "st": 64
+     },
+     {
+      "observation_date": "2021-04-11T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 10553,
+      "c": 840,
+      "s": 840,
+      "st": 58
+     },
+     {
+      "observation_date": "2021-04-12T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 11359,
+      "c": 925,
+      "s": 925,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-04-13T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 8721,
+      "c": 728,
+      "s": 726,
+      "st": 58
+     },
+     {
+      "observation_date": "2021-04-14T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 6109,
+      "c": 497,
+      "s": 497,
+      "st": 56
+     },
+     {
+      "observation_date": "2021-04-15T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 6693,
+      "c": 551,
+      "s": 549,
+      "st": 50
+     },
+     {
+      "observation_date": "2021-04-16T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 5925,
+      "c": 476,
+      "s": 476,
+      "st": 52
+     },
+     {
+      "observation_date": "2021-04-17T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 36074,
+      "c": 2809,
+      "s": 2808,
+      "st": 62
+     },
+     {
+      "observation_date": "2021-04-18T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 9444,
+      "c": 752,
+      "s": 752,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-04-19T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 10400,
+      "c": 837,
+      "s": 837,
+      "st": 57
+     },
+     {
+      "observation_date": "2021-04-20T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 8644,
+      "c": 688,
+      "s": 688,
+      "st": 54
+     },
+     {
+      "observation_date": "2021-04-21T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 7184,
+      "c": 575,
+      "s": 575,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-04-22T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 6662,
+      "c": 533,
+      "s": 533,
+      "st": 52
+     },
+     {
+      "observation_date": "2021-04-23T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 5316,
+      "c": 408,
+      "s": 407,
+      "st": 46
+     },
+     {
+      "observation_date": "2021-04-24T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 32089,
+      "c": 2399,
+      "s": 2399,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-04-25T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 9224,
+      "c": 704,
+      "s": 704,
+      "st": 58
+     },
+     {
+      "observation_date": "2021-04-26T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 10276,
+      "c": 789,
+      "s": 788,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-04-27T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 8385,
+      "c": 658,
+      "s": 657,
+      "st": 55
+     },
+     {
+      "observation_date": "2021-04-28T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 7110,
+      "c": 541,
+      "s": 541,
+      "st": 57
+     },
+     {
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 12479,
+      "c": 968,
+      "s": 968,
+      "st": 55
+     },
+     {
+      "observation_date": "2021-04-30T00:00:00.000Z",
+      "season": 2020,
+      "season_label": "2020-21",
+      "n": 29,
+      "c": 1,
+      "s": 1,
+      "st": 1
+     },
+     {
+      "observation_date": "2021-11-12T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 13,
+      "c": 2,
+      "s": 2,
+      "st": 2
+     },
+     {
+      "observation_date": "2021-11-13T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 49299,
+      "c": 5085,
+      "s": 5070,
+      "st": 65
+     },
+     {
+      "observation_date": "2021-11-14T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 12637,
+      "c": 1317,
+      "s": 1317,
+      "st": 60
+     },
+     {
+      "observation_date": "2021-11-15T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 13513,
+      "c": 1443,
+      "s": 1438,
+      "st": 59
+     },
+     {
+      "observation_date": "2021-11-16T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 8326,
+      "c": 919,
+      "s": 917,
+      "st": 58
+     },
+     {
+      "observation_date": "2021-11-17T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 5519,
+      "c": 636,
+      "s": 635,
+      "st": 57
+     },
+     {
+      "observation_date": "2021-11-18T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 4883,
+      "c": 544,
+      "s": 543,
+      "st": 53
+     },
+     {
+      "observation_date": "2021-11-19T00:00:00.000Z",
+      "season": 2021,
+      "season_label": "2021-22",
+      "n": 5809,
+      "c": 621,
+      "s": 620,
+      "st": 53
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2020 and observation_date >= @2021-04-29; group_by: checklist_id, observation_date, state_province, effort_hours_at_least; aggregate: n is count(), birds is birds_counted; order_by: observation_date desc, checklist_id; limit: 60 }",
+    "shows": "The only 2021-04-30 checklist, S86989839 from US-MD, has 29 rows and 66 birds, which looks like a genuine count rather than a junk record.",
+    "rows": [
+     {
+      "checklist_id": "S86989839",
+      "observation_date": "2021-04-30T00:00:00.000Z",
+      "state_province": "US-MD",
+      "effort_hours_at_least": 1.001,
+      "n": 29,
+      "birds": 66
+     },
+     {
+      "checklist_id": "S100245504",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-IN",
+      "effort_hours_at_least": 1.001,
+      "n": 18,
+      "birds": 37
+     },
+     {
+      "checklist_id": "S111034528",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-IN",
+      "effort_hours_at_least": 0.001,
+      "n": 9,
+      "birds": 21
+     },
+     {
+      "checklist_id": "S120789804",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MD",
+      "effort_hours_at_least": 0.001,
+      "n": 7,
+      "birds": 9
+     },
+     {
+      "checklist_id": "S86626171",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MD",
+      "effort_hours_at_least": 0.001,
+      "n": 13,
+      "birds": 40
+     },
+     {
+      "checklist_id": "S86626202",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-ME",
+      "effort_hours_at_least": 8.001,
+      "n": 18,
+      "birds": 58
+     },
+     {
+      "checklist_id": "S86626237",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NY",
+      "effort_hours_at_least": 8.001,
+      "n": 15,
+      "birds": 40
+     },
+     {
+      "checklist_id": "S86626260",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MA",
+      "effort_hours_at_least": 1.001,
+      "n": 18,
+      "birds": 43
+     },
+     {
+      "checklist_id": "S86626292",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MD",
+      "effort_hours_at_least": 4.001,
+      "n": 10,
+      "birds": 16
+     },
+     {
+      "checklist_id": "S86626570",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-PA",
+      "effort_hours_at_least": 0.001,
+      "n": 10,
+      "birds": 22
+     },
+     {
+      "checklist_id": "S86626766",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-IN",
+      "effort_hours_at_least": 4.001,
+      "n": 6,
+      "birds": 12
+     },
+     {
+      "checklist_id": "S86626799",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 16,
+      "birds": 33
+     },
+     {
+      "checklist_id": "S86626963",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 18,
+      "birds": 40
+     },
+     {
+      "checklist_id": "S86627153",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-DE",
+      "effort_hours_at_least": 0.001,
+      "n": 11,
+      "birds": 19
+     },
+     {
+      "checklist_id": "S86627417",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MN",
+      "effort_hours_at_least": 1.001,
+      "n": 22,
+      "birds": 45
+     },
+     {
+      "checklist_id": "S86627443",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 13,
+      "birds": 29
+     },
+     {
+      "checklist_id": "S86627490",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-VA",
+      "effort_hours_at_least": 1.001,
+      "n": 15,
+      "birds": 29
+     },
+     {
+      "checklist_id": "S86627496",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 14,
+      "birds": 40
+     },
+     {
+      "checklist_id": "S86627587",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-VA",
+      "effort_hours_at_least": 1.001,
+      "n": 23,
+      "birds": 40
+     },
+     {
+      "checklist_id": "S86627615",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 8.001,
+      "n": 3,
+      "birds": 8
+     },
+     {
+      "checklist_id": "S86627659",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-PA",
+      "effort_hours_at_least": 0.001,
+      "n": 6,
+      "birds": 10
+     },
+     {
+      "checklist_id": "S86627911",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NJ",
+      "effort_hours_at_least": 1.001,
+      "n": 11,
+      "birds": 16
+     },
+     {
+      "checklist_id": "S86628018",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MA",
+      "effort_hours_at_least": 1.001,
+      "n": 8,
+      "birds": 16
+     },
+     {
+      "checklist_id": "S86628028",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NJ",
+      "effort_hours_at_least": 1.001,
+      "n": 16,
+      "birds": 28
+     },
+     {
+      "checklist_id": "S86628353",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-GA",
+      "effort_hours_at_least": 0.001,
+      "n": 7,
+      "birds": 11
+     },
+     {
+      "checklist_id": "S86628780",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 13,
+      "birds": 28
+     },
+     {
+      "checklist_id": "S86628834",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MI",
+      "effort_hours_at_least": 1.001,
+      "n": 14,
+      "birds": 37
+     },
+     {
+      "checklist_id": "S86628837",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-VA",
+      "effort_hours_at_least": 4.001,
+      "n": 8,
+      "birds": 12
+     },
+     {
+      "checklist_id": "S86629141",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-VA",
+      "effort_hours_at_least": 4.001,
+      "n": 12,
+      "birds": 26
+     },
+     {
+      "checklist_id": "S86629278",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MD",
+      "effort_hours_at_least": 8.001,
+      "n": 27,
+      "birds": 74
+     },
+     {
+      "checklist_id": "S86629331",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-PA",
+      "effort_hours_at_least": 8.001,
+      "n": 27,
+      "birds": 133
+     },
+     {
+      "checklist_id": "S86629554",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-OH",
+      "effort_hours_at_least": 0.001,
+      "n": 8,
+      "birds": 10
+     },
+     {
+      "checklist_id": "S86629622",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NY",
+      "effort_hours_at_least": 1.001,
+      "n": 17,
+      "birds": 84
+     },
+     {
+      "checklist_id": "S86629661",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NJ",
+      "effort_hours_at_least": 1.001,
+      "n": 17,
+      "birds": 35
+     },
+     {
+      "checklist_id": "S86629804",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 17,
+      "birds": 37
+     },
+     {
+      "checklist_id": "S86629860",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NY",
+      "effort_hours_at_least": 1.001,
+      "n": 13,
+      "birds": 88
+     },
+     {
+      "checklist_id": "S86629919",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-PA",
+      "effort_hours_at_least": 1.001,
+      "n": 13,
+      "birds": 29
+     },
+     {
+      "checklist_id": "S86630044",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-OH",
+      "effort_hours_at_least": 1.001,
+      "n": 18,
+      "birds": 26
+     },
+     {
+      "checklist_id": "S86630116",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-PA",
+      "effort_hours_at_least": 1.001,
+      "n": 15,
+      "birds": 20
+     },
+     {
+      "checklist_id": "S86630130",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MA",
+      "effort_hours_at_least": 1.001,
+      "n": 27,
+      "birds": 60
+     },
+     {
+      "checklist_id": "S86630281",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MI",
+      "effort_hours_at_least": 4.001,
+      "n": 30,
+      "birds": 63
+     },
+     {
+      "checklist_id": "S86630465",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NM",
+      "effort_hours_at_least": 1.001,
+      "n": 19,
+      "birds": 61
+     },
+     {
+      "checklist_id": "S86630507",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NY",
+      "effort_hours_at_least": 1.001,
+      "n": 7,
+      "birds": 9
+     },
+     {
+      "checklist_id": "S86630855",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 4.001,
+      "n": 10,
+      "birds": 14
+     },
+     {
+      "checklist_id": "S86630924",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-IN",
+      "effort_hours_at_least": 1.001,
+      "n": 22,
+      "birds": 63
+     },
+     {
+      "checklist_id": "S86631535",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 10,
+      "birds": 27
+     },
+     {
+      "checklist_id": "S86631817",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 6,
+      "birds": 8
+     },
+     {
+      "checklist_id": "S86631991",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-IL",
+      "effort_hours_at_least": 0.001,
+      "n": 8,
+      "birds": 23
+     },
+     {
+      "checklist_id": "S86632318",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MI",
+      "effort_hours_at_least": 1.001,
+      "n": 17,
+      "birds": 34
+     },
+     {
+      "checklist_id": "S86632512",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-KY",
+      "effort_hours_at_least": 1.001,
+      "n": 12,
+      "birds": 69
+     },
+     {
+      "checklist_id": "S86633696",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-VA",
+      "effort_hours_at_least": 0.001,
+      "n": 4,
+      "birds": 5
+     },
+     {
+      "checklist_id": "S86633736",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-QC",
+      "effort_hours_at_least": 1.001,
+      "n": 10,
+      "birds": 18
+     },
+     {
+      "checklist_id": "S86633984",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MA",
+      "effort_hours_at_least": 1.001,
+      "n": 11,
+      "birds": 24
+     },
+     {
+      "checklist_id": "S86634104",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MI",
+      "effort_hours_at_least": 1.001,
+      "n": 17,
+      "birds": 29
+     },
+     {
+      "checklist_id": "S86634357",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NY",
+      "effort_hours_at_least": 1.001,
+      "n": 17,
+      "birds": 44
+     },
+     {
+      "checklist_id": "S86634748",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-MN",
+      "effort_hours_at_least": 1.001,
+      "n": 8,
+      "birds": 14
+     },
+     {
+      "checklist_id": "S86634921",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-TX",
+      "effort_hours_at_least": 0.001,
+      "n": 6,
+      "birds": 9
+     },
+     {
+      "checklist_id": "S86634977",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "CA-ON",
+      "effort_hours_at_least": 1.001,
+      "n": 6,
+      "birds": 13
+     },
+     {
+      "checklist_id": "S86635222",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-NC",
+      "effort_hours_at_least": 1.001,
+      "n": 10,
+      "birds": 13
+     },
+     {
+      "checklist_id": "S86635356",
+      "observation_date": "2021-04-29T00:00:00.000Z",
+      "state_province": "US-CT",
+      "effort_hours_at_least": 4.001,
+      "n": 18,
+      "birds": 44
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

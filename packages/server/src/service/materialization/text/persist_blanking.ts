@@ -62,7 +62,7 @@ function sourceNotes(annotations: unknown, depth = 0): NoteLike[] {
 }
 
 /** One note's identity: the file it was parsed in and where it starts. */
-export function noteSpanKey(url: string, range: NoteRange): string {
+function noteSpanKey(url: string, range: NoteRange): string {
    return `${url}#${range.start.line}:${range.start.character}`;
 }
 

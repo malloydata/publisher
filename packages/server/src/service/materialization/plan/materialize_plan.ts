@@ -43,7 +43,7 @@ import {
 import { incrementalDeclarationRejections } from "./incremental_policy";
 import { writtenIncrementalKeys } from "./incremental_declaration";
 import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
-import { tableNameProblem } from "../domain/table_name";
+import { tableNameProblem, writtenNameProblem } from "../domain/table_name";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -52,7 +52,7 @@ import {
    unboundParameterReason,
 } from "./persist_source_fields";
 import { declaredNotes } from "../../model/ir/declared_notes";
-import { Annotations } from "@malloydata/malloy";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import {
    routeOfNote,
    readRouteTag,
@@ -97,6 +97,8 @@ import {
 } from "../domain/table_plans";
 import {
    optsOutOwn,
+   readsInATimeZone,
+   readsWithOtherArguments,
    UPSTREAM_TABLE_UNUSABLE_REASON,
 } from "./downstream_upstreams";
 import {
@@ -287,6 +289,8 @@ function readMaterializeDeclaration(
         persistSynonym: boolean;
         /** A retired or unknown key, from the registry's key check. */
         keyFinding?: AnnotationFinding;
+        /** Where its first note is written. */
+        at?: DocumentLocation;
      }
    | undefined {
    const own = declaredNotes(def, contents);
@@ -311,6 +315,7 @@ function readMaterializeDeclaration(
       persistSynonym: !own.some(
          (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
       ),
+      ...(notes[0]?.at ? { at: notes[0].at } : {}),
    };
 }
 
@@ -1818,13 +1823,14 @@ export function planModelMaterialize(
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSource(name, def as PlannedDef, ctx);
       if (planned instanceof Declined) {
-         refused.push(
-            materializeRefusal(
+         refused.push({
+            ...materializeRefusal(
                { sourceName: name, sourceID: def.sourceID },
                planned.reason,
                planned.outcome,
             ),
-         );
+            ...(planned.at ? { at: planned.at } : {}),
+         });
       } else if (planned) {
          if (readMaterializeDeclaration(def, contents)?.persistSynonym) {
             plans.push(asPersistSynonym(planned, def));
@@ -1844,14 +1850,22 @@ export function planModelMaterialize(
             : [[r.sourceID, { name: r.sourceName, why }] as const];
       }),
    );
-   const chained = chainExtensionTables(plans, map, unbuilt);
+   const zoned = new Set(
+      plans.flatMap((p) =>
+         readsInATimeZone(map.node(p.sourceID)?.def, { contents }, map)
+            ? [p.sourceID]
+            : [],
+      ),
+   );
+   const chained = chainExtensionTables(plans, map, zoned, unbuilt);
    refused.push(...chained.refused);
-   recordJoinedStored(chained.plans, map);
-   const cycles = storedJoinCycleRefusals(chained.plans);
+   recordJoinedStored(chained.plans, map, zoned);
+   const linked = withOriginalsPassedOn(chained.plans);
+   const cycles = storedJoinCycleRefusals(linked);
    refused.push(...cycles);
    const onCycle = new Set(cycles.map((r) => r.sourceID));
    return {
-      plans: chained.plans.filter((p) => !onCycle.has(p.sourceID)),
+      plans: linked.filter((p) => !onCycle.has(p.sourceID)),
       refused,
    };
 }
@@ -1902,6 +1916,8 @@ class Declined {
    constructor(
       readonly reason: string,
       readonly outcome: { malformed: string } | { refused: RefusedReason },
+      /** The declaration's note, so the load names its line. */
+      readonly at?: DocumentLocation,
    ) {}
 }
 
@@ -2172,9 +2188,11 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
    }
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
-      return new Declined(carried.reason, {
-         malformed: carried.code ?? MATERIALIZE_INVALID_CODE,
-      });
+      return new Declined(
+         carried.reason,
+         { malformed: carried.code ?? MATERIALIZE_INVALID_CODE },
+         declaration.at,
+      );
    }
    if ("refused" in placementOf(declaration.tag)) {
       return new Declined(EMPTY_STORAGE_REASON, {
@@ -2182,9 +2200,16 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       });
    }
    const namedTable = carried.persist.name?.trim();
-   const nameProblem = namedTable ? tableNameProblem(namedTable) : undefined;
-   if (nameProblem)
-      return new Declined(nameProblem, { malformed: MATERIALIZE_INVALID_CODE });
+   const nameProblem =
+      writtenNameProblem(declaration.tag, namedTable) ??
+      (namedTable ? tableNameProblem(namedTable) : undefined);
+   if (nameProblem) {
+      return new Declined(
+         nameProblem,
+         { malformed: MATERIALIZE_INVALID_CODE },
+         declaration.at,
+      );
+   }
    // A list of watermarks is a pair table's: it needs an incremental refresh
    // and an inlined join (the pair, checked once laid out).
    const inlines =
@@ -2796,6 +2821,8 @@ const INCREMENTAL_KEYS = ["refresh", "watermark", "merge_key", "lookback"];
 function chainExtensionTables(
    plans: MaterializePlan[],
    map: SourceMap,
+   /** The sources a time zone makes read the original data, never a table. */
+   zoned: ReadonlySet<string>,
    /**
     * The `#(materialize)` sources refused for an unbound parameter or an
     * unkeyable build, by sourceID, with why: no table is built for one, so
@@ -2806,6 +2833,12 @@ function chainExtensionTables(
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    const declarationOfID = (sourceID: string) =>
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
+   const overOriginal = (plan: MaterializePlan, parentID: string) =>
+      zoned.has(plan.sourceID) ||
+      readsWithOtherArguments(map.node(plan.sourceID)?.def, map.model(), map, {
+         sourceID: parentID,
+         def: map.node(parentID)?.def,
+      });
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
       // A query over a stored source (`b is a -> { … }`) reads its table:
@@ -2834,6 +2867,10 @@ function chainExtensionTables(
             !("refuse" in verdict) &&
             !verdict.link.leftOutParentTerms?.length
          ) {
+            if (overOriginal(plan, over.sourceID)) {
+               plan.readsOriginals = true;
+               continue;
+            }
             plan.buildsOver = {
                sourceID: over.sourceID,
                sourceName: over.sourceName,
@@ -2886,6 +2923,10 @@ function chainExtensionTables(
          refused.push(
             extensionRefusal(plan, parent.sourceName, verdict.refuse),
          );
+         continue;
+      }
+      if (overOriginal(plan, parent.sourceID)) {
+         plan.readsOriginals = true;
          continue;
       }
       plan.buildsOver = {
@@ -2945,12 +2986,21 @@ const MAX_JOIN_DEPTH = 16;
  * own build, so no edge of it (build_plan.ts). Each is declared before the
  * source, as Malloy requires, so carrying one closes no cycle.
  */
-function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
+function recordJoinedStored(
+   plans: MaterializePlan[],
+   map: SourceMap,
+   zoned: ReadonlySet<string>,
+): void {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    for (const plan of plans) {
       delete plan.joinedStored;
       const sides = joinedSidesOf(plan, map, byID);
-      if (sides.length > 0) plan.joinedStored = sides;
+      if (sides.length === 0) continue;
+      if (zoned.has(plan.sourceID)) {
+         if (sides.some((j) => !j.carried)) plan.readsOriginals = true;
+         continue;
+      }
+      plan.joinedStored = sides;
    }
 }
 
@@ -2968,6 +3018,11 @@ export function withCrossFileJoinedStored(
    plans: readonly MaterializePlan[],
    map: SourceMap,
    foreign: ReadonlyMap<string, { plan: MaterializePlan; modelFile: string }>,
+   /** Whether a plan with those sides reads the original data ({@link readsInATimeZone}). */
+   zoned: (
+      plan: MaterializePlan,
+      sides: readonly JoinedStoredSide[],
+   ) => boolean = () => false,
 ): MaterializePlan[] {
    const byID = new Map<string, MaterializePlan>([
       ...[...foreign].map(([id, f]) => [id, f.plan] as const),
@@ -2977,8 +3032,41 @@ export function withCrossFileJoinedStored(
    return plans.map((plan) => {
       const sides = joinedSidesOf(plan, map, byID, fileOf);
       if (!sides.some((j) => j.crossFile)) return plan;
+      if (zoned(plan, sides)) {
+         return sides.some((j) => !j.carried) ? overOriginals(plan) : plan;
+      }
       return { ...plan, joinedStored: sides };
    });
+}
+
+/** `plan`, building from the original data: no link to a stored table. */
+function overOriginals(plan: MaterializePlan): MaterializePlan {
+   const { buildsOver: _over, joinedStored: _joined, ...rest } = plan;
+   return { ...rest, readsOriginals: true };
+}
+
+/**
+ * `plans` with each that builds over one of them that reads the original
+ * data reading it too, through a chain of any length: its parent's address
+ * moved, and so must its own. A zone in one file already marks both; an
+ * argument (`readsWithOtherArguments`) or another file's mark does not.
+ */
+export function withOriginalsPassedOn(
+   plans: readonly MaterializePlan[],
+): MaterializePlan[] {
+   const marked = new Set(
+      plans.flatMap((p) => (p.readsOriginals ? [p.sourceID] : [])),
+   );
+   const over = (p: MaterializePlan) =>
+      (p.buildsOver !== undefined && marked.has(p.buildsOver.sourceID)) ||
+      !!p.joinedStored?.some((j) => !j.carried && marked.has(j.sourceID));
+   for (let size = -1; size !== marked.size; ) {
+      size = marked.size;
+      for (const p of plans) if (over(p)) marked.add(p.sourceID);
+   }
+   return plans.map((p) =>
+      marked.has(p.sourceID) && !p.readsOriginals ? overOriginals(p) : p,
+   );
 }
 
 /**
@@ -3681,7 +3769,7 @@ export function crossFileEntries(
       declaresMaterialize(map, contents, sourceID);
    const out: ReturnType<typeof crossFileEntries> = [];
    for (const plan of plans) {
-      if (plan.buildsOver) continue;
+      if (plan.buildsOver || plan.readsOriginals) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
       // A `#@ persist` source is its own build (see chainExtensionTables): it

@@ -188,10 +188,35 @@ export function sameZone(
  * Malloy compiles a query-shaped source, carrying the zone it inherits).
  * Only over a base that is not itself query-shaped, so each truncation is
  * computed by one of these stages: a base's query may pass through a
- * truncation it computed in its own zone. Undefined when the base is
- * query-shaped or not inline, or the zones are not all one.
+ * truncation it computed in its own zone, and so may a joined source's
+ * ({@link joinsZonedQuery}). Undefined when the base is query-shaped or not
+ * inline, when such a join is reached, or the zones are not all one.
  */
 export function queryStageZone(
+   def: unknown,
+): { zone: string | undefined } | undefined {
+   return joinsZonedQuery(def) ? undefined : ownStageZone(def);
+}
+
+/** The `timezone:` a compiled source or stage sets. */
+function zoneOf(node: unknown): string | undefined {
+   const zone = (node as { queryTimezone?: unknown } | null)?.queryTimezone;
+   return typeof zone === "string" && zone !== "" ? zone : undefined;
+}
+
+/**
+ * The zone a query's stage runs in whatever it reads: the one it sets, else
+ * UTC where it has an `extend:` block, which keeps Malloy from passing on
+ * the zone of what it reads. Undefined when it runs in that. A nest's
+ * `extend:` changes nothing.
+ */
+export function fixedZoneOf(stage: unknown): string | undefined {
+   const extended = (stage as { extendSource?: unknown } | null)?.extendSource;
+   return zoneOf(stage) ?? (extended === undefined ? undefined : "UTC");
+}
+
+/** {@link queryStageZone}, whatever a joined source's query computed in. */
+export function ownStageZone(
    def: unknown,
 ): { zone: string | undefined } | undefined {
    const query = (
@@ -199,10 +224,6 @@ export function queryStageZone(
    )?.query;
    const stages = Array.isArray(query?.pipeline) ? query.pipeline : [];
    if (stages.length === 0) return undefined;
-   const zoneOf = (x: unknown) => {
-      const z = (x as { queryTimezone?: unknown } | null)?.queryTimezone;
-      return typeof z === "string" && z !== "" ? z : undefined;
-   };
    const base = query?.structRef as
       | { query?: unknown; type?: unknown }
       | null
@@ -215,11 +236,129 @@ export function queryStageZone(
    ) {
       return undefined;
    }
-   const own = stages.map(zoneOf);
+   const own = stages.map(fixedZoneOf);
    const zones = own.filter((z) => z !== undefined) as (string | undefined)[];
    if (own.some((z) => z === undefined)) zones.push(zoneOf(base));
    const [first, ...rest] = zones;
    return rest.every((z) => sameZone(z, first)) ? { zone: first } : undefined;
+}
+
+/**
+ * The one time zone the days a query-shaped source outputs were cut in, or
+ * undefined where it has none, and a query reading them is answered live.
+ *
+ * The rule: they have one zone only when every stage its query reads through
+ * (its own, its base's, its joins', a nest's included) runs in the same one.
+ * Where a day was cut is not traced: no stage could have cut it in another.
+ * Malloy keeps no stage's zone in the compiled model; day_cut_zone.spec.ts
+ * compares the ones derived here with the SQL it writes.
+ */
+export function dayCutZone(
+   def: unknown,
+): { zone: string | undefined } | undefined {
+   const { query } = (def ?? {}) as { query?: unknown };
+   if (query === undefined) return undefined;
+   if (!anyTimezone(query)) return { zone: undefined };
+   const zones = new Set<string>();
+   stageZonesInto(zones, def);
+   const [zone] = zones;
+   return zones.size === 1 && zone !== NO_ONE_ZONE ? { zone } : undefined;
+}
+
+/**
+ * The one zone of every query in reach of a source: those it is built on and
+ * those of its joins, at any depth. A day it reads that a query cut was cut
+ * in that zone, whatever expression reads it. Empty where no query is in
+ * reach, `[undefined]` where their zones differ. Its own `timezone:` is not
+ * one: a day it cuts itself is cut in its reader's zone.
+ */
+export function zoneInReach(
+   def: unknown,
+): ({ zone: string | undefined } | undefined)[] {
+   if (!anyTimezone(def)) return [{ zone: undefined }];
+   const zones = new Set<string>();
+   withJoinsZonesInto(zones, def, 0);
+   if (zones.size === 0) return [];
+   const [zone] = zones;
+   return [zones.size === 1 && zone !== NO_ONE_ZONE ? { zone } : undefined];
+}
+
+/** Among a source's zones: a stage that may cut a day in any. */
+const NO_ONE_ZONE = "";
+
+/** The pipeline of every nest of a stage, at any depth, as Malloy inlines it. */
+export function nestsOf(stage: unknown): unknown[][] {
+   const fields = (stage as { queryFields?: unknown } | null)?.queryFields;
+   return (Array.isArray(fields) ? fields : [])
+      .filter((f) => f?.type === "turtle")
+      .map((f) => (Array.isArray(f.pipeline) ? f.pipeline : []))
+      .flatMap((pipeline) => [pipeline, ...pipeline.flatMap(nestsOf)]);
+}
+
+/** Adds the zone of every stage `def`'s query reads through ({@link dayCutZone}). */
+function stageZonesInto(zones: Set<string>, def: unknown, depth = 0): void {
+   const { query } = (def ?? {}) as {
+      query?: { structRef?: unknown; pipeline?: unknown };
+   };
+   if (query === undefined) return;
+   const base = query.structRef as { queryTimezone?: unknown } | null;
+   const stages = Array.isArray(query.pipeline) ? query.pipeline : [];
+   if (
+      depth > MAX_WALK_DEPTH ||
+      stages.length === 0 ||
+      base === null ||
+      typeof base !== "object"
+   ) {
+      zones.add(NO_ONE_ZONE);
+      return;
+   }
+   // The zone of what the stage reads: its base, or the stage before it.
+   let input = zoneOf(base);
+   for (const stage of stages) {
+      const zone = fixedZoneOf(stage) ?? input;
+      zones.add(zone ?? "UTC");
+      for (const nest of nestsOf(stage)) {
+         if (nest.length === 0) zones.add(NO_ONE_ZONE);
+         nest.forEach((s, i) => {
+            // Without one of its own it has the input's, not its enclosing
+            // stage's; that only when the input has none, and it is added.
+            const nested = zoneOf(s) ?? (i > 0 ? "UTC" : input);
+            if (nested) zones.add(nested);
+         });
+      }
+      input = zone;
+   }
+   stageZonesInto(zones, base, depth + 1);
+   for (const join of reachedJoins(query)) {
+      withJoinsZonesInto(zones, join, depth + 1);
+   }
+}
+
+/** {@link stageZonesInto} for a source and everything it joins. */
+function withJoinsZonesInto(
+   zones: Set<string>,
+   def: unknown,
+   depth: number,
+): void {
+   stageZonesInto(zones, def, depth);
+   const { fields } = def as { fields?: unknown };
+   for (const f of Array.isArray(fields) ? fields : []) {
+      if (f?.join !== undefined && depth <= MAX_WALK_DEPTH) {
+         withJoinsZonesInto(zones, f, depth + 1);
+      }
+   }
+}
+
+/**
+ * Whether a query-shaped source runs over another query whose days were not
+ * cut in UTC, or not in one zone: it may pass one on, though it sets no zone.
+ */
+export function overZonedQuery(def: unknown): boolean {
+   const base = (def as { query?: { structRef?: unknown } } | undefined)?.query
+      ?.structRef as { query?: unknown } | null | undefined;
+   if (base?.query === undefined) return false;
+   const cut = dayCutZone(base);
+   return cut === undefined || !sameZone(cut.zone, undefined);
 }
 
 /**
@@ -264,8 +403,66 @@ export function stageZonedTruncations(def: unknown): Set<string> {
    );
 }
 
+/**
+ * Whether a query-shaped source's query reaches, through a join, a source
+ * whose own query sets a zone (`visits is raw -> { timezone: …; … }`): a
+ * truncation it passes through was cut in that zone, not in one its stages
+ * or its base name. Every query it is built on is read, and a stage that
+ * does not record its joins counts each one.
+ */
+export function joinsZonedQuery(def: unknown, depth = 0): boolean {
+   if (depth > MAX_WALK_DEPTH) return true;
+   const query = (def as { query?: { structRef?: unknown } } | undefined)
+      ?.query;
+   return (
+      query !== undefined &&
+      (reachedJoins(query).some(holdsZonedQuery) ||
+         joinsZonedQuery(query.structRef, depth + 1))
+   );
+}
+
+/** The joins a query's own stages reach: every one, where a stage records none. */
+function reachedJoins(query: {
+   structRef?: unknown;
+   pipeline?: unknown;
+}): unknown[] {
+   const stages = (Array.isArray(query.pipeline) ? query.pipeline : []) as (
+      | { activeJoins?: unknown; extendSource?: unknown }
+      | undefined
+   )[];
+   const reached = stages.every((s) => Array.isArray(s?.activeJoins))
+      ? new Set(
+           stages.flatMap((s) =>
+              (s!.activeJoins as { path?: unknown[] }[]).map((j) =>
+                 String(j.path?.[0]),
+              ),
+           ),
+        )
+      : undefined;
+   const base = query.structRef as { fields?: unknown } | null | undefined;
+   return [base?.fields, ...stages.map((s) => s?.extendSource)]
+      .flatMap((fields) => (Array.isArray(fields) ? fields : []))
+      .filter(
+         (f) =>
+            f?.join !== undefined &&
+            (reached === undefined || reached.has(String(f.as ?? f.name))),
+      );
+}
+
+/**
+ * Whether a joined source is, or joins, one whose query sets a zone. Its own
+ * `timezone:` alone sets none: a join is read in the zone of its reader.
+ */
+export function holdsZonedQuery(def: unknown): boolean {
+   const d = def as { query?: unknown; fields?: unknown } | undefined;
+   if (d?.query !== undefined && anyTimezone(d.query)) return true;
+   return (Array.isArray(d?.fields) ? d.fields : []).some(
+      (f) => f?.join !== undefined && holdsZonedQuery(f),
+   );
+}
+
 /** Whether any part of a compiled query sets a `queryTimezone`. */
-function anyTimezone(node: unknown, depth = 0): boolean {
+export function anyTimezone(node: unknown, depth = 0): boolean {
    if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH) {
       return depth > MAX_WALK_DEPTH;
    }

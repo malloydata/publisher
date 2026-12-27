@@ -161,8 +161,9 @@ def send(mcp_url: str, arguments: dict[str, Any], timeout: int = 60) -> dict[str
 
 
 def get_context(mcp_url: str, targets: list[dict[str, str]],
-                environment: str, package: str, timeout: int = 60) -> dict[str, Any]:
-    return send(mcp_url, {"search_targets": targets,
+                environment: str, package: str, timeout: int = 60,
+                givens: dict[str, Any] | None = None) -> dict[str, Any]:
+    return send(mcp_url, {"search_targets": targets, **({"givens": givens} if givens else {}),
                           "scopes": [{"environment": environment, "package": package}]}, timeout)
 
 
@@ -692,7 +693,8 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             if t.get("target_type") == "dimension" and t.get("example_values"):
                 sent["example_values"] = list(t["example_values"])
             try:
-                payload = get_context(mcp_url, [sent], environment, package)
+                payload = get_context(mcp_url, [sent], environment, package,
+                                      **({"givens": c["givens"]} if c.get("givens") else {}))
             except (urllib.error.URLError, RuntimeError, OSError) as e:
                 raise SystemExit(f"get_context failed for {c.get('qid')} "
                                  f"searchTargets[{i}]: {e}\nThe check did not "
@@ -830,6 +832,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
     findings: list[str] = []
     rows: list[dict[str, Any]] = []
     unfound: list[tuple[str, str, str]] = []
+    asked_with = {c.get("qid", "?"): c["givens"] for c in cases if c.get("givens")}
     for eid, qids in sorted(required_ids(cases).items()):
         parts = eid.split(":", 2)
         if len(parts) < 3:
@@ -843,10 +846,12 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                             f"(required by {', '.join(qids)})")
             continue
         phrase = phrase_for(name)
+        # Several questions may need one field: the first that carries givens lends them.
+        givens = next((asked_with[q] for q in qids if q in asked_with), None)
         try:
             payload = get_context(
                 mcp_url, [{"target_type": target, "search_text": phrase}],
-                environment, package)
+                environment, package, **({"givens": givens} if givens else {}))
         except (urllib.error.URLError, RuntimeError, OSError) as e:
             raise SystemExit(f"get_context failed for {eid}: {e}\n"
                              f"The check did not run; this says nothing about "

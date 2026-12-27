@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+} from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -477,6 +484,9 @@ describe("patch gate", () => {
 });
 
 describe("patch gate over git", () => {
+  // Many git and node starts, which a Windows runner is slow at: the CLI test
+  // takes 1.3 s to 2.2 s there, and has timed out at bun's 5 s default.
+  setDefaultTimeout(30_000);
   let root: string;
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" });

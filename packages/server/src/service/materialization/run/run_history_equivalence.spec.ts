@@ -194,7 +194,6 @@ describe("callers that fold run history", () => {
       const pkg = await repo.createPackage({
          environmentId: ENV,
          name: "pkg",
-         manifestPath: "/env/pkg",
       });
       await repo.deletePackage(pkg.id);
       await same("package deleted");

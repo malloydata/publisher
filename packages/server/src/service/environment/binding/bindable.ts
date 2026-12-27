@@ -12,13 +12,13 @@
 export type BindEntries = Readonly<Record<string, unknown>>;
 
 /** A bound extract entry, as a reload's copy reports it. */
-export interface BoundExtractEntry {
+interface BoundExtractEntry {
    readonly sourceEntityId?: string;
    readonly physicalTableName: string;
 }
 
 /** A bind's update of the bound state (`BindingLifecycle.bindCompiled`). */
-export interface BindableUpdate {
+interface BindableUpdate {
    database?: BindEntries;
    observed?: unknown;
    extracts?: BindEntries;

@@ -19,12 +19,15 @@ person publishes.
   right using only the model. You raise it by editing the model.
 - **Latency**: how long each of the target's queries takes, in ms. You lower
   it with materialization annotations, so a query reads a stored table built
-  on a schedule instead of the warehouse. The model's shape does not change.
+  on a schedule instead of the warehouse. No existing source changes.
+  A new source, for a key several slow queries share, is a proposal a person
+  approves.
 
 ## The words
 
 - **history package**: one package per environment, named `optimization`.
-  It holds the history model over the stored tables (`history.malloy`), its
+  It holds the history model over the stored tables (`history.malloy` and the
+  files beside it), `index.malloy`, which publishes the sources to query, its
   data app, and each quality target's frozen truth model in
   `truth/<target>/`. It holds every golden, so only modelers read it; it is
   never a target and never served to an answerer. A run only adds rows; a
@@ -38,7 +41,9 @@ person publishes.
   `golden`, `review`, `case_ask`, `set_meta`) and read through the history
   package. A run works on a copy, `<set>`, that `pull_set.py` writes as
   `cases.jsonl`, `gold/`, `set.json` and `slices.json`, with holdout and test
-  goldens in `held-out/`. Only a question in state `selected` is measured
+  goldens in `held-out/`. When the approved set is a folder in a repository
+  (`--base`), its goldens are scored and what runs stored since waits for a
+  pull request. Only a question in state `selected` is measured
   (`../reference/set-states.md`).
 - **group** (a question's `split`, fixed when it enters the set): **working**
   (`split: dev`, the failures you read to choose an edit), **holdout** (scored,
@@ -133,8 +138,9 @@ app's page of a holdout or test question. Never pass `--show-values`. The
 judge's reasons reach you through diagnose and the repair agent.
 
 The app's other pages hold to the same rule, so you can read a run's page
-and a change's. They name a held-out question "Held-out question <qid>",
-with no text. They count the held-out questions of a finding and of the
+and a change's as text, with the command below. The app names a held-out
+question "Held-out question <qid>", with no text, for a person; the command
+leaves the id out, so never open those pages another way. They count the held-out questions of a finding and of the
 routes written for a change, and list none of their routes, the reasons a
 route is stale, or the query of an answer. A finding stores none of that
 for a held-out question either.
@@ -151,10 +157,7 @@ in a browser. It needs node and Playwright's headless browser, and says how
 to get them when they are missing.
 
 **Agents that hold every golden**: the judge, the flip classifier, the golden
-deriver, diagnose's agents, the improver `improve.py` starts (it is pointed at
-the set's `cases.jsonl`, which holds held-out goldens unless the set is sealed,
-and opens it only after its edit is final; eval-improve Step 4) (all started
-by scripts), and the repair agent (started by you). The answerer sees no golden, working ones included.
+deriver, diagnose's agents (all started by scripts), and the repair agent (started by you). The answerer sees no golden, working ones included.
 
 **What anyone writes into the model**: never a golden's value, rows or
 query, a working golden included; describe how to compute the answer. Every
@@ -162,14 +165,13 @@ quality candidate's edit, whoever wrote it, is checked against every golden
 when `R candidate` opens it and again at `R decide`
 (`propose_rules.check_candidate`, `leaked_golden`). A held-out golden in the
 edit refuses and cannot be passed. A working golden needs `--why "business
-constant: ..."` when the figure is not the answer. `improve.py` runs the same
-check on its own edits (`--leak-ok <qid> --why "..."`).
+constant: ..."` when the figure is not the answer.
 
 **The golden audit.** It reads the conductor's own transcript since `R
 begin` (`scripts/golden_audit.py`), found by the mark `R begin` prints last,
 so never send its output to `/dev/null`. It is free and runs at `R begin`,
 before every step that costs money, at `R show`, and at `R candidate`, `R
-decide` and `R end`. A shell command, a file read or a search that names one
+decide` and `R end`; a latency run that judged no answer is not audited. A shell command, a file read or a search that names one
 of the places above voids the run, whether or not it opened the place: the
 audit cannot tell, so it counts the call as a read. Write your notes with a
 file tool, never with a shell command, and never type the sealed folder's
@@ -353,19 +355,21 @@ It is never a drop and can be decided again.
   or straight to `published` where a person publishes the draft. A confirm
   replay over the built tables then decides it by the latency keep rule
   (`../reference/latency-concepts.md`, "The keep rule"): kept only with a
-  measured gain on a query it was aimed at. On a direct
+  measured gain on a query it was aimed at, and never by itself when the edit
+  changes the model's code, not only its annotations, or when its gain needs
+  callers to change (`needs_approval`: a person approves it). On a direct
   connection a local server builds the tables, so the confirm replay can run
   before publishing (`improve-latency.md`, step 3.7).
 
 **When the loop stops** is a script's rule (`../scripts/boxes/loop_rules.py`):
-an attended improve run stops at `MAX_CANDIDATES` candidates that cost an
+an improve run stops at `MAX_CANDIDATES` candidates that cost an
 answer check (`R candidate` refuses one more without `--max-tries` and
 `--why`); edits decided at the search check count only against the
 search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
-cap (`eval.py optimize --budget-usd`), or when no open finding owned by
-`model` or `package-skill` is left. The nightly routine tries 1 edit and
-stops after 3 dropped in a row. A kept candidate resets the count of drops in
-a row; an undecided one counts as tried, never as a drop. Stopping for any
+cap (`eval.py optimize --budget-usd`), when every working question is right
+on every try (with the objective `first_search`, only once the search phase
+has ended: `improve-quality.md`, "The objective"), or when no open finding owned by
+`model` or `package-skill` is left. Stopping for any
 other reason (a check INVALID twice, a blocker you cannot clear) is your
 judgement: end with `R end --status stopped --reason <code>` and say why. Before each candidate, read the
 dropped candidates for this target, and do not repeat one unless you can say
@@ -392,7 +396,8 @@ ways; a person retires one.
 | The model does not define a term answers depend on | an `UNDEFINED-TERM` issue from the judge's `model_gap` | A candidate that defines it (a dimension, a filter, or a doc naming the default) | never |
 | A model doc says something the data contradicts | diagnose quotes the line; a query shows otherwise | A candidate that corrects the line | never |
 | A rule lives only in views, so a measure used alone counts the wrong rows | the wrong answer used the measure directly | State the rule on the measure, or put it in the measure | never |
-| The harness failed but looks like a result (0 workers, a refused replay, every query erroring) | a check is INVALID, a replay aborted or undecided, or nearly every answer failed alike | Find the cause (host status, server log), fix what is yours, measure again. Never record it as the model's number | the same failure twice in a row: `R end --status stopped --reason blocked`, and report the cause |
+| The harness failed but looks like a result (0 workers, a refused replay, every query erroring) | a check is INVALID, a replay aborted or undecided, or nearly every answer failed alike | Find the cause (host status, server log), fix what is yours, measure again. Never record it as the model's number | the same failure twice in a row: `R end --status stopped --reason blocked --why "<the cause>"`, and report it |
+| An `R` command fails with an error of its own | it ends with a Python error, not a refusal that says what to fix. `R` stored a row for it, and the app shows the run as blocked until the command works or the run goes on | Run it once more. If it fails again, look for the cause (`python3 --version` is 3.11 or newer; the folder and files the error names are there). Never edit the script to get past it | it fails the same way: `R end --status stopped --reason blocked --why "<the error and what you tried>"`, then load the rows (`R flush`) so the app shows it, and report it |
 | The budget runs out | `R` or the host says so | Finish the step in hand, `R end --status stopped --reason budget_reached` | always: say how far you got |
 
 A blocker you cannot clear is a finding, not a stop: name it, what you saw,

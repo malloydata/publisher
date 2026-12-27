@@ -68,7 +68,9 @@ class Served:
     no reload is needed. One package keeps the server small however many fixtures there are: each package it
     serves compiles the whole history model."""
 
-    def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None):
+    def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None,
+                 package: pathlib.Path | None = None):
+        """`package`: serve this package folder, by its folder's name, and no history package."""
         ports = os.environ.get("HISTORY_PORTS")
         self.port, self.mcp = (int(p) for p in ports.split(",")) if ports else (free_port(), free_port())
         # wait() takes any "serving" on the port as this server's. If another server holds the port, this
@@ -76,12 +78,12 @@ class Served:
         for port in (self.port, self.mcp):
             port_free(port)
         root.mkdir(parents=True, exist_ok=True)
-        self.package = build_package(root / "history")
+        self.package = package or build_package(root / "history")
         self.fixtures = dict(fixtures or {})
         self.current: str | None = None
         (root / "publisher.config.json").write_text(json.dumps({"frozenConfig": False, "environments": [{
             "name": "default", "connections": [],
-            "packages": [{"name": "history", "location": str(self.package)}]}]}))
+            "packages": [{"name": package.name if package else "history", "location": str(self.package)}]}]}))
         self.log = root / "server.log"
         self._out = self.log.open("w")
         env = {**os.environ, "EMBEDDING_API_KEY": "", "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": ""}
@@ -176,6 +178,8 @@ def store(out: pathlib.Path, rows: pathlib.Path, refill: bool = True) -> pathlib
     and copies the other tables' Parquet files). Needs DuckDB (the `duckdb` command, or uv): skipped with
     neither."""
     import record
+    import record_io
+    import record_schema
     if not (shutil.which("duckdb") or shutil.which("uv")):
         raise unittest.SkipTest("neither the DuckDB CLI nor uv: the stored record is Parquet")
     shutil.rmtree(rows, ignore_errors=True)
@@ -183,7 +187,7 @@ def store(out: pathlib.Path, rows: pathlib.Path, refill: bool = True) -> pathlib
         rows.mkdir(parents=True)
         for f in out.glob("*.parquet"):   # a local store already: its tables as they are
             shutil.copy2(f, rows / f.name)
-    record.local_load(rows, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
+    record.local_load(rows, sorted(out.glob(f"{record_schema.PREFIX}*__*.csv"), key=record_io.name_order))
     if refill:   # without it, the facts are what R's commands wrote as they went
         fill(rows)
     return rows
@@ -194,10 +198,12 @@ def fill(rows: pathlib.Path) -> None:
     model reads them, and a fixture written row by row holds none of its own. A filled record is unchanged."""
     import tempfile
     import record
+    import record_io
+    import record_schema
     with tempfile.TemporaryDirectory() as t:
         filled = pathlib.Path(t) / "filled"
         record.fill_facts(rows, to=filled)
-        record.local_load(rows, sorted(filled.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
+        record.local_load(rows, sorted(filled.glob(f"{record_schema.PREFIX}*__*.csv"), key=record_io.name_order))
 
 
 _SHARED: dict[str, Any] = {}
@@ -248,9 +254,11 @@ def stored(out: pathlib.Path) -> dict[str, str]:
     names it: its Parquet file's path. Needs the DuckDB CLI, as the tests that run the SQL do: skipped without."""
     import shutil
     import record
+    import record_io
+    import record_schema
     if not shutil.which("duckdb"):
         raise unittest.SkipTest("no DuckDB CLI: the stored record is Parquet")
     store = out.parent / f"{out.name}-store"
     shutil.rmtree(store, ignore_errors=True)
-    record.local_load(store, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
-    return {t: f"'{record.store_file(store, t)}'" for t in record.SCHEMA}
+    record.local_load(store, sorted(out.glob(f"{record_schema.PREFIX}*__*.csv"), key=record_io.name_order))
+    return {t: f"'{record.store_file(store, t)}'" for t in record_schema.SCHEMA}

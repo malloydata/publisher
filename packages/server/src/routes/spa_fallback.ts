@@ -59,7 +59,7 @@ const ASSET_EXTENSIONS = new Set([
  */
 const SPA_OWNED_SEGMENTS = new Set(["data-apps"]);
 
-export type SpaFallbackAction =
+type SpaFallbackAction =
    /** Serve the app shell. */
    | { kind: "spa" }
    /**

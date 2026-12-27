@@ -12,7 +12,8 @@ skip, check the plan, apply a **binding source**'s entries, or go live. This
 is the "Binding" seam of
 [server-domain.md §4.2](../../../../../../docs/design/server-domain.md#42-seams);
 the binding's place in the model is
-[§1.5](../../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding).
+[§1.5](../../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding),
+and the rule is [`docs/design/bindings.md`](../../../../../../docs/design/bindings.md).
 
 What it does not do: hold binding state (that is each copy's
 `BindingLifecycle`, `service/materialization/binding_lifecycle.ts`), decide

@@ -71,7 +71,7 @@
         "source": "line_totals"
       },
       "equalToLive": true,
-      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum() }",
+      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum(); order_by: region }",
       "path": {
         "considered": [
           {
@@ -119,7 +119,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17",
-          "tableSql": "sha256:caec5e1ee5760466",
+          "tableSql": "sha256:22edfc68431726de",
           "tier": "database",
           "via": "served_copy"
         },

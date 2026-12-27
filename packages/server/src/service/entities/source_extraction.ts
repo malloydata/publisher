@@ -59,7 +59,7 @@ import {
 } from "./explore_walk";
 import { sourceFilterParse } from "./filters";
 import type { Filter } from "./internal_types";
-import { type MalloyGiven, malloyGivenToApi } from "../governance/given";
+import { type MalloyGiven, malloyGivensToApi } from "../governance/given";
 
 /**
  * Builds a map of source names to their relative model file paths.
@@ -175,7 +175,7 @@ export function parseJoinCode(
  * that name hid the members from the walk, and a reader drew a join edge to
  * that unrelated source. A record is `one`; a repeated record is `many`.
  */
-export function joinMetadataOf(
+function joinMetadataOf(
    field: MalloyExplore,
    docString: string,
    sourceToModelPath: Map<string, string>,
@@ -237,7 +237,7 @@ function descendsIntoJoin(
  * The rule {@link getEntitiesFromExplore} descends into a public join by, for a
  * walk over the same file that must visit exactly the joins it reports.
  */
-export function joinDescent(
+function joinDescent(
    explores: MalloyExplore[],
    relativePath: string,
    packageRoot: string,
@@ -733,7 +733,7 @@ const buildAuthorizeForExplore = (
  *  Route-blind on purpose: the query path gates the ENTRY POINT only and does not
  *  trace joins, so the bypass is the same whether the child's gate is an
  *  `#(authorize)` lock or an `#(access_filter)`. */
-export interface AuthorizeJoinBypassAdvisory {
+interface AuthorizeJoinBypassAdvisory {
    parentSourceName: string;
    childSourceName: string;
    reason: string;
@@ -796,9 +796,7 @@ const checkAuthorizeJoinBypass = (
  *  `_internal`. */
 /** The model's givens, serialized as every other server route serializes them. */
 const extractGivensFromModel = (model: MalloyModel): ApiGiven[] =>
-   [...model.givens.values()].map((given) =>
-      malloyGivenToApi(given as unknown as MalloyGiven),
-   );
+   malloyGivensToApi(model.givens.values() as Iterable<MalloyGiven>);
 
 /**
  * Recurses into join fields the top-level metadata walk (below) never sees —
@@ -1003,7 +1001,7 @@ function planJoinAuthorizeMetadata(
  * walk's root is. `dedupKey` is the `(model file, source)` key the rows are
  * filed under, which only the first descent to reach it claims.
  */
-export interface JoinMetadataPlan {
+interface JoinMetadataPlan {
    advisories?: string[];
    descend?: {
       unlessQueryable?: string;

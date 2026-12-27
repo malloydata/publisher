@@ -26,6 +26,8 @@ import {
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
    CutSwapUnsettledError,
+   FenceStaleError,
+   SourceRefusedError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -117,6 +119,8 @@ export interface InstructedBuildOptions {
     * `instruction_unresolved`; none is dropped.
     */
    refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
+   /** Why the source's inputs are refused, as the run found them (`MaterializationPackage.buildRefusal`). */
+   buildRefusal?: (source: PersistSource) => SourceRefusedError | undefined;
    /**
     * The host instructed this run (orchestrated): a host-supplied upstream
     * entry the build cannot use is refused, not recomputed (see
@@ -227,6 +231,7 @@ export interface InstructedRun
       | "committedBuild"
       | "resumed"
       | "recordResumeMove"
+      | "buildRefusal"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
@@ -715,9 +720,12 @@ export function recordInstructedBuildFailure(
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamConnectionUnprovenError ||
       buildErr instanceof MergeKeyNullError ||
-      buildErr instanceof CutSwapUnsettledError
+      buildErr instanceof CutSwapUnsettledError ||
+      buildErr instanceof FenceStaleError
          ? { code: buildErr.code }
-         : {}),
+         : buildErr instanceof SourceRefusedError
+           ? { code: buildErr.kind }
+           : {}),
       // The session broker refused one of its statements: when to try again,
       // and why, as the 503 says it.
       ...(run.signal?.aborted ? {} : (brokerRefusalFields(buildErr) ?? {})),

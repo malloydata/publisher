@@ -648,17 +648,20 @@ describe("delete", () => {
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
       // The delete waits, holding the version's lock, before its row goes.
+      let reached!: () => void;
+      const holdsLock = new Promise<void>((resolve) => (reached = resolve));
       const deleteRow = repo.deleteVersion.bind(repo);
       const spy = spyOn(repo, "deleteVersion").mockImplementation(
          async (...args: Parameters<typeof repo.deleteVersion>) => {
+            reached();
             await held;
             return deleteRow(...args);
          },
       );
       const deleting = svc.deleteVersion(PKG, "1.0.0");
-      // Give the delete time to take the version's lock.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await holdsLock;
       const republishing = publish(svc, "1.0.0", "on-publish", "// new");
+      // Time in which a publish that did not wait would go ahead.
       await new Promise((resolve) => setTimeout(resolve, 20));
       release();
       await deleting;
@@ -903,8 +906,9 @@ describe("lifecycle races and failures", () => {
       );
       try {
          const releaseLoad = holdLoad("1.0.0");
+         const started = loadStarts("1.0.0");
          const loading = svc.getLoaded(PKG, "1.0.0");
-         await tick();
+         await started;
          armed = true;
          releaseLoad();
          await loading;
@@ -924,12 +928,20 @@ describe("lifecycle races and failures", () => {
       await publish(service(), "1.0.0");
       const restarted = service();
       const release = holdLoad("1.0.0");
+      const started = loadStarts("1.0.0");
       // A read starts loading the version from the row (no manifest)...
       const read = restarted.getLoaded(PKG, "1.0.0");
-      await tick();
-      // ...and a rebind lands while it runs.
+      await started;
+      // ...and a rebind lands while it runs, joining that load.
+      let joined!: () => void;
+      const joining = new Promise<void>((resolve) => (joined = resolve));
+      const get = restarted.cache.get.bind(restarted.cache);
+      spyOn(restarted.cache, "get").mockImplementation((pkg, versionId) => {
+         if (restarted.cache.isLoading(pkg, versionId)) joined();
+         return get(pkg, versionId);
+      });
       const bound = restarted.setManifest(PKG, "1.0.0", "gs://m/new.json");
-      await tick();
+      await joining;
       release();
       const loaded = await bound;
       expect(loaded.manifest).toBe("gs://m/new.json");
@@ -952,13 +964,115 @@ describe("lifecycle races and failures", () => {
       );
    });
 
+   /** 1.0.0 and 2.0.0 published, and a new service whose load of 1.0.0 is held and will fail. */
+   async function failingLoad() {
+      await publish(service(), "1.0.0");
+      await publish(service(), "2.0.0");
+      failLoad.add("1.0.0");
+      return { svc: service(), release: holdLoad("1.0.0") };
+   }
+
+   it("a load that fails because its version was deleted answers 404, before the delete has even finished", async () => {
+      const { svc, release } = await failingLoad();
+      const started = loadStarts("1.0.0");
+      const read = svc.getLoaded(PKG, "1.0.0");
+      await started;
+      // The row is gone and the folder is going: what requests share still
+      // lists the version.
+      let finish!: () => void;
+      const held = new Promise<void>((resolve) => (finish = resolve));
+      let removing!: () => void;
+      const reached = new Promise<void>((resolve) => (removing = resolve));
+      const remove = VersionStore.prototype.remove;
+      spied(VersionStore.prototype, "remove").mockImplementation(
+         async function (
+            this: VersionStore,
+            ...args: Parameters<typeof remove>
+         ) {
+            removing();
+            await held;
+            return remove.apply(this, args);
+         },
+      );
+      const deleting = svc.deleteVersion(PKG, "1.0.0");
+      await reached;
+      release();
+      await expectReason(read, "VERSION_NOT_FOUND");
+      finish();
+      await deleting;
+   });
+
+   it("a load that fails because its version was archived answers 410", async () => {
+      const { svc, release } = await failingLoad();
+      const started = loadStarts("1.0.0");
+      const read = svc.getLoaded(PKG, "1.0.0");
+      await started;
+      await svc.setArchived(PKG, "1.0.0", true);
+      release();
+      await expectReason(read, "VERSION_ARCHIVED");
+   });
+
+   it("a request for latest whose version was replaced and deleted under it answers the new latest", async () => {
+      await publish(service(), "1.0.0");
+      failLoad.add("1.0.0");
+      const release = holdLoad("1.0.0");
+      const svc = service();
+      const started = loadStarts("1.0.0");
+      const read = svc.getLoaded(PKG);
+      await started;
+      await publish(svc, "2.0.0");
+      await svc.deleteVersion(PKG, "1.0.0");
+      release();
+      expect((await read)?.loaded.versionId).toBe("2.0.0");
+   });
+
+   it("a load that fails because its version was deleted serves the one published under its id since", async () => {
+      const { svc, release } = await failingLoad();
+      const started = loadStarts("1.0.0");
+      const read = svc.getLoaded(PKG, "1.0.0");
+      await started;
+      await svc.deleteVersion(PKG, "1.0.0");
+      heldLoads.delete("1.0.0");
+      failLoad.delete("1.0.0");
+      const again = await publish(svc, "1.0.0", "on-publish", "// again");
+      // Only the first load fails: it is let go once the new one is served.
+      failLoad.add("1.0.0");
+      release();
+      expect((await read)?.version.contentHash).toBe(again.version.contentHash);
+   });
+
+   it("a load that fails for its own reason keeps its error, an unload under it or not", async () => {
+      const { svc, release } = await failingLoad();
+      const started = loadStarts("1.0.0");
+      const read = svc.getLoaded(PKG, "1.0.0");
+      await started;
+      svc.cache.evict(PKG, "1.0.0");
+      release();
+      await expect(read).rejects.toThrow("cannot load 1.0.0");
+      await expect(svc.getLoaded(PKG, "1.0.0")).rejects.toThrow(
+         "cannot load 1.0.0",
+      );
+   });
+
+   it("a latest move whose load fails because its version was deleted answers 404", async () => {
+      const { svc, release } = await failingLoad();
+      const started = loadStarts("1.0.0");
+      const move = svc.setLatest(PKG, "1.0.0");
+      await started;
+      await svc.deleteVersion(PKG, "1.0.0");
+      release();
+      await expectReason(move, "VERSION_NOT_FOUND");
+      expect(await latest()).toBe("2.0.0");
+   });
+
    it("a latest move overtaken by an archive answers 410, not 500", async () => {
       await publish(service(), "1.0.0");
       await publish(service(), "2.0.0");
       const svc = service();
       const release = holdLoad("1.0.0");
+      const started = loadStarts("1.0.0");
       const move = svc.setLatest(PKG, "1.0.0");
-      await tick();
+      await started;
       await svc.setArchived(PKG, "1.0.0", true);
       release();
       await expectReason(move, "VERSION_ARCHIVED");

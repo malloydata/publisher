@@ -1,25 +1,28 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The memory cost of a loaded version: the 0.30.0 plan's M0 measurement
+// The memory cost of a loaded version: the 0.31.0 plan's M0 measurement
 // (issue #2454, "Measure first"), under Bun. One package is published as V
 // versions, the server is restarted warm, and versions are loaded one by one;
 // at each step (1, 10, 50, 100 …) the runner records RSS, heap and external
 // memory. The slope over the steps is what one more loaded version costs, and
-// that per-version figure is what a cap on loaded versions
-// (`packageLoad.maxLoadedVersions`, the plan's D2) is sized from.
+// that per-version figure sizes the byte budget on loaded versions
+// (`packageLoad.loadedVersionsMaxBytes`, the plan's D27).
 //
-// Shapes, as #2454 names them:
+// Shapes, the first, second and last as #2454 names them:
 //   identical   every version the same files; only publisher.json's version differs
 //   changed     each version also changes one model file (a source added to model_01)
-//   bound       a manifest bound: not measured here, since the generated
-//               packages declare no materialization (docs/load-test.md)
+//   unbound     identical versions that also declare materialized rollups, none built
+//   bound       the same, each version bound to a manifest naming its rollups' tables,
+//               so bound less unbound is what a binding costs
 
+import { DuckDBInstance } from "@duckdb/node-api";
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import path from "path";
 import { generatePackage } from "../gen-package.ts";
+import type { HeapProbe } from "./heap-probe.ts";
 
-export const M0_SHAPES = ["identical", "changed"] as const;
+export const M0_SHAPES = ["identical", "changed", "unbound", "bound"] as const;
 export type M0Shape = (typeof M0_SHAPES)[number];
 
 /** Fact rows of an M0 package: memory per version is about models, not data. */
@@ -31,6 +34,142 @@ export interface M0Versions {
    /** dirs[k] publishes version 1.0.(k+1). */
    dirs: string[];
    source: string;
+   /** Every exported fact source. */
+   sources: string[];
+   /** The rollups' tables, for a manifest to name; only `unbound` and `bound` have them. */
+   tables: RollupTable[];
+   /** The environment connections the versions read. */
+   connections: object[];
+}
+
+/** A materialized rollup and the table a manifest binds it to. */
+export interface RollupTable {
+   source: string;
+   /** As the connection names it. */
+   table: string;
+   columns: { name: string; type: string }[];
+}
+
+/** Grouping keys of the rollups. */
+const ROLLUP_KEYS = ["status", "channel", "quantity", "store_id"];
+
+/**
+ * The connection the rollups and their tables are on, shared by every version
+ * as a warehouse is. Its setup creates the tables in memory: a bind reads
+ * their collations from the catalog, so a parquet path would not bind, and the
+ * server's connections may not open a database file outside a package.
+ */
+const ROLLUP_SETUP = [
+   "ATTACH IF NOT EXISTS ':memory:' AS m0_db",
+   `CREATE TABLE IF NOT EXISTS m0_db.main.fact AS
+ SELECT ['new', 'paid', 'shipped', 'returned'][1 + i % 4] AS status,
+        ['web', 'store', 'phone'][1 + i % 3] AS channel,
+        (1 + i % 9)::INTEGER AS quantity, (i % 20)::INTEGER AS store_id
+ FROM range(1000) t(i)`,
+   ...ROLLUP_KEYS.map(
+      (key) => `CREATE TABLE IF NOT EXISTS m0_db.main.rollup_by_${key} AS
+ SELECT ${key}, count(*) AS order_count, sum(quantity) AS units
+ FROM m0_db.main.fact GROUP BY ALL`,
+   ),
+];
+
+const ROLLUP_CONNECTION = {
+   name: "m0_wh",
+   type: "duckdb",
+   duckdbConnection: { setupSQL: ROLLUP_SETUP.join(";\n") + ";" },
+};
+
+/** Write mat.malloy into a generated package, and describe its rollups' tables. */
+async function addRollups(dir: string): Promise<RollupTable[]> {
+   const rollups = ROLLUP_KEYS.map((key) => ({
+      key,
+      name: `rollup_by_${key}`,
+   }));
+   writeFileSync(
+      path.join(dir, "mat.malloy"),
+      rollups
+         .map(
+            (r) => `
+#(materialize) name="m0_${r.name}"
+source: ${r.name} is m0_wh.table('m0_db.main.fact') -> {
+  group_by: ${r.key}
+  aggregate:
+    order_count is count()
+    units is quantity.sum()
+}
+`,
+         )
+         .join(""),
+   );
+   // The published surface is index.malloy's, so it exports the rollups too.
+   const names = rollups.map((r) => r.name).join(", ");
+   const index = path.join(dir, "index.malloy");
+   writeFileSync(
+      index,
+      readFileSync(index, "utf8").replace(
+         /^export \{ /m,
+         () => `import { ${names} } from "mat.malloy"\n\nexport { ${names}, `,
+      ),
+   );
+   const db = await DuckDBInstance.create(":memory:");
+   const c = await db.connect();
+   const tables: RollupTable[] = [];
+   try {
+      for (const sql of ROLLUP_SETUP) await c.run(sql);
+      for (const r of rollups) {
+         const described = await c.runAndReadAll(
+            `DESCRIBE m0_db.main.${r.name}`,
+         );
+         tables.push({
+            source: r.name,
+            table: `m0_db.main.${r.name}`,
+            columns: described.getRowObjects().map((d) => ({
+               name: String(d.column_name),
+               type: String(d.column_type),
+            })),
+         });
+      }
+   } finally {
+      c.closeSync();
+      db.closeSync();
+   }
+   return tables;
+}
+
+/**
+ * The manifest a host would send for one version: each planned rollup's entry
+ * names its table and the column contract its build recorded.
+ */
+export function m0Manifest(
+   plan: {
+      sources?: Record<string, { name?: string; sourceEntityId?: string }>;
+   },
+   tables: RollupTable[],
+): object {
+   const entries: Record<string, object> = {};
+   for (const src of Object.values(plan.sources ?? {})) {
+      const table = tables.find((t) => t.source === src.name);
+      if (!table || !src.sourceEntityId) continue;
+      entries[src.sourceEntityId] = {
+         sourceEntityId: src.sourceEntityId,
+         sourceName: table.source,
+         physicalTableName: table.table,
+         connectionName: "m0_wh",
+         nativeSchema: table.columns,
+         contract: {
+            v: 1,
+            dialect: "",
+            columns: table.columns.map((c) => ({
+               name: c.name,
+               nativeType: c.type,
+               collation: null,
+               compare: "exact",
+               gateExact: true,
+            })),
+         },
+      };
+   }
+   return { builtAt: new Date().toISOString(), strict: false, entries };
 }
 
 /**
@@ -46,12 +185,12 @@ export async function m0Versions(
    seed: number,
 ): Promise<M0Versions> {
    const root = path.join(dataDir, `m0-${preset}-r${M0_ROWS}-s${seed}`);
-   const base = path.join(root, "base");
+   const rollups = shape === "unbound" || shape === "bound";
+   const base = path.join(root, rollups ? "base-rollups" : "base");
    const marker = path.join(base, ".generated.json");
-   let source: string;
+   let made: { sources: string[]; tables: RollupTable[] };
    if (existsSync(marker)) {
-      source = (JSON.parse(readFileSync(marker, "utf8")) as { source: string })
-         .source;
+      made = JSON.parse(readFileSync(marker, "utf8")) as typeof made;
    } else {
       rmSync(base, { recursive: true, force: true });
       const gen = await generatePackage({
@@ -62,12 +201,18 @@ export async function m0Versions(
          name: `m0-${preset}`,
          version: "1.0.1",
       });
-      source = gen.exportedSources[0]!;
-      writeFileSync(marker, JSON.stringify({ source }));
+      made = {
+         sources: gen.exportedSources,
+         tables: rollups ? await addRollups(base) : [],
+      };
+      writeFileSync(marker, JSON.stringify(made));
    }
+   const source = made.sources[0]!;
    const dirs: string[] = [];
+   // The bound and unbound versions are the same files.
+   const folder = rollups ? "rollups" : shape;
    for (let k = 1; k <= count; k++) {
-      const dir = path.join(root, shape, `v${k}`);
+      const dir = path.join(root, folder, `v${k}`);
       dirs.push(dir);
       if (existsSync(path.join(dir, "publisher.json"))) continue;
       cpSync(base, dir, {
@@ -90,7 +235,14 @@ export async function m0Versions(
          );
       }
    }
-   return { preset, shape, dirs, source };
+   return {
+      preset,
+      shape,
+      dirs,
+      source,
+      ...made,
+      connections: rollups ? [ROLLUP_CONNECTION] : [],
+   };
 }
 
 export interface M0Point {
@@ -99,9 +251,14 @@ export interface M0Point {
    /** Versions /status reports loaded. */
    loaded: number;
    rssBytes: number;
+   /** publisher_heap_used_bytes: every thread's JS heap, garbage included. */
    heapBytes?: number;
+   /** The package-load workers' part of it. */
+   loadWorkerHeapBytes?: number;
    /** RSS less the JS heap (publisher_memory_native_bytes): native and external. */
    externalBytes?: number;
+   /** The same moment after a full collection on the main thread (heap-probe.ts); local server only. */
+   retained?: HeapProbe;
    /** Wall time to load the versions added since the previous step. */
    loadMs: number;
 }
@@ -113,7 +270,20 @@ export interface M0Result {
    /** Memory after a warm start, before any version is loaded. */
    idle: Omit<M0Point, "versions" | "loadMs">;
    /** Least-squares slope over the points: bytes per loaded version. */
-   perVersion: { rss?: number; heap?: number; external?: number };
+   perVersion: {
+      rss?: number;
+      heap?: number;
+      external?: number;
+      /** Over the retained figures. */
+      retainedHeap?: number;
+      retainedExternal?: number;
+   };
+   /** With every loaded version queried on eight more of its sources. */
+   queried?: Omit<M0Point, "versions" | "loadMs">;
+   /** After every version but the last was deleted, the least memory an unload can leave. */
+   freed?: Omit<M0Point, "versions" | "loadMs">;
+   /** Why the run stopped before its last step (--m0-max-rss-mib). */
+   stopped?: string;
    publishMs: number;
    failures: string[];
 }
@@ -138,8 +308,8 @@ export function slope(
    return num / den;
 }
 
-/** Memory budgets a D2 default is read off against (bytes). */
-export const D2_BUDGETS = [512, 1024, 2048, 4096].map((m) => m * 2 ** 20);
+/** Memory budgets the report counts versions against (bytes). */
+export const BUDGETS = [512, 1024, 2048, 4096].map((m) => m * 2 ** 20);
 
 /** Loaded versions that fit `budget` at `perVersion` bytes each. */
 export const versionsWithin = (

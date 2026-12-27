@@ -26,10 +26,10 @@ describe("silent-degradation counters", () => {
       const rows = (n: number) =>
          Array.from({ length: n }, (_, id) => ({ id }));
       const result = { schema: { fields: [] } } as unknown as Malloy.Result;
-      buildQueryEnvelope(rows(5), 5, result);
-      buildQueryEnvelope(rows(4), 5, result);
+      await buildQueryEnvelope(rows(5), 5, result);
+      await buildQueryEnvelope(rows(4), 5, result);
       // An author's own limit reached is the answer, not a truncation.
-      buildQueryEnvelope(rows(5), 5, result, [], undefined, "query");
+      await buildQueryEnvelope(rows(5), 5, result, [], undefined, "query");
       expect(
          await harness.collectCounter("publisher_mcp_row_limit_hits_total"),
       ).toBe(1);

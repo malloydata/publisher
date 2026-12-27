@@ -363,6 +363,75 @@ describe("PlanLifecycle refresh with keepOnFailure", () => {
    });
 });
 
+describe("PlanLifecycle after an edit that moves addresses", () => {
+   const eligible = (plan: PlanLifecycle) =>
+      [...plan.databaseSourceEligibility!.eligibleEntityIds].sort();
+
+   it("unbinds the connection's tables at once, until a plan derived after the edit", async () => {
+      const { plan, refreshed } = lifecycle();
+      const outcome = richOutcome();
+      await plan.load(okWorkerPlan(outcome));
+      plan.markStale(["conn_a"], ["conn_a"]);
+      expect(refreshed()).toBe(1);
+      expect([...plan.unboundAddresses]).toEqual(["addr-a"]);
+      expect(eligible(plan)).toEqual(["addr-b"]);
+      // The plan itself is still there, stale, for readers to wait out.
+      expect(plan.buildPlan).toBe(outcome.plan);
+      await plan.refresh(async () => okWorkerPlan(richOutcome()));
+      expect(plan.unboundAddresses.size).toBe(0);
+      expect(eligible(plan)).toEqual(["addr-a", "addr-b"]);
+   });
+
+   it("unbinds nothing for an edit that moves no address", async () => {
+      const { plan, refreshed } = lifecycle();
+      await plan.load(okWorkerPlan(richOutcome()));
+      const unboundSince = plan.unboundSince();
+      plan.markStale(["conn_a"]);
+      expect(refreshed()).toBe(0);
+      expect(plan.unboundAddresses.size).toBe(0);
+      expect(eligible(plan)).toEqual(["addr-a", "addr-b"]);
+      expect(unboundSince(["addr-a"])).toBe(false);
+   });
+
+   it("keeps them unbound when the re-derivation fails, and across a later edit", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan(richOutcome()));
+      plan.markStale(["conn_a"], ["conn_a"]);
+      await plan.refresh(async () => failedWorkerPlan());
+      expect([...plan.unboundAddresses]).toEqual(["addr-a"]);
+      plan.markStale(["conn_b"], ["conn_b"]);
+      expect([...plan.unboundAddresses].sort()).toEqual(["addr-a", "addr-b"]);
+      expect(eligible(plan)).toEqual([]);
+      await plan.refresh(async () => okWorkerPlan(richOutcome()), {
+         retryFailed: true,
+      });
+      expect(eligible(plan)).toEqual(["addr-a", "addr-b"]);
+   });
+
+   it("leaves a table bound when a plan fails after an edit that moved nothing", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan(richOutcome()));
+      plan.markStale(["conn_a"]);
+      await plan.refresh(async () => failedWorkerPlan());
+      expect(plan.unboundAddresses.size).toBe(0);
+      // A new bind is still refused it, as before.
+      expect(eligible(plan)).toEqual(["addr-b"]);
+   });
+
+   it("tells a snapshot made before the edit from one made after", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan(richOutcome()));
+      const before = plan.unboundSince();
+      plan.markStale(["conn_a"], ["conn_a"]);
+      expect(before(["addr-a"])).toBe(true);
+      expect(before(["addr-b"])).toBe(false);
+      expect(plan.unboundSince()(["addr-a"])).toBe(false);
+      // The rebind after a new plan does not clear it for the older snapshot.
+      await plan.refresh(async () => okWorkerPlan(richOutcome()));
+      expect(before(["addr-a"])).toBe(true);
+   });
+});
+
 describe("PlanLifecycle after a failed refresh", () => {
    /** A good plan loaded, an edit to `conn_a`, then a refresh that fails. */
    async function failedAfterEdit() {

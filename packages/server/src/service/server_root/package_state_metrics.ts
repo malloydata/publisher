@@ -5,7 +5,7 @@ import type { LoadedEnvironmentsReader } from "./environment_ports";
 import { lazyCounter, lazyInstrument, publisherMeter } from "../../telemetry";
 
 export type ReloadTrigger = "rest" | "mcp" | "watch";
-export type ReloadOutcome = "success" | "failed" | "cancelled";
+type ReloadOutcome = "success" | "failed" | "cancelled";
 
 const reloads = lazyCounter(
    "publisher_package_reloads_total",
@@ -21,10 +21,13 @@ export function recordPackageReload(
 
 let observedStore: LoadedEnvironmentsReader | null = null;
 
+/** What each `state` of `publisher_packages` counts; docs/configuration.md quotes it. */
+export const PACKAGES_GAUGE_DESCRIPTION =
+   "Package copies and packages by state, summed over environments. Label: state. 'serving' counts compiled copies in memory: each unversioned package copy plus each loaded published version, so two loaded versions of one package count 2. 'failed' counts packages whose load failed. 'stale' counts packages serving an older model than their files: a reload failed, or a recompile kept a file's last good model because a table under it changed. A stale package also counts as serving.";
+
 const packagesGauge = lazyInstrument(() => {
    const gauge = publisherMeter().createObservableGauge("publisher_packages", {
-      description:
-         "Packages by state, summed over environments. Label: state ('serving'|'failed'|'stale').",
+      description: PACKAGES_GAUGE_DESCRIPTION,
    });
    gauge.addCallback((result) => {
       if (!observedStore) return;
@@ -45,8 +48,9 @@ const packagesGauge = lazyInstrument(() => {
 
 /**
  * `publisher_packages{state}`: how many packages are serving, failed to load,
- * or serving a stale model after a failed reload, read from the store's
- * in-memory state at each scrape. `serving` counts compiled copies in memory:
+ * or serving an older model than their files (a reload failed, or a recompile
+ * kept a file's last good model because a table under it changed), read from
+ * the store's in-memory state at each scrape. `serving` counts compiled copies in memory:
  * each unversioned copy and each loaded published version, so two loaded
  * versions of one package count twice. A package that is both loaded and stale
  * counts under both, matching how /status lists it.

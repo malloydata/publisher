@@ -153,7 +153,7 @@ const lastQueryOfSandbox = new WeakMap<object, number>();
 const lastQueryOfInstance = new WeakMap<DuckDBActiveInstance, number>();
 
 /** Note that `sandbox` started a statement that is not its upkeep. */
-export function notePackageSandboxStatement(sandbox: object): void {
+function notePackageSandboxStatement(sandbox: object): void {
    if (inPackageSandboxUpkeep()) return;
    const now = Date.now();
    lastQueryOfSandbox.set(sandbox, now);

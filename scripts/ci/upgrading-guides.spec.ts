@@ -4,8 +4,8 @@ import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// An upgrading guide (docs/upgrading-to-<minor>.md) is assembled from many
-// pull requests, and a merge that takes both sides of a conflict repeats rows
+// An upgrading guide (docs/upgrading-to-<minor>.md) up to 0.29 is edited by many
+// pull requests (from 0.30, scripts/release/upgrade-guide.mjs generates it), and a merge that takes both sides of a conflict repeats rows
 // without any conflict marker to show it. This fails when a table row or a
 // list item appears twice in one guide. A table's header row is exempt, since
 // a guide's tables share their headers; so is anything inside a code fence.

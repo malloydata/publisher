@@ -314,7 +314,7 @@ const IMPORT_RE =
    /^\s*import\s+(?:\{[^}]*\}\s+from\s+)?(?:"([^"]+)"|'([^']+)')/gim;
 
 /** The order a load compiles its models in; see compileOrder. */
-export interface CompileOrder {
+interface CompileOrder {
    /**
     * Each model's package imports it waits for before compiling, so their
     * translations are in the cache when it asks: every import in a lower

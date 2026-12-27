@@ -26,7 +26,7 @@ import { BUILTIN_MARKER, takesBuiltinName } from "../logs/builtin_environment";
 import { readPendingPlacements } from "../versions/version_store";
 
 /** The stable code of the refusal, on its log line and in its message. */
-export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
+const STORE_ROWS_MISSING_CODE = "store_rows_missing";
 
 /** A package folder under `publisher_data/` that no row names. */
 export interface RowlessPackageFolder {
@@ -39,10 +39,10 @@ export interface RowlessPackageFolder {
 }
 
 /** The names the store and the config account for, by environment. */
-export type KnownPackages = ReadonlyMap<string, ReadonlySet<string>>;
+type KnownPackages = ReadonlyMap<string, ReadonlySet<string>>;
 
 /** How the previous process left publisher.db (StorageManager's PreviousClose). */
-export type PreviousCloseState = "none" | "no_wal" | "unclean" | null;
+type PreviousCloseState = "none" | "no_wal" | "unclean" | null;
 
 /**
  * Whether the rows this boot reads say what committed: not after an open
@@ -140,7 +140,7 @@ export async function findRowlessPackageFolders(
 }
 
 /** A version folder whose `committing` marker no row settles. */
-export interface CommittingPlacement {
+interface CommittingPlacement {
    environment: string;
    package: string;
    dirName: string;
@@ -279,14 +279,14 @@ export class StoreRowsMissingError extends Error {
 }
 
 /** The stable code of the refusal for leftovers a boot cannot settle safely. */
-export const RECOVERY_UNSETTLED_CODE = "recovery_unsettled";
+const RECOVERY_UNSETTLED_CODE = "recovery_unsettled";
 
 /**
  * Something an interrupted write left aside that the boot cannot settle
  * without risking committed data: where it is, why, and what to do.
  */
 /** What kind of leftover an {@link UnsettledLeftover} is. */
-export type LeftoverKind =
+type LeftoverKind =
    | "committing marker"
    | "package delete intent"
    | "create record"

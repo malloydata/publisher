@@ -14,15 +14,14 @@ From cheapest to dearest:
 2. **Targeted run** on a slice (`--slice <name>` or `--tag <t>` on
    `run_baseline.py`, `diagnose.py` and `flip_table.py`): ten to twenty cases
    that share the failure, plus a few passing cases with the same tags. Watch
-   them fail, fix, watch them pass. Serve the fix as an experiment
-   (`eval.py experiment start <name>`, then `--experiment <name>` on the run)
-   so the main package and its record stay as they are, and run
-   `eval.py accept` (`reference/acceptance-check.md`).
+   them fail, fix, watch them pass. Publish the fix
+   (`eval.py publish`), then run `eval.py accept`
+   (`reference/acceptance-check.md`).
 3. **Full run**: the whole set, nightly or when a package version is
    published. It is the stored baseline a targeted run is compared against
    (`--baseline record`). Batch several fixes into one full run.
-   `eval.py routine --kind quality` runs check, verify, run, diagnose, package
-   and history, stopping at the first step that fails; `--kind speed` does the
+   `eval.py routine --kind quality` runs check, verify, run, diagnose and
+   package, stopping at the first step that fails; `--kind speed` does the
    same for a query replay. `reference/team-workflow.md` is the day-to-day
    version.
 
@@ -101,9 +100,9 @@ eval.py serve truth --set <set> [--allow-proxy]
 #     (verify_definitions.py), a set whose values all rest on validated definitions exits 0.
 eval.py verify --set <set> [--model <package>]
 
-# 2b. only on a set whose goldens are still provisional: promote what re-derived and has a
-#     second derivation (the eval-import skill's deriving-a-golden.md). `--refresh`
-#     rewrites a drifted value and never changes a status.
+# 2b. only on a set whose goldens are still provisional: an agent that did not
+#     write each one checks it (the eval-import skill's deriving-a-golden.md). Paid. `--refresh`
+#     rewrites a drifted value; a golden it rewrote is provisional again until --promote.
 eval.py verify --set <set> --promote
 
 # 2. smoke one case, then the arm. Goldens are re-derived first; a drifted set refuses.

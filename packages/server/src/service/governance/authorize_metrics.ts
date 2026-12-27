@@ -137,7 +137,7 @@ export function recordAuthorizeBypassPreviousSecret(): void {
  * misconfigured given. One counter because they are the two exclusive outcomes
  * of one decision.
  */
-export type RowLevelGateDecision = "denied_by_gate" | "empty_after_filter";
+type RowLevelGateDecision = "denied_by_gate" | "empty_after_filter";
 
 /**
  * Where a gate was reached: the query's own run target (`entry_point`), or a
@@ -203,10 +203,7 @@ export function recordAuthorizeAdmitAllGate(route: string): void {
  * `denied_unresolvable` means the gate could not be decided, the only one
  * signalling something is wrong.
  */
-export type LockDecision =
-   | "admitted"
-   | "denied_by_lock"
-   | "denied_unresolvable";
+type LockDecision = "admitted" | "denied_by_lock" | "denied_unresolvable";
 
 /** Record how one `#(authorize)` lock resolved a request. */
 export function recordLockDecision(

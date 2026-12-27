@@ -46,7 +46,7 @@ export interface CutoverQuery {
 }
 
 /** How one way of answering came out, against live. */
-export type Classification =
+type Classification =
    /** A stored table answered, equal to live. */
    | "served"
    /** Live answered (no stored table did). */
@@ -56,7 +56,7 @@ export type Classification =
    | "error";
 
 /** One query's row. */
-export interface CutoverRow {
+interface CutoverRow {
    query: string;
    cutover: Classification;
    /**
@@ -71,7 +71,7 @@ export interface CutoverRow {
 }
 
 /** Classify a stored answer against live. */
-export function classify(
+function classify(
    live: Outcome,
    answer: Outcome,
 ): { c: Classification; path: string; detail?: string } {

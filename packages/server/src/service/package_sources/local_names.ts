@@ -8,7 +8,7 @@ import { BadRequestError } from "../../errors";
 import { redactLocation } from "../../redaction";
 
 /** How a local volume compares file names. */
-export interface LocalNameRules {
+interface LocalNameRules {
    /** `Model.malloy` and `model.malloy` name one file (macOS, Windows). */
    caseInsensitive: boolean;
    /** `é` composed and decomposed name one file (APFS, HFS+). */

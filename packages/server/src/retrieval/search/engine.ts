@@ -312,7 +312,7 @@ function unansweredResult(args: FcjQueryArgs, warning: string): SearchResult {
 }
 
 /** The hits' part of the full trace. */
-export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
+function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
    return hits.map((r) => ({
       target_index: r.target.index,
       target_type: r.target.type,
@@ -350,7 +350,7 @@ export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
  * except a first sentence the rules split files there, which is searched too
  * (doc_parts.ts, splitDocByRules).
  */
-export function indexedTrace(index: FcjIndex, hits: readonly Hits[]) {
+function indexedTrace(index: FcjIndex, hits: readonly Hits[]) {
    const keys = [
       ...new Set(hits.flatMap((r) => r.candidates.map((c) => c.key))),
    ];

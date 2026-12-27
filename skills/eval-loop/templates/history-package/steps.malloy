@@ -33,7 +33,7 @@ source: step_rows is workflow_event -> {
   dimension: voided is voids > 0
 }
 
-#(doc) One row per step, with its status: the stored reading (loop_rules.step_readings): `voided` when a person voided it; `retried` for a command that stopped when a later command of the same run did the same thing and ended done; `done` for a step with no end when the run went on past it; `lost` when nothing came after it for two hours, which a step stored as running reads once its stored `lost_at` has passed, with no other write; else the status it ended with. A step of a run not filled yet reads as the status it ended with, else `running`.
+#(doc) One row per step, with its status: the stored reading (loop_rules.step_readings): `voided` when a person voided it; `retried` for a command that stopped when a later command of the same run did the same thing and ended done; `done` for a step with no end when the run went on past it; `lost` when nothing came after it for two hours, which a step stored as running reads once its stored `lost_at` has passed, with no other write; `blocked` for a workflow step with no end in which an R command failed with an error of its own and nothing got past it; else the status it ended with. A step of a run not filled yet reads as the status it ended with, else `running`, else `lost` once it is two hours old.
 source: steps is step_rows extend {
   primary_key: step_key
   dimension:
@@ -41,10 +41,12 @@ source: steps is step_rows extend {
     step_key is concat(workflow_run_id, '|', seq::string)
     #(doc) How long it took, from its start to its end.
     `seconds` is seconds(started_at to ended_at)
-    #(doc) done, stopped, skipped, retried, running, lost or voided. The app says a status, a kind and a reason in words (rules.json: status_words, kinds, stop_reasons).
+    #(doc) done, stopped, skipped, retried, running, blocked, lost or voided. The app says a status, a kind and a reason in words (rules.json: status_words, kinds, stop_reasons).
     status is
       pick 'voided' when voided
       pick 'lost' when stored_reading = 'running' and lost_at < now
+      // Not filled, so it has no lost_at: the same two hours (loop_rules.LOST_AFTER_S), from its own last row.
+      pick 'lost' when stored_reading is null and ended_status is null and last_at < now - 2 hours
       else stored_reading ?? ended_status ?? 'running'
 }
 

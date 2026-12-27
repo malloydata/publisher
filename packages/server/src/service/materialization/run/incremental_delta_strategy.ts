@@ -12,6 +12,7 @@
  * only joins them for one warehouse table.
  */
 
+import { inPlaceFence } from "./fence_in_place";
 import { readBuildStamp } from "./table_ownership";
 import { databaseTableSite } from "./table_site";
 import { transactsInScriptingBlock } from "./warehouse_sql";
@@ -72,6 +73,14 @@ export async function buildDatabaseDelta(
             // too: a cancel that arrived before the script starts stops it.
             ...(request.signal ? { runSignal: request.signal } : {}),
          }),
+         // A fenced run's epoch, checked and raised in the delta's transaction.
+         fence: () =>
+            inPlaceFence({
+               dialect,
+               physicalTableName: instruction.physicalTableName,
+               run: (sql) =>
+                  connection.runSQL(sql, { ...runOptions, rowLimit: 1 }),
+            }),
          // The build stamp on the table, which the delta guard compares
          // with the build its boundary describes.
          readStamp: async () => {

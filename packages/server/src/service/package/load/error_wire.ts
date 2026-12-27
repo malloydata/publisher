@@ -8,6 +8,7 @@ import {
    ModelCompilationError,
    PackageManifestError,
 } from "../../../errors";
+import { TagCopiesError } from "../../core/annotations/tag_copies";
 import type { SerializedError } from "./protocol";
 
 /**
@@ -32,7 +33,12 @@ function serializeErrorShape(error: unknown): SerializedError {
          isCompilationError: true,
       };
    }
-   if (error instanceof ModelCompilationError) {
+   // A worker parses the package's own tags, so a tag past the copy bound is
+   // that model's compilation error.
+   if (
+      error instanceof ModelCompilationError ||
+      error instanceof TagCopiesError
+   ) {
       return {
          name: error.name,
          message: error.message,

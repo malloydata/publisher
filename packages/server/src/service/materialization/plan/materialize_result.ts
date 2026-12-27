@@ -38,7 +38,7 @@ import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";
 import { persistLineOf } from "./build_file_generator";
 import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
-import { tableNameProblem } from "../domain/table_name";
+import { tableNameProblem, writtenNameProblem } from "../domain/table_name";
 
 /** Where a stored result is declared. */
 type ResultPosition = ResultLeg;
@@ -166,7 +166,9 @@ export function readMaterializeResult(
       };
    }
    const name = carried.persist.name?.trim();
-   const nameProblem = name ? tableNameProblem(name) : undefined;
+   const nameProblem =
+      writtenNameProblem(tag, name) ??
+      (name ? tableNameProblem(name) : undefined);
    if (nameProblem) return invalid(nameProblem);
    return { persistLine: persistLineOf(carried.persist) };
 }

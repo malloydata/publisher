@@ -22,6 +22,7 @@ import { unrecordedAudit } from "../../../../../src/service/governance/access_re
 import { Environment } from "../../../../../src/service/environment/environment";
 import { parsePackageName } from "../../../../../src/service/core/identity";
 import type { MaterializationService } from "../../../../../src/service/materialization/run/materialization_service";
+import { setCapabilityWaitMsForTests } from "../../../../../src/service/materialization/serve/source_capability";
 import { QueryPrivileges } from "../../../../../src/service/query/model_query_request";
 import type { Package } from "../../../../../src/service/package/package";
 import type {
@@ -46,6 +47,13 @@ const TERMINAL = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
 
 /** How long one case's run may take before it is reported as never settling. */
 const RUN_DEADLINE_MS = 15 * 60_000;
+
+/**
+ * How long a served query waits for the bind's string capability read. A
+ * server waits 3 s, then answers live; the suite checks which tier can answer,
+ * so a slow catalog must not decide it.
+ */
+const CAPABILITY_WAIT_MS = 60_000;
 
 /** One case: a rendered package and the queries to answer, live then served. */
 export interface WarehouseCase {
@@ -87,6 +95,7 @@ export class WarehouseHarness {
    private repo?: ResourceRepository;
    private env?: Environment;
    private service?: MaterializationService;
+   private restoreCapabilityWait?: () => void;
 
    constructor(
       private readonly target: WarehouseTarget,
@@ -95,6 +104,8 @@ export class WarehouseHarness {
    ) {}
 
    async open(): Promise<void> {
+      this.restoreCapabilityWait =
+         setCapabilityWaitMsForTests(CAPABILITY_WAIT_MS);
       this.db = new StorageDuckDB(":memory:");
       await this.db.initialize();
       await initializeSchema(this.db);
@@ -109,6 +120,7 @@ export class WarehouseHarness {
    }
 
    async close(): Promise<void> {
+      this.restoreCapabilityWait?.();
       await this.db?.close().catch(() => undefined);
    }
 

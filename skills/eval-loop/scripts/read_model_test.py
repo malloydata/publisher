@@ -288,6 +288,16 @@ class TheCall(unittest.TestCase):
         self.assertEqual(sorted(t for t in rm.TOOLS if t.startswith("mcp__")),
                          sorted(f"mcp__publisher__{t}" for t in rm.MCP_TOOLS))
 
+    def test_a_state_that_cannot_be_read_is_refused_before_the_agent_is_paid(self):
+        (self.record / "state.json").write_text('{"workflow": "2612')
+        calls = []
+        rm.SPAWN = lambda *a, **kw: calls.append(a)
+        self.addCleanup(setattr, rm, "SPAWN", None)
+        with self.assertRaises(SystemExit) as e:
+            rm.read(self.tmp, self.record, work=self.tmp / "work")
+        self.assertIn("is not valid JSON", str(e.exception))
+        self.assertEqual(calls, [])
+
     def test_the_cost_and_the_transcript_are_kept_in_the_reading_note_with_the_open_workflow(self):
         (self.record / "state.json").write_text(json.dumps({"workflow": "261213095612_117e4b"}))
         rm.SPAWN, seen = self.spawn()
@@ -301,6 +311,10 @@ class TheCall(unittest.TestCase):
         self.assertTrue((self.record / note["transcript"]).is_file())
         self.assertEqual(seen["builtins"], rm.BUILTINS)
         self.assertEqual(rm.cost_said(call), "$0.83, 9 turns")
+        # Its rows carry the workflow run's id. A resume on another machine reads the subject; the note, which says
+        # that this model was read, stays on this machine.
+        self.assertEqual({r["workflow_run_id"] for t in ("subject", "finding", "finding_item")
+                          for r in Store(self.record, "").rows(t)}, {"261213095612_117e4b"})
         # Read again in the same workflow run: the note keeps what both calls cost.
         rm.read(self.tmp, self.record, work=self.tmp / "work2")
         note = json.loads(rm.reading_file(self.record, fixtures.SUBJECT.id).read_text())

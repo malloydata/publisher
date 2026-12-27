@@ -17,5 +17,188 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:39:52Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "c1424a313cb7ea18",
+  "query": "run: observations -> { where: season = 2022 and species.species_level_code = 'norfli' aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.2519882,
+  "verdict": "confirmed",
+  "why": "37,015 is the number of distinct valid checklists in season 2022 (Nov 2022 to Apr 2023) with Northern Flicker or one of its subspecies-group codes. A separate count, by date range and grouped per checklist, gives the same number, and checklists reporting more than one flicker code are counted once.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season aggregate: first_day is min(observation_date), last_day is max(observation_date), all_checklists is checklist_count, norfli is checklist_count { where: species.species_level_code = \"norfli\" }, no_match is count() { where: species.species_code is null }, null_checklist is count() { where: checklist_id is null } order_by: season }",
+    "shows": "Season 2022 runs from 2022-11-01 to 2023-04-29, with no unmatched species and no null checklist ids, and has 37,015 flicker checklists out of 249,604.",
+    "rows": [
+     {
+      "season": 2020,
+      "first_day": "2020-11-07T00:00:00.000Z",
+      "last_day": "2021-04-30T00:00:00.000Z",
+      "all_checklists": 253167,
+      "norfli": 35148,
+      "no_match": 0,
+      "null_checklist": 0
+     },
+     {
+      "season": 2021,
+      "first_day": "2021-11-12T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z",
+      "all_checklists": 234659,
+      "norfli": 31354,
+      "no_match": 0,
+      "null_checklist": 0
+     },
+     {
+      "season": 2022,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "all_checklists": 249604,
+      "norfli": 37015,
+      "no_match": 0,
+      "null_checklist": 0
+     },
+     {
+      "season": 2023,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "all_checklists": 233750,
+      "norfli": 32997,
+      "no_match": 0,
+      "null_checklist": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ \"%licker%\" or species_level_code = \"norfli\" or latin_name ~ \"Colaptes%\" group_by: species_code, common_name, latin_name, species_level_code aggregate: n is count() order_by: species_code }",
+    "shows": "The norfli species-level code covers exactly Northern Flicker, Red-shafted, Yellow-shafted and their intergrade; Gilded Flicker and the Northern/Gilded slash entry are excluded.",
+    "rows": [
+     {
+      "species_code": "gilfli",
+      "common_name": "Gilded Flicker",
+      "latin_name": "Colaptes chrysoides",
+      "species_level_code": "gilfli",
+      "n": 1
+     },
+     {
+      "species_code": "norfli",
+      "common_name": "Northern Flicker",
+      "latin_name": "Colaptes auratus",
+      "species_level_code": "norfli",
+      "n": 1
+     },
+     {
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "latin_name": "Colaptes auratus [cafer Group]",
+      "species_level_code": "norfli",
+      "n": 1
+     },
+     {
+      "species_code": "rxyfli",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "latin_name": "Colaptes auratus luteus x cafer",
+      "species_level_code": "norfli",
+      "n": 1
+     },
+     {
+      "species_code": "y00323",
+      "common_name": "Northern/Gilded Flicker",
+      "latin_name": "Colaptes auratus/chrysoides",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "latin_name": "Colaptes auratus auratus/luteus",
+      "species_level_code": "norfli",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: (species.common_name ~ \"%licker%\" or species.latin_name ~ \"Colaptes%\") and season = 2022 group_by: species_code, species.common_name, species.species_level_code aggregate: observation_count, checklist_count, birds_counted, first_day is min(observation_date), last_day is max(observation_date), zero_or_null is count() { where: bird_count is null or bird_count <= 0 } order_by: species_code }",
+    "shows": "The four Northern Flicker codes have 36,001 + 753 + 26 + 289 = 37,069 rows, each code appears at most once per checklist, and no counts are zero or null; the 54 rows above 37,015 are consistent with checklists that report more than one flicker code.",
+    "rows": [
+     {
+      "species_code": "gilfli",
+      "common_name": "Gilded Flicker",
+      "species_level_code": "gilfli",
+      "observation_count": 157,
+      "checklist_count": 157,
+      "birds_counted": 220,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "zero_or_null": 0
+     },
+     {
+      "species_code": "norfli",
+      "common_name": "Northern Flicker",
+      "species_level_code": "norfli",
+      "observation_count": 36001,
+      "checklist_count": 36001,
+      "birds_counted": 51819,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "zero_or_null": 0
+     },
+     {
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "species_level_code": "norfli",
+      "observation_count": 753,
+      "checklist_count": 753,
+      "birds_counted": 1189,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "zero_or_null": 0
+     },
+     {
+      "species_code": "rxyfli",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "species_level_code": "norfli",
+      "observation_count": 26,
+      "checklist_count": 26,
+      "birds_counted": 30,
+      "first_day": "2022-11-12T00:00:00.000Z",
+      "last_day": "2023-04-13T00:00:00.000Z",
+      "zero_or_null": 0
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "species_level_code": "norfli",
+      "observation_count": 289,
+      "checklist_count": 289,
+      "birds_counted": 404,
+      "first_day": "2022-11-04T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "zero_or_null": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-10-01 and observation_date < @2023-07-01 and species.common_name ~ \"%licker%\" group_by: season, checklist_id aggregate: r is count(), flick is count() { where: species.species_level_code = \"norfli\" } } -> { group_by: season aggregate: checklists is count(), rows_total is r.sum(), with_norfli is count() { where: flick > 0 }, multi_row is count() { where: r > 1 } order_by: season }",
+    "shows": "Selecting by observation date instead of season and collapsing to one row per checklist also gives 37,015 checklists with a Northern Flicker.",
+    "rows": [
+     {
+      "season": 2022,
+      "checklists": 37160,
+      "rows_total": 37226,
+      "with_norfli": 37015,
+      "multi_row": 65
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

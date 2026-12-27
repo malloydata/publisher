@@ -1011,6 +1011,52 @@ describe("MaterializationController.createMaterialization validation", () => {
       });
    });
 
+   // The host's fence: opt-in, an epoch of 1 or more.
+   describe("buildInstructions.fence", () => {
+      const SOURCE = {
+         sourceEntityId: "b2",
+         materializedTableId: "mt-2",
+         generation: 1,
+         physicalTableName: "downstream_v1",
+         realization: "COPY",
+      };
+
+      it("passes an epoch to the service", async () => {
+         const parsed = await parse({
+            buildInstructions: { sources: [SOURCE], fence: 12 },
+         });
+         expect(parsed).toMatchObject({ fence: 12 });
+      });
+
+      it("reads null and absent alike, as no fence", async () => {
+         for (const buildInstructions of [
+            { sources: [SOURCE], fence: null },
+            { sources: [SOURCE] },
+         ]) {
+            const parsed = await parse({ buildInstructions });
+            expect("fence" in parsed).toBe(false);
+         }
+      });
+
+      it("refuses anything but an integer of 1 or more with a 400", async () => {
+         for (const fence of [0, -3, 2.5, "7", true]) {
+            const { controller } = build();
+            const created = controller.createMaterialization("env", "pkg", {
+               buildInstructions: { sources: [SOURCE], fence },
+            });
+            await expect(created).rejects.toThrow(BadRequestError);
+            await expect(created).rejects.toThrow(
+               /buildInstructions\.fence must be an integer of 1 or more/,
+            );
+         }
+      });
+
+      it("is read only inside buildInstructions: a top-level fence is not", async () => {
+         const parsed = await parse({ fence: 3 });
+         expect("fence" in parsed).toBe(false);
+      });
+   });
+
    // Removed in 0.27.0, after Credible's service stopped sending it.
    describe("strictUpstreams", () => {
       const SOURCE = {
@@ -1169,7 +1215,8 @@ describe("MaterializationController responses", () => {
                entry: null,
                deltaRange: null,
                owes: null,
-               updatedAt: new Date(0),
+               updatedAt: new Date(60_000),
+               startedAt: new Date(0),
             },
          ]),
       } as unknown as MaterializationService;
@@ -1186,7 +1233,8 @@ describe("MaterializationController responses", () => {
             stagingTableName: "t_a_g2",
             phase: "building",
             statementHandles: { connectionName: "w" },
-            updatedAt: new Date(0).toISOString(),
+            updatedAt: new Date(60_000).toISOString(),
+            startedAt: new Date(0).toISOString(),
          },
       ]);
    });

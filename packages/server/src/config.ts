@@ -13,7 +13,6 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
-import { caseVariantOf } from "./path_safety";
 import {
    describeSource,
    referencedVariable,
@@ -305,8 +304,10 @@ export function cgroupMemoryLimit(
       : undefined;
 }
 
-let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
-   null;
+let containerCeiling: {
+   bytes: number;
+   source: "cgroup" | "host";
+} | null = null;
 
 /**
  * The memory files that may bound this process: its own cgroup's and each
@@ -368,7 +369,7 @@ export function tightestCgroupMemoryLimit(
 /** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
 function containerMemoryCeiling(): {
    bytes: number;
-   source: MemoryCeilingSource;
+   source: "cgroup" | "host";
 } {
    if (containerCeiling) return containerCeiling;
    const host = os.totalmem();
@@ -399,6 +400,18 @@ function containerMemoryCeiling(): {
  */
 export function detectedMemoryBytes(): number {
    return containerMemoryCeiling().bytes;
+}
+
+/**
+ * The memory the container allows this process, whatever `memory.maxBytes`
+ * says: the tightest cgroup limit, else the host's memory (`/status`
+ * `resourceUsage.memory.limitBytes`).
+ */
+export function containerMemoryLimit(): {
+   bytes: number;
+   source: "cgroup" | "host";
+} {
+   return containerMemoryCeiling();
 }
 
 /**
@@ -485,6 +498,81 @@ export const getDuckDBThreads = (): string | undefined => {
    const raw = settings.get("duckdb.threads");
    return raw.toLowerCase() === "off" ? undefined : raw;
 };
+
+/**
+ * The `storage_compatibility_version` every DuckDB instance Publisher opens
+ * writes its files in, publisher.db and each Malloy-built instance alike, so
+ * that a rollback to the Publisher release before DuckDB 2.0 (DuckDB 1.5, which reads storage
+ * versions up to v1.5) can still open them. DuckDB 2.0's own default,
+ * `latest`, writes a format 1.5 cannot read. A file a new instance ATTACHes
+ * inherits it; a DuckLake catalog kept in a DuckDB file does not, and nor
+ * does SQL that names its own `STORAGE_VERSION`.
+ */
+// TODO(duckdb-2.0): a release after the one that moves to DuckDB 2.0, raise the
+// pin to a fixed 2.0 version, the oldest release to roll back to. Not `latest`:
+// it follows the engine, so the next DuckDB bump could write files that release
+// cannot open.
+export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
+
+/**
+ * The DuckDB optimizers every instance that reads data runs without.
+ *
+ * `type_pushdown` (new in DuckDB 2.0) moves a cast into the CSV reader, so the
+ * cast reads the file's text and not the column's typed value: a timestamp
+ * column cast to a date fails, and a date cast to text keeps the file's
+ * spelling (duckdb#28130, duckdb#29551). DuckDB 1.5 cast the typed value.
+ */
+// TODO(duckdb-2.0): drop `type_pushdown` once DuckDB casts the typed value
+// again; duckdb_disabled_optimizers.spec.ts fails when it does.
+export const DUCKDB_DISABLED_OPTIMIZERS: readonly string[] = ["type_pushdown"];
+
+/**
+ * `disabled_optimizers` holds one list, which each `SET` replaces: `current`
+ * with every {@link DUCKDB_DISABLED_OPTIMIZERS} it lacks added.
+ */
+export function withDisabledOptimizers(current = ""): string {
+   const names = current
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter((name) => name !== "");
+   return [...new Set([...names, ...DUCKDB_DISABLED_OPTIMIZERS])].join(",");
+}
+
+/**
+ * DuckDB 2.0's own options for what DuckDB 1.5 did: `~` and `!~` match the
+ * whole text, a division by zero with `//`, `%`, `mod()` or `divide()`
+ * answers null, and `x -> x + 1` is a lambda. Every instance that runs a
+ * package's SQL opens with them, and a connection's own `SET` wins. A
+ * MotherDuck connection that refuses one opens without it, and then refuses
+ * SQL that uses `~` or `!~` (duckdb_instance_sharing.ts).
+ */
+// TODO(duckdb-2.x): DuckDB marks all three deprecated. Before taking a DuckDB
+// that drops one, a release must refuse the old form its package warning names
+// (model/duckdb_old_sql.ts); duckdb_1_5_sql_options.spec.ts fails when one is gone.
+export const DUCKDB_1_5_SQL_OPTIONS = {
+   regex_match_operator_semantics: "full",
+   error_on_division_by_zero: "false",
+   lambda_syntax: "ENABLE_SINGLE_ARROW",
+} as const;
+
+/**
+ * `options` with `async_threads` following the instance's `threads` when the
+ * connection set neither: DuckDB 2.0 starts a pool of async I/O threads per
+ * instance beside its worker pool, four per CPU by default (72 on an
+ * 18-core host, duckdb#27750), which `duckdb.threads` would otherwise not
+ * bound. Unchanged when `threads` is unset (`duckdb.threads` off).
+ */
+export function withAsyncThreadsCap(
+   options: Record<string, string>,
+): Record<string, string> {
+   if (
+      options["async_threads"] === undefined &&
+      options["threads"] !== undefined
+   ) {
+      options["async_threads"] = String(options["threads"]);
+   }
+   return options;
+}
 
 /**
  * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
@@ -1936,34 +2024,11 @@ export const getProcessedPublisherConfig = (
       });
    }
 
-   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
-
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
-
-/**
- * Warn for each configured environment whose name differs only in case from
- * an earlier one. Both still load: on a case-sensitive file system they are
- * two directories and load today, and refusing would break that deployment.
- * On a case-insensitive one they resolve to one directory; the API refuses
- * creating such a pair.
- */
-function warnOnCaseVariantEnvironments(names: string[]): void {
-   const seen: string[] = [];
-   for (const name of names) {
-      const variant = caseVariantOf(name, seen);
-      if (variant !== undefined) {
-         logger.warn(
-            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
-            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
-         );
-      }
-      seen.push(name);
-   }
-}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

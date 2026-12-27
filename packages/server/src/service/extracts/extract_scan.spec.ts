@@ -137,6 +137,43 @@ query:
       expect(scan.declarations.map((d) => d.target)).toEqual(["orders"]);
    });
 
+   it("records each extract's query statement as the end of its own text, a chained extract's included", async () => {
+      // The binder shares the definitions before that statement among the
+      // extracts over one source; a text that no longer ends with it is
+      // translated whole, which loses the sharing without an error. The
+      // chained extract calls a view target by name, so the scan rewrites its
+      // query statement to read that target's copy.
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id }
+}
+#(extract) into="credible.flat"
+query: flat_extract is pg.table('public.orders') -> { select: id, account_id }
+#(extract) into="credible.head"
+query: head_extract is base -> by_acct -> { select: account_id }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      // On a line of its own: after the definitions, or the whole text when
+      // the query reads no definition.
+      const ends = scan.declarations.map((d) => [
+         d.queryName,
+         d.compileQuery !== undefined &&
+            (d.compileText === d.compileQuery ||
+               d.compileText.endsWith(`\n${d.compileQuery}`)),
+      ]);
+      expect(ends.sort()).toEqual(
+         scan.declarations.map((d) => [d.queryName, true]).sort(),
+      );
+      const head = scan.declarations.find(
+         (d) => d.queryName === "head_extract",
+      );
+      expect(head?.compileQuery).not.toBe(`query: ${head?.queryText}`);
+   });
+
    it("follows imports for ancestors, a selective import's rename included", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

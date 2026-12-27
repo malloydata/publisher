@@ -3,11 +3,14 @@
 
     uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_behavior_test
 """
+import itertools
+import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -320,9 +323,7 @@ class DltBehaviorTests(unittest.TestCase):
         self.patch_rewrite(fail_second)
         with self.assertRaises(dlt_sync.Refusal) as refused:
             dlt_sync.extract_stream(self.rotating(), "rot", self.work / "why", self.work)
-        message = str(refused.exception)
-        self.assertIn("no space left on device", message)
-        self.assertLess(len(message), 450)
+        self.assertIn("no space left on device " + "x" * 400, str(refused.exception))  # whole: its printer cuts it, after masking
 
     def test_arrow_column_names_that_snake_case_changes_are_reported(self):
         import pyarrow as pa
@@ -352,6 +353,20 @@ class DltBehaviorTests(unittest.TestCase):
             dlt_sync.check_columns(files[0].columns, (), dlt_sync.Spec("shouting", "replace", (), None))
         self.assertIn("reserves", str(refused.exception))
         self.assertEqual(refused.exception.code, "type-mismatch")
+
+    def test_a_column_name_is_an_identifier_exactly_when_snake_case_keeps_it(self):
+        """The host holds a declared name to the pattern alone, with no Python to normalise it."""
+        normalize = dlt_sync.snake_case()
+        for size in range(1, 7):
+            for name in map("".join, itertools.product("a1_", repeat=size)):
+                if not name[0].isdigit():
+                    self.assertEqual(bool(dlt_sync.IDENTIFIER.fullmatch(name)), normalize(name) == name, name)
+                    if normalize(name) != name:
+                        with self.assertRaises(dlt_sync.Refusal) as refused:
+                            dlt_sync.check_columns({name: "string"}, (), dlt_sync.Spec("s", "replace", (), None), declared=True)
+                        self.assertEqual(refused.exception.fix, f"declare it {normalize(name)}, or rename the field in the source")
+        for name, taken in (("a" * 63, True), ("a" * 64, False), ("a" * 62 + "_", False), ("a\n", False), ("", False), ("1a", False), ("A", False)):
+            self.assertEqual(bool(dlt_sync.IDENTIFIER.fullmatch(name)), taken, name)
 
     def test_an_arrow_json_column_is_staged_as_json(self):
         import pyarrow as pa
@@ -393,6 +408,23 @@ class DltBehaviorTests(unittest.TestCase):
         for resource in (tr, dyn):
             with self.assertRaises(dlt_sync.Refusal, msg=resource.name):
                 dlt_sync.introspect(resource)
+
+
+@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+class JsonHintedTests(unittest.TestCase):
+    """An inferred stream's nested columns become JSON text, a row of any size."""
+
+    def test_a_row_past_the_built_ins_row_bound_is_converted(self):
+        import pyarrow as pa
+
+        value = {"tags": ["x" * (1 << 20)] * 17}
+        batch = pa.record_batch({"id": pa.array([1]), "doc": pa.array([value])})
+        for whole in (batch, pa.Table.from_batches([batch])):
+            with self.subTest(type(whole).__name__):
+                out = dlt_sync.json_hinted(whole).data  # with_hints wraps the item
+                self.assertIsInstance(out, type(whole))
+                self.assertEqual(out.column("id").to_pylist(), [1])
+                self.assertEqual(json.loads(out.column("doc")[0].as_py()), value)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
 *_test.py
+dlt_builtin_testing.py
 source_mocks/
+source_tests/
 requirements.lock.txt

@@ -9,6 +9,8 @@
  */
 
 import type { BoundBuild } from "./domain/types";
+import type { PlannedReads } from "./domain/compiled_build_plan";
+import type { UpstreamTypes } from "./domain/upstream_schemas";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
@@ -20,6 +22,7 @@ import type {
    PackageName,
    VersionRef,
 } from "../core/identity";
+import type { SourceRefusedError } from "../../errors";
 import type { ApiConnection } from "../package/model";
 import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -135,6 +138,24 @@ export interface MaterializationPackage extends BuildPlanPackage {
       planned: PlannedExtract,
    ): Promise<string | undefined>;
    /**
+    * Why a build of the source `name`, compiled as `root` in
+    * `modelDef`, may not read its inputs: this server's last check found one
+    * that no longer holds what the version needs, or no check has read it
+    * yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
+    * refused.
+    */
+   buildRefusal?(
+      name: string,
+      root: unknown,
+      modelDef: unknown,
+   ): SourceRefusedError | undefined;
+   /** Wait, for a few seconds at most, for the check {@link buildRefusal} may be waiting for. */
+   firstInputCheck?(signal: AbortSignal | undefined): Promise<boolean>;
+   /** {@link buildRefusal}, of an extract's query. */
+   extractBuildRefusal?(
+      planned: PlannedExtract,
+   ): SourceRefusedError | undefined;
+   /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its
     * connection and columns, and the tables it reads by content address;
@@ -215,6 +236,13 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * entries and the parent reads a run's incremental builds start from.
     */
    boundTables?(): BoundTables;
+   /**
+    * The upstream column types a planned table's build reads
+    * (`CompiledBuildPlan.addressReads`), live from the database, or a throw
+    * (run/live_upstream_types.ts). Absent, an incremental refresh compares
+    * and records none.
+    */
+   readLiveUpstreamTypes?(planned: PlannedReads): Promise<UpstreamTypes>;
    /**
     * What a run found of an incremental source's checks, by content address
     * (IncrementalRunContext.noteIncrementalCheck), which the package warns of.
@@ -304,6 +332,12 @@ interface MaterializationVersions {
    ): Promise<Record<string, unknown> | null>;
 }
 
+/** An environment's connections at one moment: their generation and names. */
+export interface ConnectionsAt {
+   readonly generation: number;
+   readonly names: ReadonlySet<string>;
+}
+
 /**
  * The environment surface a run, a reclaim and the scheduler use. The two
  * lookups stay disjoint (see `BuildEnvironment`): `getApiConnection` resolves
@@ -329,11 +363,29 @@ export interface MaterializationEnvironment {
    /** Every configured storage destination (see `BuildEnvironment`). */
    listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
+   /**
+    * The connections as they are now, and whether an edit since pointed one
+    * `pkg` builds from elsewhere (Environment.connectionsMovedSince). Absent
+    * in test doubles: none did.
+    */
+   connectionsNow?(): ConnectionsAt;
+   connectionsMovedSince?(
+      start: ConnectionsAt,
+      pkg: MaterializationPackage,
+   ): boolean;
 
    getPackage(
       packageName: PackageName,
       reload?: boolean,
       options?: { versionId?: VersionRef },
+   ): Promise<MaterializationPackage>;
+   /**
+    * Check what a version's inputs hold now, before a run builds from it
+    * (Environment.checkInputsForRun): the copy to build. Absent: nothing is
+    * checked.
+    */
+   checkInputsForRun?(
+      pkg: MaterializationPackage,
    ): Promise<MaterializationPackage>;
    getLoadedPackages(): MaterializationPackage[];
    /**
@@ -472,6 +524,7 @@ export type RunStore = Pick<
    | "getEnvironmentByName"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
+   | "newestMaterializationHostFence"
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
@@ -486,7 +539,10 @@ export type RunStore = Pick<
    | "findSwappedMaterializationTarget"
    | "writeMaterializationTargetHandles"
    | "listOwingMaterializationTargets"
->;
+> &
+   // Optional: a store without generation marks mints from its run history
+   // alone, as a release before 0.30.0 does.
+   Partial<Pick<ResourceRepository, "listStoredGenerationMarks">>;
 
 /**
  * The server the materialization module runs in: the run store, and the
@@ -502,6 +558,8 @@ export interface MaterializationHost {
        * a restart) to the run lifecycle. Absent: such runs are not counted.
        */
       onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+      /** Call `listener` once if another process takes this server's store. */
+      onStoreTakenOver?(listener: () => void): void;
    };
    getEnvironment(
       environmentName: EnvironmentName,

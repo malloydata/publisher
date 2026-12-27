@@ -41,7 +41,7 @@ export const RELOAD_NEEDS_WATCH_MODE =
 
 /** Said in the response when the reload found a published version. */
 export const VERSION_RELOAD_UNCHANGED =
-   "This package is a published version, which is immutable: the reload changed nothing, and an edit to its files was not applied. To ship the edit, bump the version in its publisher.json and publish it again; to iterate on it, serve it from a watched environment (--watch-env).";
+   "This package is a published version, which is immutable: the reload checked its tables for drift, and an edit to its files was not applied. To ship the edit, bump the version in its publisher.json and publish it again; to iterate on it, serve it from a watched environment (--watch-env).";
 
 const RELOAD_DESCRIPTION = `Reload a package in a watched environment so edits to its model files on disk are picked up, making new or changed sources, views, and named queries resolvable by execute_query WITHOUT restarting the server. ${RELOAD_NEEDS_WATCH_MODE}
 

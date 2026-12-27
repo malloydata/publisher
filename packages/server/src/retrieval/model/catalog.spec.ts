@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeAll, describe, expect, it } from "bun:test";
-import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
    FCJ_PAYMENTS_FILES,
-   openTempDb,
 } from "../../test_helpers/fcj_fixture";
 import type { Catalog } from "./catalog";
 import { referencedPaths } from "./catalog";
-import { catalogReportLine, saveCatalog } from "../index/catalog_store";
+import { catalogReportLine } from "../index/catalog_store";
 import { derivedText, DERIVED_TEXT_MAX_WORDS } from "../index/derived_text";
 import { reachOf } from "./reach";
 
@@ -245,39 +243,7 @@ describe("reach", () => {
    });
 });
 
-describe("catalog store", () => {
-   it("writes one row per node and per distinct edge, and replaces them on the next save", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
-      try {
-         const textOf = (k: string) => `text of ${k}`;
-         await saveCatalog(db, "env", "fixture", catalog, textOf);
-         await saveCatalog(db, "env", "fixture", catalog, textOf);
-         const nodes = await db.all<{ n: number }>(
-            "SELECT CAST(count(*) AS INTEGER) AS n FROM catalog_nodes",
-         );
-         const edges = await db.all<{ n: number }>(
-            "SELECT CAST(count(*) AS INTEGER) AS n FROM catalog_edges",
-         );
-         expect(nodes[0].n).toBe(51);
-         expect(edges[0].n).toBe(61);
-         const row = await db.all<{
-            model_paths: string;
-            derived_text: string;
-         }>(
-            "SELECT model_paths, derived_text FROM catalog_nodes WHERE node_key = ?",
-            ["measure:orders@shop.malloy:sales"],
-         );
-         expect(row).toEqual([
-            {
-               model_paths: '["reports.malloy","shop.malloy"]',
-               derived_text: "text of measure:orders@shop.malloy:sales",
-            },
-         ]);
-      } finally {
-         await close();
-      }
-   });
-
+describe("the catalog report", () => {
    it("formats the report as one line", () => {
       expect(catalogReportLine(catalog.report)).toBe(
          "8 sources; nodes: 8 source, 30 dimension, 7 measure, 2 view, 4 join; edges: 43 contains, 4 joins, 1 extends, 9 depends, 4 uses; 10 nodes resolve in more than one file; 2 #(index) dimensions; 0 gated sources; 3 field references resolved to no node; 10 join paths, the longest 3 joins",

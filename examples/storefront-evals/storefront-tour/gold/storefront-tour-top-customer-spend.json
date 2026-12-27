@@ -18,5 +18,254 @@
   "note": "8817.56 vs 8817.56"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:18:54Z",
+  "goldenSha": "92044917f54b84a9",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { group_by: customer_id aggregate: spend is total_sales order_by: spend desc limit: 1 }",
+  "costUsd": 0.3932994,
+  "verdict": "confirmed",
+  "why": "Customer 884 (Delilah Okafor) has the highest total_sales at 8817.56, ahead of customer 395 at 8328.79, with no duplicate lines, null prices or unmatched customers. The model's own 'Top customers by spend' view defines spend as total_sales over all order statuses, so that reading is settled, although excluding cancelled lines would put customer 395 first (8094.54 vs 8012.72).",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { aggregate: n is count(), ids is count(id), total_sales, mn is sale_price.min(), nullp is count() { where: sale_price is null }, nullc is count() { where: customer_id is null }, unm is count() { where: customers.customer_id is null }, d0 is created_at.min(), d1 is created_at.max() }",
+    "shows": "All 25,356 order lines have distinct ids, none has a null price or customer or an unmatched customer, and the dates cover 2023-01-01 to 2025-12-31.",
+    "rows": [
+     {
+      "n": 25356,
+      "ids": 25356,
+      "total_sales": 2098177.9700000403,
+      "mn": 11.96,
+      "nullp": 0,
+      "nullc": 0,
+      "unm": 0,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: customer_id, customers.full_name aggregate: total_sales, order_count, n is count(), ids is count(id), noret is total_sales { where: status != \"Returned\" }, nocan is total_sales { where: status != \"Cancelled\" }, kept is total_sales { where: status != \"Returned\" and status != \"Cancelled\" } order_by: total_sales desc limit: 10 }",
+    "shows": "Customer 884 leads with 8817.56 over 100 distinct lines, and the runner-up, customer 395, has 8328.79; 395 would lead only if cancelled lines were excluded, which the model's spend measure does not do.",
+    "rows": [
+     {
+      "customer_id": 884,
+      "full_name": "Delilah Okafor",
+      "total_sales": 8817.56,
+      "order_count": 43,
+      "n": 100,
+      "ids": 100,
+      "noret": 8361.11,
+      "nocan": 8012.720000000001,
+      "kept": 7556.27
+     },
+     {
+      "customer_id": 395,
+      "full_name": "Aria Mensah",
+      "total_sales": 8328.79,
+      "order_count": 40,
+      "n": 97,
+      "ids": 97,
+      "noret": 7970.84,
+      "nocan": 8094.540000000001,
+      "kept": 7736.590000000001
+     },
+     {
+      "customer_id": 394,
+      "full_name": "Emma Tanaka",
+      "total_sales": 7873.089999999998,
+      "order_count": 38,
+      "n": 91,
+      "ids": 91,
+      "noret": 7290.249999999998,
+      "nocan": 7110.769999999999,
+      "kept": 6527.929999999999
+     },
+     {
+      "customer_id": 2,
+      "full_name": "Aiden Silva",
+      "total_sales": 7863.3,
+      "order_count": 38,
+      "n": 86,
+      "ids": 86,
+      "noret": 7608.239999999999,
+      "nocan": 7381.17,
+      "kept": 7126.109999999999
+     },
+     {
+      "customer_id": 326,
+      "full_name": "Mila Costa",
+      "total_sales": 7769.219999999997,
+      "order_count": 40,
+      "n": 83,
+      "ids": 83,
+      "noret": 7653.529999999997,
+      "nocan": 7483.7999999999965,
+      "kept": 7368.109999999997
+     },
+     {
+      "customer_id": 37,
+      "full_name": "Harper Reyes",
+      "total_sales": 7679.129999999999,
+      "order_count": 39,
+      "n": 90,
+      "ids": 90,
+      "noret": 7679.129999999999,
+      "nocan": 7237.969999999999,
+      "kept": 7237.969999999999
+     },
+     {
+      "customer_id": 760,
+      "full_name": "Zoe Larsen",
+      "total_sales": 7601.089999999998,
+      "order_count": 39,
+      "n": 95,
+      "ids": 95,
+      "noret": 6873.149999999999,
+      "nocan": 7560.3899999999985,
+      "kept": 6832.449999999999
+     },
+     {
+      "customer_id": 479,
+      "full_name": "Aiden Haddad",
+      "total_sales": 7484.960000000003,
+      "order_count": 41,
+      "n": 94,
+      "ids": 94,
+      "noret": 7484.960000000003,
+      "nocan": 7389.520000000002,
+      "kept": 7389.520000000002
+     },
+     {
+      "customer_id": 112,
+      "full_name": "Kai Cohen",
+      "total_sales": 7455.9800000000005,
+      "order_count": 35,
+      "n": 93,
+      "ids": 93,
+      "noret": 6336.570000000001,
+      "nocan": 6748.1,
+      "kept": 5628.690000000001
+     },
+     {
+      "customer_id": 124,
+      "full_name": "Nora Ali",
+      "total_sales": 7408.7400000000025,
+      "order_count": 38,
+      "n": 80,
+      "ids": 80,
+      "noret": 7000.6100000000015,
+      "nocan": 7301.430000000002,
+      "kept": 6893.300000000001
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: customers -> { aggregate: n is count(), ids is count(customer_id), names is count(full_name) }",
+    "shows": "The customers table has 1,000 rows and 1,000 distinct customer_ids but only 769 distinct names, so the id is the customer key and the join does not fan out.",
+    "rows": [
+     {
+      "n": 1000,
+      "ids": 1000,
+      "names": 769
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: customer_id, customers.full_name, customers.city, customers.state, customers.signup_date aggregate: total_sales where: customers.full_name = \"Mila Costa\" or customers.full_name = \"Zoe Santos\" or customers.full_name = \"Amelia Cohen\" or customers.full_name = \"Delilah Okafor\" order_by: full_name }",
+    "shows": "The three names with the highest combined spend (Mila Costa, Zoe Santos, Amelia Cohen) each cover three ids in different cities with different signup dates, so they are separate customers, and each spent less than 884.",
+    "rows": [
+     {
+      "customer_id": 809,
+      "full_name": "Amelia Cohen",
+      "city": "Charlotte",
+      "state": "North Carolina",
+      "signup_date": "2025-09-19T00:00:00.000Z",
+      "total_sales": 2574.99
+     },
+     {
+      "customer_id": 510,
+      "full_name": "Amelia Cohen",
+      "city": "Milwaukee",
+      "state": "Wisconsin",
+      "signup_date": "2024-07-23T00:00:00.000Z",
+      "total_sales": 6209.82
+     },
+     {
+      "customer_id": 583,
+      "full_name": "Amelia Cohen",
+      "city": "New York",
+      "state": "New York",
+      "signup_date": "2022-03-01T00:00:00.000Z",
+      "total_sales": 6516.36
+     },
+     {
+      "customer_id": 884,
+      "full_name": "Delilah Okafor",
+      "city": "Philadelphia",
+      "state": "Pennsylvania",
+      "signup_date": "2023-12-13T00:00:00.000Z",
+      "total_sales": 8817.56
+     },
+     {
+      "customer_id": 230,
+      "full_name": "Mila Costa",
+      "city": "Newark",
+      "state": "New Jersey",
+      "signup_date": "2024-11-24T00:00:00.000Z",
+      "total_sales": 4126.12
+     },
+     {
+      "customer_id": 326,
+      "full_name": "Mila Costa",
+      "city": "Seattle",
+      "state": "Washington",
+      "signup_date": "2023-02-20T00:00:00.000Z",
+      "total_sales": 7769.219999999997
+     },
+     {
+      "customer_id": 84,
+      "full_name": "Mila Costa",
+      "city": "Charlotte",
+      "state": "North Carolina",
+      "signup_date": "2025-10-07T00:00:00.000Z",
+      "total_sales": 6092.960000000003
+     },
+     {
+      "customer_id": 453,
+      "full_name": "Zoe Santos",
+      "city": "Chicago",
+      "state": "Illinois",
+      "signup_date": "2025-09-23T00:00:00.000Z",
+      "total_sales": 6033.749999999997
+     },
+     {
+      "customer_id": 62,
+      "full_name": "Zoe Santos",
+      "city": "Virginia Beach",
+      "state": "Virginia",
+      "signup_date": "2023-08-19T00:00:00.000Z",
+      "total_sales": 3575.3099999999995
+     },
+     {
+      "customer_id": 971,
+      "full_name": "Zoe Santos",
+      "city": "Milwaukee",
+      "state": "Wisconsin",
+      "signup_date": "2024-11-30T00:00:00.000Z",
+      "total_sales": 6117.730000000003
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

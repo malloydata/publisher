@@ -56,6 +56,17 @@ function packagesWithAuthorSql(root: string): string[] {
    return found.sort();
 }
 
+/** The inventory the main thread reads: the model's, with its notebook cells' queries. */
+function readHere(model: Model) {
+   const { runnableNotebookCells } = model as unknown as {
+      runnableNotebookCells?: { modelDef?: { queryList?: unknown } }[];
+   };
+   return authorSqlInventory(
+      model.getModelDef() ?? {},
+      runnableNotebookCells?.map((cell) => cell.modelDef?.queryList),
+   );
+}
+
 const PACKAGES = [
    ...packagesWithAuthorSql(path.join(REPO, "examples")),
    ...packagesWithAuthorSql(path.join(REPO, "packages/server/tests/fixtures")),
@@ -94,15 +105,12 @@ describe("the worker's author SQL inventory", () => {
                expect({
                   modelPath,
                   inventory: model.authorSqlInventory(),
-               }).toEqual({ modelPath, inventory: authorSqlInventory(def) });
+               }).toEqual({ modelPath, inventory: readHere(model) });
             }
             const fromMain: string[] = [];
             for (const [modelPath, model] of models) {
                fromMain.push(
-                  ...(await authorSqlRefusals(
-                     modelPath,
-                     authorSqlInventory(model.getModelDef() ?? {}),
-                  )),
+                  ...(await authorSqlRefusals(modelPath, readHere(model))),
                );
             }
             expect(refusals).toBe([...new Set(fromMain)].join("\n"));

@@ -21,7 +21,7 @@ import {
 } from "../../telemetry";
 import { assertTestSeam } from "../../test_seam";
 
-export type LlmOperation = "chat" | "embedding";
+type LlmOperation = "chat" | "embedding";
 export type LlmFailureReason =
    | "auth"
    | "rate_limited"

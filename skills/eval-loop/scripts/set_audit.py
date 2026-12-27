@@ -199,40 +199,6 @@ def read_tags(set_dir: pathlib.Path) -> list[dict]:
     return out
 
 
-def working_neighbours(tags: list[dict], qid: str) -> dict:
-    """For one held-out question, from tags only: the working questions that
-    share a pattern with it, most shared first, and its pattern pairs no
-    working question has. A held-out failure is never diagnosed; this says
-    where the loop can learn the same thing."""
-    me = next((t for t in tags if t.get("qid") == qid), None)
-    if not me:
-        return {"qid": qid, "patterns": [], "working": [], "missing_pairs": []}
-    mine = set(me.get("patterns") or [])
-    work = [t for t in measured(tags) if t.get("split") == "dev"]
-    shared = sorted(((len(mine & set(t.get("patterns") or [])), t["qid"],
-                      sorted(mine & set(t.get("patterns") or []))) for t in work), key=lambda x: (-x[0], x[1]))
-    pairs_seen = set().union(*(pattern_pairs(t.get("patterns")) for t in work)) if work else set()
-    return {"qid": qid, "patterns": sorted(mine),
-            "working": [{"qid": q, "shared": ps} for n, q, ps in shared if n],
-            "missing_pairs": [list(x) for x in sorted(pattern_pairs(me.get("patterns")) - pairs_seen)]}
-
-
-def neighbour_lines(n: dict, limit: int = 5) -> list[str]:
-    """`working_neighbours` for a person: ids and pattern names only."""
-    head = f"# held-out {n['qid']} failed ({', '.join(n['patterns']) or 'no patterns'}): "
-    if not n["working"]:
-        out = [head + "no working question shares a pattern with it. Fix: add working questions on "
-               + ", ".join(n["patterns"])]
-    else:
-        ws = n["working"][:limit]
-        out = [head + "working questions on the same patterns: "
-               + "; ".join(f"{w['qid']} ({' + '.join(w['shared'])})" for w in ws)
-               + (f"; and {len(n['working']) - limit} more" if len(n["working"]) > limit else "")]
-    out += [f"#   no working question has {a} + {b}. Fix: add a working question on {a} + {b}"
-            for a, b in n["missing_pairs"]]
-    return out
-
-
 def one_group(counts: dict[str, int]) -> bool:
     return not counts.get("holdout") and not counts.get("test")
 

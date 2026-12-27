@@ -43,8 +43,7 @@ def run_scorecard(set_dir: pathlib.Path, run_dir: pathlib.Path, w: values.Worklo
     asked = answered(run_dir)
     m = measure_answer.measure_run(run_dir, [it for it in w.items if it["qid"] in asked], s, w.id, set_dir)
     by = score_answer.scorer(m)
-    routes = st.routes_of(None, s.id) if st is not None else None
-    routes = routes or pin.routes(set_dir, w, s)
+    routes = pin.routes_now(st, set_dir, w, s)
     # A model version nobody wrote routes for has none: a Scorecard never names a Routes value that holds
     # nothing, because no row would hold it and the Scorecard could not be made again (box.py redo).
     # What the model version says each join reads, from the fields Pin stored for it (score_rules.joins_of).
@@ -71,7 +70,19 @@ def keep_scorecard(st: box_store.Store, m: values.Measurement, sc: values.Scorec
         st.write_measurement(m, s, w, searches=False)
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)
+    keep_routes(st, sc, s, w, pathlib.Path(w.set_dir))
     st.write_scorecard(sc)
+
+
+def keep_routes(st: box_store.Store, sc: values.Scorecard, s: values.Subject, w: values.Workload,
+                set_dir: pathlib.Path) -> None:
+    """The Routes value Score read is the Scorecard's parent, so it is in the record: one built from the
+    set's routes files is stored the first time a run reads it (paid run 7, bug 3: a base run's
+    Scorecard named a Routes value no row held, and its answer page said no route was written)."""
+    if sc.routes_id and not st.rows("routes", routes_id=sc.routes_id):
+        built = pin.routes_now(st, set_dir, w, s)
+        if built.id == sc.routes_id and built.items:
+            st.write_routes(built)
 
 
 def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path,
@@ -90,13 +101,7 @@ def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)
     st.write_scorecard(sc)
-    # The Routes value Score read is the Scorecard's parent, so it is in the record: one built from the
-    # set's routes files is stored the first time a run reads it (paid run 7, bug 3: a base run's
-    # Scorecard named a Routes value no row held, and its answer page said no route was written).
-    if sc.routes_id and not st.rows("routes", routes_id=sc.routes_id):
-        built = pin.routes(set_dir, w, s)
-        if built.id == sc.routes_id and built.items:
-            st.write_routes(built)
+    keep_routes(st, sc, s, w, set_dir)
     # What a script can diagnose from the record alone: stale routes (SC3), never a search miss.
     from boxes import diagnose_answer
     # The Routes value the Scorecard names, read back: Diagnose tells a right answer with no route from it.
@@ -114,9 +119,7 @@ def replay_keys(base: values.Measurement | None, w: values.Workload) -> values.G
     each query is keyed by its id, and Score says when its text differs."""
     if base is None:
         return values.Golden(workload_id=w.id, items=[])
-    return values.Golden(workload_id=w.id, items=[
-        {**{k: it["event"].get(k) for k in score_replay.KEY_FIELDS if k in it["event"]}, "qid": it["qid"],
-         "measurement_id": base.id} for it in base.items])
+    return values.Golden(workload_id=w.id, items=score_replay.goldens(base, base.workload_id).items)
 
 
 def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) -> values.Measurement | None:
@@ -128,7 +131,9 @@ def replay_base(st: box_store.Store, run_dir: pathlib.Path, base: str | None) ->
     rows = st.rows("measurement", run_id=base)
     mid = rows[-1].get("measurement_id") if rows else None
     if mid and rows[-1].get("instrument") == score_replay.INSTRUMENT:
-        return st.measurement(mid)
+        m = st.measurement(mid)
+        if m.items:  # a resume's rows hold the Measurement without its queries: then the folder, when it is here
+            return m
     folder = run_dir.parent / base
     if not (folder / "results.jsonl").is_file():
         return None
@@ -190,12 +195,10 @@ def replay_comparison(st: box_store.Store, run_dir: pathlib.Path, base: str | No
 
 def confirm_replay(st: box_store.Store, run_dir: pathlib.Path, base: str | None, sc: values.Scorecard,
                    aims: list[str], candidate_id: str, band: float, min_delta_ms: float,
-                   noise: list[str] | None = None, bookkeeping: dict[str, Any] | None = None, at: str = ""
-                   ) -> tuple[values.Comparison | None, values.Decision, dict[str, Any] | None, str | None]:
+                   noise: list[str] | None = None, bookkeeping: dict[str, Any] | None = None, at: str = "",
+                   changes_code: bool | None = None) -> tuple[values.Comparison | None, values.Decision, dict[str, Any] | None, str | None]:
     """One confirm replay decided, and stored. The one path for a latency
-    decision: `R measure --confirm` and the scheduled routine both call this,
-    so both read the same Comparison with the same rule and store the same
-    Decision.
+    decision (`R measure --confirm`).
 
     Compare: the replay's Scorecard `sc` beside its base replay's
     (replay_comparison), stored with the workflow's names for it
@@ -212,7 +215,7 @@ def confirm_replay(st: box_store.Store, run_dir: pathlib.Path, base: str | None,
     when there is none to read), and why there is no Comparison or it holds
     nothing (None when it holds one)."""
     from boxes import compare, decide
-    rule = decide.replay_rule(band, min_delta_ms)
+    rule = decide.replay_rule(band, min_delta_ms, changes_code)
     c, error = None, None
     try:
         c = replay_comparison(st, run_dir, base, sc, band, min_delta_ms, noise=noise)
@@ -329,8 +332,19 @@ def replay_run(st: box_store.Store, run_dir: pathlib.Path, base: str | None = No
 FROM_RUN, FROM_SET, FROM_NONE = "run", "set", "none"
 
 
-def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
-                      ) -> tuple[values.Workload, values.Golden, dict[str, str]]:
+def stored_tries(st: box_store.Store, runs: list[str]) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """The get_context calls of each of these answer runs that a stored Workload holds (run -> qid -> calls): the
+    search checks that sent them again kept them whole, so the same searches can be sent with no run folder here."""
+    out: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for r in st.rows("workload_item"):
+        for t in json.loads(r["item_json"]).get("tries") or []:
+            if t.get("run") in runs:
+                out.setdefault(t["run"], {})[r["qid"]] = t["calls"]
+    return out
+
+
+def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path],
+                      stored: dict[str, dict[str, list[dict[str, Any]]]] | None = None) -> tuple[values.Workload, values.Golden, dict[str, str]]:
     """The set's questions with the calls answerers really made, for the
     search check. Each question gets one TRY per run of `runs` that searched
     for it: every get_context call of that run's first attempt, in order,
@@ -347,7 +361,9 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     neither has none, and Measure skips it. Returns the Workload (its own
     id: its items differ from the set's), its goldens (one entry per
     question: Score reads the routes) and qid -> FROM_RUN, FROM_SET or
-    FROM_NONE. Reads files only: no model and no server."""
+    FROM_NONE. `stored` holds the calls of a run whose folder is gone, by its
+    name and question, as an earlier check's Workload kept them (stored_tries).
+    Reads files only: no model and no server."""
     import sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "eval-import" / "scripts"))
     from targets_from_run import sent_calls  # noqa: E402
@@ -359,7 +375,8 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
     items, parts, gold, where = [], [], [], {}
     for case in cases:
         qid = case.get("qid")
-        tries = [{"run": name, "calls": calls} for name, ev in events for calls in [sent_calls(ev, qid)] if calls]
+        tries = [{"run": name, "calls": calls} for name, ev in events
+                 for calls in [sent_calls(ev, qid) or ((stored or {}).get(name) or {}).get(qid)] if calls]
         item, part, key = pin.item_of(case), pin.fixed_part_of(set_dir, case), dict(keys.get(qid) or {"qid": qid})
         if tries:
             # As the answerers sent them. The item's own targets and scope, when the set gave it any, no longer apply.

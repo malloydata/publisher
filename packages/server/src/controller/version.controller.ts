@@ -185,7 +185,11 @@ export class VersionController {
       }
       const contractLocation = request.legacyPatch
          ? undefined
-         : requestContractLocation(named);
+         : requestContractLocation(
+              named,
+              (body as Record<string, unknown> | null | undefined)
+                 ?.contractHash,
+           );
       // The version's binding record, with its generation (docs/inputs.md,
       // §3, I16): applied with the bind. Absent leaves the record as it is.
       const recorded = (body as Record<string, unknown> | null | undefined)
@@ -526,13 +530,15 @@ function putLocation(body: unknown, json: boolean): ManifestRequest {
       (key) =>
          key !== "manifestLocation" &&
          key !== "contractLocation" &&
+         // Taken from a host ahead of the release that checks it.
+         key !== "contractHash" &&
          key !== "bindingRecord",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
+            "only `manifestLocation`, `contractLocation`, `contractHash` and `bindingRecord`.",
       );
    }
    return versionManifestRequest(fields.manifestLocation ?? null, {

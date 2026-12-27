@@ -3,7 +3,7 @@
 > **Status: mostly built.** Eight of the eleven divergences it found were removed in 0.25.0 (one
 > plan, one run walk, one verdict list, one freshness rule; see [Known divergences](#known-divergences)), and three
 > are kept with their mechanism as the reason. Decision 2, the pipeline origin kind, was decided on
-> 2026-12-17 and is planned, not built: dlt ingest in 0.28.0, the kind in `api-doc.v1.yaml` before
+> 2026-12-17 and is planned, not built: dlt ingest in 0.30.0, the kind in `api-doc.v1.yaml` before
 > `/api/v1` ships ([publisher-v1 step 4](publisher-v1.md#step-4-ship-apiv1)), and dbt once the dbt child exists.
 > This page names the runtime contracts every
 > table Publisher builds goes through, and points at where each is defined today. It records one
@@ -12,13 +12,14 @@
 >
 > Here a **contract** is an API shape between Publisher and a host or a client (a plan entry, an
 > instruction, a run, a manifest, a status, a serve verdict), not a table's input, output or column
-> contract ([inputs §1](inputs.md#1-the-rule-and-its-terms)).
+> contract ([inputs §1](inputs.md#1-the-rule-and-its-terms)). Who decides which table a source reads is
+> in [bindings](design/bindings.md).
 
 ## The principle
 
 Every built table uses the same plan entry, instruction, run, manifest, status, scheduler, and
 ownership and reclaim. That holds for a `#(materialize)` source, view or named query, a `#(rollup)`,
-an `#(extract)` generation, the v1 `#@ persist`, and the
+an `#(extract)` generation, and the
 [external pipelines](external-pipelines.md) once they land: ingest (dlt) and dbt run by Publisher
 (both proposed), one origin kind with a `runner` of `dlt` or `dbt`.
 Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified;
@@ -111,7 +112,7 @@ Whether a query is answered from a built table, and why not. Defined today by:
   [the path report](materialization.md#which-table-answered-a-query-the-path-report);
 - [extracts](extracts.md#the-extract_-errors): an extract's `SOURCE_REFUSED` answers, told apart by
   their finding code;
-- [inputs §5](inputs.md#5-serving-and-refusal): the proposed rule that a source answers from its
+- [inputs §5](inputs.md#5-serving-and-refusal): the rule that a source answers from its
   stored table within its bound, stale past its window, and, with no stored table satisfying its
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
   warehouse-backed source under `refuse` or with a broken upstream, and an extract or ingest
@@ -305,8 +306,8 @@ kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`)
 ## Open decisions
 
 **Decision 1 (decided for 0.25.0): which divergences above are removed, and which are kept with a
-reason.** As sorted above: 1 and 7 removed; 6, 8 and 9 kept, each with its mechanism as the reason;
-2, 3, 4, 5 and 11 open, with the freshness rule (2, 5, 11) and one run walk (3, 4) to come.
+reason.** As sorted above: 1, 2, 3 (the generation), 4, 5, 7 and 11 removed; 6, 8, 9 and the rest of 3 kept,
+each with its mechanism as the reason.
 
 **Decision 2 (decided): where external pipelines enter these contracts.** Accepted as the ingest
 design's authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)).

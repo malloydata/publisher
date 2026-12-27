@@ -67,7 +67,7 @@ export function duckdbMalloyConfig(duckdb?: DuckDBConnection): {
    return { malloyConfig, duckdb: connection };
 }
 
-export interface TempPackageOptions {
+interface TempPackageOptions {
    /** The package name; also written to publisher.json unless `manifest` is given. */
    name?: string;
    /** publisher.json contents. Defaults to `{ name }`. */

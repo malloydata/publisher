@@ -107,7 +107,7 @@ export interface CompiledDocument {
    cells: DocumentCell[];
 }
 
-export interface DocumentCompileResult {
+interface DocumentCompileResult {
    problems: LogMessage[];
    document?: CompiledDocument;
 }

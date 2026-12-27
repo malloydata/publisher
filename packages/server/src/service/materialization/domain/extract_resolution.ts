@@ -349,7 +349,7 @@ export interface ExtractTableFacts {
 }
 
 /** What the destination's catalog says of the generations a resolution reads. */
-export interface CatalogFacts {
+interface CatalogFacts {
    /** Each generation table's facts, by table. */
    facts: ReadonlyMap<string, ExtractTableFacts>;
    /** Each snapshot's tag, by snapshot. */
@@ -359,7 +359,7 @@ export interface CatalogFacts {
 }
 
 /** One extract handle as {@link resolveExtracts} reads it. */
-export interface ExtractHandleInput<R extends ExtractRefusalLike> {
+interface ExtractHandleInput<R extends ExtractRefusalLike> {
    /** Its content address: the handle. */
    address: string;
    /** `<connection>.<name>`, as `into=` names it. */
@@ -383,7 +383,7 @@ export interface ExtractHandleInput<R extends ExtractRefusalLike> {
 }
 
 /** What {@link resolveExtracts} reads besides the handles. */
-export interface ResolveExtractsContext<R extends ExtractRefusalLike> {
+interface ResolveExtractsContext<R extends ExtractRefusalLike> {
    /** The instant each entry's `dataAsOf` is judged at, which the caller reads. */
    now: number;
    /**

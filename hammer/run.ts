@@ -32,7 +32,11 @@ import {
    type PackageRef,
 } from "./lib/config";
 import { writePackage } from "./lib/packages";
-import { reapStaleContainers, startPostgres } from "./lib/postgres";
+import {
+   type PostgresHandle,
+   reapStaleContainers,
+   startPostgres,
+} from "./lib/postgres";
 import { installSignalTeardown } from "./lib/signals";
 
 import {
@@ -50,6 +54,7 @@ import {
    KNOWN_RED_TAG,
    type Scenario,
    type ScenarioContext,
+   type StoreLocation,
 } from "./scenarios/framework";
 import { loadScenarios } from "./scenarios/index";
 
@@ -78,6 +83,12 @@ interface Args {
     * measured default.
     */
    workers: number;
+   /**
+    * `--store`: where every publisher keeps its records (`store.backend`):
+    * `publisher.db` in its server root, or a database of its own on the run's
+    * Postgres container.
+    */
+   store: "duckdb" | "postgres";
    /** `--list`: print the selected scenarios and exit, without Docker or a build. */
    list: boolean;
 }
@@ -112,6 +123,7 @@ function parseArgs(argv: string[]): Args {
       // lazy and cost nothing) — so the run's 76 boots are ~125 of those CPU
       // seconds and the scenarios' own work is the rest.
       workers: 6,
+      store: "duckdb",
       list: false,
    };
    for (let i = 0; i < argv.length; i++) {
@@ -133,14 +145,21 @@ function parseArgs(argv: string[]): Args {
       else if (arg === "--reuse-pg") a.reusePg = true;
       else if (arg === "--quiet") a.quiet = true;
       else if (arg === "--list") a.list = true;
-      else if (arg === "--pg-port") a.pgPort = Number(next());
+      else if (arg === "--store") {
+         const store = next();
+         if (store !== "duckdb" && store !== "postgres") {
+            console.error(`--store takes duckdb or postgres, not "${store}"`);
+            process.exit(2);
+         }
+         a.store = store;
+      } else if (arg === "--pg-port") a.pgPort = Number(next());
       else if (arg === "--pg-container") a.pgContainer = next();
       else if (arg === "--port") a.port = portArg(arg, next());
       else if (arg === "--mcp-port") a.mcpPort = portArg(arg, next());
       else if (arg === "--workers") a.workers = Math.max(1, Number(next()));
       else if (arg === "--help" || arg === "-h") {
          console.log(
-            "Usage: bun hammer/run.ts [--scenarios a,b] [--tags security,orchestration] [--attention-older-than DAYS] [--keep] [--rebuild] [--reuse-pg] [--pg-port N] [--pg-container NAME] [--port N] [--mcp-port N] [--workers N] [--quiet] [--list]",
+            "Usage: bun hammer/run.ts [--scenarios a,b] [--tags security,orchestration] [--attention-older-than DAYS] [--keep] [--rebuild] [--reuse-pg] [--pg-port N] [--pg-container NAME] [--port N] [--mcp-port N] [--workers N] [--store duckdb|postgres] [--quiet] [--list]",
          );
          process.exit(0);
       }
@@ -216,8 +235,41 @@ class PublisherCluster {
           * mean two servers wiping each other's storage on `--init`.
           */
          tag: string;
+         /** With `--store postgres`: the server the publishers' stores are on. */
+         storePg?: PostgresHandle;
       },
    ) {}
+
+   /** Publishers whose store database this cluster has created. */
+   private storeDbs = new Set<string>();
+
+   /**
+    * Where `name` keeps its records: `publisher.db` in its server root, or its
+    * own database on the run's Postgres, which stays put when the root moves.
+    */
+   storeOf(name: string): StoreLocation {
+      const { storePg, tag } = this.cfg;
+      if (!storePg)
+         return { path: path.join(this.rootOf(name), "publisher.db") };
+      const { user, password, host, hostPort } = storePg;
+      return {
+         url: `postgresql://${user}:${password}@${host}:${hostPort}/${storeDbOf(tag, name)}`,
+      };
+   }
+
+   /** The settings that put `name`'s store on Postgres, its database made on first use. */
+   private async storeEnv(name: string): Promise<Record<string, string>> {
+      const store = this.storeOf(name);
+      if (!("url" in store)) return {};
+      if (!this.storeDbs.has(name)) {
+         await this.cfg.storePg!.resetDb(storeDbOf(this.cfg.tag, name));
+         this.storeDbs.add(name);
+      }
+      return {
+         PUBLISHER_STORE_BACKEND: "postgres",
+         PUBLISHER_STORE_POSTGRES_URL: store.url,
+      };
+   }
 
    /**
     * Stable ports per publisher name, allocated on first sighting and kept
@@ -355,6 +407,7 @@ class PublisherCluster {
       const serverRoot = this.rootOf(name);
       mkdirSync(serverRoot, { recursive: true });
       if (!this.roots.includes(serverRoot)) this.roots.push(serverRoot);
+      const storeEnv = await this.storeEnv(name);
       const bootStart = performance.now();
       // A port is free when allocated but another process can bind it before
       // this server does; the server then exits "in use" and boots again on
@@ -372,7 +425,7 @@ class PublisherCluster {
                port,
                mcpPort,
                init,
-               extraEnv,
+               extraEnv: { ...storeEnv, ...extraEnv },
                allowRefusal,
                logFile: path.join(
                   this.cfg.workdir,
@@ -453,6 +506,11 @@ interface ScenarioResources {
    sourceDb: string;
    /** Logical env name -> physical env name. */
    envFor(logical: string): string;
+}
+
+/** A publisher's store database under `--store postgres`; `tag` is `<slug>-`. */
+function storeDbOf(tag: string, publisher: string): string {
+   return `store_${tag}${publisher}`.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 }
 
 /** Postgres-safe, collision-free stem for a scenario id. */
@@ -539,6 +597,7 @@ async function main(): Promise<void> {
    const available = new Set<string>([
       "connection:orders_pg",
       "dialect:postgres",
+      `store:${args.store}`,
    ]);
 
    await buildServerIfNeeded(repoRoot, args.rebuild);
@@ -796,6 +855,7 @@ async function main(): Promise<void> {
             basePort: args.port,
             baseMcpPort: args.mcpPort,
             tag: `${resources.get(s.id)!.slug}-`,
+            storePg: args.store === "postgres" ? pg : undefined,
          });
       if (args.workers > 1) {
          log.info(`running ${args.workers} scenarios concurrently`);
@@ -853,8 +913,7 @@ async function main(): Promise<void> {
             refusalOf: (name = "default") => mgr.refusalOf(name),
             stopPublisher: (name = "default") => mgr.stopPublisher(name),
             isRunning: (name = "default") => mgr.isRunning(name),
-            storePathOf: (name = "default") =>
-               path.join(mgr.rootOf(name), "publisher.db"),
+            storeOf: (name = "default") => mgr.storeOf(name),
             moveStore: (name = "default") => mgr.moveStore(name),
             editPackageModel: editPackageModelFor(r),
             packageDir: (pkg: string, pkgEnv: string = PRIMARY) =>

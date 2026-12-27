@@ -27,7 +27,7 @@ export function joinedKey(
 }
 
 /** A {@link joinedKey}'s parts, or undefined for any other key. */
-export function parseJoinedKey(
+function parseJoinedKey(
    key: string,
 ): { from: string; path: string[]; node: string } | undefined {
    if (!key.startsWith(JOINED)) return undefined;
@@ -62,7 +62,7 @@ export interface Field {
  * field itself fans out (a repeated record's member is `many` even behind a
  * join_one).
  */
-export function throughFanout(
+function throughFanout(
    join: Relationship | undefined,
    field: Relationship | undefined,
 ): Relationship | undefined {

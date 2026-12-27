@@ -90,40 +90,44 @@ describe("a version compiled against its stored contract", () => {
       );
    });
 
-   it("in observe mode, compiles an input that changed since capture live, as before contracts", async () => {
-      fs.writeFileSync(
-         path.join(temp.dir, "data/orders.csv"),
-         "id,region,note\n1,x,a\n",
-      );
-      setInputCheckModeForTests("observe");
-      try {
-         // The live compile no longer finds the dropped column: the same
-         // failure a version with no contract has.
-         await expect(load({ contract })).rejects.toThrow(/discount/);
-         await expect(load({ capture: false })).rejects.toThrow(/discount/);
-      } finally {
-         setInputCheckModeForTests(undefined);
-         fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
-      }
-   });
+   // `refuseOnDrift` on or off: off only stops the refusals (D44).
+   for (const mode of ["observe", "enforce"] as const) {
+      it(`under ${mode}, never fetches: a column dropped since still compiles, and only the check reports it`, async () => {
+         fs.writeFileSync(
+            path.join(temp.dir, "data/orders.csv"),
+            "id,region,note\n1,x,a\n",
+         );
+         setInputCheckModeForTests(mode);
+         try {
+            const fromContract = await load({ contract });
+            expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
+            expect(
+               fromContract.getInputFindings().map((f) => f.code),
+            ).toContain("load-type-field-missing");
+         } finally {
+            setInputCheckModeForTests(undefined);
+            fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
+         }
+      });
 
-   it("once refusal enforces it, never fetches: a column dropped since still compiles", async () => {
-      fs.writeFileSync(
-         path.join(temp.dir, "data/orders.csv"),
-         "id,region,note\n1,x,a\n",
-      );
-      setInputCheckModeForTests("enforce");
-      try {
-         const fromContract = await load({ contract });
-         expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
-      } finally {
-         setInputCheckModeForTests(undefined);
-         fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
-      }
-   });
+      it(`under ${mode}, compiles a column retyped since at the type the contract holds`, async () => {
+         fs.writeFileSync(
+            path.join(temp.dir, "data/orders.csv"),
+            "id,region,discount,note\n1,x,none,a\n",
+         );
+         setInputCheckModeForTests(mode);
+         try {
+            expect(modelDefOf(await load({ contract }))).toEqual(
+               modelDefOf(captured),
+            );
+         } finally {
+            setInputCheckModeForTests(undefined);
+            fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
+         }
+      });
+   }
 
-   it("refuses a contract that would put another table path in the SQL (enforce; observe never answers from it)", async () => {
-      setInputCheckModeForTests("enforce");
+   it("refuses a contract that would put another table path in the SQL", async () => {
       try {
          for (const tablePath of [
             "other_table",
@@ -134,9 +138,12 @@ describe("a version compiled against its stored contract", () => {
             ) as VersionContract;
             const table = tampered.inputs.find((i) => i.kind === "table")!;
             (table.schema as { tablePath: string }).tablePath = tablePath;
-            await expect(load({ contract: tampered })).rejects.toThrow(
-               /is not the table asked for; it is refused/,
-            );
+            for (const mode of ["observe", "enforce"] as const) {
+               setInputCheckModeForTests(mode);
+               await expect(load({ contract: tampered })).rejects.toThrow(
+                  /is not the table asked for; it is refused/,
+               );
+            }
          }
       } finally {
          setInputCheckModeForTests(undefined);

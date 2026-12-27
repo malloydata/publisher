@@ -27,7 +27,7 @@
 import { redactLocation } from "../../redaction";
 
 /** Why a URL cannot name an extract's file. */
-export type UrlRefusal =
+type UrlRefusal =
    | "unparsed"
    | "query"
    | "userinfo"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for attempts.py: the file of what was tried, and what a reader is shown."""
+"""Tests for attempts.py: the file of what was tried."""
 import pathlib
 import shutil
 import sys
@@ -47,7 +47,7 @@ class File(unittest.TestCase):
     def test_a_missing_file_is_no_attempts_and_a_bad_line_is_skipped(self):
         self.assertEqual(attempts.read(self.set), [])
         attempts.append(self.set, attempt("kept", ["a"]))
-        with attempts.path(self.set).open("a") as f:
+        with (self.set / attempts.FILE).open("a") as f:
             f.write("<<<<<<< HEAD\n")
         attempts.append(self.set, attempt("dropped", ["a"]))
         self.assertEqual(len(attempts.read(self.set)), 2)
@@ -76,23 +76,6 @@ class SameEdit(unittest.TestCase):
         rows.append(attempt("dropped", ["a"], "again", diff=DIFF))
         self.assertEqual(attempts.same_edit(rows, DIFF)["what"], "again")
         self.assertIsNone(attempts.same_edit(rows, DIFF.replace("Excludes", "Includes")))
-
-
-class WhatAReaderIsShown(unittest.TestCase):
-    def test_attempts_at_these_cases_come_first_and_the_list_is_short(self):
-        rows = [attempt("dropped", ["z"], f"other {i}") for i in range(10)]
-        rows.insert(3, attempt("dropped", ["a", "b"], "mine"))
-        got = attempts.relevant(rows, ["a"], limit=4)
-        self.assertEqual((got[0]["what"], len(got)), ("mine", 4))
-        self.assertEqual(got[1]["what"], "other 9")              # then the newest
-
-    def test_the_brief_leads_with_the_outcome_and_why(self):
-        text = attempts.brief([attempt("dropped", ["a"], "doc net", DIFF, "net excludes returns")])
-        self.assertIn("DROPPED", text.splitlines()[0])
-        self.assertIn("dropped because: no regression: keep in a1", text)
-        self.assertIn("lesson: net excludes returns", text)
-        self.assertIn("+  #(doc) Net sales.", text)
-        self.assertEqual(attempts.brief([]), "(none recorded for this set)")
 
 
 if __name__ == "__main__":

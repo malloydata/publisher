@@ -10,7 +10,7 @@ import "candidates.malloy"
 import "checks.malloy"
 import "search.malloy"
 
-#(doc) The Scorecard the workflow made of each answer run it named, as stored on the run's row: `scorecard_id` (measure_rules.run_scorecard: the first of its Measurement's; one box.py made later is its own) and `routes_id`, the Routes value its page reads (pin_rules.routes_read: the one Score read when the record holds it, else the newest stored for the same Subject, so a page never says a question has no route when the record holds one).
+#(doc) The Scorecard the workflow made of each answer run it named, as stored on the run's row: `scorecard_id` (measure_rules.run_scorecard: the first of its Measurement's; one box.py made later is its own) and `routes_id`, the Routes value its page reads (pin_rules.routes_read: the one Score read when the record holds it, else the newest stored for the same Subject whose questions and goldens are the ones scored; none otherwise).
 source: answer_scorecard is measurement extend {
   join_one: sc is scorecard on sc.scorecard_id = scorecard_id
 } -> {
@@ -47,7 +47,7 @@ source: answer is verdict extend {
     retrieval, retrieval_recall, retrieval_recall_exact, retrieval_needed, retrieval_found, model_gap,
     // the one search measure, read off this answer's own calls (search.malloy, search_tries)
     search_outcome is search_outcome ?? '', search_source, search_rank, search_missing, search_ranked_by, search_picked_by,
-    searches, listings,
+    searches, listings, first_call_complete,
     scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
     search_group is o.search_group ?? search_group,
     judge_outcome is outcome, overridden_by, override_reason is o.reason,
@@ -154,7 +154,7 @@ source: answers is answer extend {
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree, try_outcome, wrong_tag,
       route_check, stale_routes, model_version, search_outcome, search_source, search_rank, search_missing,
-      search_ranked_by, search_picked_by, searches, listings
+      search_ranked_by, search_picked_by, searches, listings, first_call_complete
   }
   #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
   view: misses is {
@@ -460,7 +460,7 @@ source: issues is finding_item extend {
     question_count is count(qid)
   #(doc) One measurement's diagnosis, filtered by run_id: each issue and the questions it explains.
   view: by_issue is {
-    select: issue_id, qid, code, owner, component
+    select: issue_id, qid, code, owner, component, subject, failure_group, run_id
     order_by: issue_id, qid
     limit: 2000
   }

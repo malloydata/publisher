@@ -142,6 +142,8 @@ export interface SwapNames {
    quotedPhysical: string;
    quotedStaging: string;
    renameTarget: string;
+   /** Statements run first inside the swap's transaction (the host fence's, run/fence_in_place.ts). */
+   prelude?: readonly string[];
 }
 
 /**
@@ -268,9 +270,7 @@ export interface DialectSql {
 export class RelationProbeUnsupportedError extends Error {}
 
 /** The relation probe's refusal of a dialect it cannot read. */
-export function unsupportedDialect(
-   dialect: string,
-): RelationProbeUnsupportedError {
+function unsupportedDialect(dialect: string): RelationProbeUnsupportedError {
    return new RelationProbeUnsupportedError(
       `Publisher cannot read a relation's comment in dialect '${dialect}'`,
    );
@@ -380,6 +380,7 @@ export function swapStatements(
    rollback: string | undefined,
 ): SwapStatements {
    const body = [
+      ...(swap.prelude ?? []),
       `DROP TABLE IF EXISTS ${swap.quotedPhysical}`,
       `ALTER TABLE ${swap.quotedStaging} RENAME TO ${swap.renameTarget}`,
    ];
@@ -428,10 +429,7 @@ export function chunks<T>(items: readonly T[]): T[][] {
 }
 
 /** `items` grouped by `keyOf`, in first-seen order. */
-export function groupBy<T>(
-   items: readonly T[],
-   keyOf: (t: T) => string,
-): T[][] {
+function groupBy<T>(items: readonly T[], keyOf: (t: T) => string): T[][] {
    const groups = new Map<string, T[]>();
    for (const item of items) {
       const k = keyOf(item);

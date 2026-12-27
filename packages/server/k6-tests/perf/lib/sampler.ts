@@ -13,6 +13,7 @@ import { serverRssBytes } from "./server.ts";
 export const SAMPLED_GAUGES = [
    "publisher_process_rss_bytes",
    "publisher_heap_used_bytes",
+   "publisher_load_worker_heap_used_bytes",
    "publisher_memory_native_bytes",
    "publisher_event_loop_lag_p99_ms",
    "publisher_event_loop_lag_max_ms",
@@ -135,14 +136,28 @@ export class Sampler {
    }
 
    start(): void {
-      // Never overlap scrapes: a slow /metrics answer delays the next one.
-      // sampleOnce never rejects (a failed scrape is a missing sample), so
-      // the chain cannot stall.
-      this.inFlight = this.sampleOnce();
-      this.timer = setInterval(() => {
-         this.inFlight = this.inFlight.then(() => this.sampleOnce());
-      }, this.intervalMs);
+      // Never overlap scrapes, and never queue them: a tick that finds a
+      // sample still in flight is skipped. Queuing would scrape a server
+      // whose scrape outlasts the interval back to back, so the sampler,
+      // not the load, would decide what the run measures. sampleOnce never
+      // rejects (a failed scrape is a missing sample), so `busy` clears.
+      let busy = false;
+      const tick = () => {
+         if (busy) {
+            this.skippedTicks++;
+            return;
+         }
+         busy = true;
+         this.inFlight = this.sampleOnce().finally(() => {
+            busy = false;
+         });
+      };
+      tick();
+      this.timer = setInterval(tick, this.intervalMs);
    }
+
+   /** Ticks skipped because the previous sample was still in flight. */
+   skippedTicks = 0;
 
    async stop(): Promise<Record<string, Stat>> {
       if (this.timer) clearInterval(this.timer);

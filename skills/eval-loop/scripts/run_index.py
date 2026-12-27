@@ -26,8 +26,8 @@ flips against the previous version's most recent full run. Flips are counted
 only over cases both runs scored with the same `question_sha` and
 `golden_revision`, the rule `flip_table.py` uses. A run with no published
 version (`packageVersion.id` null) is a working copy. It is keyed by the
-`version` its `publisher.json` named (`1.2.0 (unpublished)`), so a server run
-without package versioning still shows one row per version the author bumped
+`version` its `publisher.json` named (`1.2.0 (unpublished)`), so a package
+with no published versions still shows one row per version the author bumped
 to; a run that recorded no version at all appears as `working copy`.
 
 Each version row also carries its most recent query replay: the median and
@@ -85,9 +85,9 @@ def score_of(run: pathlib.Path) -> tuple[int, int]:
 
 
 def experiment_of(package: str | None, main: str | None) -> str | None:
-    """The experiment a run measured: None for the set's own package. An
-    experiment is served as `<package>.<name>` (experiment.py); any other
-    package than the set's is reported by its whole name."""
+    """The other package a run measured: None for the set's own package. One
+    served as `<package>.<name>` is reported as `<name>`, any other by its
+    whole name."""
     if not package or not main or package == main:
         return None
     return package[len(main) + 1:] if package.startswith(main + ".") else package

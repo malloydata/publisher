@@ -44,6 +44,50 @@ def route(source, needs, state="reproduces", **more):
             "fields": [n.split(":")[2] for n in needs], "needs": needs, "state": state, "note": "", **more}
 
 
+class AStoredValue(unittest.TestCase):
+    """The question names "Packers", the route filters the code 'GB', and search returned the code field."""
+    CODE = "dimension:plays:team_code"
+
+    def checked(self, *values_back):
+        items = [{"qid": "q", "question": "How did the Packers do?", "split": "dev", "tries": [{"run": "run-1", "calls": [
+            {"search_targets": [{"target_type": "dimension", "search_text": "team", "example_values": ["Packers"]}],
+             "scopes": []}]}]}]
+        w = values.Workload(set_name="s", version="v", items=items)
+        m = measure_search.measure(items, SUBJECT, w.id, lambda args: {"retrieval": "lexical", "sources": [{
+            "source_info": {"resource_id": {"source": "plays"}}, "entities": [
+                {"entity_id": self.CODE, "matched_targets": [{"search_text": "team"}],
+                 **({"values": [{"value": v, "search_text": "Packers"} for v in values_back]} if values_back else {})}]}]})
+        r = values.Routes(workload_id=w.id, subject_id=SUBJECT.id, content_hash="h", items=[
+            {"qid": "q", "golden_sha": "", "state": "reproduces", "missing": [], "routes": [
+                route("plays", [self.CODE], query="run: plays -> { where: team_code = 'GB' }")]}])
+        sc = score_search.score(m, values.Golden(workload_id=w.id, items=[{"qid": "q"}]), w, routes=r)
+        return sc, diagnose_search.diagnose(sc, m)
+
+    def test_a_field_that_came_back_without_the_value_is_a_finding_beside_a_perfect_search(self):
+        sc, [f] = self.checked("NYG")
+        # The search outcome is what it was; the values are a count of their own.
+        self.assertEqual((sc.items[0]["status"], sc.items[0]["score"]), ("first_search", 1.0))
+        [row] = score_search.need_rows(sc)["search_try"]
+        self.assertEqual([row[k] for k in ("values_needed", "values_returned", "values_missing", "values_unknown")],
+                         [1, 0, f"{self.CODE} = GB (missed)", ""])
+        self.assertIn("Right answers to 1 question filter on 1 stored value: search returned 0 on the field that holds "
+                      "it (1 looked for and not returned", "\n".join(score_search.report_lines(sc)))
+        self.assertEqual((f.need, f.cause, f.code, f.owner), (self.CODE, "value_not_returned", "FILTER-LITERAL", "model"))
+        self.assertEqual(f.items[0]["said"], "the route filters it on 'GB'; the search looked for \"Packers\", and "
+                                             "\"Packers\" matched 'NYG'")
+        self.assertIn("no stored value came back", self.checked()[1][0].items[0]["said"])
+
+    def test_a_value_that_came_back_is_no_finding(self):
+        sc, found = self.checked("NYG", "GB")
+        self.assertEqual(found, [])
+        self.assertEqual(score_search.need_rows(sc)["search_try"][0]["values_returned"], 1)
+
+    def test_the_edit_is_an_index_edit_the_search_check_would_drop(self):
+        from boxes import diagnose_rules as dr
+        self.assertEqual(dr.search_edit_kinds("value_not_returned"), ("index",))
+        self.assertIn("reads which fields came back, not which stored values", dr.search_fixable("value_not_returned"))
+
+
 class Findings(unittest.TestCase):
     def test_a_first_search_that_fell_short_names_the_field_the_search_and_what_came_back(self):
         with tempfile.TemporaryDirectory() as t:

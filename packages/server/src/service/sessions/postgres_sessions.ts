@@ -55,7 +55,7 @@ export function setsCustomSetting(sql: string): boolean {
 }
 
 /** A session that set a custom setting a fresh login would not have. */
-export class CustomSettingLeftError extends Error {
+class CustomSettingLeftError extends Error {
    constructor() {
       super(
          "the session set a custom setting that its reset cannot remove; closed rather than lent again",
@@ -75,7 +75,7 @@ export const METADATA_LOCK_TIMEOUT_MS = 5_000;
  * the database ends it, so one a client abandoned mid-transaction does not
  * hold its locks. Fixed.
  */
-export const IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000;
+const IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000;
 
 /** How long a cancel request may take to send before the session is destroyed anyway. */
 const CANCEL_SEND_TIMEOUT_MS = 2_000;
@@ -89,7 +89,7 @@ const REFUSED_LOGIN = [
    /\(EMAXCONNSESSION\)/,
 ];
 
-export interface PostgresSessionSpec {
+interface PostgresSessionSpec {
    /** What `pg.Client` connects with. */
    clientConfig: ClientConfig;
    /** The connection's session setup (Malloy's `connectionSetup`). */
@@ -107,7 +107,7 @@ export interface PostgresSessionSpec {
  * (the pool's 30 s before the broker), so an address that never answers
  * gives its slot back. Fixed, not a setting.
  */
-export const CONNECT_TIMEOUT_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 30_000;
 
 /** The `statement_timeout` a lane gets from settings; 0 sets none. */
 export function laneStatementTimeoutMs(lane: Lane): number {
@@ -176,7 +176,7 @@ export function laneSettingsSQL(
  * statement running until it next writes to the socket, which a long CTAS
  * may never do; with the check, the backend cancels it within this long.
  */
-export const BUILD_CLIENT_CHECK_INTERVAL_MS = 10_000;
+const BUILD_CLIENT_CHECK_INTERVAL_MS = 10_000;
 
 /**
  * The statement that sets {@link BUILD_CLIENT_CHECK_INTERVAL_MS} on a
@@ -230,11 +230,11 @@ async function reportBuildBackend(client: Client): Promise<void> {
 }
 
 /** The session's own backend: its pid, when it started, and its `application_name`. */
-export const BUILD_BACKEND_SQL =
+const BUILD_BACKEND_SQL =
    "SELECT pid, backend_start::text AS backend_start, application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()";
 
 /** Whether `error`, from a login, is the database or a pooler refusing for lack of connections. */
-export function isRefusedLogin(error: unknown): boolean {
+function isRefusedLogin(error: unknown): boolean {
    const e = error as { code?: unknown; message?: unknown } | undefined;
    if (e?.code === "53300") return true;
    const message = typeof e?.message === "string" ? e.message : "";

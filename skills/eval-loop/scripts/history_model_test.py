@@ -21,6 +21,8 @@ sys.path.insert(0, str(HERE))
 import history_model  # noqa: E402
 import history_server  # noqa: E402
 import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
 
 
 def model_rows(d: pathlib.Path, query: str) -> list[dict]:
@@ -67,9 +69,9 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         REPLAY_ROWS.setdefault((d, r["run_id"]), {"timing": [], "timing_call": []})[table].append(r)
     for run in {r["run_id"] for r in rows}:
         got = REPLAY_ROWS[(d, run)]
-        for f in d.glob(f"{record.PREFIX}measurement_item__{run}.csv"):
+        for f in d.glob(f"{record_schema.PREFIX}measurement_item__{run}.csv"):
             f.unlink()
-        files = [f for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+        files = [f for f in d.glob(f"{record_schema.PREFIX}measurement__*.csv")
                  if any(x["run_id"] == run for x in csv.DictReader(f.open()))]
         first = (got["timing"] or got["timing_call"])[0]
         m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
@@ -77,16 +79,16 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
                   "kind": "latency"})
         made = fixture_values.replay_values(run, got["timing"], got["timing_call"], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
-        for f in [*d.glob(f"{record.PREFIX}replay_call__{run}.csv"), *d.glob(f"{record.PREFIX}scorecard__{run}.csv")]:
+        for f in [*d.glob(f"{record_schema.PREFIX}replay_call__{run}.csv"), *d.glob(f"{record_schema.PREFIX}scorecard__{run}.csv")]:
             f.unlink()
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "measurement_item", run, made["measurement_item"])
-            record.write(d, "scorecard", run, made["scorecard"])
+            record_io.write(d, "measurement_item", run, made["measurement_item"])
+            record_io.write(d, "scorecard", run, made["scorecard"])
             if made["replay_call"]:
-                record.write(d, "replay_call", run, made["replay_call"])
+                record_io.write(d, "replay_call", run, made["replay_call"])
         for f in files:
             kept = list(csv.DictReader(f.open()))
-            record.write_csv(f, record.columns("measurement"), [
+            record_io.write_csv(f, record_schema.columns("measurement"), [
                 {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
         if not files:
             write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind", "target")}])
@@ -99,14 +101,14 @@ def write_confirms(d: pathlib.Path) -> None:
     one map from that shape). Written again on every call over its own files
     (`fx_cf_`), so timings written later are compared too."""
     import fixture_values
-    for f in d.glob(f"{record.PREFIX}*__fx_cf_*.csv"):
+    for f in d.glob(f"{record_schema.PREFIX}*__fx_cf_*.csv"):
         f.unlink()
 
     def rows(t: str) -> list[dict]:
-        if t in record.ROW_KINDS:
-            return [record.as_kind(t, r) for f in sorted(d.glob(f"{record.table_name(t, '')}*.csv"))
-                    for r in csv.DictReader(f.open()) if r.get(record.FROM_TABLE) == t]
-        return [r for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv")) for r in csv.DictReader(f.open())]
+        if t in record_schema.ROW_KINDS:
+            return [record_schema.as_kind(t, r) for f in sorted(d.glob(f"{record_io.table_name(t, '')}*.csv"))
+                    for r in csv.DictReader(f.open()) if r.get(record_schema.FROM_TABLE) == t]
+        return [r for f in sorted(d.glob(f"{record_schema.PREFIX}{t}__*.csv")) for r in csv.DictReader(f.open())]
     replays = {r["run_id"]: r for r in rows("measurement") if r.get("instrument") == "replay"}
     events: dict[str, list[dict]] = {}
     for r in rows("measurement_item"):
@@ -117,7 +119,7 @@ def write_confirms(d: pathlib.Path) -> None:
         for r, made in fixture_values.old_confirms(rows("candidate_run"), replays, events, compared,
                                                    rows("candidate_event")):
             for t, got in made.items():
-                record.write(d, t, f"fx_cf_{r['run_id']}", got)
+                record_io.write(d, t, f"fx_cf_{r['run_id']}", got)
 
 
 def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
@@ -134,8 +136,8 @@ def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):
         for row in rows:
-            n = len(list(d.glob(f"{record.table_name(table, '')}*.csv")))
-            record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
+            n = len(list(d.glob(f"{record_io.table_name(table, '')}*.csv")))
+            record_io.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
 
 
 def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
@@ -157,17 +159,17 @@ def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     got.setdefault(table, []).extend(text)
     same = lambda r, k: (r.get("workflow_run_id"), str(r.get("check_n"))) == (k.get("workflow_run_id"), str(k.get("check_n")))  # noqa: E731
     for k in got.get("check", []):
-        row = record.check_row("check", fixture_values.check_values(
+        row = record_io.check_row("check", fixture_values.check_values(
             k, [r for r in got.get("check_run", []) if same(r, k)], [r for r in got.get("check_split", []) if same(r, k)]))
         name = f"fx_{k.get('workflow_run_id')}_{k.get('check_n')}"
-        record.write_csv(d / f"{record.PREFIX}check__{name}.csv", record.columns("check"), [row])
+        record_io.write_csv(d / f"{record_schema.PREFIX}check__{name}.csv", record_schema.columns("check"), [row])
         held = types.SimpleNamespace(runs=json.loads(row["runs_json"] or "{}"), splits=json.loads(row["splits_json"] or "{}"))
         names = {"workflow_run_id": k.get("workflow_run_id"), "check_n": k.get("check_n")}
         for t, made in (("check_try_run", store.try_runs(held, names, k.get("target") or "")),
                         ("check_try_split", store.try_splits(held, names, k.get("target") or ""))):
-            # Written over its own file (a kind of the stored check_item table: record.MERGED_INTO).
-            record.write_csv(d / f"{record.table_name(t, name)}.csv", record.table_columns(record.MERGED_INTO[t]),
-                             [record.as_stored(t, record.check_row(t, r)) for r in made])
+            # Written over its own file (a kind of the stored check_item table: record_schema.MERGED_INTO).
+            record_io.write_csv(d / f"{record_io.table_name(t, name)}.csv", record_schema.table_columns(record_schema.MERGED_INTO[t]),
+                             [record_schema.as_stored(t, record_io.check_row(t, r)) for r in made])
 
 
 def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
@@ -180,7 +182,7 @@ def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
         runs.setdefault(r["run_id"], []).append({k: "" if v is None else str(v).lower() if isinstance(v, bool)
                                                  else str(v) for k, v in {"target": "t", **r}.items()})
     for run, answers in runs.items():
-        files = [f for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+        files = [f for f in d.glob(f"{record_schema.PREFIX}measurement__*.csv")
                  if any(x["run_id"] == run for x in csv.DictReader(f.open()))]
         m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
                  {"run_id": run, "target": "t", "workflow_run_id": answers[0].get("workflow_run_id", ""),
@@ -191,7 +193,7 @@ def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
             write(d, t, got)
         for f in files:
             kept = list(csv.DictReader(f.open()))
-            record.write_csv(f, record.columns("measurement"), [
+            record_io.write_csv(f, record_schema.columns("measurement"), [
                 {**x, **ANSWER_RUNS[(d, run)]} if x["run_id"] == run else x for x in kept])
         if not files:
             write(d, "measurement", [{k: m[k] for k in ("run_id", "workflow_run_id", "kind")}])
@@ -270,20 +272,20 @@ class WhatTheServerRanked(unittest.TestCase):
             "facet": "derived", "cosine_rank": cr, "bm25": bm, "keyword_rank": kr, "kept": True, "served": served,
             "for_target": served, "picked_by_model": None, "cut_by": cut}
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "measurement", "s1", [{"run_id": f"s-{wf}-base1", "measurement_id": "ms-1", "workflow_run_id": wf,
+            record_io.write(d, "measurement", "s1", [{"run_id": f"s-{wf}-base1", "measurement_id": "ms-1", "workflow_run_id": wf,
                                                    "target": "t", "instrument": "search", "subject_id": "sb-1",
                                                    "content_hash": "c0ffee", "started_at": "2026-12-14T00:00:00+00:00",
                                                    "retrieval_mode": "semantic"}])
-            record.write(d, "scorecard", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t",
+            record_io.write(d, "scorecard", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t",
                                                   "instrument": "search", "subject_id": "sb-1"}])
-            record.write(d, "search_need", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t", "qid": "q",
+            record_io.write(d, "search_need", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t", "qid": "q",
                                                     "need": "measure:observations:site_count", "delivery": "missing"}])
-            record.write(d, "subject_field", "sb1", [{"subject_id": "sb-1", "target": "t", "model_path": "index.malloy",
+            record_io.write(d, "subject_field", "sb1", [{"subject_id": "sb-1", "target": "t", "model_path": "index.malloy",
                                                       "source": "observations", "name": "site_count", "kind": "measure",
                                                       "described": True, "indexed": False,
                                                       "doc": "Number of distinct sites. Valid rows only, never the rest.",
                                                       "rule_sentences": "Valid rows only, never the rest.", "rule_words": "only"}])
-            record.write(d, "search_candidate", "ms1", [
+            record_io.write(d, "search_candidate", "ms1", [
                 cand(1, "measure:sites:site_description_count", 0.5476, 3, 0.8291, 1, True, ""),
                 cand(2, "measure:sites:described_site_count", 0.5645, 2, 0.8174, 2, True, ""),
                 cand(3, "measure:observations:site_count", 0.5671, 1, 0.7184, 5, False, "top_hits")])
@@ -310,10 +312,10 @@ class CandidateStatus(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d)
         cid, wf = "t_2612040721_c1", "t_2612040721"
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf,
+            record_io.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf,
                                                 "target": "t", "kind": "quality", "title": "x"}])
             for i, (ev, day) in enumerate([("open", "01"), ("dropped", "02"), ("reopened", "03")]):
-                record.write(d, "candidate_event", f"{cid}_{i}", [{
+                record_io.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": wf, "target": "t",
                     "at": f"2026-12-{day}T09:00:00+00:00", "event": ev, "reason": ""}])
         (row,) = model_rows(d, "run: candidate_status -> { select: status, last_event_at }")
@@ -369,6 +371,18 @@ class Voided(unittest.TestCase):
 
 
 class Timeline(unittest.TestCase):
+    def test_a_check_in_the_timeline_counts_the_questions_it_could_score(self):
+        # It said "9 and 9 of 15 right" under two tries that each said "9 of 11 right".
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "check", [{"workflow_run_id": "w", "check_n": n, "role": "", "verdict": "VALID", "cases": 15,
+                            "no_golden": k, "passed_a": 9, "passed_b": 9, "at": f"2026-12-10T0{n}:30:00+00:00"}
+                           for n, k in ((1, 4), (2, 1), (3, 0))])
+        got = model_rows(d, "run: timeline -> by_time + { where: what = 'check' }")
+        self.assertEqual([r["detail"] for r in got],
+                         ["9 and 9 of 11 right, 4 questions left out", "9 and 9 of 14 right, 1 question left out",
+                          "9 and 9 of 15 right"])
+
     def test_a_keep_a_later_check_overturned_says_so(self):
         """readthrough T-2: a latency change confirmed, then refused as slower by a later check, read "kept" and
         then "not kept" with nothing between. Its status stays the latest outcome; the timeline carries both, and
@@ -442,11 +456,11 @@ class IncompleteRecord(unittest.TestCase):
 
         def build():
             shutil.rmtree(pkg / "rows", ignore_errors=True)
-            record.local_load(pkg / "rows", sorted(d.glob(f"{record.PREFIX}*.csv"), key=record.name_order))
+            record.local_load(pkg / "rows", sorted(d.glob(f"{record_schema.PREFIX}*.csv"), key=record_io.name_order))
             history_model.main(["--record", "local", "--out", str(pkg / "history.malloy")])
         with contextlib.redirect_stdout(io.StringIO()):
             build()  # complete: it builds
-        (d / f"{record.PREFIX}case__case_1.csv").unlink()  # q2's case row
+        (d / f"{record_schema.PREFIX}case__case_1.csv").unlink()  # q2's case row
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
             build()
         self.assertIn("1 question(s) name a case or golden row that is not stored", str(e.exception))
@@ -551,7 +565,7 @@ BOX_PARTS = {"measurement", "candidate", "workload", "workload_item", "subject",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
              "search_comparisons", "finding_item", "search_try", "try_field",
-             # the shared stored tables a box's kinds of row are read from (record.MERGED_INTO)
+             # the shared stored tables a box's kinds of row are read from (record_schema.MERGED_INTO)
              "call", "call_field"}
 
 
@@ -638,16 +652,16 @@ class WordsInOnePlace(unittest.TestCase):
 
     def homes(self) -> dict[str, dict[str, str]]:
         from boxes.decide_rules import REASON_WORDS
-        return {**{key: getattr(record, name) for key, name in self.LISTS}, "reasons": REASON_WORDS,
-                "kinds": record.KIND_LABEL}
+        return {**{key: getattr(record_schema, name) for key, name in self.LISTS}, "reasons": REASON_WORDS,
+                "kinds": record_schema.KIND_LABEL}
 
     def test_rules_json_carries_each_list_as_its_home_states_it(self):
         rules = json.loads((history_model.TEMPLATE / "rules.json").read_text())
         for key, name in self.LISTS:
-            self.assertEqual(rules[key], getattr(record, name), f"rules.json {key} is not record.{name}")
+            self.assertEqual(rules[key], getattr(record_schema, name), f"rules.json {key} is not record_schema.{name}")
         from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS
         self.assertEqual({k: v["words"] for k, v in rules["reasons"].items()}, REASON_WORDS)
-        self.assertEqual({k["kind"]: k["kind_label"] for k in rules["kinds"]}, record.KIND_LABEL)
+        self.assertEqual({k["kind"]: k["kind_label"] for k in rules["kinds"]}, record_schema.KIND_LABEL)
         self.assertEqual(rules["kept_replayed"], KEPT_REPLAYED_WORDS)
 
     def test_no_model_file_holds_a_second_copy_of_a_list(self):

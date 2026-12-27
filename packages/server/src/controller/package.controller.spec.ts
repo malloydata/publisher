@@ -1275,6 +1275,7 @@ describe("PackageController.getPackageBuildPlan", () => {
          getBuildPlan: () => unknown;
          isBuildPlanUnavailable: () => boolean;
          whenBuildPlanCurrent?: () => Promise<void>;
+         getVersionId?: () => string | undefined;
       },
       replanIfContainersAppeared: (
          pkg: unknown,
@@ -1452,6 +1453,24 @@ describe("PackageController.getPackageBuildPlan", () => {
          status: 409,
          json: { reason: "BUILD_PLAN_UNAVAILABLE" },
       });
+   });
+
+   it("tells a published version to publish again, and a package to reload", async () => {
+      const messageFor = async (versionId: string | undefined) => {
+         const controller = controllerServing({
+            getBuildPlan: () => null,
+            isBuildPlanUnavailable: () => true,
+            getVersionId: () => versionId,
+         });
+         return controller.getPackageBuildPlan("env", "pkg").then(
+            () => "",
+            (e: Error) => e.message,
+         );
+      };
+      expect(await messageFor(undefined)).toContain("Reload the package");
+      const version = await messageFor("1.0.0");
+      expect(version).toContain("publish a new version");
+      expect(version).not.toContain("Reload");
    });
 });
 

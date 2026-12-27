@@ -30,7 +30,7 @@ import { sha256Hex } from "../address/digest";
  * `true`: always on; a package that says so on a server with no LLM does not
  * load. `false`: off.
  */
-export type StageEnabled = "auto" | boolean;
+type StageEnabled = "auto" | boolean;
 
 const RETRIEVAL_KEYS = ["sourceSummary", "prompts", "fcj"] as const;
 const PROMPT_KEYS = [
@@ -39,7 +39,7 @@ const PROMPT_KEYS = [
    "docParts",
    "questions",
 ] as const;
-export type PromptKey = (typeof PROMPT_KEYS)[number];
+type PromptKey = (typeof PROMPT_KEYS)[number];
 const SOURCE_SUMMARY_KEYS = ["enabled"] as const;
 
 /**
@@ -73,7 +73,7 @@ const IGNORED_PROMPT_KEYS: Readonly<Record<string, string>> = {
 };
 
 /** A prompt a package overrides: the text, read at package load. */
-export interface PackagePrompt {
+interface PackagePrompt {
    /** The path as written in publisher.json, for messages. */
    path: string;
    text: string;
@@ -81,7 +81,7 @@ export interface PackagePrompt {
    hash: string;
 }
 
-export interface SourceSummaryConfig {
+interface SourceSummaryConfig {
    enabled: StageEnabled;
 }
 

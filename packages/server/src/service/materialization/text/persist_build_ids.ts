@@ -88,7 +88,7 @@ export function relationReadsGiven(struct: object): boolean {
 }
 
 /** What {@link persistentStructs} found, and whether it read all of `node`. */
-export interface PersistentStructs {
+interface PersistentStructs {
    /** Every struct marked persistent, each once. */
    structs: object[];
    /** The walk stopped at its depth limit, so a struct may be missing. */
@@ -109,7 +109,7 @@ export function persistentStructs(node: unknown): PersistentStructs {
 }
 
 /** {@link persistentStructs} and whether a composite is found, in one walk. */
-export interface StructScan extends PersistentStructs {
+interface StructScan extends PersistentStructs {
    /** A composite source (`compose(...)`) was found, at any depth reached. */
    composite: boolean;
    /**

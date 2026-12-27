@@ -28,7 +28,7 @@ import {
 type ApiConnection = components["schemas"]["Connection"];
 
 /** What the broker needs of a SQL Server connection beyond its config. */
-export interface SqlServerSessionOptions {
+interface SqlServerSessionOptions {
    /** Its own pool sizes (`queryPoolSize`, `buildPoolSize`), over the settings'. */
    poolSizes?: { query?: number; build?: number };
    pooler?: "none" | "transaction";
@@ -185,7 +185,7 @@ export function sqlserverConfigFromEntry(
 }
 
 /** A SQL Server connection's session fields, for the broker. */
-export function sqlserverSessionOptions(
+function sqlserverSessionOptions(
    api: ApiConnection,
    {
       probe = false,

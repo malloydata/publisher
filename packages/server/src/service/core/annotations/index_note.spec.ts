@@ -376,7 +376,7 @@ describe("an `#(index)` note", () => {
 });
 
 describe("the index rule in the annotation scan", () => {
-   it("checks every index note on a field, and leaves a view's outputs alone", () => {
+   it("checks every index note on a field, and refuses one on a query's output, where it is never read (D1)", () => {
       const findings = annotationNearMisses([
          {
             text: "#(index) primary_key",
@@ -393,6 +393,7 @@ describe("the index rule in the annotation scan", () => {
       expect(findings.map((f) => [f.code, f.subject])).toEqual([
          ["index-invalid", "s.a"],
          ["index-values-retired", "s.b"],
+         ["index-invalid", "q.c"],
       ]);
    });
 
