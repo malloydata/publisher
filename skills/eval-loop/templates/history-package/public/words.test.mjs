@@ -2093,6 +2093,10 @@ test('the targets by source keep the newest simulation, one row a source', async
   const rows = [{ domain: 'checklists', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'checklists', simulation_id: 'sim-l-w_x-5', simulated_at: 't' },
     { domain: 'sites', simulation_id: 'sim-l-w_x-1', simulated_at: 't' }, { domain: 'sites', simulation_id: 'sim-l-w_x-5', simulated_at: 't' }]
   assert.deepEqual(newestSimulation(rows).map((r) => [r.domain, r.simulation_id]), [['checklists', 'sim-l-w_x-5'], ['sites', 'sim-l-w_x-5']])
+  // Tables written by hand are simulated later, and are not what the run chooses from.
+  const hand = { domain: 'sites', simulation_id: 'sim-l-w_x-5-hand-tables', simulated_at: 'u' }
+  assert.deepEqual(newestSimulation([hand, ...rows]).map((r) => r.simulation_id), ['sim-l-w_x-5', 'sim-l-w_x-5'])
+  assert.deepEqual(newestSimulation([hand]), [hand])
   assert.deepEqual(newestSimulation([]), [])
 })
 

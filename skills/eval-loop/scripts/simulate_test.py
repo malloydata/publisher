@@ -1155,6 +1155,20 @@ class Main(unittest.TestCase):
         # --label still names the folder outright.
         self.assertEqual(sim.sim_label("perf-01", candidate=True), "sim-perf-01-candidate")
 
+    def test_a_simulation_of_tables_written_by_hand_keeps_the_first_ones_options(self):
+        sims = self.root / "w" / "simulations"
+        tables = self.root / "tables.json"
+        tables.write_text(json.dumps([{"kind": "materialized", "source": "per_order", "rows": 10, "answers": []}]))
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            sim.main(["--set", str(self.set), "--from", "perf-01"])
+            first = {f.name: f.read_text() for f in (sims / "sim-perf-01").iterdir() if f.is_file()}
+            self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--tables", str(tables)]), 0)
+            # A label of the agent's own keeps the ending, which is how R options knows the tables were written by hand.
+            sim.main(["--set", str(self.set), "--from", "perf-01", "--tables", str(tables), "--label", "mine"])
+        self.assertEqual({f.name: f.read_text() for f in (sims / "sim-perf-01").iterdir() if f.is_file()}, first)
+        for name in ("sim-perf-01-hand-tables", "mine-hand-tables"):
+            self.assertIn("per_order", (sims / name / "options.csv").read_text())
+
     def test_stored_results_and_the_pareto_front_are_written_and_can_be_turned_off(self):
         # A slow dashboard tile that calls a view: stored by default, with
         # #(materialize) on the view, which a replay of `run: order_items ->

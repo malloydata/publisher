@@ -1964,6 +1964,44 @@ class OptionMatchTest(ModelRepoBase):
         self.assertIn(said, self.err)
         self.assertIn(said, [r["why"] for r in self.rows("opt_step__") if r["event"] == "ended"])
 
+    def test_tables_written_by_hand_are_stored_beside_the_runs_options_and_not_in_their_place(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        said = "68% of the slow runs read orders, and its access gate allows no table"
+        folders = {n: self.work / "simulations" / n for n in ("sim-1", "sim-1-hand-tables")}
+        for (name, f), source in zip(folders.items(), ("s", "per_day")):
+            f.mkdir(parents=True)
+            option = "fastest" if source == "s" else "per_day copy"
+            (f / "options.csv").write_text(f"option,kind,source,grain\n{option},materialized,{source},\nbaseline,none,,\n")
+            (f / "options.json").write_text(json.dumps({"beyond_fastest": said if source == "s" else ""}))
+            self.R("options", "--simulation", str(f))
+        self.assertIn("the run's options stay sim-1", self.err)
+        self.assertEqual({(r["simulation_id"], r["option"]) for r in self.rows("opt_option__")},
+                         {("sim-1", "fastest"), ("sim-1", "baseline"),
+                          ("sim-1-hand-tables", "per_day copy"), ("sim-1-hand-tables", "baseline")})
+        for resumed in (False, True):
+            if resumed:
+                self.resume()
+            self.assertEqual(self.state()["simulation_id"], "sim-1")
+            # An option of the hand-written tables is opened by naming its simulation, and the refusal says so.
+            self.assertIn("add --simulation sim-1-hand-tables",
+                          self.refused("candidate", "--option", "per_day copy", "--title", "t", "--targets", "w0"))
+        kept = (self.out / "state.json").read_text()
+        self.R("end", "--reason", "nothing_to_do")
+        self.assertIn(said, self.err)
+        # A candidate for the source written by hand is checked against its own simulation, and answers what was said.
+        (self.out / "state.json").write_text(kept)
+        self.R("candidate", "--option", "per_day copy", "--simulation", str(folders["sim-1-hand-tables"]),
+               "--title", "t", "--targets", "w0")
+        self.assertEqual(self.rows("opt_candidate__")[0]["simulation_id"], "sim-1-hand-tables")
+        self.edit("-- a comment\nsource: s is t\n#(materialize)\nsource: other is s -> { group_by: day }\n")
+        self.assertIn("which the option per_day copy did not cost", self.refused(
+            "predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis", "predicted", "--dry-run", "serves"))
+        self.R("reject", "--reason", "other")
+        self.R("end")
+        self.assertNotIn(said, self.err)
+
     def test_a_confirmed_edit_that_adds_a_source_waits_for_a_person_and_can_be_proposed(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")

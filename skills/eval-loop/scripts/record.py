@@ -3246,8 +3246,10 @@ def rebuild_replays(st: State, R: dict[str, list[dict]], events: dict[str, dict[
     if confirm_n:
         st["confirm_n"] = confirm_n
     if R.get("option"):
-        st["simulation_id"] = R["option"][-1].get("simulation_id") or ""
-        st["options_at"] = base_n
+        ran_ = [r.get("simulation_id") or "" for r in R["option"]]
+        proposed = [s for s in ran_ if not hand_tables(s)]
+        if proposed:
+            st["simulation_id"], st["options_at"] = proposed[-1], base_n
     for c in st.cands().values():
         if c.get("kind") != "latency":
             continue
@@ -9369,7 +9371,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             gated_model_check(a, st)
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
-            option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
+            option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True,
+                          simulation=mine.get("simulation") or st.get("simulation_id") or "")
         if mine:
             mine["confirm_again"] = again
         if mine and model_repo(a) and not getattr(a, "candidate_package", None) and not getattr(a, "candidate_version", None):
@@ -11083,18 +11086,20 @@ def cmd_candidate(a) -> int:
         noise = base_pair(st)[0]
         # The option must be one the stored simulation scored (Propose's check
         # on a latency candidate: it writes an option that exists).
-        known = sorted({o.get("option") for o in stored_rows(a, "option")
-                        if o.get("workflow_run_id") == st.wf and o.get("option")
-                        and o.get("simulation_id") == st.get("simulation_id")})
+        ours = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf and o.get("option")]
+        known = sorted({o["option"] for o in ours if o.get("simulation_id") == option_simulation(a, st)})
+        by_hand = "" if a.simulation else next(
+            (o["simulation_id"] for o in reversed(ours) if o["option"] == a.option and hand_tables(o["simulation_id"])), "")
         if a.option not in known:
             raise Refused(f"--option {a.option} is not an option of this workflow run's stored simulation"
-                          + (f" ({st.get('simulation_id')}: {', '.join(known[:12])})" if known else
+                          + (f" ({option_simulation(a, st)}: {', '.join(known[:12])})" if known else
                              ": none is stored yet") + ".",
-                          "R options --simulation <its folder>, then name one of its options in --option")
+                          f"it is one of the tables written by hand in {by_hand}: add --simulation {by_hand}" if by_hand
+                          else "R options --simulation <its folder>, then name one of its options in --option")
         gated_model_check(a, st)
         repo = model_repo(a)
         option_checks(a, st, a.option, getattr(a, "base_tree", None) or (repo_point(repo)["commit"] if repo else None),
-                      finished=False)
+                      finished=False, simulation=option_simulation(a, st))
         again = propose_rules.latency_repeat(a.option, [c for _, c in sorted(st.cands().items(),
                                                                              key=lambda x: int(x[0]))])
         if again:
@@ -11223,7 +11228,7 @@ def cmd_candidate(a) -> int:
                                      "base_commit": starts.get("base_commit") or None,
                                      "base_tree": starts.get("base_tree") or None,
                                      "base_version": st.get("base_version"), "option_id": a.option or "",
-                                     "simulation_id": (st.get("simulation_id") or "") if a.option else "",
+                                     "simulation_id": option_simulation(a, st) if a.option else "",
                                      "base_candidate_id": base_cand or "",
                                      "title": clip("candidate", "title", a.title, one_line=True),
                                      "summary": clip("candidate", "summary", a.what),
@@ -11257,7 +11262,7 @@ def cmd_candidate(a) -> int:
                           **({"curate_check": {**kind_found, "when": "when it was opened"}}
                              if kind == "quality" and kind_found else {}),
                           **({"noise_runs": noise, "workload": (st.get("replay_workloads") or {}).get(base_runs[0]),
-                              "simulation": st.get("simulation_id") or ""}
+                              "simulation": option_simulation(a, st)}
                              if kind == "latency" else {})}
     record_commits(a, st)
     st.cands()[str(n)].update(starts)
@@ -11610,7 +11615,7 @@ def latency_aims(a, st: State, named: list[str]) -> tuple[list[str], str | None]
     except (OSError, ValueError):
         workload = None
     covered = [r.get("query_id") for r in stored_rows(a, "option_query")
-               if r.get("workflow_run_id") == st.wf and r.get("simulation_id") == st.get("simulation_id")
+               if r.get("workflow_run_id") == st.wf and r.get("simulation_id") == option_simulation(a, st)
                and r.get("option") == a.option and str(r.get("covered")).lower() == "true"]
     return propose_rules.latency_aims(named, covered, workload)
 
@@ -11978,7 +11983,7 @@ def read_at(repo: pathlib.Path, tree: str, read) -> dict | None:
         return read(d)
 
 
-def option_checks(a, st: State, option: str, base: str | None, finished: bool) -> None:
+def option_checks(a, st: State, option: str, base: str | None, finished: bool, simulation: str) -> None:
     """Propose's check on a latency edit (propose_rules.option_mismatch): the
     tables it declares, over the model at `base`, are the ones the simulated
     option it names costs. At R candidate the edit may not be made yet, so an
@@ -11986,7 +11991,7 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
     confirm replay). Refuses with what differs."""
     repo = model_repo(a)
     row = next((o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf
-                and o.get("option") == option and o.get("simulation_id") == st.get("simulation_id")), None)
+                and o.get("option") == option and o.get("simulation_id") == simulation), None)
     if not repo or not base or row is None:
         return
     import simulate
@@ -13846,7 +13851,8 @@ def cmd_predict(a) -> int:
     gated_model_check(a, st)
     if a.dry_run == "serves" and oc[1].get("option"):
         # The edit is finished: a table the option did not cost is said now, not after the build.
-        option_checks(a, st, oc[1]["option"], oc[1].get("base_tree") or oc[1].get("base_commit"), finished=True)
+        option_checks(a, st, oc[1]["option"], oc[1].get("base_tree") or oc[1].get("base_commit"), finished=True,
+                      simulation=oc[1].get("simulation") or st.get("simulation_id") or "")
     if model_repo(a):
         record_tree(a, st, oc[1])
     extra = {"dry_run": a.dry_run} if a.dry_run else {}
@@ -16321,9 +16327,23 @@ def miss_code(why: str | None) -> str | None:
     return m[1] if m else None
 
 
+def hand_tables(simulation: str | None) -> bool:
+    """Whether a simulation scored tables an agent wrote (`simulate --tables`), by its name (simulate.sim_label)."""
+    import simulate
+    return str(simulation or "").endswith(simulate.HAND)
+
+
+def option_simulation(a, st: State) -> str:
+    """The simulation `R candidate --option` names an option of: --simulation, else the run's."""
+    return a.simulation.name if getattr(a, "simulation", None) else st.get("simulation_id") or ""
+
+
 def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
     """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster,
-    or a source an access gate allows no table over (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
+    or a source an access gate allows no table over (simulate.beyond_fastest). Empty when it says nothing, its folder is gone, or the run opened a
+    candidate for a source written by hand, which is what it asks for."""
+    if any(hand_tables(c.get("simulation")) for c in st.cands().values()):
+        return ""
     try:
         folder = folder or workdir(a) / "simulations" / str(st["simulation_id"])
         sim = json.loads((folder / "options.json").read_text())
@@ -16333,6 +16353,8 @@ def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
 
 
 def cmd_options(a) -> int:
+    """Store a simulation's options, and make them the run's: the ones `fastest` and R candidate --option mean. Those of
+    tables written by hand (`simulate --tables`) are stored beside the run's, never in their place."""
     st = State.load(a.out)
     st.wf
     src = a.simulation / "options.csv"
@@ -16344,9 +16366,11 @@ def cmd_options(a) -> int:
         raise Refused(f"no options in {src}: the simulation wrote none.",
                       "R exec -- EVAL simulate --from <replay> again and read its report")
     st.take("option_n")
-    st["simulation_id"] = a.simulation.name
-    # The base replay these options were chosen beside (latency_steps).
-    st["options_at"] = int(st.get("replay_n") or 0)
+    by_hand = hand_tables(a.simulation.name)
+    if not by_hand:
+        st["simulation_id"] = a.simulation.name
+        # The base replay these options were chosen beside (latency_steps).
+        st["options_at"] = int(st.get("replay_n") or 0)
     # The replay the options were simulated against: --run, else the one the
     # simulation names (its options.json `from`), else the baseline replay.
     try:
@@ -16398,7 +16422,10 @@ def cmd_options(a) -> int:
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
-          f"({', '.join(names)}), against replay {replay or '(none)'}.", file=sys.stderr)
+          f"({', '.join(names)}), against replay {replay or '(none)'}."
+          + (f" Its tables were written by hand, so the run's options stay {st.get('simulation_id') or '(none stored yet)'}. "
+             f"To open a candidate for one: R candidate --option <name> --simulation {a.simulation.name}" if by_hand
+             else ""), file=sys.stderr)
     if beyond := beyond_fastest(a, st, a.simulation):
         print(f"# {beyond}.", file=sys.stderr)
     return 0
@@ -16969,6 +16996,9 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--targets", default="", help="the qids it targets, comma-separated; latency: the queries it "
                     "is meant to make faster (default: the ones its option is forecast to answer from a table)")
     cd.add_argument("--option", default="", help="latency: the simulated option it writes")
+    cd.add_argument("--simulation", default=None, type=pathlib.Path, metavar="FOLDER",
+                    help="latency: the simulation --option is in, when its tables were written by hand "
+                         "(simulate --tables); default the run's")
     cd.add_argument("--title", default="")
     cd.add_argument("--reopen", default="", metavar="CANDIDATE",
                     help="quality: open a dropped or undecided candidate again, when the keep rule or a "

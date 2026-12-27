@@ -404,7 +404,8 @@ suggests one in a package with an access gate. It then writes its
 tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the
 tables it is built on), and `build_ms` and `build_bytes` (one build's cost).
-Such a table is shown as its own option, never picked unless
+The simulation's name ends in `-hand-tables`, and `R options` stores it beside
+the run's options, never in their place. Such a table is shown as its own option, never picked unless
 `allow_model_changes = true`.
 
 ### Exact coverage under simulated materialization

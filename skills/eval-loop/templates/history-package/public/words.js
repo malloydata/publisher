@@ -1509,6 +1509,8 @@ function rollupNote(b, notes) {
   const slug = (n) => [...new Set(n.grain.map((g) => g.trim()))].sort().map((g) => g.replace(/\W/g, '_')).join('_')
   return tail ? rollups.find((n) => n.source === src && slug(n).startsWith(tail)) : undefined
 }
+/** Option rows without those of tables written by hand (`simulate --tables`, whose folder's name ends so): they are no run's choice. All of them when a run has no other. */
+export const proposedOptions = (rows) => { const own = (rows || []).filter((r) => !String(r.simulation_id ?? '').endsWith('-hand-tables')); return own.length ? own : rows || [] }
 /**
  * The rows of the newest simulation only, one per source: two simulations of one workflow run share its start time, so
  * the simulation's own replay number (`sim-<replay label>`, whose label ends in -<n>) breaks the tie.
@@ -1516,7 +1518,7 @@ function rollupNote(b, notes) {
 export function newestSimulation(rows) {
   const n = (r) => Number(/-(\d+)$/.exec(String(r.simulation_id ?? ''))?.[1] ?? 0)
   const key = (r) => [String(r.simulated_at ?? ''), n(r)]
-  const newest = (rows || []).reduce((best, r) => { const [t, k] = key(r); return !best || t > best[0] || (t === best[0] && k > best[1]) ? [t, k, r.simulation_id] : best }, null)
+  const newest = proposedOptions(rows).reduce((best, r) => { const [t, k] = key(r); return !best || t > best[0] || (t === best[0] && k > best[1]) ? [t, k, r.simulation_id] : best }, null)
   return newest ? rows.filter((r) => r.simulation_id === newest[2]) : []
 }
 /**

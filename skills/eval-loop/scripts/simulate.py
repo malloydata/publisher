@@ -232,13 +232,20 @@ def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list
     return [n for _, n in sorted(out, reverse=True)]
 
 
-def sim_label(from_run: str, candidate: bool = False) -> str:
-    """The default simulation label, and so its folder's name: `sim-` and the
+HAND = "-hand-tables"
+
+
+def sim_label(from_run: str, candidate: bool = False, label: str = "", hand: bool = False) -> str:
+    """The simulation's label, and so its folder's name: `label`, or `sim-` and the
     replay's own name, never the path it was given by (an absolute --from
     made the folder a path under simulations/). A `--candidate` run ends in
     `-candidate`: it simulates the same replay, and under the baseline's
-    name it overwrote the options.json that `R options` had recorded."""
-    return f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
+    name it overwrote the options.json that `R options` had recorded. A
+    `--tables` run (`hand`) ends in HAND for the same reason, under a label
+    of its own too: the ending is how record.py and the app know that its
+    options are not the run's to choose from."""
+    out = label or f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
+    return out + HAND if hand and not out.endswith(HAND) else out
 
 
 CONNECTION_READ = re.compile(r"\b([A-Za-z_]\w*)\.(?:table|sql)\s*\(")
@@ -4927,7 +4934,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
     tier = "dry-run" if a.candidate else "hand" if a.tables else "estimate"
     opts, preds = options(rows, tables, obj, bool(a.candidate))
-    label = a.label or sim_label(a.from_run, bool(a.candidate))
+    label = sim_label(a.from_run, bool(a.candidate), a.label or "", bool(a.tables))
     sim_stuck = [{"qid": r["qid"], "why": "; ".join(r["unmergeable"]),
                   "weighted_ms": r["median_ms"] * (r.get("count") or 1)}
                  for r in rows if r.get("unmergeable") and not r.get("lookup")]

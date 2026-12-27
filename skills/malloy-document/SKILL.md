@@ -55,7 +55,7 @@ dimension:
   store_city is city
 ```
 
-**Index what people say, not a code.** When users ask about "Packers" and `team_code` stores `GB`, tag the team name. An indexed code can return a wrong match: with two-letter country codes indexed, a search for "Canada" returned `US`. Say what the codes mean in the code field's `#(doc)`, and tag it only when people type the code.
+**Index what people say, not a code.** When users ask about "Packers" and `team_code` stores `GB`, tag the team name. An indexed code can return a wrong match: with two-letter country codes indexed, a search for "Canada" returned `US`. When the data stores only codes, add a dimension that spells them out and tag that one: `pick 'Ontario' when 'CA-ON'`, and so on, with `else` the code. In one test over state codes, "New York" returned `US-NY` and about ten unrelated codes; over names, each place returned only itself. Say what the codes mean in the code field's `#(doc)`, and tag it only when people type the code.
 
 **A local index keeps at most 5,000 values per dimension**, the ones on the most rows. A search for a value it left out returns a wrong near match or nothing, never an error. So count the values before you tag:
 
@@ -77,7 +77,7 @@ At 5,000 or fewer, tag the dimension. Over 5,000, use the first of these that fi
    }
    ```
 
-2. **For local work, index a slice.** Filter the source on a given whose default keeps every row, so other queries do not change: `given: REGION :: filter<string> is f''` and `where: region ~ $REGION`. Then list the slice in the server's own `publisher.config.json`, and restart:
+2. **For local work, index a slice.** Do this too when a source is too large to read in 60 seconds, however few values the field has. Filter the source on a given whose default keeps every row, so other queries do not change: `given: REGION :: filter<string> is f''` and `where: region ~ $REGION`. A file that declares a given starts with `##! experimental.givens`. Then list the slice in the server's own `publisher.config.json`, and restart:
 
    ```json
    "retrieval": { "dimensionValues": { "givens": {
@@ -89,9 +89,9 @@ At 5,000 or fewer, tag the dimension. Over 5,000, use the first of these that fi
 
 3. **Raise the limit** in the package's `publisher.json`: `"retrieval": { "fcj": { "valueCap": 20000 } }`. Every value more is read from the database and, with an embedding provider, sent to it. Stay under 100,000, the most rows a query may return by default (`query.maxRows`): a longer read fails and indexes nothing.
 
-One read may take 60 seconds, and all the reads of a build 300 seconds.
+**One read may take 60 seconds, and all the reads of a build 300 seconds.** A field with four values still reads its whole source, so on a very large table it can run out of time and index nothing. Index a slice, as in 2.
 
-**Check what the index holds.** The server log line "Built the search index" lists, under `report.values`, the dimensions that were `cut` at the limit, `skipped` (not read, with the reason and often the fix) and `failed` (out of time or the server was busy: read again later). A source gated by a given is skipped until its values are listed as in 2. Then search for a value you know with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds. Full rules: docs/configuration.md, "Dimension value search".
+**Check what the index holds.** The server log line "Built the search index" lists, under `report.values`, the dimensions that were `cut` at the limit, `skipped` (not read, with the reason and often the fix) and `failed` (out of time or the server was busy: read again later). A source gated by a given, or that filters on one with no default, is skipped until its values are listed as in 2. Then search for a value you know with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds. Full rules: docs/configuration.md, "Dimension value search".
 
 ### Writing Doc Strings for Retrieval
 

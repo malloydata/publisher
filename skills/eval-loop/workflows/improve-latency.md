@@ -330,7 +330,8 @@ person approves it.
    `#(materialize)` where `serving` is `warehouse`, `extract` for `#(extract)`
    where it is `lake`, and either pair under `either`. Then `R exec -- EVAL simulate --set <set> --from <base replay>
    --tables <file>`, `R options --simulation <its folder>`, and `R candidate
-   --option <its option> --title "<what the edit does>"`. A time it cannot forecast reads "not known": that is
+   --option <its option> --simulation <its folder> --title "<what the edit
+   does>"`. The run's own options stay as they are. A time it cannot forecast reads "not known": that is
    no reason to stop.
 3. **Write the source in the copy, with no annotation yet**: `source: <new
    source> is <base> -> { group_by: <the key, and fields with one value per
@@ -363,13 +364,15 @@ share of the slow runs. **Only suggest a new source.** A person writes and merge
 it, and a later run may measure it: a mistake there shows a caller rows that are
 not theirs. A gate that comes through a join has no such way out.
 
-**Predict what each suggested source would save.** Write it in a file as in
-step 2 above: `rows` is what it would hold for every caller, not for one
-given's value, `answers` the slow queries that would move, and `build_ms` the
-slowest of them. Then `R exec -- EVAL simulate --set <set> --from <base replay>
---tables <file>` and `R options --simulation <its folder>`, with no `R
-candidate`. `--tables` replaces the proposals, so compare its line (not
-`fastest`, which leaves it out) with the first simulation's options.
+**Predict what each suggested source would save.** Write them all in one file,
+as in step 2 of "A new source for a shared key". `rows` is what the source would
+hold for every caller, not for one given's value: when you cannot count it, leave
+`rows` out and report no prediction. `answers` is the slow queries that would
+move, and `build_ms` the slowest of them. Then `R exec -- EVAL simulate --set
+<set> --from <base replay> --tables <file>` and `R options --simulation <its
+folder>`, with no `R candidate`. This simulation has a folder of its own and is
+stored beside the run's options, which stay the ones to choose from. Compare the
+source's line (not `fastest`, which leaves it out) with those options.
 
 Say in the reply which source, its share, its prediction, the gate's fields,
 the slow queries that would move, and this checklist. **No script checks the
