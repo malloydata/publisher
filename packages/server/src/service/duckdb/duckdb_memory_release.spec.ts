@@ -11,6 +11,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { logger } from "../../logger";
 import { instanceIdOf, installDuckDBHardClose } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import {
@@ -253,6 +254,24 @@ describe("releaseDuckDBMemory", () => {
          "collected",
          "workers stopped",
       ]);
+   });
+
+   it("logs how long the collection stopped the thread", async () => {
+      let clock = 0;
+      const now = spyOn(performance, "now").mockImplementation(() => clock);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         await releaseDuckDBMemory(
+            deps({ collectGarbage: () => void (clock += 42) }).d,
+         );
+         expect(info).toHaveBeenCalledWith(
+            "Released memory under pressure",
+            expect.objectContaining({ collectionMs: 42 }),
+         );
+      } finally {
+         info.mockRestore();
+         now.mockRestore();
+      }
    });
 
    it("goes on past load workers it could not stop", async () => {

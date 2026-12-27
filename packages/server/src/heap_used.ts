@@ -22,8 +22,9 @@ export const heapUsedBytes: () => number = process.versions.bun
 /**
  * Collect all garbage now, under Bun only. Bun may not collect while little is allocated,
  * so a server that refuses all work keeps what it no longer needs. It stops the thread
- * while it runs: 36 to 86 ms with twelve very large packages loaded. Node needs a flag for
- * it, and collects an idle heap by itself within about a minute.
+ * while it runs: 232 to 594 ms under load on Linux with 2 GiB of memory, and 36 to 86 ms
+ * on a Mac with twelve very large packages loaded. Node needs a flag for it, and collects
+ * an idle heap by itself within about a minute.
  */
 export const collectGarbage: () => void = process.versions.bun
    ? () =>

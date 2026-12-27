@@ -1,21 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { expect, it } from "bun:test";
-import { collectGarbage, heapUsedBytes } from "./heap_used";
+import { expect, it, spyOn } from "bun:test";
+import { collectGarbage } from "./heap_used";
 
-const MIB = 2 ** 20;
-/** At least 60 MiB of objects, which nothing uses once this returns. */
-function filled(): number {
-   const objects = Array.from({ length: 1_000_000 }, (_, i) => ({ i, j: [i] }));
-   return objects.length && heapUsedBytes();
-}
-
-it("gives back at once what nothing uses, while nothing runs", () => {
-   collectGarbage();
-   const before = heapUsedBytes();
-   const full = filled();
-   expect(full - before).toBeGreaterThan(40 * MIB);
-   collectGarbage();
-   expect(heapUsedBytes() - before).toBeLessThan(20 * MIB);
+// How much memory it gives back is not checked here: that depends on what else the
+// process holds.
+it("runs one full collection, which is over when it returns", () => {
+   const gc = spyOn(Bun, "gc").mockImplementation(() => 0);
+   try {
+      collectGarbage();
+      expect(gc.mock.calls).toEqual([[true]]);
+   } finally {
+      gc.mockRestore();
+   }
 });

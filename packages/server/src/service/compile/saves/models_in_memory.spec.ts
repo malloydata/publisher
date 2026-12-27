@@ -62,12 +62,14 @@ describe("the saved models in memory", () => {
    it("does not keep a server short of memory refusing, and reads a dropped model from its save", async () => {
       await Promise.all([textOf(KEY), textOf(OTHER)]);
       const full = cache.size.bytes;
+      const starts = Promise.withResolvers<void>();
       const ends = Promise.withResolvers<void>();
       const reading = models.use([file(OTHER)], async ([model]) => {
+         starts.resolve();
          await ends.promise;
          return model!.saved.text;
       });
-      await Bun.sleep(0);
+      await starts.promise;
       expect(made).toEqual([KEY, OTHER]);
 
       // A server whose memory is the models': idle ones alone put it over its mark.

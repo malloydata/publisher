@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { collectGarbage } from "../../src/heap_used";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import {
    flushDuckDBAllocator,
@@ -196,6 +197,7 @@ describe("memory pressure over versions that the server holds", () => {
          passes++;
          await releaseDuckDBMemory({
             dropIdleModels: () => ({ values: 0, bytes: 0 }),
+            collectGarbage,
             stopIdleLoadWorkers: () => getPackageLoadPool().stopIdleWorkers(),
             flush: flushDuckDBAllocator,
             squeezeTargets: openSqueezeTargets,
