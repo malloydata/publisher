@@ -934,6 +934,12 @@ once, as the review of the PR that lands it on `main`.
    security scans, and the release gates (`Gate (macOS, Windows)`, `Gate (main thread)` and
    `Gate (upgrade)`, `GATE_CHECKS` in `merge-when-green.mjs`) passed on that commit (after the last
    sync merge, dispatch them: `gh workflow run release-gates.yml --ref release/<minor>`).
+   GitHub does not list a dispatched run among a pull request's checks, so `merge-when-green.mjs` reads
+   the gates from the runs of `release-gates.yml` on that commit. Of each gate job the one that started
+   last decides, so re-running one job of an old run renews no other result, and a check of the same name
+   from anywhere else counts for nothing. A gate that a run reused is read from the run that its posted
+   roll-up names, and waits when there is no such roll-up. The image scan must pass on every platform
+   `image-scan.yml` lists.
    `merge-when-green.mjs` refuses the landing otherwise, except for a Mac that
    [never ran](#mac-failures-that-do-not-hold-a-release). That run is the release's gate run: off
    `main` it posts no marks, but it records its result, and the landing commit, which has the tip's
