@@ -559,6 +559,90 @@ describe("a package's extract-bound connection", () => {
       );
    });
 
+   it("takes a .sql() source with another source written into it, whatever the destination's name", async () => {
+      const store = session("store_dest");
+      const at = path.join(tmp, "store");
+      fs.mkdirSync(at);
+      try {
+         await store.runSQL(
+            `ATTACH 'ducklake:${path.join(at, "meta.ducklake").replaceAll("\\", "/")}' AS store (DATA_PATH '${path.join(at, "data").replaceAll("\\", "/")}/')`,
+         );
+         await store.runSQL("CREATE SCHEMA store.extracts");
+         // One that the destination holds and the connection may not read.
+         await store.runSQL("CREATE SCHEMA store.crm");
+         await store.runSQL("CREATE TABLE store.crm.secret AS SELECT 1 AS id");
+         for (const table of ["customers", "orders"]) {
+            await store.runSQL(
+               `CREATE TABLE store.main.${table} AS SELECT 1::BIGINT AS id`,
+            );
+         }
+         const config = new MalloyConfig({ connections: {} });
+         config.wrapConnections(() => ({
+            lookupConnection: async () => store,
+         }));
+         const binder = new ExtractBinder(
+            {
+               packageName: "stored",
+               packagePath: writePackage("stored", { "s.malloy": SALES }),
+            },
+            {
+               ...env,
+               destinations: () => [
+                  { ...destinationConfig, name: "store" } as never,
+               ],
+               destinationConfig: () => config,
+            },
+            async (n) => (n === "credible" ? managed : origin),
+         );
+         const own = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const model = await new Runtime({
+            urlReader: { readURL: async () => "" },
+            connections: { lookupConnection: async () => own },
+         })
+            .loadModel(
+               `source: by_name is credible.table('customers')
+source: given_in is credible.sql("""SELECT id FROM (%{ by_name -> { select: id } })""")`,
+            )
+            .getModel();
+         const givenIn = model._modelDef.contents.given_in as {
+            selectStr?: string;
+            connection?: string;
+         };
+         expect(givenIn.selectStr).toContain("store.main.customers");
+         expect(givenIn.connection).toBe("credible");
+
+         // Held to what the managed connection's own name for them is held to.
+         const errorOf = async (table: string) =>
+            (
+               await own.fetchSchemaForSQLStruct(
+                  {
+                     connection: "credible",
+                     selectStr: `SELECT * FROM ${table}`,
+                  },
+                  {},
+               )
+            ).error;
+         expect(await errorOf("store.main.customers")).toBeUndefined();
+         expect(await errorOf("store.main.orders")).toContain(
+            "the extract target credible.orders",
+         );
+         expect(await errorOf("store.crm.secret")).toContain(
+            "names 'store.crm.secret', which it may not",
+         );
+         const [stored] = own.addresses;
+         expect(await errorOf(`store.extracts.${stored}`)).toBe(
+            (await errorOf(`credible.extracts.${stored}`))!.replace(
+               `credible.extracts.${stored}`,
+               `store.extracts.${stored}`,
+            ),
+         );
+      } finally {
+         await store.close();
+      }
+   });
+
    it("fails a read with no generation bound EXTRACT_AWAITING_BUILD, a typed 409, never reading main or the bare address", async () => {
       await lakeSQL(
          "CREATE OR REPLACE TABLE credible.main.orders AS SELECT 666::BIGINT AS id, 'DECOY' AS name",
