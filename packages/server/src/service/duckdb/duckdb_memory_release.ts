@@ -10,7 +10,9 @@
  * DuckDB keeps what it has read and built up to each instance's
  * `memory_limit`, and on Linux its bundled jemalloc keeps what DuckDB frees
  * until something flushes it. An idle instance gives nothing back on its own.
- * Before DuckDB's own, a pass stops the package-load workers that have no job:
+ * Before DuckDB's own, a pass drops the compiled models that nothing uses: the
+ * queries they are kept for are refused while it runs, and the next one reads
+ * its model from disk. It also stops the package-load workers that have no job:
  * the loads they are kept for are refused while it runs, each holds a JS heap
  * that its idle thread seldom collects, and the next load starts one again.
  * Then two releases, cheapest first:
@@ -77,10 +79,10 @@ const SQUEEZE_MEMORY_LIMIT = "32MB";
 /** The janitor's own `memory_limit`: it holds nothing. */
 const JANITOR_MEMORY_LIMIT = "32MB";
 
-/** Label: action ('periodic_flush'|'flush'|'squeeze'). */
+/** Label: action ('periodic_flush'|'drop_models'|'flush'|'squeeze'). */
 const releases = lazyCounter(
    "publisher_memory_releases_total",
-   "Memory releases. Label: action ('periodic_flush': the process's DuckDB allocator flushed while queries run and once after, governor or not. The rest the memory governor makes under pressure: 'flush': the same allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored).",
+   "Memory releases. Label: action ('periodic_flush': the process's DuckDB allocator flushed while queries run and once after, governor or not. The rest the memory governor makes under pressure: 'drop_models': the compiled models that nothing used dropped from memory, once a pass that found some; 'flush': the same allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored).",
 );
 
 /** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
@@ -588,6 +590,7 @@ export function rotatedPast(
 
 /** What one release pass did. */
 interface MemoryReleaseOutcome {
+   droppedModels: { values: number; bytes: number };
    stoppedLoadWorkers: number;
    flushed: boolean;
    squeeze: SqueezeOutcome;
@@ -595,6 +598,8 @@ interface MemoryReleaseOutcome {
 
 /** What a release pass reaches; injectable for tests. */
 export interface MemoryReleaseDeps {
+   /** Drops the compiled models that nothing uses; answers how many, and the bytes they took. */
+   dropIdleModels(): { values: number; bytes: number };
    /** Stops the package-load workers with no job; answers how many, once they are gone. */
    stopIdleLoadWorkers(): Promise<number>;
    flush(): Promise<void>;
@@ -602,13 +607,15 @@ export interface MemoryReleaseDeps {
 }
 
 /**
- * One release pass: stop the idle package-load workers, flush, squeeze the
- * idle unlocked instances.
+ * One release pass: drop the idle compiled models, stop the idle package-load
+ * workers, flush, squeeze the idle unlocked instances.
  * Counts each release, logs what was released, and never throws.
  */
 export async function releaseDuckDBMemory(
    deps: MemoryReleaseDeps,
 ): Promise<MemoryReleaseOutcome> {
+   const droppedModels = deps.dropIdleModels();
+   if (droppedModels.values > 0) releases().add(1, { action: "drop_models" });
    let stoppedLoadWorkers = 0;
    try {
       stoppedLoadWorkers = await deps.stopIdleLoadWorkers();
@@ -647,11 +654,14 @@ export async function releaseDuckDBMemory(
       releases().add(squeeze.squeezed, { action: "squeeze" });
    }
    const outcome: MemoryReleaseOutcome = {
+      droppedModels,
       stoppedLoadWorkers,
       flushed,
       squeeze,
    };
    logger.info("Released memory under pressure", {
+      droppedModels: droppedModels.values,
+      droppedModelBytes: droppedModels.bytes,
       stoppedLoadWorkers,
       flushed,
       squeezedInstances: squeeze.squeezed,

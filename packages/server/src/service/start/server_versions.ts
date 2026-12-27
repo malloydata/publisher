@@ -17,7 +17,7 @@ import { ModelsInMemory } from "../compile/saves/models_in_memory";
 import { SaveStore } from "../compile/saves/save_store";
 import { emptySavesIfAsked } from "../compile/saves/version_file";
 import { VersionMaker } from "../compile/saves/version_maker";
-import { serverModelCache } from "../model/model_cache";
+import { type ModelCache, serverModelCache } from "../model/model_cache";
 import type { PackageLoadPool } from "../package/load/package_load_pool";
 import type { EnvironmentStore } from "../server_root/environment_store";
 import { environmentKeyOf } from "../core/registry_keys";
@@ -63,17 +63,23 @@ export function holdVersions(
       /** For how long the start waits for what one version reads. */
       timeoutMs: number;
    },
-): { held: HeldVersions; stop(): void } {
+): {
+   held: HeldVersions;
+   /** Drops from memory the compiled models that nothing uses ({@link ModelCache.dropIdle}). */
+   dropIdleModels(): ReturnType<ModelCache["dropIdle"]>;
+   stop(): void;
+} {
    const directory = path.join(store.serverRootPath, PUBLISHER_DATA_DIR, SAVES);
    const maker = new VersionMaker(pool);
    type Environments = Parameters<Parameters<Store["setStartWork"]>[0]>[0];
+   const cache = serverModelCache();
    let environments: Environments | undefined;
    let checks: HeldChecks;
    const held = new HeldVersions({
       directory,
       maker,
       pool,
-      models: new ModelsInMemory(new SaveStore(directory), serverModelCache()),
+      models: new ModelsInMemory(new SaveStore(directory), cache),
       inStore: () => inStore(store.storageManager.getRepository()),
       bind: bindAtStart,
       checks: () => checks,
@@ -138,6 +144,7 @@ export function holdVersions(
    };
    return {
       held,
+      dropIdleModels: () => cache.dropIdle(),
       stop: () => {
          stopped = true;
          stopBinds();

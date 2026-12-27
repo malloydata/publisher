@@ -570,9 +570,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          settings.get("materialization.resumeOnBoot") && !simulationActive(),
    });
    // Under pressure the governor gives memory back before its refusals have
-   // to hold: stop idle load workers, flush, squeeze idle DuckDB instances.
+   // to hold: drop idle compiled models, stop idle load workers, flush, squeeze
+   // idle DuckDB instances.
    memoryGovernor?.setReleaser(() =>
       releaseDuckDBMemory({
+         dropIdleModels: () => versions.dropIdleModels(),
          stopIdleLoadWorkers: async () =>
             (await currentPackageLoadPool()?.stopIdleWorkers()) ?? 0,
          flush: flushDuckDBAllocator,

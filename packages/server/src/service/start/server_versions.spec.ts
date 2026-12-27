@@ -10,9 +10,10 @@ import { afterAll, beforeAll, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseEnvironmentName } from "../core/identity";
+import { parseEnvironmentName, parsePackageName } from "../core/identity";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { withModel } from "../package/load_package";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { VersionRecord } from "../compile/saves/version_record";
@@ -82,6 +83,20 @@ async function boot() {
       parseEnvironmentName("Shop"),
       false,
    );
+   const served = await environment.getPackage(
+      parsePackageName("sales"),
+      false,
+   );
+   const useModel = () => withModel(served, "sales.malloy", () => {});
+   await useModel();
+   // What the memory governor calls. The next request reads the model from its save.
+   expect(versions.dropIdleModels().values).toBeGreaterThan(0);
+   expect(versions.dropIdleModels().values).toBe(0);
+   const makes = spyOn(pool, "makeSaves");
+   await useModel();
+   expect(makes).not.toHaveBeenCalled();
+   makes.mockRestore();
+   expect(versions.dropIdleModels().values).toBeGreaterThan(0);
    const held = environment.heldVersions();
    const contracts = await Promise.all(held.map((each) => each.contract()));
    const one = environment.heldVersion("sales", "1.0.0");

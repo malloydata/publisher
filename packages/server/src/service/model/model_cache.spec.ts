@@ -111,6 +111,21 @@ describe("the cache of what versions share in memory", () => {
       expect(cache.size).toEqual({ values: 0, bytes: 0, maxBytes: 0 });
    });
 
+   it("drops what nothing uses when told to, and reads it again at its next use", async () => {
+      const cache = cacheOf(3);
+      const end = await hold(cache, kept("a"));
+      await use(cache, "b", "c");
+      const { values, bytes } = cache.dropIdle();
+      expect(values).toBe(2);
+      expect(bytes).toBeGreaterThan(0);
+      expect(cache.size.values).toBe(1);
+      expect(cache.dropIdle()).toEqual({ values: 0, bytes: 0 });
+      expect(await inMemory(cache, "a", "b")).toEqual(["a"]);
+      await end();
+      expect(cache.dropIdle().values).toBe(2);
+      expect(cache.size).toMatchObject({ values: 0, bytes: 0 });
+   });
+
    it("keeps one in use, until its last use ends", async () => {
       const cache = cacheOf(1);
       const end = await hold(cache, kept("a"));

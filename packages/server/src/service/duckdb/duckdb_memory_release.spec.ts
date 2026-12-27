@@ -180,6 +180,7 @@ describe("a pass's bounded squeeze", () => {
          target({ id: 1000 + i }),
       );
       const outcome = await releaseDuckDBMemory({
+         dropIdleModels: () => ({ values: 0, bytes: 0 }),
          stopIdleLoadWorkers: async () => 0,
          flush: async () => {},
          squeezeTargets: () => targets,
@@ -192,6 +193,7 @@ describe("releaseDuckDBMemory", () => {
    function deps(overrides: Partial<MemoryReleaseDeps> = {}) {
       let flushes = 0;
       const d: MemoryReleaseDeps = {
+         dropIdleModels: () => ({ values: 0, bytes: 0 }),
          stopIdleLoadWorkers: async () => 0,
          flush: async () => {
             flushes++;
@@ -223,6 +225,29 @@ describe("releaseDuckDBMemory", () => {
       const outcome = await releaseDuckDBMemory(h.d);
       expect(steps).toEqual(["workers stopped", "flushed"]);
       expect(outcome.stoppedLoadWorkers).toBe(3);
+   });
+
+   it("drops the idle compiled models before anything else, on every pass", async () => {
+      const steps: string[] = [];
+      const h = deps({
+         dropIdleModels: () => {
+            steps.push("models dropped");
+            return { values: 2, bytes: 700 };
+         },
+         stopIdleLoadWorkers: async () => {
+            steps.push("workers stopped");
+            return 0;
+         },
+      });
+      const outcome = await releaseDuckDBMemory(h.d);
+      await releaseDuckDBMemory(h.d);
+      expect(outcome.droppedModels).toEqual({ values: 2, bytes: 700 });
+      expect(steps).toEqual([
+         "models dropped",
+         "workers stopped",
+         "models dropped",
+         "workers stopped",
+      ]);
    });
 
    it("goes on past load workers it could not stop", async () => {

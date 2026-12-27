@@ -195,6 +195,7 @@ describe("memory pressure over versions that the server holds", () => {
       governor.setReleaser(async () => {
          passes++;
          await releaseDuckDBMemory({
+            dropIdleModels: () => ({ values: 0, bytes: 0 }),
             stopIdleLoadWorkers: () => getPackageLoadPool().stopIdleWorkers(),
             flush: flushDuckDBAllocator,
             squeezeTargets: openSqueezeTargets,
