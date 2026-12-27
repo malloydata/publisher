@@ -58,3 +58,28 @@ it("tells each kind of change once, and whether a load or a later check found it
    await (await server.loaded()).checkInputs();
    expect(await found()).toEqual(each("load"));
 });
+
+it("says that nothing is served while each source is refused, and no longer once one is not", async () => {
+   const { server } = stand;
+   await server.publish({
+      "m.malloy": "source: o is warehouse.table('orders')",
+   });
+   const found = async () => {
+      const version = await server.loaded();
+      await version.checkInputs();
+      return version
+         .getInputFindings()
+         .map(({ code, phase }): unknown[] => [code, phase]);
+   };
+   const change = (sql: string) =>
+      server.warehouse.runSQL(`ALTER TABLE orders ${sql}`);
+   expect(await found()).toEqual([]);
+   await change("RENAME id TO other");
+   expect(await found()).toEqual([
+      ["load-type-field-missing", "query"],
+      ["load-input-columns-added", "query"],
+      ["load-nothing-servable", "query"],
+   ]);
+   await change("RENAME other TO id");
+   expect(await found()).toEqual([]);
+});

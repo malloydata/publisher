@@ -140,6 +140,33 @@ describe("LiveChecks", () => {
       expect(opens).toBeGreaterThan(0);
    });
 
+   it("tells of a change from the check that finds it to the check that finds it undone, and looks up no reader else", async () => {
+      const fields = [{ name: "k", type: "number" }];
+      const schema = { ...(tableT.schema as object), fields };
+      checks.hold(VERSION, contract({ ...tableT, schema }));
+      let lookups = 0;
+      const told = () =>
+         checks
+            .findings(VERSION, () => {
+               lookups += 1;
+               return ["s"];
+            })
+            .map(({ finding }) => finding.code);
+      const checked = async (sql: string) => {
+         await lake.runSQL(sql);
+         await checks.check(VERSION, connectionOf);
+      };
+      await checked("ALTER TABLE t DROP spare");
+      expect([told(), lookups]).toEqual([[], 0]);
+      await checked("ALTER TABLE t ALTER k TYPE BIGINT");
+      expect(told()).toEqual(["load-type-field-widened"]);
+      await checked("ALTER TABLE t ALTER k TYPE VARCHAR");
+      expect(told()).toEqual(["load-type-field-mismatch"]);
+      lookups = 0;
+      await checked("ALTER TABLE t ALTER k TYPE INTEGER");
+      expect([told(), lookups]).toEqual([[], 0]);
+   });
+
    it("refuses once a check finds the column changed, and permits once it is put back", async () => {
       await lake.runSQL("ALTER TABLE t ALTER k TYPE VARCHAR");
       checks.hold(VERSION, contract(tableT));

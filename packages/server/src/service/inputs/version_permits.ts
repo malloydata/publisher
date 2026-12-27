@@ -141,6 +141,15 @@ export class VersionPermits {
          );
    }
 
+   /** Whether a check found an input broken, by the last one; starts none. */
+   hasBroken(): boolean {
+      const { checks, version } = this.parts;
+      return (
+         checks.standing(version)?.some(({ state }) => state === "broken") ??
+         false
+      );
+   }
+
    get loadedAt(): Date {
       return this.parts.loadedAt();
    }

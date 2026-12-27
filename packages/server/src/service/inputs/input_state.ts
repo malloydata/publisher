@@ -106,6 +106,19 @@ export function findingsOf(
    ]);
 }
 
+/** Whether {@link findingsOf} has nothing to say of an input in this state, whoever reads it. */
+export const saysNothing = ({ verdict, unfinished }: InputState): boolean =>
+   unfinished === undefined &&
+   (verdict.state === "waiting" ||
+      (verdict.state === "bound" &&
+         [
+            verdict.widened,
+            verdict.narrowed,
+            verdict.remapped,
+            verdict.imprecise,
+            verdict.added,
+         ].every((columns = []) => columns.length === 0)));
+
 /** Whether a load's finding says what {@link findingsOf} says from the checks: it is of an input. */
 export const isToldByChecks = ({
    detail,

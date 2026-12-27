@@ -23,7 +23,12 @@ import type { CheckClock } from "./connection_checks";
 import type { FindingDraft } from "./binding_check";
 import type { InputContract, VersionContract } from "./contract";
 import { HeldInputs, keyOf, type VersionKey } from "./held_inputs";
-import { findingsOf, type InputStanding, standingOf } from "./input_state";
+import {
+   findingsOf,
+   type InputStanding,
+   saysNothing,
+   standingOf,
+} from "./input_state";
 import { InputObservations } from "./observations";
 import { isFileToCheck, OwnFiles } from "./own_files";
 import { askPermit, type PermitAnswer, type PermitRequest } from "./permit";
@@ -268,7 +273,11 @@ export class LiveChecks {
       /** Those of them that read it with no declared type. */
       plainReadersOf = readersOf,
    ): FoundAt[] {
-      return (this.states(version) ?? []).flatMap(([input, state, by]) =>
+      // Most inputs say nothing, and `/status` asks at every poll: their readers are not looked up.
+      const telling = (this.states(version) ?? []).filter(
+         ([, state]) => !saysNothing(state),
+      );
+      return telling.flatMap(([input, state, by]) =>
          findingsOf(
             input,
             readersOf(input),

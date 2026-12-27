@@ -3933,11 +3933,16 @@ export class Package implements LoadGatedPackage {
    }
 
    private findingsOfChecks(permits: VersionPermits): LoadFinding[] {
-      const readers = new Map(
-         this.inputReads.map((r) => [inputKey(r.connectionName, r.handle), r]),
-      );
-      const readOf = ({ connectionName, handle }: InputContract) =>
-         readers.get(inputKey(connectionName, handle));
+      let readers: Map<string, (typeof this.inputReads)[number]> | undefined;
+      const readOf = ({ connectionName, handle }: InputContract) => {
+         readers ??= new Map(
+            this.inputReads.map((r) => [
+               inputKey(r.connectionName, r.handle),
+               r,
+            ]),
+         );
+         return readers.get(inputKey(connectionName, handle));
+      };
       const reaches = Object.entries(this.held?.version.listing.reaches ?? {});
       const found = permits.findings(
          (input) => readOf(input)?.sources ?? [],
@@ -3980,7 +3985,6 @@ export class Package implements LoadGatedPackage {
     */
    private nothingServedFinding(): LoadFinding[] {
       if (!this.held) return [];
-      const ofChecks = this.permits ? this.findingsOfChecks(this.permits) : [];
       const found = [
          ...Array.from(this.refusedInputs().values(), ({ at }) => at),
          ...Array.from(
@@ -3989,6 +3993,7 @@ export class Package implements LoadGatedPackage {
          ),
       ].sort();
       if (found.length === 0 || !this.servesNothing()) return [];
+      const ofChecks = this.permits ? this.findingsOfChecks(this.permits) : [];
       return [
          finishFinding(
             nothingServable(),
@@ -4588,7 +4593,7 @@ export class Package implements LoadGatedPackage {
       );
       const { permits } = this;
       const contract = this.getInputContract();
-      if (!permits || !contract) return refused;
+      if (!permits?.hasBroken() || !contract) return refused;
       const broken = permits
          .withStanding(contract.inputs)
          .filter(
