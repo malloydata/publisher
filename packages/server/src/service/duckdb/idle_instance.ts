@@ -7,7 +7,15 @@
  * opens another.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 const IDLE_MS = 5 * 60_000;
+
+/**
+ * Runs `fn` in no query's async context. A timer keeps the context that it is set in, and
+ * with it the compiled model of the query, which no memory limit would count.
+ */
+const outsideQueries = AsyncLocalStorage.snapshot();
 
 export class IdleClose {
    #timer?: ReturnType<typeof setTimeout>;
@@ -23,10 +31,12 @@ export class IdleClose {
    /** Something looks the instance up, or calls it. */
    used(): void {
       clearTimeout(this.#timer);
-      this.#timer = setTimeout(() => {
-         if (this.parts.isNeeded()) this.used();
-         else this.parts.close();
-      }, IDLE_MS);
+      this.#timer = outsideQueries(() =>
+         setTimeout(() => {
+            if (this.parts.isNeeded()) this.used();
+            else this.parts.close();
+         }, IDLE_MS),
+      );
       this.#timer.unref();
    }
 }
