@@ -76,7 +76,7 @@ export class SaveStore {
       value: unknown,
    ): Promise<{ rawBytes: number; fileBytes: number }> {
       const target = this.fileOf(key);
-      const { bytes, rawBytes } = await packSave(key, value);
+      const { bytes, rawBytes } = packSave(key, value);
       await fs.promises.mkdir(this.directory, { recursive: true });
       await whileBusy(() => writeFileDurably(target, bytes));
       return { rawBytes, fileBytes: bytes.length };

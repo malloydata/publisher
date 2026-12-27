@@ -268,7 +268,8 @@ export class MaterializationController {
       if (obj.warehouseReach !== undefined && obj.warehouseReach !== null) {
          throw new BuildInstructionsInvalidError(
             "buildInstructions.warehouseReach was removed: every build is " +
-               "strict, so there is nothing for it to choose; omit it",
+               "strict, and none recomputes a stored upstream from the " +
+               "warehouse, so there is nothing for it to choose",
          );
       }
       // Null is read as absent ("read the bound manifest"), not as an empty ledger:

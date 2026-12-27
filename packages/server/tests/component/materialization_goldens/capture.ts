@@ -16,7 +16,6 @@
  *    findings.
  */
 
-import { runSavesJob } from "../../../src/service/compile/saves/whole_saves";
 import { spyOn } from "bun:test";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import * as fs from "fs";
@@ -105,7 +104,8 @@ function onDisk(packagePath: string, url: string): string | undefined {
 /**
  * Record every overlay handed to `createModelRuntime` while `run` runs: the
  * build plan's companions and build copies, and the served copy's and the
- * variants' generated files. Calls run sequentially in these specs, so what `run`
+ * variants' generated files; and the files of each served-copy pass a load
+ * worker takes instead. Calls run sequentially in these specs, so what `run`
  * triggers is what is recorded.
  */
 export async function recordingOverlays<T>(
@@ -119,21 +119,23 @@ export async function recordingOverlays<T>(
          return original(...args);
       },
    );
-   // Of the models over the stored tables, which a worker saves: here, on this thread.
-   const saves = PackageLoadPool.prototype.makeSaves;
-   const saving = spyOn(
+   const offered = PackageLoadPool.prototype.compileServedCopy;
+   const offThread = spyOn(
       PackageLoadPool.prototype,
-      "makeSaves",
-   ).mockImplementation(function (this: PackageLoadPool, request) {
-      return (request.job as { written?: unknown }).written
-         ? runSavesJob(request.job, request.read)
-         : saves.call(this, request);
+      "compileServedCopy",
+   ).mockImplementation(function (
+      this: PackageLoadPool,
+      ...args: Parameters<typeof offered>
+   ) {
+      const taken = offered.apply(this, args);
+      if (taken) into.addAll(args[0].files, args[0].packagePath);
+      return taken;
    });
    try {
       return await run();
    } finally {
-      saving.mockRestore();
       spy.mockRestore();
+      offThread.mockRestore();
    }
 }
 

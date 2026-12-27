@@ -399,7 +399,7 @@ describe("materialization_metrics", () => {
 
    it("counts serving's binds by scope, outcome and reason", async () => {
       recordManifestBind("bound");
-      recordManifestBind("failed");
+      recordManifestBind("timeout");
       recordSourceBound();
       recordSourceBound();
       recordSourceDeclined("build_plan_unavailable");
@@ -409,7 +409,7 @@ describe("materialization_metrics", () => {
          await bind({ scope: "manifest", outcome: "bound", reason: "none" }),
       ).toBe(1);
       expect(
-         await bind({ scope: "manifest", outcome: "failed", reason: "none" }),
+         await bind({ scope: "manifest", outcome: "timeout", reason: "none" }),
       ).toBe(1);
       expect(
          await bind({ scope: "source", outcome: "bound", reason: "none" }),
@@ -645,7 +645,13 @@ describe("the routing and bind label vocabularies", () => {
 
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {
       expect([...BIND_SCOPES]).toEqual(["manifest", "source"]);
-      expect([...BIND_OUTCOMES]).toEqual(["bound", "declined", "failed"]);
+      expect([...BIND_OUTCOMES]).toEqual([
+         "bound",
+         "declined",
+         "failed",
+         "timeout",
+         "unchanged",
+      ]);
       expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
          "none",
@@ -864,6 +870,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       expect([...REBIND_TRIGGERS]).toEqual([
          "store",
          "lapse",
+         "capability",
          "catalog",
          "retry",
       ]);

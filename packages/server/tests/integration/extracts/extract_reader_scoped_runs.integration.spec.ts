@@ -142,8 +142,8 @@ query: mq is s -> v
             ],
          ],
       });
-      // Its container is missing, so a run of it fails: warned under the query's
-      // own code and name, never persist-not-built on its build source.
+      // Refused after planning (its container is missing): the query's own
+      // code and name, never persist-not-built on its build source.
       expect(
          await x.addPackage("q_container", {
             "m.malloy": `${HEAD}#(materialize) name="nosuch.mq_t"
@@ -152,12 +152,14 @@ query: mq is pg.table('public.orders') -> { group_by: name }
          }),
       ).toBe(undefined);
       const { refused, warnings } = await x.refusals("q_container");
-      expect(refused).toEqual([]);
+      expect(refused.map((r) => r.slice(0, 3))).toEqual([
+         ["mq__query", "container_not_found", "query"],
+      ]);
       expect(warnings.map((w) => w.slice(0, 3))).toEqual([
          ["mq", "materialize-query-not-built", "container_not_found"],
       ]);
       expect(warnings[0][3]).toStartWith(
-         '#(materialize) on query "mq" is not built, since a run that builds it fails: its name= places its table in schema "nosuch"',
+         '#(materialize) on query "mq" is not built, so the query is answered live',
       );
    });
 });

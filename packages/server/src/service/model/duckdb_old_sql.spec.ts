@@ -398,11 +398,13 @@ describe("a package", () => {
          "base.malloy": BASE,
       });
       try {
-         expect(
+         const warnings = () =>
             loaded.pkg
                .getPackageMetadata()
-               .warnings?.filter((w) => w.code === CODE),
-         ).toEqual([AT_BASE] as never);
+               .warnings?.filter((w) => w.code === CODE);
+         expect(warnings()).toEqual([AT_BASE] as never);
+         await loaded.pkg.reloadAllModels({});
+         expect(warnings()).toEqual([AT_BASE] as never);
       } finally {
          await loaded.cleanup();
       }

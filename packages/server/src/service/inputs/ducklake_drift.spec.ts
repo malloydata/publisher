@@ -30,16 +30,17 @@ import { unrecordedAudit } from "../governance/access_record";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
+import { snapshotsChangingTables } from "../materialization";
 import * as schemaReads from "../materialization/run/upstream_schema_read";
 import * as lockdown from "../duckdb/duckdb_lockdown";
-import { ExtractBinder } from "../extracts/extract_binding";
+import {
+   ExtractBinder,
+   ExtractBoundConnection,
+} from "../extracts/extract_binding";
 import { DescribeTimeoutError } from "../extracts/describe_timeout";
-import { environmentOf } from "../../test_helpers/holder_for_specs";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
-import { withModel } from "../package/load_package";
+import { packageFromFolder } from "../package/load_package";
 import type { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
-import * as inputReads from "./read_inputs";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 
 usePackageLoadPool();
@@ -183,33 +184,40 @@ async function load(
    const env = buildEnvironmentMalloyConfig([connection], dir, false, {
       destinations,
    });
+   const destinationEnv = buildEnvironmentMalloyConfig(
+      destinations,
+      join(dir, "destinations"),
+      false,
+      { origin: "storage-destination", environmentName: "env" },
+   );
    const pkg = await packageFromFolder({
       environmentName: "env",
       packageName: "lakeshop",
       packagePath: dir,
       connections: env.malloyConfig,
-      configured: { connections: [connection], destinations },
       ...(versionId ? { versionId } : {}),
-      contract: inputs?.contract,
-      ...(inputs?.check === "later" && { isUnchecked: true }),
+      ...(inputs ? { inputs } : {}),
+      ...(withDestination
+         ? {
+              extracts: {
+                 environmentName: "env",
+                 destinations: () => destinations,
+                 connections: () => [connection],
+                 destinationConfig: () => destinationEnv.malloyConfig,
+                 snapshotsChangingTables,
+              },
+           }
+         : {}),
    });
    loaded.push({
       pkg,
       release: async () => {
          await pkg.releaseConnections();
          await env.releaseConnections();
-         await environmentOf(pkg)!.closeAllConnections();
+         await destinationEnv.releaseConnections();
       },
    });
    return pkg;
-}
-
-/** `contract` as 0.30.x captured it: it says nothing of types that it lacks. */
-function capturedBefore({
-   needsTypes: _,
-   ...contract
-}: VersionContract): VersionContract {
-   return { ...contract, capturedBy: { publisher: "0.30.1" } };
 }
 
 /** The handle the version's contract holds `table` at. */
@@ -223,13 +231,11 @@ function handleOf(table: string): string | undefined {
 }
 
 function run(pkg: Package, query: string) {
-   return withModel(pkg, "lake.malloy", (model) =>
-      model!.runQuery(unrecordedAudit(), {
-         query,
-         filterParams: {},
-         responseShape: "compact",
-      }),
-   );
+   return pkg.getModel("lake.malloy")!.runQuery(unrecordedAudit(), {
+      query,
+      filterParams: {},
+      responseShape: "compact",
+   });
 }
 
 async function refusalOf(pkg: Package, query: string): Promise<string> {
@@ -316,11 +322,15 @@ describe.each([
             "run: customers -> { group_by: name }",
          );
          expect(JSON.stringify(served)).toContain("ann");
+         const verdicts = refused.getInputVerdicts();
          await releaseAll();
 
          await onLake("ALTER TABLE lake.orders ADD COLUMN amount DOUBLE");
-         const healed = await load({ contract });
-         expect(healed.refusedInputCount()).toBe(0);
+         const healed = await load({ contract, previousVerdicts: verdicts });
+         const verdict = [...(healed.getInputVerdicts()?.values() ?? [])].find(
+            (v) => v.handle === handleOf("orders"),
+         );
+         expect(verdict).toMatchObject({ verdict: "bound", reason: "healed" });
          const answer = await run(
             healed,
             "run: orders -> { aggregate: n is count() }",
@@ -354,6 +364,8 @@ describe.each([
    },
 );
 
+const original = ExtractBoundConnection.prototype.uncachedSchemaRead;
+
 describe("a package that extracts into a managed DuckLake connection with a storage destination", () => {
    beforeAll(async () => {
       connection = { ...lakeConnection, managed: true };
@@ -367,46 +379,135 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       connection = lakeConnection;
    });
 
-   it("compiles over its contract, which names no table of the extract's, and checks none", async () => {
+   it("compiles its extract's target from the contract, and leaves its state to the extract binder", async () => {
       setInputCheckModeForTests("enforce");
-      expect(JSON.stringify(contract)).not.toMatch(/orders_x/);
-      const statements: string[] = [];
-      // The class that defines it, which a connection's own inherits.
-      const base = Object.getPrototypeOf(DuckDBConnection.prototype) as Pick<
-         DuckDBConnection,
-         "runSQL"
-      >;
-      const { runSQL } = base;
-      const ran = spyOn(base, "runSQL").mockImplementation(function (
-         this: DuckDBConnection,
-         sql,
-         ...rest
-      ) {
-         statements.push(sql);
-         return runSQL.call(this, sql, ...rest);
-      });
-      let pkg: Package;
-      try {
-         pkg = await load({ contract });
-      } finally {
-         ran.mockRestore();
-      }
-      // The check read the ordinary tables again, and never the target, which is no input.
-      expect(statements.join("\n")).toMatch(/\borders\b/);
-      expect(statements.join("\n")).not.toContain("orders_x");
-      expect(pkg.getInputFindings()).toEqual([]);
-      expect(
-         (pkg.inputsAnswer().inputs ?? [])
-            .filter(({ connectionName }) => connectionName === "lake")
-            .map(({ handle, verdict }) => [handle, verdict])
-            .sort(),
-      ).toEqual(
-         [handleOf("customers"), handleOf("orders")].map((h) => [h, "bound"]),
+      const target = contract.inputs.find((i) =>
+         /^lake\.extracts\.orders_x__x[0-9a-f]+$/.test(i.handle),
       );
-      expect(pkg.refusedInputCount()).toBe(0);
+      // The contract keeps the target's schema for isolation (F-58).
+      expect(target).toBeDefined();
+      // Every fresh read the binding check makes through the extract-bound
+      // connection, by what it asked for.
+      const checked: string[] = [];
+      const read = spyOn(
+         ExtractBoundConnection.prototype,
+         "uncachedSchemaRead",
+      ).mockImplementation(function (
+         this: ExtractBoundConnection,
+         tables: Record<string, string>,
+      ) {
+         checked.push(...Object.values(tables));
+         return original.call(this, tables);
+      });
+      // What the compile reads through it: nothing, the target included.
+      const compiled = spyOn(
+         ExtractBoundConnection.prototype,
+         "fetchSchemaForTables",
+      );
+      const pkg = await load({ contract }).finally(() => read.mockRestore());
+      expect(compiled.mock.calls).toEqual([]);
+      compiled.mockRestore();
+      // The check read the ordinary tables again, and never the target: its
+      // generation, once bound, is what the check reads.
+      expect(checked).toContain("orders");
+      expect(checked).not.toContain("orders_x");
+      // The target is awaiting its build: the check leaves it alone, so no
+      // finding names it and its verdict stays the one it had.
       expect(
-         await refusalOf(pkg, "run: orders_x -> { aggregate: n is count() }"),
-      ).toBe("load-table-unbuilt");
+         pkg
+            .getInputFindings()
+            .filter(
+               (f) =>
+                  (f.detail as { table?: string } | undefined)?.table ===
+                  target!.handle,
+            ),
+      ).toEqual([]);
+      expect(
+         [...(pkg.getInputVerdicts()?.values() ?? [])].find(
+            (v) => v.handle === target!.handle,
+         ),
+      ).toMatchObject({ verdict: "bound", reason: "runtime-default" });
+      expect(pkg.refusedInputCount()).toBe(0);
+   });
+
+   it("starts from the extract findings the last check found, and describes no origin before it serves", async () => {
+      setInputCheckModeForTests("enforce");
+      const read = "run: orders_x -> { aggregate: n is count() }";
+      const describeOrigins = ExtractBinder.prototype.describeOrigins;
+      // Each origin holds a column its copy would compare otherwise.
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockImplementation(async function (this: ExtractBinder) {
+         const found = await describeOrigins.call(this);
+         return (
+            found && {
+               findings: new Map(
+                  [...found.findings.keys()].map((address) => [
+                     address,
+                     [
+                        {
+                           code: "extract-collation-unacknowledged",
+                           message: "lake.orders_x: name",
+                        },
+                     ],
+                  ]),
+               ),
+            }
+         );
+      });
+      try {
+         const first = await load({ contract, check: "later" });
+         expect(describes).not.toHaveBeenCalled();
+         expect(first.inputsAreChecked()).toBe(false);
+         expect(await refusalOf(first, read)).toBe("load-table-unbuilt");
+         first.applyInputCheck(
+            await first.readInputCheck(),
+            new Date(),
+            "load",
+            "recheck",
+         );
+         expect(first.inputsAreChecked()).toBe(true);
+         expect(await refusalOf(first, read)).toBe(
+            "extract-collation-unacknowledged",
+         );
+         describes.mockClear();
+         const next = await load({
+            contract,
+            check: "later",
+            lastCheck: first.inputCheckState()!,
+         });
+         expect(describes).not.toHaveBeenCalled();
+         expect(await refusalOf(next, read)).toBe(
+            "extract-collation-unacknowledged",
+         );
+      } finally {
+         describes.mockRestore();
+      }
+   });
+
+   it("keeps each extract's finding, and is unfinished, when a check cannot describe them", async () => {
+      const pkg = await load({ contract, check: "later" });
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockRejectedValue(new Error("the catalog did not attach"));
+      const check = async () =>
+         pkg.applyInputCheck(
+            await pkg.readInputCheck(),
+            new Date(),
+            "load",
+            "recheck",
+         );
+      try {
+         await check();
+         expect(pkg.inputCheckState()?.checked).not.toEqual([]);
+         expect(pkg.inputCheckUnfinished()).toBe(true);
+      } finally {
+         describes.mockRestore();
+      }
+      await check();
+      expect(pkg.inputCheckUnfinished()).toBe(false);
    });
 
    it("stops describing them when the managed connection does not open in time, and drops what that describe finds later", async () => {
@@ -416,7 +517,7 @@ describe("a package that extracts into a managed DuckLake connection with a stor
          ExtractBinder.prototype,
          "describeOrigins",
       ).mockResolvedValue(undefined);
-      await pkg.checkInputs();
+      await pkg.readInputCheck();
       const binder = describes.mock.contexts[0] as ExtractBinder;
       describes.mockRestore();
       const opens = binder as unknown as {
@@ -444,7 +545,7 @@ describe("a package that extracts into a managed DuckLake connection with a stor
    });
 
    it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {
-      const pkg = await load(undefined, { versionId: "" });
+      const pkg = await load();
       const upstream = await pkg.readUpstreamSchemas(
          [{ connectionName: "lake", table: "lake.main.orders" }],
          "run",
@@ -501,36 +602,23 @@ describe("a table whose column types the catalog does not give", () => {
    ] as const) {
       it(`(${what}) stores nothing in a new publish, and changes nothing in a version published before`, async () => {
          const asked: string[] = [];
-         const told = (readings: Record<string, Reading>, describes: boolean) =>
-            Object.fromEntries(
-               Object.entries(readings).map(([key, reading]) => [
-                  key,
-                  /orders|customers/.test(key)
-                     ? (seen(reading, describes) as Reading)
-                     : reading,
-               ]),
-            );
          const read = spyOn(
             schemaReads,
             "readUpstreamSchemas",
          ).mockImplementation(async (args) => {
             asked.push(...args.tables.map((t) => t.table));
-            return told(await real(args), args.describeUnlisted !== undefined);
+            return Object.fromEntries(
+               Object.entries(await real(args)).map(([key, reading]) => [
+                  key,
+                  /orders|customers/.test(key)
+                     ? (seen(
+                          reading,
+                          args.describeUnlisted !== undefined,
+                       ) as Reading)
+                     : reading,
+               ]),
+            );
          });
-         // What a new publish reads through.
-         const { nativeTypes } = inputReads;
-         const captured = spyOn(inputReads, "nativeTypes").mockImplementation(
-            (...args) => {
-               const reader = nativeTypes(...args);
-               return {
-                  ...reader,
-                  tables: async (tables) => {
-                     asked.push(...tables.map((t) => t.table));
-                     return told(await reader.tables(tables), true);
-                  },
-               };
-            },
-         );
          const state = async (
             inputs?: PackageLoadInputs,
             versionId: string | undefined = "1.0.0",
@@ -553,7 +641,22 @@ describe("a table whose column types the catalog does not give", () => {
             return out;
          };
          try {
-            const published = await state();
+            // Published before 0.31.0, and captured only now.
+            const first = await state();
+            expect(first.address).toEqual([expect.any(String)]);
+            expect(first.refused).toEqual([]);
+            expect(first.contract.needsTypes).toBeUndefined();
+            // One that 0.30.x captured, over the same readings.
+            const later = await state({
+               contract: {
+                  ...first.contract,
+                  capturedBy: { publisher: "0.30.1" },
+               },
+            });
+            expect(later.address).toEqual(first.address);
+            expect(later.refused).toEqual([]);
+
+            const published = await state({ isNewPublish: true });
             expect(published.contract.needsTypes).toBe(true);
             const unversioned = await state(undefined, "");
             const again = await state({ contract: published.contract });
@@ -571,18 +674,11 @@ describe("a table whose column types the catalog does not give", () => {
                      : /Something that lake\.direct_x reads .* For its author: no database gives the column types of "customers.csv" on connection duckdb/,
                );
             }
-            // One that 0.30.x captured, over the same readings.
-            const before = await state({
-               contract: capturedBefore(published.contract),
-            });
-            expect(before.address).toEqual([expect.any(String)]);
-            expect(before.refused).toEqual([]);
             // What the capture read of the extract's table answers a later load.
             expect(published.asked).toContain("customers.csv");
             expect(again.asked).not.toContain("customers.csv");
          } finally {
             read.mockRestore();
-            captured.mockRestore();
          }
       });
    }
@@ -639,7 +735,7 @@ describe.each(["lake", "store"])(
          expect(first.warnings).toEqual([]);
          expect(first.address).toEqual([expect.any(String)]);
          expect(first.live).toMatch(/DECIMAL\(10,2\)/);
-         const published = await planned();
+         const published = await planned({ isNewPublish: true });
          expect(published.address).toEqual(first.address);
          expect(published.warnings).toEqual([]);
 
@@ -652,26 +748,25 @@ describe.each(["lake", "store"])(
 
       it("keeps the address of a version published on 0.30.x", async () => {
          await retype("DECIMAL(10,2)");
-         const published = await planned();
-         expect(published.address).toEqual([expect.any(String)]);
-         const old = capturedBefore(published.contract);
-         if (named !== "lake") {
-            // It read the table at the destination's name.
-            old.upstreamSchemas = Object.fromEntries(
-               Object.keys(old.upstreamSchemas!).map((table) => [
-                  table,
-                  { unread: "not_found" as const },
-               ]),
-            );
-         }
-         const later = await planned({ contract: old });
+         // Captured by a release that read the table at the destination's name.
+         const old = await planned();
+         expect(old.contract.needsTypes).toBeUndefined();
+         const kept = Object.values(old.contract.upstreamSchemas ?? {});
+         expect(kept).toEqual([
+            named === "lake"
+               ? expect.objectContaining({ columns: expect.any(Array) })
+               : expect.objectContaining({ unread: "not_found" }),
+         ]);
+         const later = await planned({
+            contract: { ...old.contract, capturedBy: { publisher: "0.30.1" } },
+         });
+         expect(later.address).toEqual(old.address);
          expect(later.warnings).toEqual([]);
-         if (named === "lake") {
-            expect(later.address).toEqual(published.address);
-         } else {
-            expect(later.address).toEqual([expect.any(String)]);
-            expect(later.address).not.toEqual(published.address);
-         }
+         const again = await planned({ isNewPublish: true });
+         expect(again.address).toEqual(
+            named === "lake" ? old.address : [expect.any(String)],
+         );
+         if (named !== "lake") expect(again.address).not.toEqual(old.address);
       });
    },
 );

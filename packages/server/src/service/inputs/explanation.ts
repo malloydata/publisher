@@ -11,24 +11,15 @@
  */
 
 import { getDialect } from "@malloydata/malloy";
-import { findingWording } from "../../finding_wording";
 import { redactSecrets } from "../../redaction";
 import { affectedFields, columnKey } from "./affected_fields";
-import {
-   declaredProblemCode,
-   type FindingDraft,
-   missingNotes,
-   ONE_NAME_WHY,
-   USER_TYPE_CODES,
-} from "./binding_check";
-import type { ContractRelease, InputContract } from "./contract";
+import { type FindingDraft, ONE_NAME_WHY } from "./binding_check";
+import type { InputContract } from "./contract";
 import type { BrokenColumn, Finding } from "./judge";
 
 /** An input the judge found broken. */
 export interface BrokenInput {
    input: InputContract;
-   /** The release that captured the contract. */
-   capturedBy?: ContractRelease;
    finding: Finding;
    /** When its schema last changed, as far as checks have seen. */
    changedAt?: Date;
@@ -41,80 +32,23 @@ type AffectedField = NonNullable<FindingDraft["fields"]>[number];
 type CallerFinding = Omit<FindingDraft, "detail"> &
    Required<Pick<FindingDraft, "fixedBy">>;
 
-/**
- * The operator's part, about the source `sourceName` that reads the input: a
- * finding for the columns that are gone, and another for those of another type.
- */
-export function operatorFindings(
-   broken: BrokenInput,
-   sourceName: string,
-): FindingDraft[] {
-   const { finding } = broken;
-   if (finding.kind !== "columns") return [operatorFinding(broken, sourceName)];
-   const isGone = ({ found }: BrokenColumn) => found === undefined;
-   return [
-      finding.columns.filter(isGone),
-      finding.columns.filter((column) => !isGone(column)),
-   ].flatMap((columns) =>
-      columns.length === 0
-         ? []
-         : [
-              operatorFinding(
-                 { ...broken, finding: { kind: "columns", columns } },
-                 sourceName,
-              ),
-           ],
-   );
-}
-
+/** The operator's part, about the source `sourceName` that reads the input. */
 export function operatorFinding(
-   { input, finding, capturedBy }: BrokenInput,
+   { input, finding }: BrokenInput,
    sourceName: string,
 ): FindingDraft {
    const { fixedBy: _, ...said } = saidOf(finding, sourceName);
    return {
       ...said,
-      why: [
-         said.why,
-         ...differences(finding),
-         ...notesOfGone(input, finding, capturedBy),
-      ].join(" "),
+      why: [said.why, ...differences(finding)].join(" "),
       detail: {
          ...operatorDetail(input),
          ...(finding.kind === "columns"
             ? { tableColumns: finding.columns.map((c) => c.name) }
             : {}),
-         ...(input.origin === "declared" ? compilerCodeOf(said.code) : {}),
       },
    };
 }
-
-/** Malloy's own code for a column that a declared type names and `code` is about. */
-function compilerCodeOf(code: string): { compilerCode?: string } {
-   const compilerCode = USER_TYPE_CODES.find(
-      (each) => declaredProblemCode(each) === code,
-   );
-   return compilerCode ? { compilerCode } : {};
-}
-
-/** What its author can write where SQL on DuckDB lost columns. It names none of them. */
-export const notesOfGone = (
-   input: InputContract,
-   finding: Finding,
-   capturedBy: ContractRelease | undefined,
-): string[] => {
-   const gone =
-      finding.kind === "columns"
-         ? finding.columns.filter(({ found }) => found === undefined)
-         : [];
-   return gone.length === 0
-      ? []
-      : missingNotes(
-           input,
-           gone.map(({ name }) => name),
-           capturedBy,
-        );
-};
 
 /** What only the operator is told of `input`: where it is, with no credential that a path holds. */
 export function operatorDetail(
@@ -293,23 +227,6 @@ function saidOf(
             fixedBy: "data_owner",
             message: `An input of source ${sourceName} is gone, or this login may no longer read it.`,
             why: "Put the table back or let the login read it, or publish a new version of the package that does not read it.",
-         };
-      case "sql_refused":
-         return {
-            ...said,
-            cause: "origin",
-            code: "load-sql-refused",
-            fixedBy: "author",
-            ...findingWording("load-sql-refused", sourceName),
-         };
-      case "refused_before":
-         return {
-            ...said,
-            cause: finding.cause,
-            code: finding.code,
-            fixedBy: "operator",
-            message: `An input of source ${sourceName} was refused before the server was upgraded, and no check has read it since.`,
-            why: "The next check that reads the input decides. If none can, let the connection's login read it, or publish a new version of the package.",
          };
       case "connection_removed":
          return {

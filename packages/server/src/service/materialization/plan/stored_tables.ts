@@ -26,7 +26,6 @@ import {
 } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { components } from "../../../api";
-import { sha256Hex } from "../../address/digest";
 import type { StoredTableFacts } from "../../address/stored_facts";
 import {
    indexFreshnessFactsOf,
@@ -49,7 +48,6 @@ import type {
 } from "../domain/index_upstreams";
 import type { PackagePlan } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
-import type { StringReads } from "../domain/string_reads";
 import {
    modelsOfTables,
    type ExtractReaderStoredSource,
@@ -63,7 +61,7 @@ import {
    type UpstreamSchemaReading,
    type UpstreamTable,
 } from "../domain/upstream_schemas";
-import { addressSQL, type Untextable } from "./addressing";
+import type { Untextable } from "./addressing";
 import {
    addAccessReads,
    collectModelBuildPlan,
@@ -91,11 +89,7 @@ import {
    planModelPersistedQueries,
    planModelPersistedViews,
 } from "./persisted_view";
-import {
-   collectPlanDiagnostics,
-   reportPlanFailedOnModel,
-} from "./plan_diagnostics";
-import { reachingSources, type ReachingSource } from "./string_reads";
+import { collectPlanDiagnostics } from "./plan_diagnostics";
 import { storedTableFactsOf } from "./text_addresses";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
 
@@ -103,7 +97,6 @@ export {
    type RefusingDeclaration,
    refusingDeclarations,
 } from "./refusing_declarations";
-export { type ReachingSource, stringReadsOf } from "./string_reads";
 
 type FilePlanArgs = Omit<Parameters<typeof modelPlanArgs>[0], "malloyModel">;
 type PackageWarning = components["schemas"]["PackageWarning"];
@@ -155,12 +148,6 @@ export interface StoredTables {
     * No notebook is read, for none declares a stored table.
     */
    primaryKeys: Record<string, string>;
-   /**
-    * How to learn from a database how it compares the strings of each source that
-    * reaches a stored table, by sourceID. A dialect that has nothing to ask of a
-    * source is not in it.
-    */
-   strings: StringReads[];
    /** What a gate reads through a join that a table holds. */
    warnings: PackageWarning[];
 }
@@ -175,8 +162,6 @@ interface StoredTable {
     * `dependsOn` of the plan's builds also names a join that only a read applies.
     */
    builtOver?: string[];
-   /** The digest of its SQL, where a table on another connection has the same. */
-   sharedSql?: string;
    /** Where its `name=` puts it, which must exist before a build. */
    target?: TargetContainer;
    /** The datasets a BigQuery build reads, which must be in one location. */
@@ -187,10 +172,7 @@ interface StoredTable {
 interface EntryPoint {
    modelPath: string;
    name: string;
-   /**
-    * The sourceIDs it reads of those the plan stores or refuses, of the rollups'
-    * bases, and of the sources that the stored views and queries run on.
-    */
+   /** The sourceIDs it reads of those the plan stores or refuses, and of the rollups' bases. */
    reads: string[];
    /** A row-level access rule stands on it. */
    gated: boolean;
@@ -208,8 +190,6 @@ interface TableReader {
    name: string;
    /** Absent on a query. */
    sourceID?: string;
-   /** The source that a stored query runs on. Absent: the query declares it in place. */
-   runsOn?: { sourceID: string; sourceName: string };
    /** The sourceIDs of those rollups, views or the query, of the plan's tables. */
    tables: string[];
 }
@@ -247,14 +227,12 @@ export class StoredTablesPlanner {
    readonly diagnostics: PlanDiagnostic[] = [];
    /** Every table whose types `finish` asked for. */
    readonly asked: AskedTable[] = [];
-   /** Once `finish` ends: the sources that `strings` is made of. */
-   reaching: readonly ReachingSource[] = [];
 
    /** Nothing of `file` is kept when this throws. */
    async add(file: PlannedFile): Promise<void> {
       const own: BuildPlanParts = emptyBuildPlanParts();
       const malloyModel = await file.materializer.getModel();
-      await this.naming(file.modelPath, () =>
+      await collectPlanDiagnostics(this.diagnostics, () =>
          collectModelBuildPlan(own, {
             ...modelPlanArgs(
                { ...file, malloyModel },
@@ -272,36 +250,11 @@ export class StoredTablesPlanner {
       });
    }
 
-   /** `plan`, whose failure is told with the file that it failed on. */
-   private naming<T>(
-      modelPath: string,
-      plan: () => T | Promise<T>,
-   ): Promise<T> {
-      return collectPlanDiagnostics(this.diagnostics, async () => {
-         try {
-            return await plan();
-         } catch (error) {
-            reportPlanFailedOnModel(modelPath);
-            throw error;
-         }
-      });
-   }
-
    /** The file at `path` has no model, so its sources are left out. */
    leaveOut(path: string): void {
       this.parts.omittedSources.push(
          ...refusedFileOmissions(compileURL(path).href),
       );
-   }
-
-   /** Only a table's refusal reads them, and to find them walks every model. */
-   private async readAccess(): Promise<void> {
-      if (Object.keys(this.parts.tables).length === 0) return;
-      for (const { modelPath, malloyModel } of this.files) {
-         const own = emptyBuildPlanParts();
-         await this.naming(modelPath, () => addAccessReads(own, malloyModel));
-         mergeBuildPlanParts(this.parts, own);
-      }
    }
 
    async finish(given: {
@@ -319,9 +272,16 @@ export class StoredTablesPlanner {
       addressFilesOf(
          models: readonly string[],
       ): Promise<Omit<StoredAddressPort, "connectionIdentity">>;
-   }): Promise<Omit<StoredTables, "strings">> {
+   }): Promise<StoredTables> {
       const { parts, files } = this;
-      await this.readAccess();
+      // Only a table's refusal reads them, and to find them walks every model.
+      if (Object.keys(parts.tables).length > 0) {
+         for (const { malloyModel } of files) {
+            const own = emptyBuildPlanParts();
+            addAccessReads(own, malloyModel);
+            mergeBuildPlanParts(parts, own);
+         }
+      }
       const names = [...new Set(parts.builds.map((b) => b.connectionName))];
       const connections = new Map(
          names.map((name) => [
@@ -403,32 +363,6 @@ export class StoredTablesPlanner {
          const rollups = Object.entries(plan.tables).flatMap(([id, table]) =>
             table.rollup ? [[id, table.rollup.baseSourceID] as const] : [],
          );
-         const readers = readersOf(modelDefs, finished.tables);
-         const { names: readBy, ...reads } = readsOf(files, {
-            modelDefOf,
-            declaredSource,
-            known: new Set([
-               ...Object.keys(finished.tables),
-               ...Object.keys(plan.plan?.refusedSources ?? {}),
-               ...rollups.flatMap(([, base]) => base ?? []),
-               ...readers.flatMap(
-                  ({ sourceID, runsOn }) => sourceID ?? runsOn?.sourceID ?? [],
-               ),
-            ]),
-         });
-         this.reaching = reachingSources(files, [
-            ...readers,
-            ...readBy.map(({ reads, ...at }) => ({
-               ...at,
-               tables: [
-                  ...reads.filter((id) => id in finished.tables),
-                  ...rollups.flatMap(([id, base]) =>
-                     base !== undefined && reads.includes(base) ? id : [],
-                  ),
-               ],
-            })),
-         ]);
-         const sharedSql = sqlOnTwoConnections(parts.tables);
          return {
             connections: names.sort(),
             plan,
@@ -441,9 +375,6 @@ export class StoredTablesPlanner {
                      {
                         address: facts[id]!,
                         ...(authorSql !== undefined ? { authorSql } : {}),
-                        ...(sharedSql.has(id) && {
-                           sharedSql: sharedSql.get(id),
-                        }),
                         ...(builtOver.has(id) && {
                            builtOver: builtOver.get(id),
                         }),
@@ -485,8 +416,16 @@ export class StoredTablesPlanner {
                plan.plan,
                plan.freshnessFacts,
             ),
-            ...reads,
-            readers,
+            ...readsOf(files, {
+               modelDefOf,
+               declaredSource,
+               known: new Set([
+                  ...Object.keys(finished.tables),
+                  ...Object.keys(plan.plan?.refusedSources ?? {}),
+                  ...rollups.flatMap(([, base]) => base ?? []),
+               ]),
+            }),
+            readers: readersOf(modelDefs, finished.tables),
             primaryKeys: primaryKeysOf(modelDefs, finished.tables),
             warnings: gateJoinFreshnessWarnings(
                { eligibleEntityIds, refused },
@@ -497,35 +436,6 @@ export class StoredTablesPlanner {
          };
       });
    }
-}
-
-/** By sourceID, the digest of each table's SQL that a table on another connection has too. */
-function sqlOnTwoConnections(
-   tables: BuildPlanParts["tables"],
-): Map<string, string> {
-   const entries = Object.entries(tables);
-   const found = new Map<string, string>();
-   if (new Set(entries.map(([, t]) => t.source.connectionName)).size < 2) {
-      return found;
-   }
-   const connectionsOf = new Map<string, Set<string>>();
-   for (const [id, { source, target }] of entries) {
-      let sql: string;
-      try {
-         sql = sha256Hex(addressSQL(source, target));
-      } catch {
-         // Malloy has no key for a source with no SQL.
-         continue;
-      }
-      found.set(id, sql);
-      connectionsOf.set(
-         sql,
-         (connectionsOf.get(sql) ?? new Set()).add(source.connectionName),
-      );
-   }
-   return new Map(
-      [...found].filter(([, sql]) => connectionsOf.get(sql)!.size > 1),
-   );
 }
 
 function primaryKeysOf(
@@ -563,14 +473,11 @@ function readersOf(
       const queries = planModelPersistedQueries(modelDef).plans;
       return Object.entries(modelDef.contents).flatMap(([name, entry]) => {
          const sourceID = isSourceDef(entry) ? entry.sourceID : undefined;
-         const stored =
-            entry.type === "query"
-               ? queries.filter((q) => q.queryName === name)
-               : [];
-         const runsOn = stored.find((q) => q.sourceID !== undefined);
          const ids =
             entry.type === "query"
-               ? stored.map((q) => q.buildSourceID)
+               ? queries
+                    .filter((q) => q.queryName === name)
+                    .map((q) => q.buildSourceID)
                : sourceID === undefined
                  ? []
                  : [
@@ -588,12 +495,6 @@ function readersOf(
                  modelPath,
                  name,
                  ...(sourceID !== undefined && { sourceID }),
-                 ...(runsOn && {
-                    runsOn: {
-                       sourceID: runsOn.sourceID!,
-                       sourceName: runsOn.sourceName!,
-                    },
-                 }),
                  tables: held,
               };
       });
@@ -613,11 +514,8 @@ function readsOf(
       ): { struct: object; modelDef: ModelDef } | undefined;
       known: ReadonlySet<string>;
    },
-): Pick<StoredTables, "entryPoints" | "reached"> & {
-   /** What each name of a file reads, exported or not. */
-   names: { modelPath: string; name: string; reads: string[] }[];
-} {
-   if (known.size === 0) return { entryPoints: [], reached: {}, names: [] };
+): Pick<StoredTables, "entryPoints" | "reached"> {
+   if (known.size === 0) return { entryPoints: [], reached: {} };
    const reachOf = (struct: object, modelDef: ModelDef) =>
       reachableSourceIDs(
          isSourceDef(struct as SourceDef)
@@ -656,14 +554,10 @@ function readsOf(
       );
    };
    const reached: Record<string, string[]> = {};
-   const every: ReturnType<typeof readsOf>["names"] = [];
    const entryPoints = files.flatMap(({ modelPath, exports }) => {
       const modelDef = modelDefOf(modelPath)!;
       const names = namesOf(modelPath);
       const all = new Set([...names.values()].flatMap(({ reads }) => reads));
-      for (const [name, { reads }] of names) {
-         every.push({ modelPath, name, reads });
-      }
       if (all.size > 0) reached[modelPath] = [...all].sort();
       return exports.flatMap((name) => {
          const one = names.get(name);
@@ -681,5 +575,5 @@ function readsOf(
          };
       });
    });
-   return { entryPoints, reached, names: every };
+   return { entryPoints, reached };
 }

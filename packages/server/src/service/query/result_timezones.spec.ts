@@ -38,7 +38,6 @@ async function timestamps(
 ): Promise<Record<string, { value: string; timezone?: string }>> {
    const result = await runtime.loadModel(MODEL).loadQuery(query).run();
    const { wrapped, timezones } = serializeWithinCaps(result, {
-      sql: "SELECT 1",
       maxRows: 100,
       maxBytes: 1_000_000,
       source: "model_query",
@@ -229,7 +228,6 @@ describe("the zone _columns gives a timestamp", () => {
          .loadQuery("run: denver -> { group_by: ts }")
          .run();
       const caps = {
-         sql: "SELECT 1",
          maxRows: 100,
          maxBytes: 1_000_000,
          source: "model_query",

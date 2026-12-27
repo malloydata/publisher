@@ -27,7 +27,6 @@ import {
    type LoadedFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const day = (offset: number) =>
    new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
@@ -213,7 +212,7 @@ describe("stored relations that read the current time, by route", () => {
    // the backstop then declines an access decision over it on its own, with
    // the plan-time refusals and the given-reading decline out of the way.
    it("marks a persisted view's and query's table as of its build, and declines an access decision over it", async () => {
-      const model = (await heldModel(fixture.pkg, "m.malloy"))! as unknown as {
+      const model = fixture.pkg.getModel("m.malloy")! as unknown as {
          pinNow(): Pinned;
          persistedViews: PersistedViewServe;
          persistedQueries: PersistedQueryServe;

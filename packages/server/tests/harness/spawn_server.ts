@@ -237,8 +237,6 @@ interface SpawnServerOptions {
    /** Written verbatim to the root's `publisher.config.json`, for a file that must not parse. */
    configText?: string;
    args?: string[];
-   /** A module that Bun loads into the server's process before the server. */
-   preload?: string;
    /** The process cwd, where `.mcp.json` would land. Defaults to packages/server. */
    cwd?: string;
    restPort?: number;
@@ -345,19 +343,11 @@ function launch(
    })) {
       if (value !== undefined) env[key] = value;
    }
-   const proc = spawn(
-      "bun",
-      [
-         ...(options.preload ? ["--preload", options.preload] : []),
-         SERVER_ENTRY,
-         ...(options.args ?? []),
-      ],
-      {
-         cwd: options.cwd ?? SERVER_DIR,
-         env,
-         stdio: ["ignore", "pipe", "pipe"],
-      },
-   );
+   const proc = spawn("bun", [SERVER_ENTRY, ...(options.args ?? [])], {
+      cwd: options.cwd ?? SERVER_DIR,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+   });
    let all = "";
    let err = "";
    let out = "";

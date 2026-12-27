@@ -6,171 +6,81 @@
  * operator: the judge's verdict, how old it is, and why the last check did
  * not finish.
  *
- * Pure: the checker's state goes in. It reads nothing and starts no check.
+ * Pure: the contract, what checks have seen and the settings of the moment go
+ * in. It reads nothing and starts no check.
  */
 
 import type { components } from "../../api";
 import { databaseBusyMarker } from "../../errors";
 import { isAccessDenied } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
-import { findingWording } from "../../finding_wording";
-import { type FindingDraft, remappedWhy } from "./binding_check";
-import type { InputState } from "./checker";
+import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
+import type { FindingDraft } from "./binding_check";
 import type { ContractRelease, InputContract } from "./contract";
-import type { Tolerated } from "./judge";
-import { operatorDetail, operatorFindings } from "./explanation";
+import { operatorDetail, operatorFinding } from "./explanation";
+import { type ConnectionNow, judge } from "./judge";
+import type { InputObservations } from "./observations";
 
 type InputRow = components["schemas"]["PackageInput"];
 
-/** How an input of a held version stands, as `GET …/inputs` says it. */
-export type InputStanding = Pick<
-   InputRow,
-   | "connectionName"
-   | "handle"
-   | "state"
-   | "overdue"
-   | "checkedAt"
-   | "changedAt"
-   | "columns"
-> & {
-   /** Bound now, and refused by a check since the version was loaded. */
-   healed?: true;
-};
+/** What `…/inputs` adds to an input's row, beside its `findings`. */
+type InputState = Required<Pick<InputRow, "state" | "overdue">> &
+   Pick<InputRow, "checkedAt" | "changedAt" | "columns">;
 
-/** `state` of `input`, for an operator. */
-export function standingOf(
-   { connectionName, handle }: InputContract,
-   { verdict, overdue, checkedAt, changedAt }: InputState,
-): InputStanding {
+/** The state of `input`, which the sources `readers` read, and its findings. */
+export function inputStateOf(
+   input: InputContract,
+   readers: readonly string[],
+   seen: ReturnType<InputObservations["seen"]>,
+   connection: ConnectionNow,
+   /** A check that began before this is overdue. */
+   overdueBefore: Date,
+   /** The release that captured the contract; undefined, one before 0.26.0. */
+   capturedBy: ContractRelease | undefined,
+): InputState & { findings: FindingDraft[] } {
+   // Its files are the version's own, and never change.
+   if (input.connectionName === PACKAGE_SANDBOX_CONNECTION) {
+      return { state: "bound", overdue: false, findings: [] };
+   }
+   const verdict = judge(input, seen, connection, capturedBy);
+   // What was seen under other settings, or by another reader, says nothing now.
+   const counted =
+      seen &&
+      "identity" in connection &&
+      seen.connectionIdentity === connection.identity &&
+      seen.readerVersion === connection.readerVersion
+         ? seen
+         : undefined;
+   const { checkedAt, changedAt } = counted ?? {};
    const finding = verdict.state === "broken" ? verdict.finding : undefined;
    return {
-      connectionName,
-      handle,
       state: verdict.state,
-      overdue: overdue === true,
+      overdue: checkedAt !== undefined && checkedAt < overdueBefore,
       ...(checkedAt ? { checkedAt: checkedAt.toISOString() } : {}),
-      ...(checkedAt && changedAt ? { changedAt: changedAt.toISOString() } : {}),
+      ...(changedAt ? { changedAt: changedAt.toISOString() } : {}),
       ...(finding?.kind === "columns"
          ? {
               columns: finding.columns.map(({ name, expected, found }) => ({
                  name,
                  expected,
-                 ...(found === undefined ? {} : { found }),
+                 ...(found !== undefined ? { found } : {}),
               })),
            }
          : {}),
+      findings: readers.flatMap((reader) => [
+         ...(finding ? [operatorFinding({ input, finding }, reader)] : []),
+         ...(counted?.unfinished !== undefined
+            ? [
+                 unfinishedFinding(
+                    input,
+                    reader,
+                    counted.lastAttempt,
+                    counted.unfinished,
+                 ),
+              ]
+            : []),
+      ]),
    };
-}
-
-/**
- * What an operator is told of `input`, once for each source of `readers`. Of a
- * column that the input gained, only those of `plainReaders`: the others name
- * the columns they read by a declared type.
- */
-export function findingsOf(
-   input: InputContract,
-   readers: readonly string[],
-   { verdict, lastAttempt, unfinished }: InputState,
-   capturedBy?: ContractRelease,
-   plainReaders: readonly string[] = readers,
-): FindingDraft[] {
-   const { widened, narrowed, remapped, imprecise, added }: Tolerated =
-      verdict.state === "bound"
-         ? verdict
-         : (verdict.state === "broken" && verdict.beside) || {};
-   return readers.flatMap((reader) => [
-      ...(verdict.state === "broken"
-         ? operatorFindings(
-              { input, finding: verdict.finding, capturedBy },
-              reader,
-           )
-         : []),
-      ...changeFinding(input, reader, WIDENED, widened),
-      ...changeFinding(input, reader, NARROWED, narrowed),
-      ...changeFinding(input, reader, REMAPPED, remapped).map((finding) => ({
-         ...finding,
-         cause: "contract" as const,
-         why: remappedWhy(capturedBy),
-         detail: {
-            ...finding.detail,
-            ...(capturedBy ? { capturedBy } : {}),
-         },
-      })),
-      ...changeFinding(input, reader, IMPRECISE, imprecise),
-      ...(plainReaders.includes(reader)
-         ? addedFinding(input, reader, added)
-         : []),
-      ...(unfinished !== undefined && lastAttempt
-         ? [unfinishedFinding(input, reader, lastAttempt, unfinished)]
-         : []),
-   ]);
-}
-
-/** Whether {@link findingsOf} has nothing to say of an input in this state, whoever reads it. */
-export const saysNothing = ({ verdict, unfinished }: InputState): boolean =>
-   unfinished === undefined &&
-   (verdict.state === "waiting" ||
-      (verdict.state === "bound" &&
-         [
-            verdict.widened,
-            verdict.narrowed,
-            verdict.remapped,
-            verdict.imprecise,
-            verdict.added,
-         ].every((columns = []) => columns.length === 0)));
-
-/** Whether a load's finding says what {@link findingsOf} says from the checks: it is of an input. */
-export const isToldByChecks = ({
-   detail,
-}: Pick<FindingDraft, "detail">): boolean => detail?.virtualName !== undefined;
-
-const WIDENED = "load-type-field-widened";
-const NARROWED = "load-type-field-narrowed";
-const REMAPPED = "load-type-field-remapped";
-const IMPRECISE = "load-type-field-precision";
-
-/** What a check says of the types of `columns` of `input`, which refuses nothing. */
-function changeFinding(
-   input: InputContract,
-   sourceName: string,
-   code: string,
-   columns: readonly string[] = [],
-): FindingDraft[] {
-   if (columns.length === 0) return [];
-   return [
-      {
-         scope: "source",
-         severity: "warn",
-         cause: "origin",
-         code,
-         location: { sourceName },
-         ...findingWording(code, sourceName),
-         detail: { ...operatorDetail(input), tableColumns: [...columns] },
-      },
-   ];
-}
-
-/** That `input` has columns that the version was not published with. */
-function addedFinding(
-   input: InputContract,
-   sourceName: string,
-   columns: readonly string[] = [],
-): FindingDraft[] {
-   if (columns.length === 0) return [];
-   const code = "load-input-columns-added";
-   const { message, why } = findingWording(code, sourceName);
-   return [
-      {
-         scope: "source",
-         severity: "info",
-         cause: "origin",
-         code,
-         location: { sourceName },
-         message,
-         why: `${why} Added: ${columns.join(", ")}.`,
-         detail: { ...operatorDetail(input), columnsAdded: [...columns] },
-      },
-   ];
 }
 
 /** That the last check did not finish. The database's own words stay in the server's log. */

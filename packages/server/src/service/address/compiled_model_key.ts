@@ -11,7 +11,6 @@
  * | `publisher-compiled-version/1` | a version's content hash and inputs hash, and the compiler output digest |
  * | `publisher-compile-inputs/1` | every schema a version's compiles were given, every text written for a file, and what the plan of its stored tables read |
  * | `publisher-served-revision/1` | a version's key and what is bound to it |
- * | `publisher-copy-report/1` | the key of the model that the report is of |
  *
  * Not hashed: the environment, the package, the version number, credentials,
  * a stored table's real name, and times. The **compiler output digest**
@@ -123,40 +122,6 @@ function readByACompile(storedTable: object): object {
    );
 }
 
-/**
- * `inputs` as a set of what their schemas say. Left out are the places in a text that
- * a compile writes into a schema that it is given: they are of an earlier compile. An
- * SQL text is the one that its schema says, whichever way it was asked for: a
- * connection may name the tables of a text in full, and a contract then holds that
- * text and not the one asked for, which a file's own hash holds.
- */
-function answered(inputs: readonly CompileInput[]): string[] {
-   const held = inputs.map((input) => {
-      if (input.schema === null) return input;
-      const {
-         location: _,
-         fields,
-         ...schema
-      } = input.schema as {
-         location?: unknown;
-         fields?: readonly { location?: unknown }[];
-      };
-      const { selectStr } = input.schema as { selectStr?: unknown };
-      return {
-         ...input,
-         ...(input.kind === "sql" &&
-            typeof selectStr === "string" && { sql: selectStr }),
-         schema: {
-            ...schema,
-            ...(fields && {
-               fields: fields.map(({ location: _at, ...field }) => field),
-            }),
-         },
-      };
-   });
-   return [...new Set(unordered(held))];
-}
-
 /** The key of one compiled model. */
 export function compiledModelKey(
    input: AuthorModelInput | WrittenModelInput,
@@ -168,7 +133,7 @@ export function compiledModelKey(
          {
             ...input,
             imports: unordered(input.imports),
-            inputs: answered(input.inputs),
+            inputs: unordered(input.inputs),
             connections: unordered(input.connections),
             ...(input.dialects && {
                dialects: [...new Set(unordered(input.dialects))],
@@ -184,11 +149,6 @@ export function compiledModelKey(
          storedTables: unordered(input.storedTables.map(readByACompile)),
       },
    ]);
-}
-
-/** The key of what is saved, beside a model over stored tables, of what that model says. */
-export function copyReportKey(modelKey: string): string {
-   return digest(["publisher-copy-report/1", modelKey]);
 }
 
 /** A file whose compile was given another text than its own, and that text's `sha256Hex`. */
@@ -214,7 +174,7 @@ export function compileInputsHash(
 ): string {
    return digest([
       "publisher-compile-inputs/1",
-      answered(inputs),
+      unordered(inputs),
       unordered(rewritten),
       ...(Object.keys(others).length > 0 ? [others] : []),
    ]);

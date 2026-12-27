@@ -26,6 +26,7 @@ import {
    BadRequestError,
    modelNotQueryable,
    StorageAccessDeniedError,
+   SourceRefusedError,
 } from "../errors";
 import {
    boundSlotHold,
@@ -53,9 +54,8 @@ import {
    type QueryClass,
    type QueryMetadata,
 } from "../service/connections/query_metadata";
-import { tryParseModelPath, type VersionRef } from "../service/core/identity";
-import { withModel } from "../service/package/load_package";
-import { resolveQueryPackage, runModelQuery } from "./run_model_query";
+import type { VersionRef } from "../service/core/identity";
+import { resolveQueryModel, runModelQuery } from "./run_model_query";
 import { assertAnnotationsWithinLimits } from "../service/compile/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
@@ -91,15 +91,27 @@ export interface QueryCommand {
    identity: AccessIdentity;
 }
 
-/** What a command runs on. `model` is undefined when the package serves no such file. */
-interface QueryTarget {
-   environment: Environment;
-   pkg: Package;
-   model: Model | undefined;
-}
+/**
+ * Find the environment, package and model a command names. `model` is
+ * undefined when the package serves no such file; how that is refused is
+ * {@link QueryTransportOptions}'. A thrown error is what the access record
+ * classifies.
+ */
+type QueryModelResolver = (
+   environmentStore: PackageLookup,
+   command: QueryCommand,
+) => Promise<{ environment: Environment; pkg: Package; model?: Model }>;
+
+/** The named version of the package (`latest` when none is named), unrefused. */
+export const resolveCommandModel: QueryModelResolver = (
+   environmentStore,
+   command,
+) => resolveQueryModel(environmentStore, command);
 
 /** Each transport's documented differences, stated rather than re-coded. */
 export interface QueryTransportOptions {
+   /** How the model is found. */
+   resolveModel: QueryModelResolver;
    /**
     * The refusal for a package that serves no such model, thrown after the
     * answering version is recorded. Its wording is the transport's.
@@ -135,13 +147,11 @@ export interface QueryTransportOptions {
     */
    eagerCompile?: boolean;
    /**
-    * Told of an error thrown while the model is found, read or eagerly
+    * Told of an error thrown while the model is resolved or eagerly
     * compiled, before it is rethrown, so the transport can word it as a
     * setup failure. Not told of the {@link modelNotFound} refusal.
     */
    onSetupError?: (error: unknown) => void;
-   /** Told of the package that will answer, before its model is read. */
-   onPackage?: (pkg: Package) => void;
    /**
     * A query the system issues for itself (the value-index build at package
     * load): no caller asked for it, so it is owed no access record. It sends
@@ -151,82 +161,66 @@ export interface QueryTransportOptions {
    system?: boolean;
 }
 
-/** What finding a query's model reads of a transport's options. */
+/** What {@link resolveQueryTarget} reads from a transport's options. */
 export type QueryResolutionOptions = Pick<
    QueryTransportOptions,
+   | "resolveModel"
    | "modelNotFound"
    | "refuseNotebook"
    | "eagerCompile"
    | "onSetupError"
-   | "onPackage"
 >;
 
 /**
- * What `run` answers over the command's model, which stays in memory until
- * then: the named version of the package (`latest` when none is named), with
- * the transport's early refusal and eager compile. A model path no package
- * could serve is no model, not a malformed request.
+ * The resolving step of {@link QueryUseCase.run}, on its own for a caller
+ * that needs the model without running a query (value search): the
+ * command's model, with the transport's early refusal and eager compile.
  */
-async function withQueryTarget<R>(
+export async function resolveQueryTarget(
    environmentStore: PackageLookup,
    command: QueryCommand,
    options: QueryResolutionOptions,
-   run: (target: QueryTarget) => Promise<R>,
-): Promise<R> {
-   let settingUp = true;
+): Promise<{ environment: Environment; pkg: Package; model?: Model }> {
+   let resolved: Awaited<ReturnType<QueryModelResolver>>;
    try {
-      const { environment, pkg } = await resolveQueryPackage(
-         environmentStore,
-         command,
-      );
-      options.onPackage?.(pkg);
-      const over = async (model: Model | undefined): Promise<R> => {
-         if (
-            options.refuseNotebook &&
-            (!model || model.getType() === "notebook")
-         ) {
-            settingUp = false;
-            throw options.modelNotFound(command);
-         }
-         // A file off the surface answers the query route's 404 whether or not
-         // it compiles (ModelServing checks the surface first), so its compile
-         // error is never surfaced here.
-         if (
-            options.eagerCompile &&
-            model &&
-            (command.includeHiddenFilesAndSources || model.isFileOnSurface())
-         ) {
-            await assertCompiles(model);
-         }
-         settingUp = false;
-         return run({ environment, pkg, model });
-      };
-      const modelPath = tryParseModelPath(command.modelPath);
-      return await (modelPath === undefined
-         ? over(undefined)
-         : withModel(pkg, modelPath, over));
+      resolved = await options.resolveModel(environmentStore, command);
    } catch (error) {
-      if (settingUp) options.onSetupError?.(error);
+      options.onSetupError?.(error);
       throw error;
    }
-}
-
-/**
- * Surface a compilation error here rather than mid-query: the error
- * `getModel()` throws, without building and serializing the compiled model it
- * returns on success (a whole-modelDef walk per query).
- */
-async function assertCompiles(model: Model): Promise<void> {
-   if (model.getType() !== "model") {
-      await model.getModel();
-      return;
+   const { model } = resolved;
+   if (options.refuseNotebook && (!model || model.getType() === "notebook")) {
+      throw options.modelNotFound(command);
    }
-   const compilationError = model.getCompilationError();
-   if (compilationError) throw compilationError;
+   // A file off the surface answers the query route's 404 whether or not it
+   // compiles (ModelServing checks the surface first), so its compile error
+   // is never surfaced here.
+   if (
+      options.eagerCompile &&
+      model &&
+      (command.includeHiddenFilesAndSources || model.isFileOnSurface())
+   ) {
+      try {
+         // Surface a compilation error here rather than mid-query: the error
+         // `getModel()` throws, without building and serializing the compiled
+         // model it returns on success (a whole-modelDef walk per query).
+         if (model.getType() === "model") {
+            const compilationError = model.getCompilationError();
+            if (compilationError) throw compilationError;
+         } else {
+            await model.getModel();
+         }
+      } catch (error) {
+         options.onSetupError?.(error);
+         throw error;
+      }
+   }
+   return resolved;
 }
 
 /** The options REST's query route runs with. */
 export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
+   resolveModel: resolveCommandModel,
    // Worded exactly as Model.assertQueryBoundaryEarly's generic refusal, so
    // a 404 cannot tell a gated hidden file from a missing one.
    modelNotFound: ({ modelPath }) => modelNotQueryable(modelPath),
@@ -333,85 +327,104 @@ export class QueryUseCase {
             throw new BadRequestError((error as Error).message);
          }
 
-         return withQueryTarget(
+         const { environment, pkg, model } = await resolveQueryTarget(
             this.environmentStore,
             command,
             options,
-            async ({ environment, pkg, model }) => {
-               const version = pkg.getVersionId();
-               if (version) audit.version = version;
-               if (!model) throw options.modelNotFound(command);
-               // A file off the surface answers the boundary's 404 before a slot is
-               // taken, so a full pool never tells a hidden file from a missing one.
-               if (!command.includeHiddenFilesAndSources)
-                  model.assertFileOnSurface();
-
-               const answer = async (
-                  timeoutMs: number | undefined,
-               ): Promise<T> => {
-                  let querySlot: QuerySlotHandle | null = null;
-                  try {
-                     if (options.querySlotLabel !== undefined) {
-                        // Let go at twice the query's own timeout if it never
-                        // settles: a driver that ignores its abort would otherwise
-                        // keep it for good. No timeout, no bound.
-                        querySlot = boundSlotHold(
-                           this.querySlots.tryAcquire(options.querySlotLabel),
-                           options.querySlotLabel,
-                           timeoutMs ?? getQueryTimeoutMs(),
-                        );
-                     }
-                     const queryMetadataInput = buildQueryMetadataInput({
-                        environmentName: command.environmentName,
-                        environment,
-                        pkg,
-                        request: requestMetadata,
-                        queryClass,
-                        // The version that answered (latest when none was named),
-                        // not the raw request value.
-                        version,
-                        noLayersLogMessage: options.noLayersLogMessage,
-                     });
-                     const result = await withStaleModelNamed(
-                        environment,
-                        command.packageName,
-                        version,
-                        () =>
-                           withStorageRefusalJudged(environment, () =>
-                              runModelQuery(audit, model, {
-                                 sourceName: command.sourceName,
-                                 queryName: command.queryName,
-                                 query: command.query,
-                                 filterParams: command.filterParams,
-                                 bypassFilters: command.bypassFilters,
-                                 givens: options.system
-                                    ? declaredOnly(
-                                         command.givens,
-                                         model.getGivens(),
-                                      )
-                                    : command.givens,
-                                 queryMetadataInput,
-                                 shape: options.shape,
-                                 bypassAuthorize: options.honorBypassAuthorize
-                                    ? command.bypassAuthorize
-                                    : false,
-                                 includeHiddenFilesAndSources:
-                                    command.includeHiddenFilesAndSources,
-                                 clientSignal: command.clientSignal,
-                                 timeoutMs,
-                                 surface: options.surface,
-                              }),
-                           ),
-                     );
-                     return await present({ pkg, version, result });
-                  } finally {
-                     // Idempotent, so a double-fault cannot double-decrement.
-                     querySlot?.release();
-                  }
-               };
-               return answer(command.timeoutMs);
-            },
          );
+         const version = pkg.getVersionId();
+         if (version) audit.version = version;
+         if (!model) throw options.modelNotFound(command);
+         // A file off the surface answers the boundary's 404 before a slot is
+         // taken, so a full pool never tells a hidden file from a missing one.
+         if (!command.includeHiddenFilesAndSources) model.assertFileOnSurface();
+
+         const answer = async (timeoutMs: number | undefined): Promise<T> => {
+            let querySlot: QuerySlotHandle | null = null;
+            try {
+               if (options.querySlotLabel !== undefined) {
+                  // Let go at twice the query's own timeout if it never
+                  // settles: a driver that ignores its abort would otherwise
+                  // keep it for good. No timeout, no bound.
+                  querySlot = boundSlotHold(
+                     this.querySlots.tryAcquire(options.querySlotLabel),
+                     options.querySlotLabel,
+                     timeoutMs ?? getQueryTimeoutMs(),
+                  );
+               }
+               const queryMetadataInput = buildQueryMetadataInput({
+                  environmentName: command.environmentName,
+                  environment,
+                  pkg,
+                  request: requestMetadata,
+                  queryClass,
+                  // The version that answered (latest when none was named),
+                  // not the raw request value.
+                  version,
+                  noLayersLogMessage: options.noLayersLogMessage,
+               });
+               const result = await withStaleModelNamed(
+                  environment,
+                  command.packageName,
+                  version,
+                  () =>
+                     withStorageRefusalJudged(environment, () =>
+                        runModelQuery(audit, pkg, command.modelPath, model, {
+                           sourceName: command.sourceName,
+                           queryName: command.queryName,
+                           query: command.query,
+                           filterParams: command.filterParams,
+                           bypassFilters: command.bypassFilters,
+                           givens: options.system
+                              ? declaredOnly(command.givens, model.getGivens())
+                              : command.givens,
+                           queryMetadataInput,
+                           shape: options.shape,
+                           bypassAuthorize: options.honorBypassAuthorize
+                              ? command.bypassAuthorize
+                              : false,
+                           includeHiddenFilesAndSources:
+                              command.includeHiddenFilesAndSources,
+                           clientSignal: command.clientSignal,
+                           timeoutMs,
+                           surface: options.surface,
+                        }),
+                     ),
+               );
+               return await present({ pkg, version, result });
+            } finally {
+               // Idempotent, so a double-fault cannot double-decrement.
+               querySlot?.release();
+            }
+         };
+         const started = performance.now();
+         try {
+            return await answer(command.timeoutMs);
+         } catch (error) {
+            // An input it reads waits for its first check: with the slot
+            // given back, wait for that check, then judge once more, also
+            // when the wait ran out.
+            if (
+               !(error instanceof SourceRefusedError) ||
+               error.finding.code !== "load-check-incomplete"
+            ) {
+               throw error;
+            }
+            const limitMs = command.timeoutMs ?? getQueryTimeoutMs();
+            const leftMs = () =>
+               limitMs > 0
+                  ? Math.floor(limitMs - (performance.now() - started))
+                  : undefined;
+            await pkg.firstInputCheck(command.clientSignal, leftMs());
+            const left = leftMs();
+            if (
+               command.clientSignal?.aborted ||
+               (left !== undefined && left <= 0)
+            ) {
+               throw error;
+            }
+            return answer(left ?? command.timeoutMs);
+         }
       });
    }
 

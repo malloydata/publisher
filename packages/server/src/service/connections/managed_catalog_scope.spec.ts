@@ -5,8 +5,6 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { describe, expect, it } from "bun:test";
 import { managedSchemas } from "./connection_type";
 import {
-   ANY_CATALOG,
-   renameCatalog,
    managedCatalogRefusal,
    scrubCatalogSuggestions,
    withoutCatalogSuggestions,
@@ -295,37 +293,5 @@ describe("managed catalog scope", () => {
       const start = performance.now();
       withoutCatalogSuggestions(" ".repeat(20_000));
       expect(performance.now() - start).toBeLessThan(5_000);
-   });
-});
-
-describe("SQL at the managed connection's own name", () => {
-   it.each([
-      ["SELECT id FROM store.main.t", 'SELECT id FROM "lake"."main"."t"'],
-      [
-         "SELECT 'store.main.t' FROM store.sales.t x",
-         `SELECT 'store.main.t' FROM "lake"."sales"."t" x`,
-      ],
-      ["SELECT id FROM lake.main.t", "SELECT id FROM lake.main.t"],
-      ["SELECT id FROM t, main.u", "SELECT id FROM t, main.u"],
-   ])("reads %s", async (sql, read) => {
-      for (const from of ["store", ANY_CATALOG] as const) {
-         expect(await renameCatalog(sql, from, "lake")).toEqual({ sql: read });
-      }
-   });
-
-   it("refuses SQL that it cannot read", async () => {
-      for (const from of ["store", ANY_CATALOG] as const) {
-         expect(await renameCatalog("SELECT FROM WHERE", from, "lake")).toEqual(
-            { refused: expect.any(String) },
-         );
-      }
-   });
-
-   it("leaves a catalog that is not the destination's, unless any is", async () => {
-      const sql = "SELECT id FROM other.main.t";
-      expect(await renameCatalog(sql, "store", "lake")).toEqual({ sql });
-      expect(await renameCatalog(sql, ANY_CATALOG, "lake")).toEqual({
-         sql: 'SELECT id FROM "lake"."main"."t"',
-      });
    });
 });

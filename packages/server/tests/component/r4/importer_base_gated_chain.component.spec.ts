@@ -31,7 +31,6 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const TRIPS =
    "id,start_date,station,duration\n" +
@@ -279,11 +278,11 @@ describe("N-06 gated chain: a plain where: on the intermediate source", () => {
       });
    }
 
-   it("raises no served-copy problem in any model", async () => {
+   it("raises no served-copy problem in any model", () => {
       for (const model of ["materialize.malloy", "ext.malloy"]) {
          expect([
             model,
-            (await heldModel(s.fixture?.pkg, model))?.servedCopyProblems(),
+            s.fixture?.pkg.getModel(model)?.servedCopyProblems(),
          ]).toEqual([model, []]);
       }
    });

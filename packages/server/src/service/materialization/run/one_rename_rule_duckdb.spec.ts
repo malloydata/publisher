@@ -24,7 +24,6 @@ import { MaterializationService } from "./materialization_service";
 import { KEPT_TABLES_KEY, RENAMED_TABLES_KEY } from "./reclaimer";
 import type { KeptTable } from "../domain/types";
 import { ownedTableComment } from "./table_ownership";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * The one rename rule end to end on a DuckDB warehouse: a source's table is
@@ -283,12 +282,11 @@ describe("the one rename rule on DuckDB", () => {
 
    async function who(): Promise<string> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-         unrecordedAudit(),
-         {
+      const result = await pkg
+         .getModel("model.malloy")!
+         .runQuery(unrecordedAudit(), {
             query: "run: summary -> { select: who }",
-         },
-      );
+         });
       return (result as unknown as { compactResult: { who: string }[] })
          .compactResult[0].who;
    }

@@ -12,7 +12,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { FixedConnectionMap, Runtime, type ModelDef } from "@malloydata/malloy";
+import { FixedConnectionMap, Runtime } from "@malloydata/malloy";
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -59,16 +59,11 @@ function packagesWithAuthorSql(root: string): string[] {
 /** The inventory the main thread reads: the model's, with its notebook cells' queries. */
 function readHere(model: Model) {
    const { runnableNotebookCells } = model as unknown as {
-      runnableNotebookCells?: { modelDef?: ModelDef }[];
+      runnableNotebookCells?: { modelDef?: { queryList?: unknown } }[];
    };
-   const modelDef = model.getModelDef()!;
-   const cells = (runnableNotebookCells ?? []).flatMap(
-      (cell) => cell.modelDef ?? [],
-   );
    return authorSqlInventory(
-      modelDef,
-      cells.map((cell) => cell.queryList),
-      [modelDef, ...cells],
+      model.getModelDef() ?? {},
+      runnableNotebookCells?.map((cell) => cell.modelDef?.queryList),
    );
 }
 
@@ -97,12 +92,13 @@ describe("the worker's author SQL inventory", () => {
                expect(error).toBeDefined();
                return;
             }
+            const refusals = await loaded.pkg.formatAuthorSqlRefusals();
             expect(spy).not.toHaveBeenCalled();
             spy.mockRestore();
-            const models = loaded.pkg
-               .getModelPaths()
-               .map((at) => [at, loaded!.pkg.getModel(at)!] as const);
-            expect(models.length).toBeGreaterThan(0);
+            const models = [
+               ...(loaded.pkg as unknown as { models: Map<string, Model> })
+                  .models,
+            ];
             for (const [modelPath, model] of models) {
                const def = model.getModelDef();
                if (!def) continue;
@@ -117,8 +113,7 @@ describe("the worker's author SQL inventory", () => {
                   ...(await authorSqlRefusals(modelPath, readHere(model))),
                );
             }
-            // A package with a refusal does not load.
-            expect(fromMain).toEqual([]);
+            expect(refusals).toBe([...new Set(fromMain)].join("\n"));
          } finally {
             spy.mockRestore();
             await loaded?.cleanup();

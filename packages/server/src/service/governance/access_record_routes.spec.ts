@@ -353,10 +353,10 @@ describe("MCP execute_query writes exactly one record", () => {
 });
 
 describe("value search writes exactly one record per lookup", () => {
-   // A pool of its own and the query path's words, as a spec's registry has.
+   // A pool of its own and the plain model resolver, as a spec's registry has.
    const valueQuery: ValueQueryDeps = {
       querySlots: new QuerySlots(),
-      setupWording: undefined,
+      queryModelResolver: undefined,
    };
    const lookup = (store: AccessStore, source: string) =>
       queryDistinctValues(

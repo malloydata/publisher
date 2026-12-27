@@ -20,6 +20,7 @@ import {
 } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
+import type { Model } from "../package/model";
 import type { Package } from "../package/package";
 import * as readsModule from "./physical_table_reads";
 import {
@@ -164,17 +165,22 @@ function readWarnings(pkg: Package) {
       .warnings?.filter((w) => w.code === "physical-table-read-by-name");
 }
 
-/** Each model's reads, which its file's load found. */
-const loadedReadsOf = (pkg: Package) =>
-   pkg.getModelPaths().map((at) => pkg.getModel(at)!.physicalTableReads());
+/** The package's models, by path. */
+function modelsOf(pkg: Package): Map<string, Model> {
+   return (pkg as unknown as { models: Map<string, Model> }).models;
+}
 
-/** The same, walked from each model's own IR on this thread. */
-const readsWalkedHere = (pkg: Package) =>
-   pkg
-      .getModelPaths()
-      .map((at) =>
-         readsModule.physicalTableReads(pkg.getModel(at)!.getModelDef() ?? {}),
-      );
+/**
+ * The warnings as the main thread made them before the load worker found the
+ * reads: each model's reads walked from its own IR on this thread.
+ */
+function mainThreadWarnings(pkg: Package) {
+   for (const model of modelsOf(pkg).values()) {
+      (model as unknown as { physicalReads?: unknown }).physicalReads =
+         readsModule.physicalTableReads(model.getModelDef() ?? {});
+   }
+   return readWarnings(pkg);
+}
 
 describe("the load worker's physical table reads", () => {
    const SQL_FUNCTIONS = "##! experimental.sql_functions\n";
@@ -212,19 +218,23 @@ describe("the load worker's physical table reads", () => {
    ];
 
    it.each(PACKAGES)(
-      "%s: the same reads as the main thread's walk, which a load never makes",
+      "%s: the same warnings as the main thread's walk, which a load and a reload never make",
       async (_name, files, expected) => {
          const spy = spyOn(readsModule, "physicalTableReads");
          const loaded = await loadTempPackage(files);
          try {
-            const warnings = readWarnings(loaded.pkg);
-            const fromWorker = loadedReadsOf(loaded.pkg);
+            const fromWorker = readWarnings(loaded.pkg);
+            await loaded.pkg.reloadAllModels({});
+            const afterReload = readWarnings(loaded.pkg);
             expect(spy).not.toHaveBeenCalled();
             spy.mockRestore();
-            expect(fromWorker).toEqual(readsWalkedHere(loaded.pkg));
-            expect(
-               (warnings ?? []).map((w) => [w.model!, String(w.subject)]),
-            ).toEqual(expected);
+            const fromMain = mainThreadWarnings(loaded.pkg);
+            expect(fromWorker).toEqual(fromMain);
+            expect(afterReload).toEqual(fromMain);
+            expect(JSON.stringify(fromWorker)).toBe(JSON.stringify(fromMain));
+            expect((fromMain ?? []).map((w) => [w.model, w.subject])).toEqual(
+               expected,
+            );
          } finally {
             spy.mockRestore();
             await loaded.cleanup();

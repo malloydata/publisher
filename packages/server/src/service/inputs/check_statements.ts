@@ -11,7 +11,6 @@ import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import {
    connectionTypeOf,
-   managedSchemasOf,
    recordConnectionType,
 } from "../connections/connection_type";
 import { withStatementDeadline } from "../sessions/scope";
@@ -148,11 +147,7 @@ export function toldNativeTypes(
       });
       own.set(proxy, { name, open });
       // Recorded per object, and a catalog read asks for it.
-      const schemas = managedSchemasOf(open);
-      return recordConnectionType(proxy, connectionTypeOf(open), {
-         managed: schemas !== undefined,
-         ...(schemas && { schemas }),
-      });
+      return recordConnectionType(proxy, connectionTypeOf(open));
    };
    return nativeTypes(
       async (name) => told(name, await opened(name)),
@@ -168,6 +163,5 @@ export function toldNativeTypes(
                   : { failed: "failed" in types },
          );
       },
-      true,
    );
 }

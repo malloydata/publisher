@@ -25,33 +25,41 @@ import {
    stringLiteral,
 } from "../../service/core/malloy_text";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
+import type { Environment } from "../../service/environment/environment";
+import type { Model } from "../../service/package/model";
+import type { Package } from "../../service/package/package";
 import type { SearchErrorDetails } from "../model/types";
 import type { QuerySlots } from "../../service/query/query_concurrency";
-import { QueryUseCase, REST_QUERY_OPTIONS } from "../../usecases/query";
+import {
+   QueryUseCase,
+   REST_QUERY_OPTIONS,
+   resolveCommandModel,
+} from "../../usecases/query";
 
-/** The names a lookup finds its model by. */
-interface QueryNames {
-   environmentName: string;
-   packageName: string;
-   modelPath: string;
-}
+/**
+ * The model a value lookup queries, or why there is none: `error` is the
+ * account the caller reads, `cause` what the access record classifies.
+ */
+type QueryModelResolution =
+   | { model: Model; environment: Environment; pkg: Package }
+   | { error: SearchErrorDetails; cause: unknown };
 
-/** The account a caller reads of a lookup that could not be set up. */
-export interface QuerySetupWording {
-   /** The package serves no such model. */
-   modelNotFound(names: QueryNames): SearchErrorDetails;
-   /** The environment, the package or the model could not be loaded. */
-   setupError(error: unknown, names: QueryNames): SearchErrorDetails;
-}
+/** Resolves the model a value lookup queries (the package's `latest`). */
+export type QueryModelResolver = (
+   environmentStore: PackageLookup,
+   environmentName: string,
+   packageName: string,
+   modelPath: string,
+) => Promise<QueryModelResolution>;
 
 /**
  * What a value lookup runs on: the query-slot pool it takes a slot from, and
- * how it words a refusal (undefined: as the query path does). The
+ * the resolver of the model it queries (undefined: the query path's own). The
  * RetrievalRegistry is one.
  */
 export interface ValueQueryDeps {
    readonly querySlots: QuerySlots;
-   readonly setupWording: QuerySetupWording | undefined;
+   readonly queryModelResolver: QueryModelResolver | undefined;
 }
 
 /** What one lookup query returns. */
@@ -165,7 +173,7 @@ export async function queryDistinctValues(
          "Only the index build reads a keyed source's values, and only with the givens that name its keys",
       );
    }
-   const { setupWording } = deps;
+   const { queryModelResolver } = deps;
    let refusal: SearchErrorDetails | undefined;
    // Text, not a `Malloy.Query`: a query's expressions have no function call
    // or comparison, so `count()`, `lower(…)` and `!= null` cannot be built as
@@ -211,17 +219,22 @@ export async function queryDistinctValues(
          {
             refuseNotebook: true,
             eagerCompile: true,
-            modelNotFound: (command) => {
-               refusal = setupWording?.modelNotFound(command);
-               return REST_QUERY_OPTIONS.modelNotFound(command);
-            },
-            onSetupError: (error) => {
-               refusal = setupWording?.setupError(error, {
-                  environmentName: request.environmentName,
-                  packageName: request.packageName,
-                  modelPath: request.modelPath,
-               });
-            },
+            modelNotFound: REST_QUERY_OPTIONS.modelNotFound,
+            resolveModel: queryModelResolver
+               ? async (environmentStore, command) => {
+                    const found = await queryModelResolver(
+                       environmentStore,
+                       command.environmentName,
+                       command.packageName,
+                       command.modelPath,
+                    );
+                    if ("error" in found) {
+                       refusal = found.error;
+                       throw found.cause;
+                    }
+                    return found;
+                 }
+               : resolveCommandModel,
             shape: "compact",
             // MCP sends no #(authorize) bypass, ever; nor does value search.
             honorBypassAuthorize: false,

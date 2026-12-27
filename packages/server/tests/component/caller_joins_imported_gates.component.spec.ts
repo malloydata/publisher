@@ -15,7 +15,6 @@ import {
    loadFixture,
 } from "../../src/test_helpers/conformance/package_runner";
 import { installSettings } from "../../src/test_helpers/settings_env";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const FLAGS = "##! experimental { givens composite_sources persistence }\n";
 const CSV = "id,name,region,secret\n1,a,US,S1\n2,b,EU,S2\n";
@@ -49,11 +48,13 @@ async function answer(
    groups?: string[],
 ): Promise<unknown> {
    try {
-      const { compactResult } = await (await heldModel(pkg, model))!.runQuery(
-         unrecordedAudit(),
-         { query, givens: groups ? { GROUPS: groups } : {} },
-         QueryPrivileges.of({}),
-      );
+      const { compactResult } = await pkg
+         .getModel(model)!
+         .runQuery(
+            unrecordedAudit(),
+            { query, givens: groups ? { GROUPS: groups } : {} },
+            QueryPrivileges.of({}),
+         );
       return (compactResult as unknown as { id: unknown; v: unknown }[])
          .sort((a, b) => Number(a.id) - Number(b.id))
          .map((row) => row.v);

@@ -146,7 +146,6 @@ JSON: Credible's shape plus _columns, servedFrom and path:
 - _rows_truncated / _total_rows / _returned_rows: when the payload cap dropped rows.
 - _query_id: warehouse query-history id, if enabled.
 - servedFrom: "database" (stored table), "extract" (partly or all) or "live_fallback"; null if live.
-- inputsCheckedAt: last schema check, if old
 - path.servedBy: kind, tier, tableId, via, mode (e.g. local, simulated). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
 - warning, renderLogErrors: when set.`;
 
@@ -257,9 +256,14 @@ export function registerExecuteQueryTool(
                      refusal = modelNotFoundDetails(command);
                      return modelNotQueryable(command.modelPath);
                   },
-                  // For the catch's reload advice.
-                  onPackage: (answering) => {
-                     pkg = answering;
+                  // The answering package, for the catch's reload advice.
+                  resolveModel: async (store, command) => {
+                     const resolved = await MCP_MODEL_RESOLUTION.resolveModel(
+                        store,
+                        command,
+                     );
+                     pkg = resolved.pkg;
+                     return resolved;
                   },
                   onSetupError: (error) => {
                      refusal = mapQuerySetupError(error, {
@@ -279,7 +283,6 @@ export function registerExecuteQueryTool(
                      queryCorrelationId,
                      renderLogs,
                      servedFrom,
-                     inputsCheckedAt,
                      path,
                      timezones,
                   },
@@ -306,7 +309,6 @@ export function registerExecuteQueryTool(
                         ? undefined
                         : {
                              servedFrom,
-                             ...(inputsCheckedAt ? { inputsCheckedAt } : {}),
                              ...(path
                                 ? {
                                      path: compactQueryPath(

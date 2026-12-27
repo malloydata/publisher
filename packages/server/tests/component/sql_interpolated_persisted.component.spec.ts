@@ -33,7 +33,6 @@ import {
    type Outcome,
 } from "../../src/test_helpers/conformance/package_runner";
 import type { components } from "../../src/api";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 type ServeVerdict = components["schemas"]["ServeVerdict"];
 type QueryPath = components["schemas"]["QueryPath"];
@@ -112,14 +111,13 @@ function scenario(
       state.fixture = await loader.bind({});
       for (const [name, q] of Object.entries(queries)) {
          state.served[name] = await state.fixture.run(q.model, q.query);
-         const result = await (await heldModel(
-            state.fixture.pkg,
-            q.model,
-         ))!.runQuery(
-            unrecordedAudit(),
-            { query: q.query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+         const result = await state.fixture.pkg
+            .getModel(q.model)!
+            .runQuery(
+               unrecordedAudit(),
+               { query: q.query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
          state.paths[name] = result.path as QueryPath | undefined;
       }
    }, 600_000);

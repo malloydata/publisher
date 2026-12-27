@@ -48,6 +48,7 @@ import {
    UnconfiguredConnectionError,
    FenceStaleError,
 } from "../../../errors";
+import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
@@ -77,19 +78,19 @@ import {
    WRITES_TABLES_KEY,
 } from "../domain/serving_line";
 import type {
+   BuildRefusal,
    ConnectionsAt,
    MaterializationEnvironment,
    MaterializationHost,
    MaterializationPackage,
    RunStore,
 } from "../host";
-import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import {
-   type InputRefusals,
-   inputRefusalsOf,
-   keptWhereRefused,
-   refusedStoredUpstream,
-} from "./input_refusals";
+   compileRunPlan,
+   plannedAddressOf,
+   type RunPlan,
+   runPlanGateText,
+} from "./run_plan";
 import {
    BuildInstruction,
    BuildPlan,
@@ -398,24 +399,19 @@ async function storedReadFor(
    const problem = storedAnswerProblem(p, answered);
    if (problem) throw new ExtractBuildRefusedError(problem);
    // Each table's anchor, as the run stamps it: its build's start, or the
-   // oldest table that build read; a carried or untouched table keeps
-   // its own.
+   // oldest table that build read; a carried table keeps its own.
    const anchors = stampDataAsOf(
       built.entries,
       declaredFreshnessIndex(
          target.pkg.getBuildPlan({ mechanism: "stored" }),
          target.pkg.getExtractPlan?.(),
       ),
-      new Set([
-         ...Object.keys(derived.carried),
-         ...Object.keys(derived.untouched ?? {}),
-      ]),
+      new Set(Object.keys(derived.carried)),
       new Date(run.startedAt),
       built.readFrom,
    );
    return {
       sql: answered.sql,
-      compiled: answered.compiled,
       upstreams: [...answered.reads].sort().map((id) => {
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
@@ -545,6 +541,18 @@ function runQueryContext(run: RunScope): QueryContext {
 }
 
 /**
+ * Whether the package the run builds serves an older model than its files
+ * (its last reload refused them), which a plan derived from those files is
+ * not the package's, as for a connection edit's re-derivation. A version's
+ * files never change.
+ */
+function servesOlderModel(run: RunScope, target: RunTarget): () => boolean {
+   return () =>
+      target.versionId === undefined &&
+      target.environment.getRefusedReloads().has(run.packageName);
+}
+
+/**
  * `pkg`, a version, once its inputs were checked for the run
  * (`MaterializationEnvironment.checkInputsForRun`). A check that fails, or a
  * run stopped while it waits, leaves the refusals found before.
@@ -638,11 +646,75 @@ interface RunInstructions {
    untouched?: Record<string, ManifestEntry>;
    /** What the run may not build, decided once before it claims a table. */
    inputRefusals: InputRefusals;
-   /**
-    * Standalone: the most recent manifest's entries, read before the run
-    * claims a table, for those that a build keeps once it is stopped.
-    */
-   prior?: Record<string, ManifestEntry>;
+}
+
+/**
+ * The tables of a run whose inputs are refused (docs/inputs.md, §5). Each
+ * fails without being written, so the run claims none of them, and a
+ * standalone run keeps the entry of the one built last
+ * (`RunInstructions.untouched`).
+ */
+interface InputRefusals {
+   /** The refusal of a stored source, by its sourceID. */
+   sources: ReadonlyMap<string, NonNullable<BuildRefusal>>;
+   /** The refusal of an extract, by its target. */
+   extracts: ReadonlyMap<string, NonNullable<BuildRefusal>>;
+   /** Every table the run leaves unwritten for one, by content address. */
+   addresses: ReadonlySet<string>;
+}
+
+/**
+ * The run's {@link InputRefusals}. An address a source not refused shares is
+ * built, so it is not among them; an extract over a refused one is.
+ */
+async function inputRefusalsOf(
+   { pkg, compiled }: RunTarget,
+   {
+      instructions,
+      extracts: extractOrders,
+   }: Pick<RunInstructions, "instructions" | "extracts">,
+): Promise<InputRefusals> {
+   const sources = new Map<string, NonNullable<BuildRefusal>>();
+   const addresses = new Set<string>();
+   const built = new Set<string>();
+   for (const [sourceID, { source, target }] of Object.entries(
+      compiled.tables,
+   )) {
+      const refusal = await pkg.buildRefusal?.(
+         source.name,
+         sourceDefOf(source),
+         plannedModelDefOf(source),
+      );
+      if (refusal) sources.set(sourceID, refusal);
+      try {
+         (refusal ? addresses : built).add(
+            plannedAddressOf(compiled, sourceID, source, target),
+         );
+      } catch {
+         // No address: the build loop fails the source with why.
+      }
+   }
+   const instructed = new Set(instructions.map((i) => i.sourceEntityId));
+   for (const address of addresses) {
+      if (built.has(address) || !instructed.has(address)) {
+         addresses.delete(address);
+      }
+   }
+   const extracts = new Map<string, NonNullable<BuildRefusal>>();
+   const unbuilt = new Set<string>();
+   for (let before = -1; before !== unbuilt.size; ) {
+      before = unbuilt.size;
+      for (const { planned } of extractOrders) {
+         if (unbuilt.has(planned.target)) continue;
+         const refusal = await pkg.extractBuildRefusal?.(planned);
+         if (refusal) extracts.set(planned.target, refusal);
+         if (refusal || planned.upstreams.some((u) => unbuilt.has(u))) {
+            unbuilt.add(planned.target);
+            addresses.add(planned.sourceEntityId);
+         }
+      }
+   }
+   return { sources, extracts, addresses };
 }
 
 /** What the instructed build returned. */
@@ -1446,8 +1518,11 @@ export class MaterializationService {
             : options.sourceNames;
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
-         // edit re-derives it (build_plan_connection_refresh.spec.ts).
+         // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
+         // does a container it refused sources for being created since, so
+         // a host that read the plan after that may instruct them.
          await pkg.whenBuildPlanCurrent();
+         await environment.replanIfContainersAppeared?.(pkg);
          // Never against a plan that failed to derive: after a failed
          // re-derivation the pre-edit plan is gone, and validating against
          // nothing would let stale ledger entries through to the build.
@@ -1813,6 +1888,8 @@ export class MaterializationService {
          const target = await this.loadRunPackage(run, state);
          state.target = target;
          const { environmentId, pkg, compiled } = target;
+         // Nothing is held here, so an input's first check may end first.
+         await pkg.firstInputCheck?.(signal);
 
          // Assembled BEFORE the instructions because skip-if-unchanged consults
          // it: an incremental source is exempt from the carry-forward below.
@@ -1886,8 +1963,14 @@ export class MaterializationService {
             );
          }
 
-         const addresses = written.map(({ sourceEntityId }) => sourceEntityId);
-         await this.forgetKeyChecks(run, pkg, addresses);
+         // A rollup this run may rewrite in place no longer holds what its
+         // bound key check said: forget it before any
+         // table is written, so a run that fails part-way never leaves a
+         // check bound over rows it did not read. This run's own commit binds
+         // what it checks.
+         pkg.forgetKeyUniqueness(
+            written.map((instruction) => instruction.sourceEntityId),
+         );
 
          const built = await this.runInstructedBuild(
             run,
@@ -1962,27 +2045,6 @@ export class MaterializationService {
       } finally {
          this.buildsInFlight.delete(id);
       }
-   }
-
-   /**
-    * A rollup that `run` may rewrite in place no longer holds what its bound key
-    * check said. It is forgotten before any table is written, so a run that fails
-    * part-way never leaves a check bound over rows it did not read. The run's own
-    * commit binds what it checks.
-    */
-   private async forgetKeyChecks(
-      { environmentName, packageName }: RunScope,
-      pkg: RunTarget["pkg"],
-      addresses: readonly string[],
-   ): Promise<void> {
-      if (pkg.isCompiledOnKeysOf(addresses)) {
-         // The store gives no passed check of a table while a run writes it.
-         await this.committer.rebindLoadedVersions(
-            environmentName,
-            packageName,
-         );
-      }
-      pkg.forgetKeyUniqueness(addresses);
    }
 
    /**
@@ -2430,12 +2492,7 @@ export class MaterializationService {
       planned: Omit<RunInstructions, "inputRefusals">,
    ): Promise<RunInstructions> {
       const { id, packageName, opts, orchestrated } = run;
-      const inputRefusals = await inputRefusalsOf(
-         target.pkg,
-         target.compiled,
-         planned.instructions,
-         planned.extracts,
-      );
+      const inputRefusals = await inputRefusalsOf(target, planned);
       const { addresses } = inputRefusals;
       const derived = {
          ...planned,
@@ -2446,7 +2503,7 @@ export class MaterializationService {
          inputRefusals,
       };
       const named = (opts.sourceNames?.length ?? 0) > 0;
-      if (orchestrated) return derived;
+      if (orchestrated || (!named && addresses.size === 0)) return derived;
       const prior = await this.committer.mostRecentEntries(
          target.environmentId,
          packageName,
@@ -2455,7 +2512,6 @@ export class MaterializationService {
       );
       return {
          ...derived,
-         prior,
          untouched: {
             ...(named
                ? untouchedEntries(
@@ -2679,17 +2735,8 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
-         refusedBefore: (planned) =>
-            derived.inputRefusals.extracts.get(planned.target) ??
-            refusedStoredUpstream(
-               planned.storedUpstreams ?? [],
-               stored.inputRefusals(),
-            ),
-         // One over stored tables is judged only now that they are there.
-         refusedInput: (planned, compiled) =>
-            target.pkg.extractBuildRefusal?.(planned, compiled),
-         refusedUpstream: async (upstream) =>
-            target.pkg.extractUpstreamRefusal?.(upstream),
+         refusedInput: (planned) =>
+            derived.inputRefusals.extracts.get(planned.target),
          ...(target.pkg.describeExtractOrigin
             ? { describeOrigin: target.pkg.describeExtractOrigin }
             : {}),
@@ -2700,16 +2747,7 @@ export class MaterializationService {
          reseedInRun: !run.orchestrated,
          storedRead: (order) =>
             storedReadFor(order, run, target, derived, {
-               // Never the kept table of a source this run was to build.
-               entries: {
-                  ...Object.fromEntries(
-                     Object.entries(derived.untouched ?? {}).filter(
-                        ([address]) =>
-                           !derived.inputRefusals.addresses.has(address),
-                     ),
-                  ),
-                  ...stored.entries(),
-               },
+               entries: { ...derived.untouched, ...stored.entries() },
                readFrom: stored.readFrom(),
             }),
          buildMetadata: {
@@ -2791,20 +2829,14 @@ export class MaterializationService {
          targets,
          resumed,
       );
-      const kept = keptWhereRefused(derived.prior ?? {}, built.failures);
-      derived.untouched = { ...derived.untouched, ...kept };
-      derived.renamed = derived.renamed.filter(
-         (r) => !(r.sourceEntityId in kept),
-      );
-      built = {
-         ...built,
-         entries: { ...derived.untouched, ...built.entries },
-      };
+      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
+         built = {
+            ...built,
+            entries: { ...derived.untouched, ...built.entries },
+         };
+      }
       const extractFailures = extracts?.failures() ?? {};
-      const refused = new Set([
-         ...derived.inputRefusals.addresses,
-         ...Object.keys(kept),
-      ]);
+      const { addresses: refused } = derived.inputRefusals;
       if (
          Object.keys(built.entries).every((address) => refused.has(address)) &&
          Object.keys(extractFailures).length > 0
@@ -2856,9 +2888,6 @@ export class MaterializationService {
          refusedAtPlan,
          buildRefusal: (source) =>
             derived.inputRefusals.sources.get(source.sourceID),
-         ...(pkg.buildRefusal
-            ? { buildRefusalNow: (...of) => pkg.buildRefusal!(...of) }
-            : {}),
          compiled,
          environment: withPackageScope(environment, pkg),
          instructions,
@@ -2948,7 +2977,9 @@ export class MaterializationService {
       target: RunTarget,
    ): Promise<void> {
       try {
-         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs);
+         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
+            isStale: servesOlderModel(run, target),
+         });
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run built that it refused",
@@ -2977,7 +3008,9 @@ export class MaterializationService {
          .map((failure) => failure.sourceEntityId);
       if (dispatched.length === 0) return;
       try {
-         await target.pkg.replanWhereDefinitionChanged?.(dispatched);
+         await target.pkg.replanWhereDefinitionChanged?.(dispatched, {
+            isStale: servesOlderModel(run, target),
+         });
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run found compiling to other addresses",
@@ -3044,13 +3077,7 @@ export class MaterializationService {
          pkg.getPackagePath(),
       ).refused;
 
-      // A table that was kept was not built, though it has an entry.
-      const refusedInputs = new Set(
-         [
-            ...derived.inputRefusals.addresses,
-            ...Object.keys(derived.untouched ?? {}),
-         ].filter((address) => !(address in carried)),
-      );
+      const { addresses: refusedInputs } = derived.inputRefusals;
       const { sourcesBuilt, sourcesFailed, sourcesReused } = tallySources(
          entries,
          failures,
@@ -3256,7 +3283,8 @@ export class MaterializationService {
       if (state.markedShared && versionId !== undefined) {
          // Every other loaded version is rebound to this run too: each
          // binds only what its own definition built, and serves live what
-         // this run rebuilt from a different one.
+         // this run rebuilt from a different one (see
+         // BindingLifecycle.bindCompiled).
          bound =
             (await this.committer.rebindLoadedVersions(
                environmentName,
@@ -3625,7 +3653,8 @@ export class MaterializationService {
       // The deleted run may have been the one serving;
       // routing has no run-time fallback, so rebind to the next-latest
       // generation, or clear to serve live.
-      // (Best-effort: a failure leaves the bindings for a later reload or build.)
+      // (Mirrors the load-time Environment.rebindServeBindingsFromLocalStore;
+      // best-effort: a failure leaves the bindings for a later reload or build.)
       await this.committer.rebindLoadedVersions(environmentName, packageName);
    }
 

@@ -183,8 +183,6 @@ const storageManager = stubStorageManager({
 
       // ===== PACKAGE ROWS AND VERSIONS: an in-memory registry =====
       ...versionRegistry,
-      listInputObservations: async () => [],
-      putInputObservations: async () => {},
 
       // ===== CONNECTION METHODS =====
       listConnections: async (_environmentId: string): Promise<unknown[]> => [],

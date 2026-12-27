@@ -22,7 +22,6 @@ import { declaringFileOf } from "../../src/service/governance/query_governor";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { testFileURL } from "../../src/test_helpers/test_file_url";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const DENY = "Inherited where: could not be verified; denying";
 const ROWS = `duckdb.sql("select 1 as deal_id, false as is_deleted union all select 2, false union all select 3, true")`;
@@ -70,12 +69,14 @@ describe("an unverified inherited where:'s declaring file, logged", () => {
          writePackageFiles(staging, { "index.malloy": MODEL });
       });
       const query = "run: derived -> { aggregate: n }";
-      const ran = await denials(async () =>
-         (await heldModel(pkg, "index.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query, filterParams: {}, givens: {} },
-            QueryPrivileges.of({ bypassFilters: true }),
-         ),
+      const ran = await denials(() =>
+         pkg
+            .getModel("index.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query, filterParams: {}, givens: {} },
+               QueryPrivileges.of({ bypassFilters: true }),
+            ),
       );
       const compiled = await denials(() =>
          env.compileSource("pkg", "index.malloy", query, false, {}, "append"),

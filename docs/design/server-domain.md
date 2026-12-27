@@ -327,7 +327,7 @@ function ownerPolicy(o: VersionOwner): OwnerPolicy;
 | auto run, scheduler         | yes                                           | no (409, skipped)                                   |
 | instructed run              | implicit adopt until SD-H4, then 409          | yes                                                 |
 | contract                    | captured here                                 | the host's `contractLocation`                       |
-| input authority             | local check                                   | a host refusal stands until a newer record heals it |
+| input authority             | local check and re-check timer                | a host refusal stands until a newer record heals it |
 | reclaims what only it reads | Publisher                                     | the host                                            |
 
 Every host-vs-standalone branch (today: three homes ORed in `Environment.isHostOwned`, the copy's `manifestLocation`, its materialization's host mark and the environment's `hostOwnedVersionKeys`; and the row's `hostOwned`, read on its own elsewhere, as `reclaimSupersededGenerations` does) asks
@@ -480,7 +480,7 @@ per version in `Environment`, and in the row. Two copies of one version slot can
 Binding holds what is bound (database entries, extract generations, URI, digest, status, revision) with one
 writer, and each Copy holds only the immutable `Snapshot` it compiled over, so a draining retired copy reads what
 it pinned. Until the move (SD-P6), the per-copy binding facts (`boundManifests`, `storeBindingReads`,
-`settledVersions`, `storeUnreadCopies`) are mutable fields of the Copy, written
+`settledVersions`, `storeUnreadCopies`, the refused-recheck timer's copy) are mutable fields of the Copy, written
 only under `versionSlot`; that transitional placement replaces today's three `WeakMap`/`WeakSet`s and keeps their
 lifetime. The move needs 5c (PR A, #2540, has merged), ideally K-E (cost, not correctness), and keeps the commit's
 own-version-slot bind before MANIFEST_FILE_READY (`ManifestCommitter.commit`, which loads the run's manifest through
@@ -593,9 +593,9 @@ locks.detach(fn: (free: Free) => Promise<void>): void;
 ### 2.3 Rules
 
 Status: the target rules. On `main`: rule 3's two named exceptions are partly fixed by SD-P2c (#2692): a lazy restore
-fetches with no lock and takes `versionSlotFiles` only to place (`restoreIfMissing`); `PUT …/manifest`
-fetches the manifest before it takes `versionSlot`, and binds under it (`bindPrepared`), compiling no model that is
-saved. Rule 4
+fetches with no lock and takes `versionSlotFiles` only to place (`restoreIfMissing`); `PUT …/manifest` can load a
+cold version before it takes `versionSlot` (`loadBeforeBind`), but other binds still load under the lock, among them
+a bind naming a `contractLocation`, which records it and loads under the lock. Rule 4
 holds for the version reclaim and the owed reclaim since SD-F5 (#2620, 0.26.0): their DROPs run under the version lock
 (SD-L3; SD-L2 then SD-L3 on the retry path, `retryVetoedReclaims` → `reclaimVersion`), with `tableSet` released by
 `TableClaims.withDropClaims`. It does not hold for four other paths, which drop under every lock they hold: the rename reclaim (`reclaimRenamedTables`) and the superseded-generation reclaim (`reclaimSupersededGenerations`) decide and drop under the run lock (SD-L3 then SD-L4 for a version; SD-L2 alone, with no `tableSet`, for an unversioned package), the swept-run reclaim
@@ -695,7 +695,7 @@ swapped while another version slot's binding carries the old schema. The run abo
 
 Status: built in part. Of §4.1's map, these exist on `main`, all directly under `service/` (there is no
 `environment/` directory and no `package/` directory; the Copy is `package.ts`): `locks/`, `environment_store.ts`,
-`environment.ts`, `package_node.ts`, `version_slot.ts`, `binding/` (`binding_coordinator.ts`,
+`environment.ts`, `package_node.ts`, `version_slot.ts`, `binding/` (`binding_sources.ts`, `binding_coordinator.ts`,
 with the table in `bind_policy.ts`), `plan_refresh_queue.ts`, `environment_ports.ts`, `versions/` (with
 `version_owner.ts`), `materialization/run/table_claims.ts`, `materialization/run/run_history.ts` and
 `materialization/domain/serving_line.ts`. Beside them are `registry_keys.ts` and `environment_node.ts`, which the map
@@ -736,14 +736,12 @@ hold no state of their own: they act on aggregate fields with held tokens.
 
 ### 4.2 Seams
 
-- **Inputs (`InputsCoordinator`).** Owns contracts, binding records, re-checks (`recheckVersion`)
-  and degraded status, through `versionSlot.inputs`, `versionSlot.copies` and `versionSlot.problems`. A Copy gets one `InputsPort`
-  at construction, replacing the pushed setter (`setInputVerdictsListener`). With SD-HO-K10,
+- **Inputs (`InputsCoordinator`).** Owns contracts, binding records, re-checks (`recheckVersion`), the refused-recheck
+  timer and degraded status, through `versionSlot.inputs`, `versionSlot.copies` and `versionSlot.problems`. A Copy gets one `InputsPort`
+  at construction, replacing the pushed setters (`setInputVerdictsListener`, `setInputRecheck`). With SD-HO-K10,
   applied binding records persist with the version, and `versionSlot.inputs.appliedGeneration` mirrors the row.
-- **Binding (`BindingSources` + `BindingCoordinator`).** _On `main` (#2702), `BIND_POLICY` had eleven sites, not the
-  thirteen below: `reloadAllModelsForPackage` and `bindStoreEntries` were not rows of it. Since 0.31.0 a load binds
-  through what holds the version (`service/start/`), and the coordinator only says which of three sites may bind
-  (`simulateAndBind`, `loadRunManifest`, `rebindPackageFromStore`); the other sites and `BindingSource` are gone._ The thirteen acquisition sites (`rebindServeBindingsFromLocalStore`,
+- **Binding (`BindingSources` + `BindingCoordinator`).** _On `main` (#2702), `BIND_POLICY` has eleven sites, not the
+  thirteen below: `reloadAllModelsForPackage` and `bindStoreEntries` are not rows of it._ The thirteen acquisition sites (`rebindServeBindingsFromLocalStore`,
   `rebindFromReplaced`, `simulateAndBind`, `reloadAllModelsForPackage`, `rebindVersionFromStore`, `bindStoreEntries`,
   `bindLocalStoreOrLive`, `markVersionHostOwned`, `bindVersionManifest`, `restoreBinding`, `loadRunManifest`,
   `rebindPackageFromStore`, `bindManifestUncounted`) call `rebind(versionSlot, source, reason)`. It applies one

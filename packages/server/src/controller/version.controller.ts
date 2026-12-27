@@ -1,10 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { requestNamedContract } from "../service/inputs/named_contract";
+import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
-import { missingInputsAnswer } from "../service/inputs/missing_inputs";
 import {
    type ManifestRequest,
    versionManifestRequest,
@@ -17,7 +16,6 @@ import {
    ModelNotFoundError,
    PackageNotFoundError,
    PackageVersionError,
-   VersionContractNotFoundError,
 } from "../errors";
 import type {
    ConfigFreezeReader,
@@ -189,9 +187,9 @@ export class VersionController {
             "`contractLocation` must be a non-empty string; omit it to name none.",
          );
       }
-      const contract = request.legacyPatch
+      const contractLocation = request.legacyPatch
          ? undefined
-         : requestNamedContract(
+         : requestContractLocation(
               named,
               (body as Record<string, unknown> | null | undefined)
                  ?.contractHash,
@@ -218,7 +216,7 @@ export class VersionController {
                   packageName,
                   version,
                   manifest.location as string | null,
-                  contract,
+                  contractLocation,
                   bindingRecord,
                   manifest.preread,
                ),
@@ -336,26 +334,11 @@ export class VersionController {
       );
       if (!held) {
          // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
-         throw new VersionContractNotFoundError(
-            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no whole capture of it. A reload with strict=true reads now what it waits for, unless its host named a contract: send the right one as contractLocation, or publish a new version.`,
-            missingInputsAnswer(
-               environment.heldVersion(packageName, row.versionId)?.missing ??
-                  [],
-            ),
+         throw new ModelNotFoundError(
+            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no capture of it. The capture load (reload=true&strict=true) captures one.`,
          );
       }
-      const { kept } = held;
-      return {
-         origin: held.origin,
-         ...contractForms(held.contract),
-         ...(kept
-            ? {
-                 contractFile: kept.file,
-                 contractHash: kept.hash,
-                 capturedAt: kept.capturedAt,
-              }
-            : {}),
-      };
+      return { origin: held.origin, ...contractForms(held.contract) };
    }
 
    /**
@@ -441,9 +424,10 @@ export class VersionController {
          packageName,
          async () => {
             const row = await versions.getVersion(packageName, version);
-            const loaded = await environment.checkVersionInputs(
+            const loaded = await environment.recheckVersion(
                packageName,
                row.versionId,
+               "route",
             );
             return {
                inputs: loaded.inputsAnswer().inputs ?? [],

@@ -1099,7 +1099,7 @@ def timed_with(a: argparse.Namespace, queries: list[dict[str, Any]], version: di
                                   "boundTables", "boundManifestDigest") if k in mat}
     if "extracts" in mat:
         tables["extracts"] = [[x.get(k) for k in ("source", "state", "generation")] for x in mat["extracts"]]
-    # Not the server's `servedRevision`: before 0.31.0 it is new for each load, and each replica of a host may say its own.
+    # Not the server's `servedRevision`: it is new for each load, and each replica of a host may say its own.
     out = {"model": served_content(a, version, served_sha(a)), "server start": boot, "tables": tables,
            "server": ledger.public_url(a.publisher), "package version": [a.environment, a.package, (version or {}).get("id")],
            "queries": hashlib.sha256(json.dumps(queries, sort_keys=True, default=str).encode()).hexdigest(),

@@ -112,6 +112,7 @@ async function planned(
    const written = await writeVersionFile(new VersionFiles(directory), {
       ...saves,
       contentHash: "content",
+      warnings: [],
    });
    const nameOf = (sourceID: string) => sourceID.split("@")[0]!;
    return {

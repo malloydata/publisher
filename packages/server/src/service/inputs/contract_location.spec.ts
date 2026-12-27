@@ -11,6 +11,7 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError, internalErrorToHttpError } from "../../errors";
+import { logger } from "../../logger";
 import * as materialization from "../materialization";
 import { classifyFetchFailure } from "../package_sources/https_fetch";
 import {
@@ -312,24 +313,49 @@ describe("requestContractLocation", () => {
 
    it("does not read an https link, signed or not: 424, naming none of it", () => {
       for (const value of LINKS) {
-         let thrown: unknown;
-         try {
-            requestContractLocation(value);
-         } catch (error) {
-            thrown = error;
+         for (const none of [undefined, null, ""]) {
+            let thrown: unknown;
+            try {
+               requestContractLocation(value, none);
+            } catch (error) {
+               thrown = error;
+            }
+            const answer = internalErrorToHttpError(thrown as Error, {
+               log: false,
+            });
+            expect([answer.status, answer.json.reason], value).toEqual([
+               424,
+               "CONTRACT_LOCATION_NOT_ALLOWED",
+            ]);
+            expect(JSON.stringify(answer.json)).not.toMatch(/s3cr3t|h\.test/);
          }
-         const answer = internalErrorToHttpError(thrown as Error, {
-            log: false,
-         });
-         expect([answer.status, answer.json.reason], value).toEqual([
-            424,
-            "CONTRACT_LOCATION_NOT_ALLOWED",
-         ]);
-         expect(JSON.stringify(answer.json)).not.toMatch(/s3cr3t|h\.test/);
       }
       expect(() =>
-         requestContractLocation("http://h.test/contract.json"),
+         requestContractLocation("http://h.test/contract.json", "abc"),
       ).toThrow(BadRequestError);
+   });
+
+   it("reads an https link sent with a contractHash as no contract named, and logs a warning without it", () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         for (const value of LINKS) {
+            for (const hash of ["abc", 7, {}]) {
+               expect(requestContractLocation(value, hash)).toBeUndefined();
+            }
+         }
+         expect(warn).toHaveBeenCalledTimes(LINKS.length * 3);
+         expect(JSON.stringify(warn.mock.calls)).not.toMatch(/s3cr3t|h\.test/);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("reads any other location as without the hash, which is not checked", () => {
+      expect(requestContractLocation("/mnt/c.json", "wrong")).toBe(
+         "/mnt/c.json",
+      );
+      expect(requestContractLocation(undefined, "abc")).toBeUndefined();
+      expect(() => requestContractLocation("", "abc")).toThrow(BadRequestError);
    });
 
    it("takes an object-store URI, a file URL or an absolute path, and reads absent as none", () => {

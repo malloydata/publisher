@@ -200,8 +200,8 @@ between the `/metrics` scrapes before and after the run: `malloy_package_load_du
 compile / schema-fetch breakdown, `publisher_report_discovery_duration_ms`,
 `publisher_report_read_duration_ms`, `malloy_model_query_duration`, and
 `http_server_request_duration_ms` per route. Use them to cross-check the client timings: client
-minus server is time on the wire and in Express; for a load that compiled, load duration minus
-compile is copy, queueing and schema fetches. Server counts include warm-up, and their p50/p95 name the histogram bucket the
+minus server is time on the wire and in Express; load duration minus compile is copy, queueing and
+schema fetches. Server counts include warm-up, and their p50/p95 name the histogram bucket the
 quantile falls in, because the buckets are too coarse to say more.
 
 Raw files beside the report: per run, `*.summary.json` (k6 `--summary-export`), `*.k6.log`, and
@@ -566,7 +566,9 @@ DuckDB holds, brought it to 166 MiB; closing them frees all of it. DuckDB refuse
 instance, though, and every package sandbox and environment connection is locked: so the governor
 flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), holding
 every session's statement gate on the instance from before the limit is lowered (the eviction and spill
-can take seconds) until it is restored, so none of them runs a statement under the squeezed limit.
+can take seconds) until it is restored, so none of them runs a statement under the squeezed limit, and,
+once pressure has lasted a minute, unloads the least recently used idle package version that is not
+its package's `latest`, which closes its sandbox.
 
 ### Run it
 

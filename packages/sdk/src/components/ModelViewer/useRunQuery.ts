@@ -5,7 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useServer, type ApiClients } from "../ServerProvider";
 import { givensKeyFor, type GivenInfo, type GivenRequest } from "./modelGivens";
 import type { SourceAccess } from "./sourceAccess";
-import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 /** How one run ended, for a host that counts them. */
 export interface QueryRunEvent {
@@ -221,6 +220,6 @@ export function runQueryOptions({
          }
       },
       staleTime: Infinity,
-      ...RETRY_WHILE_STARTING,
+      retry: false,
    } as const;
 }

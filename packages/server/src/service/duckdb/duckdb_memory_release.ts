@@ -13,7 +13,7 @@
  * Before DuckDB's own, a pass stops the package-load workers that have no job:
  * the loads they are kept for are refused while it runs, each holds a JS heap
  * that its idle thread seldom collects, and the next load starts one again.
- * Then two releases, cheapest first:
+ * Then three releases, cheapest first:
  *
  * 1. **Flush the allocator**, every pass. Changing `memory_limit` on any
  *    DuckDB instance ends in DuckDB's `Allocator::FlushAll`, which purges
@@ -36,7 +36,13 @@
  *    configuration is locked (`lock_configuration`), internal statement or
  *    not, and every package sandbox and environment connection is locked: so
  *    in practice this reaches the instances a build or an admin load opens
- *    for itself.
+ *    for itself, and the rest are released only by step 3.
+ * 3. **Unload least recently used versions**, under sustained pressure only:
+ *    one loaded package version per pass, never its package's `latest`, never
+ *    one served within {@link UNLOAD_IDLE_MS}, with a DuckDB call in flight on
+ *    its sandbox, or whose package has a build writing in this process. Its
+ *    connections close after the usual drain, freeing its sandbox, and the
+ *    next request for it loads it again, once the governor admits loads.
  */
 
 import { AsyncResource } from "node:async_hooks";
@@ -74,13 +80,16 @@ import { assertTestSeam } from "../../test_seam";
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
 const SQUEEZE_MEMORY_LIMIT = "32MB";
 
+/** How long a version must go unserved before memory pressure may unload it. */
+export const UNLOAD_IDLE_MS = 5 * 60_000;
+
 /** The janitor's own `memory_limit`: it holds nothing. */
 const JANITOR_MEMORY_LIMIT = "32MB";
 
-/** Label: action ('periodic_flush'|'flush'|'squeeze'). */
+/** Label: action ('periodic_flush'|'flush'|'squeeze'|'unload'). */
 const releases = lazyCounter(
    "publisher_memory_releases_total",
-   "Memory releases. Label: action ('periodic_flush': the process's DuckDB allocator flushed while queries run and once after, governor or not. The rest the memory governor makes under pressure: 'flush': the same allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored).",
+   "Memory releases. Label: action ('periodic_flush': the process's DuckDB allocator flushed while queries run and once after, governor or not. The rest the memory governor makes under pressure: 'flush': the same allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
 );
 
 /** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
@@ -565,6 +574,34 @@ export function startPeriodicDuckDBFlush(
    };
 }
 
+/** A loaded version memory pressure might unload. */
+export interface UnloadCandidate {
+   environmentName: string;
+   packageName: string;
+   versionId: string;
+   lastUsedAt: number;
+   /** It may be its package's `latest` (or that is not known here). */
+   mayBeLatest: boolean;
+   /** In-flight work holds it: a DuckDB call on its sandbox, or a build of its package. */
+   pinned: boolean;
+}
+
+/**
+ * The version to unload, if any: the least recently used one that is not
+ * possibly `latest`, not pinned, and unserved for at least `idleMs`. Pure.
+ */
+export function pickVersionToUnload(
+   candidates: readonly UnloadCandidate[],
+   now: number,
+   idleMs: number = UNLOAD_IDLE_MS,
+): UnloadCandidate | undefined {
+   return [...candidates]
+      .filter(
+         (c) => !c.mayBeLatest && !c.pinned && now - c.lastUsedAt >= idleMs,
+      )
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+}
+
 /** At most this many instances are squeezed in one pass; the next pass goes on from there. */
 export const SQUEEZES_PER_PASS = 8;
 
@@ -591,6 +628,10 @@ interface MemoryReleaseOutcome {
    stoppedLoadWorkers: number;
    flushed: boolean;
    squeeze: SqueezeOutcome;
+   unloaded?: Pick<
+      UnloadCandidate,
+      "environmentName" | "packageName" | "versionId"
+   >;
 }
 
 /** What a release pass reaches; injectable for tests. */
@@ -599,15 +640,21 @@ export interface MemoryReleaseDeps {
    stopIdleLoadWorkers(): Promise<number>;
    flush(): Promise<void>;
    squeezeTargets(): Iterable<SqueezeTarget>;
+   /** The loaded versions, with what pins them. */
+   unloadCandidates(): UnloadCandidate[];
+   unload(candidate: UnloadCandidate): void;
+   now(): number;
 }
 
 /**
- * One release pass: stop the idle package-load workers, flush, squeeze the
- * idle unlocked instances.
+ * One release pass: stop the idle package-load workers, flush, squeeze the idle unlocked instances, and, when
+ * `unload()` answers true after those (pressure still sustained, sampled
+ * afresh), unload one least recently used version.
  * Counts each release, logs what was released, and never throws.
  */
 export async function releaseDuckDBMemory(
    deps: MemoryReleaseDeps,
+   { unload }: { unload: () => boolean },
 ): Promise<MemoryReleaseOutcome> {
    let stoppedLoadWorkers = 0;
    try {
@@ -651,6 +698,36 @@ export async function releaseDuckDBMemory(
       flushed,
       squeeze,
    };
+   let mayUnload = false;
+   try {
+      mayUnload = unload();
+   } catch (error) {
+      // An unreadable answer unloads nothing.
+      logger.warn("Could not decide whether to unload under memory pressure", {
+         errorCode: errorCodeOf(error),
+      });
+   }
+   if (mayUnload) {
+      try {
+         const pick = pickVersionToUnload(deps.unloadCandidates(), deps.now());
+         if (pick) {
+            deps.unload(pick);
+            releases().add(1, { action: "unload" });
+            outcome.unloaded = {
+               environmentName: pick.environmentName,
+               packageName: pick.packageName,
+               versionId: pick.versionId,
+            };
+         }
+      } catch (error) {
+         logger.warn(
+            "Could not unload a package version under memory pressure",
+            {
+               errorCode: errorCodeOf(error),
+            },
+         );
+      }
+   }
    logger.info("Released memory under pressure", {
       stoppedLoadWorkers,
       flushed,
@@ -660,6 +737,7 @@ export async function releaseDuckDBMemory(
       skippedLockedInstances: squeeze.skippedLocked,
       failedInstances: squeeze.failed,
       duckdbFreedBytes: squeeze.freedBytes,
+      ...(outcome.unloaded ? { unloadedVersion: outcome.unloaded } : {}),
    });
    return outcome;
 }

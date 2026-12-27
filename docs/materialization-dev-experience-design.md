@@ -252,10 +252,14 @@ materialized server would return.
 **Only the simulated manifest binds, server-wide.** In `server/service/environment.ts`, simulation
 suppresses these for every package and version, watched or not:
 
-- the bind at a load (`service/start/bind_at_start.ts`), of a host manifest for any package or version
-  with a `manifestLocation`, and else of the run store's tables, and `bindLocalStoreOrLive` after a
-  manifest is cleared;
-- `rebindPackageFromStore`, the rebind after a run or a delete (both refused anyway).
+- `bindManifestIfConfigured`, which binds a host manifest at load for any package or version with a
+  `manifestLocation`, from its `publisher.json` or from a version row's `manifestPath`;
+- `rebindServeBindingsFromLocalStore`, the load-time rebind from the run store (gated today by
+  `restoreUnversionedFromLocalStore` for an unversioned package, always on for a version), and
+  `bindLocalStoreOrLive` after a manifest is cleared;
+- `rebindPackageFromStore`, the rebind after a run or a delete (both refused anyway);
+- `settleSharedBindings`, which the `onVersionLoaded` hook runs after a version loads, and which calls
+  `rebindVersionFromStore` with `onlyIfMoved` and binds run-store tables.
 
 Otherwise an earlier `local` run's real tables, or a host's, would bind beside the simulated ones.
 

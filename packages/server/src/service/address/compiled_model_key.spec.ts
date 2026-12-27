@@ -16,7 +16,6 @@ import {
    type WrittenModelInput,
 } from "./compiled_model_key";
 import { sha256Hex } from "./digest";
-import { testFileURL } from "../../test_helpers/test_file_url";
 
 const HASH = sha256Hex("a");
 const OTHER = sha256Hex("b");
@@ -152,58 +151,6 @@ describe("the key of a compiled model", () => {
    it("moves with each part of an input", () => {
       expectEachMoves(table, inputChanges, (input) =>
          compiledModelKey({ ...author, inputs: [input] }),
-      );
-   });
-
-   it("stays where a schema holds the places that an earlier compile wrote into it", () => {
-      const at = {
-         url: testFileURL("m.malloy"),
-         range: {
-            start: { line: 1, character: 0 },
-            end: { line: 1, character: 9 },
-         },
-      };
-      const compiled: CompileInput = {
-         ...table,
-         schema: {
-            ...table.schema,
-            location: at,
-            fields: [ID, AMT].map((field) => ({ ...field, location: at })),
-         },
-      };
-      expect(compiledModelKey({ ...author, inputs: [compiled, sql] })).toBe(
-         compiledModelKey(author),
-      );
-      expect(compileInputsHash([compiled, sql], [])).toBe(
-         compileInputsHash([table, sql], []),
-      );
-   });
-
-   it("is one key for a SQL text asked for as written, or as its connection names its tables", () => {
-      const schema = {
-         ...sql.schema,
-         selectStr: "SELECT one FROM lake.main.t",
-      };
-      const written = { ...sql, sql: "SELECT one FROM t", schema };
-      const inFull = { ...sql, sql: schema.selectStr, schema };
-      const inputs = [table, written];
-      const other = {
-         ...written,
-         schema: { ...schema, selectStr: "SELECT 2" },
-      };
-      for (const same of [
-         [table, inFull],
-         [inFull, table, written],
-      ]) {
-         expect(compiledModelKey({ ...author, inputs: same })).toBe(
-            compiledModelKey({ ...author, inputs }),
-         );
-         expect(compileInputsHash(same, [])).toBe(
-            compileInputsHash(inputs, []),
-         );
-      }
-      expect(compiledModelKey({ ...author, inputs: [table, other] })).not.toBe(
-         compiledModelKey({ ...author, inputs }),
       );
    });
 

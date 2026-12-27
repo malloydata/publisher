@@ -3,15 +3,16 @@
 
 /**
  * An accepted version with no copy loaded (here, a restart), one of whose
- * files reads a connection that cannot answer: the rest is answered, and the
- * file is too once the connection works, with nobody loading the version again
- * (docs/inputs.md, §5). The same for a `.table()` source and a `.sql()` one.
+ * files reads a connection that cannot answer: that is no fault of the file's
+ * text, so the load fails and the next request tries again, rather than the
+ * file being refused and the refusal kept (docs/inputs.md, §5). The same for
+ * a `.table()` source and a `.sql()` one.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { ModelCompilationError } from "../../errors";
 import type { VersionContractStore } from "../../storage/DatabaseInterface";
-import { pollUntil } from "../../test_helpers/poll";
 import { refusingPostgres } from "../../test_helpers/refusing_postgres";
 import { installSettings } from "../../test_helpers/settings_env";
 import {
@@ -26,7 +27,6 @@ import type { ApiConnection } from "../connections/types/types";
 import { parsePackageName } from "../core/identity";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "./environment";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 const ENV_ID = "env-1";
 const PKG = parsePackageName("pkg");
@@ -93,33 +93,23 @@ describe("a version that reads a connection that cannot answer", () => {
       return boot(connections);
    }
 
-   const ask = async (env: Environment, model: string, query: string) => {
-      const pkg = await env.getPackage(PKG, false);
-      const { compactResult } = await (await heldModel(pkg, model))!.runQuery(
-         unrecordedAudit(),
-         { query, filterParams: {}, responseShape: "compact" },
-      );
-      return compactResult;
-   };
-   const askWarehouse = (env: Environment) =>
-      ask(env, "wh.malloy", "run: t -> { select: a }");
+   const load = (env: Environment) =>
+      env.getPackage(PKG, false).catch((e: unknown) => e);
 
-   /** The other file is answered all along, and this one once `wh` works. */
-   async function refusedUntilItWorks(env: Environment): Promise<void> {
-      expect(await ask(env, "good.malloy", "run: ok -> { select: a }")).toEqual(
-         [{ a: 1 }],
-      );
-      await expect(askWarehouse(env)).rejects.toThrow();
+   /** Two requests fail their load; once `wh` works, the next one serves. */
+   async function failsUntilItWorks(env: Environment): Promise<void> {
+      expect(await load(env)).toBeInstanceOf(ModelCompilationError);
+      expect(await load(env)).toBeInstanceOf(ModelCompilationError);
       await env.update({ connections: [WORKING] });
-      await pollUntil(
-         () =>
-            askWarehouse(env).then(
-               () => true,
-               () => false,
-            ),
-         20_000,
-      );
-      expect(await askWarehouse(env)).toEqual([{ a: 1 }]);
+      const pkg = await env.getPackage(PKG, false);
+      const { compactResult } = await pkg
+         .getModel("wh.malloy")!
+         .runQuery(unrecordedAudit(), {
+            query: "run: t -> { select: a }",
+            filterParams: {},
+            responseShape: "compact",
+         });
+      expect(compactResult).toEqual([{ a: 1 }]);
    }
 
    beforeEach(async () => {
@@ -143,26 +133,29 @@ describe("a version that reads a connection that cannot answer", () => {
    });
 
    for (const [kind, source] of Object.entries(SOURCES)) {
-      it(`refuses the file of a ${kind} source whose login is refused, and only that file, until it works`, async () => {
+      it(`fails its load, and logs in again on the next request, when the login of a ${kind} source is refused`, async () => {
          // With its contract, a load reads no schema from the database.
          const env = await restartWith(source, [postgres.connection("wh")], {
             keepContract: false,
          });
-         await env.getPackage(PKG, false);
-         expect(postgres.attempts()).toBeGreaterThan(0);
-         await refusedUntilItWorks(env);
+         expect(await load(env)).toBeInstanceOf(ModelCompilationError);
+         const attempts = postgres.attempts();
+         expect(attempts).toBeGreaterThan(0);
+         expect(await load(env)).toBeInstanceOf(ModelCompilationError);
+         expect(postgres.attempts()).toBeGreaterThan(attempts);
+         await failsUntilItWorks(env);
       });
 
-      it(`refuses the queries of a ${kind} source until its connection is back`, async () => {
+      it(`fails its load until the connection of a ${kind} source is back`, async () => {
          const env = await restartWith(source, [], { keepContract: true });
-         await refusedUntilItWorks(env);
+         await failsUntilItWorks(env);
       });
 
-      it(`refuses the queries of a ${kind} source while its connection is another dialect's`, async () => {
+      it(`fails its load while the connection of a ${kind} source is another dialect's`, async () => {
          const env = await restartWith(source, [postgres.connection("wh")], {
             keepContract: true,
          });
-         await refusedUntilItWorks(env);
+         await failsUntilItWorks(env);
       });
    }
 });

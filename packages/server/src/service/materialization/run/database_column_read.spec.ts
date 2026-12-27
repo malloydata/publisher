@@ -564,8 +564,7 @@ describe("movedSinceBuild on DuckDB", () => {
          gone: { kind: "moved", reason: "its column 'x' is gone" },
          missing: {
             kind: "unreadable",
-            reason:
-               "its table 'nope' is gone or cannot be read (catalog_query_failed)",
+            reason: "its columns could not be read (catalog_query_failed)",
          },
          unrecorded: {
             kind: "types_unrecorded",

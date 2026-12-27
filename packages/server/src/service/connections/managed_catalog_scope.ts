@@ -37,7 +37,6 @@
  */
 
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
-import { mayNameSavedTarget, SAVED_TARGETS } from "../core/saved_target";
 import { judgeSQL } from "../duckdb/single_select";
 import { quoteIdentifier } from "../core/quoting";
 import type { SqlReference } from "../model/author_sql_facts";
@@ -454,61 +453,6 @@ interface ManagedTextScope {
    publisherSchemas: ReadonlySet<string>;
 }
 
-const TABLE_SOURCE = "A .table() source";
-
-/** Whether `sql` is a `.table()` source that a save wrote for one of `targets`. */
-function readsSavedTarget(
-   what: string,
-   sql: SqlReference[],
-   targets: ReadonlySet<string>,
-): boolean {
-   const [read, ...more] = sql;
-   return (
-      what === TABLE_SOURCE &&
-      read !== undefined &&
-      more.length === 0 &&
-      !("neverManaged" in read) &&
-      read.catalog === "" &&
-      read.schema === SAVED_TARGETS &&
-      read.atVersion === undefined &&
-      targets.has(read.table)
-   );
-}
-
-/** The first of `references` that uses the name only a save may give a target. */
-const namesSavedTarget = (
-   references: readonly SqlReference[],
-): TableReference | undefined =>
-   references.find(
-      (r): r is TableReference =>
-         !("neverManaged" in r) &&
-         (r.catalog === SAVED_TARGETS || r.schema === SAVED_TARGETS),
-   );
-
-/**
- * Why text on a connection bound to its package's extracts may not load for how it
- * names an extract's target; undefined when it may. The connection puts an address
- * in place of the name that a save gives a target, before it checks a statement. So
- * an author may not write that name: the load would not see what they read.
- */
-export async function savedTargetRefusal(
-   connection: string,
-   what: string,
-   sql: string,
-   targets: ReadonlySet<string> = new Set(),
-): Promise<{ refused?: string; isTarget?: true }> {
-   if (!mayNameSavedTarget(sql)) return {};
-   const references = await sqlReferences(sql);
-   if (references === null) {
-      return { refused: managedCatalogMessage(what, connection, NO_SELECT) };
-   }
-   if (readsSavedTarget(what, references, targets)) return { isTarget: true };
-   const named = namesSavedTarget(references);
-   return named
-      ? { refused: managedCatalogMessage(what, connection, shownTable(named)) }
-      : {};
-}
-
 /**
  * The first of `references` that model text on the managed connection
  * `alias` makes past its own schemas: a table of one of `publisherSchemas`,
@@ -594,9 +538,6 @@ export async function boundCatalogReads(
 /** Where one table reference moves, that it stays as written, or why it may not. */
 export type TableMove = { to: string } | { keep: true } | { refused: string };
 
-/** For {@link renameCatalog}: every catalog that a table is named in. */
-export const ANY_CATALOG = Symbol("any catalog");
-
 /**
  * `sql` with each table it names in full in catalog `from` named in catalog
  * `to` instead, any other reference as written: one catalog, attached under two
@@ -604,16 +545,13 @@ export const ANY_CATALOG = Symbol("any catalog");
  */
 export async function renameCatalog(
    sql: string,
-   from: string | typeof ANY_CATALOG | undefined,
+   from: string | undefined,
    to: string,
 ): Promise<{ sql: string } | { refused: string }> {
-   const own = to.toLowerCase();
-   const catalog = from === ANY_CATALOG ? from : from?.toLowerCase();
-   if (!catalog || catalog === own) return { sql };
+   const catalog = from?.toLowerCase();
+   if (!catalog || catalog === to.toLowerCase()) return { sql };
    return moveTableReferences(sql, (parts) =>
-      parts.length === 3 &&
-      parts[0] !== own &&
-      (catalog === ANY_CATALOG || parts[0] === catalog)
+      parts.length === 3 && parts[0] === catalog
          ? {
               to: [to, parts[1], parts[2]]
                  .map((p) => quoteIdentifier(p, "duckdb"))

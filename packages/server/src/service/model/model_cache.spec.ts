@@ -1,15 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import {
-   beforeEach,
-   describe,
-   expect,
-   it,
-   setSystemTime,
-   spyOn,
-} from "bun:test";
-import { logger } from "../../logger";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { type Kept, ModelCache, serverModelCache } from "./model_cache";
@@ -308,53 +300,6 @@ describe("the cache of what versions share in memory", () => {
       // It has left, so what it does now counts for nothing.
       grew(100);
       expect(cache.size.bytes).toBe(1);
-   });
-
-   describe("warns that its limit is too small", () => {
-      /** How often it warns while `keys` are used in turn, `everyMs` apart, `times` over. */
-      const warnings = async (
-         maxBytes: number,
-         keys: string[],
-         { everyMs = 100, times = 10 } = {},
-      ) => {
-         const cache = cacheOf(maxBytes);
-         const warn = spyOn(logger, "warn").mockImplementation(() => logger);
-         let now = Date.UTC(2030, 0, 1);
-         try {
-            for (let i = 0; i < times; i++) {
-               for (const key of keys) {
-                  setSystemTime((now += everyMs));
-                  await use(cache, key);
-               }
-            }
-            return warn.mock.calls.map(([message]) => String(message));
-         } finally {
-            warn.mockRestore();
-            setSystemTime();
-         }
-      };
-
-      it("once, when values that are still needed keep leaving", async () => {
-         const [first, ...others] = await warnings(2, ["a", "b", "c"]);
-         expect(first).toContain(
-            "PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES",
-         );
-         expect(others).toEqual([]);
-      });
-
-      it("again after five minutes, while it goes on", async () => {
-         const sixMinutes = { everyMs: 1_000, times: 120 };
-         expect(await warnings(2, ["a", "b", "c"], sixMinutes)).toHaveLength(2);
-      });
-
-      it("not when all fit, a few are read again, they are needed rarely, or nothing is to stay", async () => {
-         expect(await warnings(3, ["a", "b", "c"])).toEqual([]);
-         expect(await warnings(2, ["a", "b", "c"], { times: 4 })).toEqual([]);
-         expect(
-            await warnings(2, ["a", "b", "c"], { everyMs: 30_000 }),
-         ).toEqual([]);
-         expect(await warnings(0, ["a", "b", "c"])).toEqual([]);
-      });
    });
 
    it("says in the metrics what it holds, its limit, and where a use found its value", async () => {

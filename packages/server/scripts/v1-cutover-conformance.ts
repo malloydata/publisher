@@ -30,8 +30,6 @@
  * (`--json` parses as is).
  */
 
-// An environment has the holder that a spec's has.
-import "../src/test_helpers/held_by_default";
 import * as fs from "fs";
 import * as path from "path";
 import winston from "winston";

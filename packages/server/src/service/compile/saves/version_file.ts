@@ -19,6 +19,7 @@ import {
    type AuthorSqlFact,
    type AuthorSqlText,
 } from "../../model/author_sql_facts";
+import type { components } from "../../../api";
 import { logger } from "../../../logger";
 import { settings } from "../../../settings";
 import type { MissingInput } from "./model_keys";
@@ -32,15 +33,15 @@ export interface VersionFile {
    compilerOutput: string;
    /** Every model file, the notebooks among them, in the order of their paths. */
    files: VersionModelFile[];
-   /**
-    * What the package shows of itself that follows from its files and inputs alone:
-    * its reports, its warnings, what search reads. `service/package/` writes and
-    * reads it (`version_listing.ts`). Absent: it was not worked out.
-    */
-   listing?: object;
+   /** What the package's own warnings say that follows from its files and inputs alone. */
+   warnings: PackageWarning[];
    /** Absent: they were not planned. */
    storedTables?: PlannedTables;
 }
+
+type PackageWarning = NonNullable<
+   components["schemas"]["Package"]["warnings"]
+>[number];
 
 /** A name a file exports, and where what it names is declared. */
 interface ExportedName {

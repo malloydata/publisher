@@ -45,7 +45,6 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -247,11 +246,13 @@ describe("a database rollup over a database #(materialize) base", () => {
 
    async function answer(query: string) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: (result.compactResult as Record<string, unknown>[]).map((r) =>
             Object.fromEntries(
@@ -268,11 +269,13 @@ describe("a database rollup over a database #(materialize) base", () => {
    /** A query's rows, each value as a string (never through a double), and which table answered. */
    async function exactAnswer(query: string) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: (result.compactResult as Record<string, unknown>[]).map((r) =>
             Object.fromEntries(
@@ -663,7 +666,7 @@ source: daily is raw -> {
             await rowsOf(`SELECT * FROM ${rollup.physicalTableName}`),
          ).toEqual(await rowsOf(planned.sql));
          for (const cat of ["a", "b", "zz"]) {
-            const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+            const result = await pkg.getModel("m.malloy")!.runQuery(
                unrecordedAudit(),
                {
                   query: "run: daily -> { group_by: cat; aggregate: grand }",

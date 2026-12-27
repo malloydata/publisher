@@ -14,7 +14,6 @@ import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { isDeepStrictEqual } from "util";
 import {
    lacksItsData,
    malloyFilesOf,
@@ -25,7 +24,6 @@ import { withSteadyNames } from "../../../test_helpers/steady_names";
 import { PackageLoadPool } from "../../package/load/package_load_pool";
 import { compileURL } from "../../core/compile_root";
 import { StoredTablesPlanner } from "../../materialization/plan/stored_tables";
-import { modelReadsOf } from "../../inputs/model_reads";
 import { compiledVersionKey } from "../../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../../address/compiler_output";
 import { sha256Hex } from "../../address/digest";
@@ -416,6 +414,7 @@ source: three is wh.sql("""${chain("%{ two -> { select: * } }")}""")`,
          const written = await writeVersionFile(versions, {
             ...saves,
             contentHash: "content",
+            warnings: [],
          });
          hashes.push(written!.inputsHash);
       }
@@ -482,12 +481,7 @@ source: never_live is v -> { select: * }
                new RangeError("out of stack"),
             ]) {
                finish.mockRejectedValue(error);
-               // Not `rejects`, in which Bun can wait for ever after a spec with a worker.
-               const ended = await planned(FILES).then(
-                  () => "made",
-                  (failed: Error) => failed.message,
-               );
-               expect(ended).toContain(error.message);
+               await expect(planned(FILES)).rejects.toThrow(error.message);
             }
          } finally {
             finish.mockRestore();
@@ -595,6 +589,7 @@ describe("the job that makes saves", () => {
          folderOf({
             "syntax.malloy": "source: is is",
             "over.malloy": 'import "syntax.malloy"\nsource: b is a',
+            "nowhere.malloy": "source: a is nowhere.table('t')",
             "missing.malloy": 'import "none.malloy"',
             "outside.malloy": 'import "../../../../../x.malloy"',
             "slash.malloy": 'import "a%2Fb.malloy"',
@@ -609,27 +604,15 @@ describe("the job that makes saves", () => {
       );
       job.paths.push("cell.malloynb");
       const made = await makeSaves(job);
-      expect(made).toHaveLength(10);
+      expect(made).toHaveLength(11);
       for (const { path: file, key } of made) {
          const { failed } = await saveOf(job, key);
          expect([file, failed?.status]).toEqual([file, 424]);
       }
       expect(await makeSaves(job)).toEqual(made);
-   });
-
-   it("saves nothing of a file that names a connection which is not there, and says what the compiler does", async () => {
-      const job = jobOf(
-         folderOf({ "nowhere.malloy": "source: a is nowhere.table('t')" }),
-      );
-      const [made] = await makeSaves(job);
-      expect(made).toMatchObject({
-         state: "refused",
-         unconfigured: {
-            message: expect.stringContaining('No connection named "nowhere"'),
-         },
-      });
-      expect((await new SaveStore(job.directory).get(made!.key!)).found).toBe(
-         false,
+      const { failed } = await saveOf(job, keysOf(made).get("nowhere.malloy"));
+      expect(failed.message).toContain(
+         "No connection found with name nowhere.",
       );
    });
 
@@ -898,8 +881,8 @@ source: orders is wh.table('shop.orders') extend {
          const asked: string[] = [];
          const onWorker = (job: unknown, answer?: unknown) =>
             pool.makeSaves({
-               packageName: "shop",
                packagePath: root,
+               packageName: "shop",
                job,
                read: async (missing: MissingInput[]) => {
                   asked.push(...missing.map(({ kind }) => kind));
@@ -930,8 +913,8 @@ source: orders is wh.table('shop.orders') extend {
             "read of a job's inputs gave no valid answer",
          );
          const failing = pool.makeSaves({
-            packageName: "shop",
             packagePath: root,
+            packageName: "shop",
             job: lacking,
             read: () => Promise.reject(new Error("the database is away")),
          });
@@ -1031,13 +1014,13 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          expect(JSON.stringify(one)).not.toContain(REFUSED);
       });
 
-      it("ends the job when a text is written for a file that is not as it was scanned", async () => {
+      it("ends the job when a text is written for no file that was scanned", async () => {
          const job = jobOf(folderOf(files));
          for (const modelPath of ["gone.malloy", "i.txt"]) {
             const bound = [{ modelPath, sha256: sha256Hex("another text") }];
             const extracts = { bound, rewrites: [{ modelPath, source: "" }] };
             await expect(makeSaves({ ...job, extracts })).rejects.toThrow(
-               `${modelPath} changed while the package was loaded. Load it again.`,
+               `${modelPath} replaces no file that the scan read`,
             );
          }
       });
@@ -1100,11 +1083,11 @@ query: q is wh.table('shop.orders') -> { select: id }`;
       await expect(
          writeVersionFile(new VersionFiles(job.directory), {
             ...job,
-            storedTables: undefined,
             contentHash: "content",
             made,
             dialects: [],
             rewritten: [],
+            warnings: [],
          }),
       ).rejects.toThrow("not in the store");
    });
@@ -1206,18 +1189,6 @@ query: q is wh.table('shop.orders') -> { select: id }`;
                      `${name}: ${save ? "another model" : JSON.stringify(outcome)}`,
                   );
                }
-               // Worked out over the model in hand, it is that of the save read back.
-               const reads =
-                  save &&
-                  (await modelReadsOf(file, [
-                     save.model,
-                     ...(save.cells ?? []).flatMap((cell) =>
-                        cell.type === "code" ? [cell.model] : [],
-                     ),
-                  ]));
-               if (!isDeepStrictEqual(outcome.reads, reads)) {
-                  different.push(`${name}: other reads`);
-               }
                compared++;
             }
          } finally {
@@ -1260,6 +1231,7 @@ describe("the version's file, once its saves are made", () => {
          made,
          rewritten: [],
          dialects: [],
+         warnings: [],
       });
       if (written === undefined) return undefined;
       const { key, inputsHash } = written;

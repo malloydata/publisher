@@ -34,7 +34,6 @@ import {
    type LoadedFixture,
    loadFixture,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const EV =
    "id,kind,ts\n1,a,2024-03-15 01:45:10\n2,b,2024-03-15 03:05:00\n3,a,2024-11-03 05:30:00\n";
@@ -120,10 +119,7 @@ describe("index queries on a source that declares a stored table", () => {
          givens?: Record<string, GivenValue>;
       } = {},
    ): Promise<Run> {
-      const model = await heldModel(
-         loader!.pkg,
-         options.model ?? "index.malloy",
-      );
+      const model = loader!.pkg.getModel(options.model ?? "index.malloy");
       if (!model) throw new Error("model did not load");
       try {
          const result = await model.runQuery(

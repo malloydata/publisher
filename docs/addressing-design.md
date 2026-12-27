@@ -548,12 +548,11 @@ and it fails closed.
    `manifestForCompiler` (`run/build_upstreams.ts` l.141). That path exists today for folded
    sources.
 4. **Deduplication of sources whose text differs but whose SQL is the same.** They get separate
-   addresses and tables, but share one compiler key (R2). Each table is as of its own
-   build, so a build that reads one of the sources reads that source's table: the key holds the
-   table of the one it reaches (`fileForCompiler`, `materialization/domain/build_resolution.ts`).
-   Malloy looks a table up by the key alone, so a build that reaches both cannot be told which
-   lookup is whose: the key is left out, and the build reads what the two are built from, live,
-   and logs a warning (D37). Nothing is refused for reaching both.
+   addresses and tables, but share one compiler key (R2). Both tables hold the same rows, so a
+   downstream that reaches both builds over one of them, read deterministically (D37): the first
+   reached source with an entry by sourceID, the addresses the build's own manifest holds first
+   (`prefer`, `manifestForCompiler`, `materialization/run/build_upstreams.ts` l.133, on
+   `feat/0280-flip`). Its `builtFrom` names that one table. Nothing is refused for reaching both.
 5. **Sharing across packages** (D2).
 
 **Gains.**
@@ -1155,7 +1154,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | Id  | Risk                                                                                                                            | Guard                                                                                                                                                                                                                                                                                                                                                                                              |
 | --- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | R1  | The walk misses an input                                                                                                        | The deletion oracle and the mutation specs. Bump the scheme on any walk change                                                                                                                                                                                                                                                                                                                     |
-| R2  | Sources whose text differs but whose SQL is the same share a compiler key                                                       | A build reads the table of the one it reaches, and neither's when it reaches both (D37); `split_address_reads.spec.ts`, `same_sql_build_reads.spec.ts`                                                                                                                                                                                                                                                                                                                      |
+| R2  | Sources whose text differs but whose SQL is the same share a compiler key                                                       | One deterministic table read for the key (D37); `split_address_reads.spec.ts`                                                                                                                                                                                                                                                                                                                      |
 | R3  | A release changes results without a bump                                                                                        | The CI rule, the two captures, nightly hammer                                                                                                                                                                                                                                                                                                                                                      |
 | R4  | A host reclaims by entry and drops a rebuilt table that shares the physical name                                                | G2 answer. Hammer fault injection                                                                                                                                                                                                                                                                                                                                                                  |
 | R5  | The flip's cost or live load is larger than planned                                                                             | The corpus count spec and the per-deployment sizing (§4.2). Staggering (§4.3)                                                                                                                                                                                                                                                                                                                      |
@@ -1330,7 +1329,7 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 - **D35** The Postgres identity reads a connection string as node-postgres does; one with no
   network target or database uses the digest (§1.3).
 - **D36** A view an `include:` re-annotates is addressed from its source's text (`inheritedView`, §1.1).
-- **D37** A build reads a shared compiler key from the table of the source it reaches; one that reaches both reads neither table, live; nothing is refused for reaching both (§1.5).
+- **D37** A shared compiler key is read from one deterministic table (`prefer`); nothing is refused for reaching both (§1.5).
 - **D38** F3, a shared address that split, is an expected plan-diff class, held narrowly (§4.1).
 - **D39** `addressScheme` on `PersistSourcePlan`, `ManifestEntry` and `LedgerEntry`, and the step
   reason `address_scheme_changed` (§2, §4.1).

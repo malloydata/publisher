@@ -364,9 +364,8 @@ export function columnShape(field: unknown): unknown {
 
 /**
  * Takes out of `field` (a column, a member or an element type, changed in
- * place) each type text that does not read as a type name: Malloy then has the
- * column as one it cannot name, and the text, which would reach the SQL it
- * makes, is returned instead.
+ * place) each type text that does not read as a type name, and returns it:
+ * Malloy then has the column as one whose type it cannot name.
  */
 export function takeUnnamedTypes(field: unknown): string[] {
    if (!isRecord(field)) return [];

@@ -113,7 +113,6 @@ import {
    TIMEFRAMES,
 } from "./served_copy";
 import { savedCopyOf, servedCopyOf, type SavedServedCopy } from "./saved_copy";
-import { type CopyReport, reportOf, rerootedIn } from "./copy_report";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
@@ -594,14 +593,22 @@ export class ServedCopyServe {
    servedThroughBaseSourceIDs(atMs?: number): ReadonlySet<string> {
       const compiled = this.lanes.judged(0);
       if (!compiled?.throughBase) return new Set();
+      const rerooted = this.rerootedAt(compiled, atMs);
+      const ids = new Set(rerooted.flatMap((b) => b.sourceIDs ?? []));
+      const names = new Set(rerooted.map((b) => b.sourceName));
       const declined = (id: string) =>
          !!compiled.optOutIDs?.has(id) || !!compiled.unsafeIDs?.has(id);
-      return rerootedIn(
-         this.rerootedAt(compiled, atMs),
-         compiled.throughBase.filter(
-            (e) => ![e.sourceID, ...e.chain].some(declined),
-         ),
-      ).throughBase;
+      return new Set(
+         compiled.throughBase
+            .filter(
+               (e) =>
+                  (e.chain.some((id) => ids.has(id)) ||
+                     (e.baseName !== undefined && names.has(e.baseName))) &&
+                  !declined(e.sourceID) &&
+                  !e.chain.some(declined),
+            )
+            .map((e) => e.sourceID),
+      );
    }
 
    /**
@@ -609,7 +616,8 @@ export class ServedCopyServe {
     * re-rooted base, whose row-level gate it cannot graft
     * ({@link gateCannotGraft}): their queries are declined and answered live.
     */
-   gateDeclinedSourceIDs(compiled = this.lanes.judged(0)): ReadonlySet<string> {
+   gateDeclinedSourceIDs(): ReadonlySet<string> {
+      const compiled = this.lanes.judged(0);
       const out = new Set<string>();
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return out;
       const map = SourceMap.of(this.host.modelDef());
@@ -635,7 +643,8 @@ export class ServedCopyServe {
     * no binding for (a refinement refused at plan). False before the first
     * compile.
     */
-   gateDeclinesSource(name: string, compiled = this.lanes.judged(0)): boolean {
+   gateDeclinesSource(name: string): boolean {
+      const compiled = this.lanes.judged(0);
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return false;
       return this.gateCannotGraft(compiled, name);
    }
@@ -646,9 +655,8 @@ export class ServedCopyServe {
     * whose served copy exposes a field the compile of record does not
     * classify or carry. Empty before the first compile.
     */
-   chainDeclinedSourceIDs(
-      compiled = this.lanes.judged(0),
-   ): ReadonlySet<string> {
+   chainDeclinedSourceIDs(): ReadonlySet<string> {
+      const compiled = this.lanes.judged(0);
       return new Set([
          ...(compiled?.optOutIDs ?? []),
          ...(compiled?.unsafeIDs ?? []),
@@ -1315,25 +1323,8 @@ export class ServedCopyServe {
    async compileOne(
       bindings: Binding[],
       lane: number,
-   ): Promise<{ save: SavedServedCopy; report: CopyReport }> {
-      const compiled = await this.compileOver("", 0, bindings, lane, 0);
-      const report = reportOf(
-         {
-            modelPath: this.host.modelPath(),
-            modelDef: this.host.modelDef(),
-            rerooted: new Set(
-               compiled.rerooted.flatMap((b) => b.sourceIDs ?? []),
-            ),
-            throughBase: new Set(),
-            gateDeclined: this.gateDeclinedSourceIDs(compiled),
-            gateDeclinesSource: (name) =>
-               this.gateDeclinesSource(name, compiled),
-            chainDeclined: this.chainDeclinedSourceIDs(compiled),
-            problems: compiled.problems,
-         },
-         { compiled, bindings, plans: this.materializePlans },
-      );
-      return { save: savedCopyOf(compiled), report };
+   ): Promise<SavedServedCopy> {
+      return savedCopyOf(await this.compileOver("", 0, bindings, lane, 0));
    }
 
    /**

@@ -471,13 +471,8 @@ export function relationDescribeSQL(
 export function nativeTypeCatalogBatches(
    tables: readonly CatalogTable[],
    dialect: string,
-   onlyReadable = false,
 ): CatalogBatch[] {
-   return sqlOf(dialect).nativeTypeCatalogBatches(
-      tables,
-      dialect,
-      onlyReadable,
-   );
+   return sqlOf(dialect).nativeTypeCatalogBatches(tables, dialect);
 }
 
 // ---------------------------------------------------------------------------

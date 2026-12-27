@@ -470,7 +470,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       const installPackage = sinon.stub().resolves(servedPackage);
       const updatePackage = sinon.stub().resolves({ name: "pkg" });
       const { controller } = controllerWith({
-         getPackage: async () => servedPackage,
+         peekPackage: () => servedPackage,
          awaitPackageLoads: async () => {},
          installPackage,
          updatePackage,
@@ -495,7 +495,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
          const installPackage = sinon.stub().resolves(servedPackage);
          const updatePackage = sinon.stub().resolves({ name: "pkg" });
          const { controller } = controllerWith({
-            getPackage: async () => resident,
+            peekPackage: () => resident,
             awaitPackageLoads: async () => {},
             installPackage,
             updatePackage,
@@ -534,6 +534,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       const notFound = new PackageNotFoundError("Package pkg not found");
       const getPackage = sinon.stub().rejects(notFound);
       const { controller } = controllerWith({
+         peekPackage: () => undefined,
          awaitPackageLoads: async () => {},
          getPackage,
          installPackage,
@@ -559,7 +560,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       const updatePackage = sinon.stub().resolves({ name: "pkg" });
       let resident: typeof servedPackage | undefined;
       const { controller } = controllerWith({
-         getPackage: async () => resident,
+         peekPackage: () => resident,
          awaitPackageLoads: async () => {
             resident = servedPackage; // the install landed while we waited
          },
@@ -577,7 +578,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       expect(updatePackage.calledOnce).toBe(true);
    });
 
-   /** A package resident with `metadata`, as getPackage returns it. */
+   /** A package resident with `metadata`, as peekPackage returns it. */
    const residentWith = (metadata: Record<string, unknown>) => ({
       getPackageMetadata: () => ({
          name: "pkg",
@@ -617,7 +618,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
             },
          );
       const { controller } = controllerWith({
-         getPackage: async () => resident,
+         peekPackage: () => resident,
          awaitPackageLoads: async () => {},
          installPackage,
          updatePackage,
@@ -775,7 +776,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       const local = { getPackageMetadata: () => ({ name: "pkg" }) };
       const updatePackage = sinon.stub().resolves({ name: "pkg" });
       const { controller } = controllerWith({
-         getPackage: async () => local,
+         peekPackage: () => local,
          awaitPackageLoads: async () => {},
          installPackage: sinon.stub(),
          updatePackage,
@@ -794,7 +795,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       const installPackage = sinon.stub().resolves(servedPackage);
       const updatePackage = sinon.stub().resolves({ name: "pkg" });
       const { controller } = controllerWith({
-         getPackage: async () => servedPackage,
+         peekPackage: () => servedPackage,
          awaitPackageLoads: async () => {},
          installPackage,
          updatePackage,
@@ -830,7 +831,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
          updatePackage: sinon.stub().resolves({ name: "pkg" }),
       };
       await controllerWith({
-         getPackage: async () => resident,
+         peekPackage: () => resident,
          awaitPackageLoads: async () => {
             resident = upgraded;
          },
@@ -844,7 +845,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
          updatePackage: sinon.stub().resolves({ name: "pkg" }),
       };
       const error = await controllerWith({
-         getPackage: async () => servedPackage, // the rollback restored …1.0.0.zip
+         peekPackage: () => servedPackage, // the rollback restored …1.0.0.zip
          awaitPackageLoads: async () => {},
          ...rolledBack,
       })
@@ -865,6 +866,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
          const installPackage = sinon.stub().resolves(servedPackage);
          const updatePackage = sinon.stub().resolves({ name: "pkg" });
          const { controller } = controllerWith({
+            peekPackage: () => undefined,
             awaitPackageLoads: async () => {},
             getPackage,
             installPackage,
@@ -935,6 +937,7 @@ describe("PackageController.reloadPackage", () => {
             assertPackageSpelling: async () => {},
             assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
+            peekPackage: () => cached,
             packageDeletionCount: () => 3,
             getPackage,
             installPackage,
@@ -1269,12 +1272,18 @@ function versionsPublishing(loaded: unknown, failWith?: Error) {
 }
 
 describe("PackageController.getPackageBuildPlan", () => {
-   function controllerServing(pkg: {
-      getBuildPlan: () => unknown;
-      isBuildPlanUnavailable: () => boolean;
-      whenBuildPlanCurrent?: () => Promise<void>;
-      getVersionId?: () => string | undefined;
-   }): PackageController {
+   function controllerServing(
+      pkg: {
+         getBuildPlan: () => unknown;
+         isBuildPlanUnavailable: () => boolean;
+         whenBuildPlanCurrent?: () => Promise<void>;
+         getVersionId?: () => string | undefined;
+      },
+      replanIfContainersAppeared: (
+         pkg: unknown,
+         options?: { bounded?: boolean },
+      ) => Promise<boolean> = async () => false,
+   ): PackageController {
       const environmentStore = fakeOf<PackageAdmin>({
          getEnvironment: sinon.stub().resolves({
             getPackage: sinon.stub().resolves({
@@ -1282,6 +1291,7 @@ describe("PackageController.getPackageBuildPlan", () => {
                getPackagePath: () => "/data/env/pkg",
                ...pkg,
             }),
+            replanIfContainersAppeared,
          }),
       });
       return new PackageController(
@@ -1304,6 +1314,54 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
          inFolder(pathToFileURL("/data/env/pkg/m.malloy").href) as never,
       );
+   });
+
+   it("re-derives a plan whose refused container exists now before handing it out", async () => {
+      let plan: unknown = {
+         graphs: [],
+         sources: {},
+         refusedSources: { x: {} },
+      };
+      const replanned = {
+         graphs: [],
+         sources: { x: {} },
+         refusedSources: {},
+      } as never;
+      const controller = controllerServing(
+         {
+            getBuildPlan: () => plan,
+            isBuildPlanUnavailable: () => false,
+         },
+         async () => {
+            plan = replanned;
+            return true;
+         },
+      );
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
+         replanned,
+      );
+   });
+
+   it("bounds its wait for that re-derivation: past it, a 503 with Retry-After", async () => {
+      let bounded: boolean | undefined;
+      const controller = controllerServing(
+         {
+            getBuildPlan: () => ({ graphs: [], sources: {} }),
+            isBuildPlanUnavailable: () => false,
+         },
+         async (_pkg, options) => {
+            bounded = options?.bounded;
+            throw new BuildPlanRefreshingError("being re-derived");
+         },
+      );
+      const err = await controller
+         .getPackageBuildPlan("env", "pkg")
+         .catch((e: unknown) => e);
+      expect(bounded).toBe(true);
+      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
+      expect(
+         internalErrorToHttpError(err as Error, { log: false }).status,
+      ).toBe(503);
    });
 
    it("waits for a re-derivation a connection edit started (ms2data/service#6145)", async () => {
@@ -1418,16 +1476,17 @@ describe("PackageController.getPackageBuildPlan", () => {
             (e: Error) => e.message,
          );
       };
-      expect(await messageFor(undefined)).toContain("reload the package");
+      expect(await messageFor(undefined)).toContain("Reload the package");
       const version = await messageFor("1.0.0");
       expect(version).toContain("publish a new version");
-      expect(version).not.toContain("reload the");
+      expect(version).not.toContain("Reload");
    });
 });
 
 describe("PackageController.dryRunPackage", () => {
    type DryRunOptions = {
       validate?: (pkg: unknown) => string | undefined;
+      readVersion: boolean;
       describe: (pkg: unknown, versionId: string | undefined) => unknown;
    };
 
@@ -1504,7 +1563,7 @@ describe("PackageController.dryRunPackage", () => {
    });
 
    it("answers the package as it would load, with the location it came from and no serving state", async () => {
-      const { controller } = controllerWith(async (options) =>
+      const { controller, seen } = controllerWith(async (options) =>
          options.describe(loadedPackage, undefined),
       );
       const answer = await controller.dryRunPackage("env", body);
@@ -1513,6 +1572,7 @@ describe("PackageController.dryRunPackage", () => {
          warnings: [],
          location: "gs://bucket/pkg.zip",
       });
+      expect(seen[0].readVersion).toBe(true);
    });
 
    it("applies a binding record to the staged copy before the publish's checks, refusing what the publish refuses", async () => {
@@ -1602,7 +1662,7 @@ describe("PackageController.dryRunPackage", () => {
       await controller.dryRunPackage("env", withRecord("orders") as never);
    });
 
-   it("passes a binding record over on a copy with no contract, as the publish does", async () => {
+   it("passes a binding record over on a copy with no contract, and captures none for a host's manifest, as the publish does", async () => {
       let applied = 0;
       const { controller, seen } = controllerWith(async (options) => {
          const pkg = {
@@ -1628,9 +1688,9 @@ describe("PackageController.dryRunPackage", () => {
       expect(applied).toBe(0);
       // A placement, not strict: its load is an accepted version's
       // (docs/inputs.md, §5).
-      expect((seen[0] as { publish?: unknown }).publish).toEqual({
-         contract: undefined,
-         accepted: true,
+      expect((seen[0] as { inputs?: unknown }).inputs).toEqual({
+         capture: false,
+         refuseFailedModels: true,
       });
    });
 
@@ -1853,10 +1913,14 @@ describe("PackageController.dryRunPackage", () => {
 
    it("dry-runs a request that carries a contractLocation as the placement it previews: not strict, unless strict=true", async () => {
       versioningOn();
-      const { controller, seen } = controllerWith(
+      const { controller, seen, getEnvironment } = controllerWith(
          async (options) => options.describe(loadedPackage, "1.2.0"),
          { versioned: true },
       );
+      // The host's contract, read before the dry run loads with it.
+      Object.assign(await getEnvironment(), {
+         readContractLocationFor: async () => ({}),
+      });
       const drifted = {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
@@ -1887,11 +1951,12 @@ describe("PackageController.dryRunPackage", () => {
 
    it("with versioning on, reads the tree's version and names it in the answer", async () => {
       versioningOn();
-      const { controller } = controllerWith(
+      const { controller, seen } = controllerWith(
          async (options) => options.describe(loadedPackage, "1.2.0"),
          { versioned: true },
       );
       const answer = await controller.dryRunPackage("env", body);
+      expect(seen[0].readVersion).toBe(true);
       expect((answer as { versionId?: string }).versionId).toBe("1.2.0");
    });
 
@@ -1942,11 +2007,12 @@ describe("PackageController.dryRunPackage", () => {
 
    it("reads a version even where PUBLISHER_PACKAGE_VERSIONING=off is still set", async () => {
       versioning("off");
-      const { controller } = controllerWith(
+      const { controller, seen } = controllerWith(
          async (options) => options.describe(loadedPackage, undefined),
          { versioned: true },
       );
       await controller.dryRunPackage("env", body);
+      expect(seen[0].readVersion).toBe(true);
    });
 
    it("classifies a failure without logging it, since the route logs it once", async () => {

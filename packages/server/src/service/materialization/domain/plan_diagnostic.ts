@@ -21,6 +21,8 @@ export const PLAN_FINDING_CODES = [
    "connection_unresolved",
    "persist_gate_unclassified",
    "persist_annotation_unparseable",
+   "persist_companion_omitted",
+   "persist_annotations_unread",
    "persist_projection_failed",
    "incremental_declaration_unread",
    "refused_source_unaddressable",

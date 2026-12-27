@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The query pipeline REST and MCP share: find the package a request names, then
+ * The query pipeline REST and MCP share: find the model a request names, then
  * run the query under the timeout and read its render tags. What each surface
  * decides for itself (its refusals and their wording, which shape it sends,
  * the authorize bypass, the concurrency slot) stays with the caller.
@@ -26,10 +26,11 @@ import {
    type EnvironmentName,
    parseEnvironmentName,
    parsePackageName,
+   tryParseModelPath,
    type VersionRef,
 } from "../service/core/identity";
 import { statementTimeoutFor } from "../settings/registry/timeouts";
-import { packageToAnswer } from "../service/package/load_package";
+import { packageToAnswer, withModel } from "../service/package/load_package";
 
 /**
  * The environment a query names, admitted for query traffic: shed load (503)
@@ -50,21 +51,25 @@ async function admitQueryEnvironment(
 }
 
 /**
- * The environment, admitted for query traffic, and the package version a
- * request names.
+ * The environment, admitted for query traffic, and the package version and
+ * model a request names. `model` is undefined when the package serves no
+ * such file; how to refuse that is the caller's.
  *
  * The names arrive as the request carried them (the access record logs them
  * so) and are parsed here, in the order the lookups have always checked
- * them: the environment, its admission, then the package.
+ * them: the environment, its admission, then the package. A model path no
+ * package could serve is no model, not a malformed request, as on the query
+ * path it always was.
  */
-export async function resolveQueryPackage(
+export async function resolveQueryModel(
    environmentStore: PackageLookup,
    names: {
       environmentName: string;
       packageName: string;
+      modelPath: string;
       version?: VersionRef;
    },
-): Promise<{ environment: Environment; pkg: Package }> {
+): Promise<{ environment: Environment; pkg: Package; model?: Model }> {
    const environment = await admitQueryEnvironment(
       environmentStore,
       parseEnvironmentName(names.environmentName),
@@ -74,7 +79,12 @@ export async function resolveQueryPackage(
       parsePackageName(names.packageName),
       { versionId: names.version },
    );
-   return { environment, pkg };
+   const modelPath = tryParseModelPath(names.modelPath);
+   return {
+      environment,
+      pkg,
+      model: modelPath === undefined ? undefined : pkg.getModel(modelPath),
+   };
 }
 
 interface ModelQueryRequest {
@@ -100,6 +110,8 @@ interface ModelQueryRequest {
 /** Run a query under its timeout (PUBLISHER_QUERY_TIMEOUT_MS unless the request names one) and read the render tags it carries. */
 export async function runModelQuery(
    audit: QueryAudit,
+   pkg: Package,
+   modelPath: string,
    model: Model,
    request: ModelQueryRequest,
 ) {
@@ -141,7 +153,11 @@ export async function runModelQuery(
    assertResultTagCopies(outcome.result);
    const renderLogs = filterPublisherOwnedRenderLogs(
       validateRenderTags(outcome.result),
-      model.carriesReportTag(),
+      await withModel(
+         pkg,
+         modelPath,
+         (model) => model?.carriesReportTag() ?? false,
+      ),
    );
    return { ...outcome, renderLogs };
 }

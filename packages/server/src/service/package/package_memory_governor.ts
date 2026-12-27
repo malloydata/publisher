@@ -34,11 +34,19 @@ type MemoryPressureSource = "native" | "heap";
 /** Returns the current process RSS in bytes; injectable for tests. */
 type RssSampler = () => number;
 
-/** Gives memory back (duckdb_memory_release.ts). */
-type MemoryReleaser = () => Promise<unknown>;
+/**
+ * Gives memory back (duckdb_memory_release.ts). A pass calls `unload()` at the
+ * moment it would unload a package version, after its cheaper steps: it
+ * samples RSS afresh and answers true only while the back-pressure the pass
+ * began under still holds and has lasted {@link SUSTAINED_PRESSURE_MS}.
+ */
+type MemoryReleaser = (options: { unload: () => boolean }) => Promise<unknown>;
 
 /** While back-pressure holds, a release pass runs at most this often. */
 export const RELEASE_INTERVAL_MS = 30_000;
+
+/** Back-pressure that has held this long lets a release pass unload a version. */
+export const SUSTAINED_PRESSURE_MS = 60_000;
 
 /**
  * RSS alone, read from the OS. Not `process.memoryUsage().rss`: Bun computes
@@ -141,8 +149,9 @@ const backpressureActivations = lazyCounter(
  * than push the pod into an OOM kill. With a releaser attached
  * ({@link setReleaser}), it also gives memory back while it refuses: it
  * flushes DuckDB's allocator and squeezes idle DuckDB instances on activation
- * and periodically after (duckdb_memory_release.ts). Every loaded package
- * keeps serving.
+ * and periodically after, and under sustained pressure unloads the least
+ * recently used idle package version that is not its package's `latest`
+ * (duckdb_memory_release.ts). Every other loaded package keeps serving.
  *
  * Refusing work frees nothing, so when the memory is native (DuckDB) with
  * nothing running, back-pressure never clears on its own. The stuck rule is
@@ -173,8 +182,14 @@ export class PackageMemoryGovernor {
    private lastSampledRss = 0;
    private lastSampledAt: number | null = null;
    private releaser: MemoryReleaser | null = null;
+   /** Successful RSS samples so far: an unload decision needs one of its own. */
+   private samples = 0;
+   /** Set by {@link stop}: a pass still running then samples and unloads nothing. */
+   private stopped = false;
    /** The clock release passes are timed by ({@link setReleaser}). */
    private releaseNow: () => number = Date.now;
+   /** When back-pressure last activated, while it holds. */
+   private activatedAt: number | null = null;
    private lastReleaseAt: number | null = null;
    /** The release pass running, if any: passes never overlap. */
    private releasing: Promise<void> | null = null;
@@ -306,6 +321,7 @@ export class PackageMemoryGovernor {
     */
    public start(): void {
       if (this.timer !== null) return;
+      this.stopped = false;
       // Sample now so a server that starts with high RSS is back-pressured
       // before the first interval.
       this.tick();
@@ -355,6 +371,23 @@ export class PackageMemoryGovernor {
          return;
       }
       this.lastReleaseAt = at;
+      const episode = this.activatedAt;
+      // Asked at the unload decision, not at the pass's start: the flush and
+      // squeeze before it may have cleared the pressure.
+      const unload = (): boolean => {
+         // Stopped (shutdown): no sample, and nothing is unloaded.
+         if (this.stopped) return false;
+         const before = this.samples;
+         this.tick();
+         // A failed sample is no fresh reading: nothing is unloaded on it.
+         if (this.samples === before) return false;
+         return (
+            this.backpressured &&
+            episode !== null &&
+            this.activatedAt === episode &&
+            this.releaseNow() - episode >= SUSTAINED_PRESSURE_MS
+         );
+      };
       const releaser = this.releaser;
       // Marked running before the releaser starts: a releaser that samples
       // synchronously (its own tick) must not start a pass inside this one.
@@ -362,7 +395,7 @@ export class PackageMemoryGovernor {
       this.releasing = new Promise<void>((resolve) => (settle = resolve));
       locks.detach(async () => {
          try {
-            await releaser();
+            await releaser({ unload });
          } catch (err) {
             logger.warn("PackageMemoryGovernor: a memory release pass failed", {
                errorCode: errorCodeOf(err),
@@ -400,7 +433,9 @@ export class PackageMemoryGovernor {
          clearInterval(this.timer);
          this.timer = null;
       }
+      this.stopped = true;
       this.backpressured = false;
+      this.activatedAt = null;
       this.pressure = null;
       this.stuckWindow = null;
       this.stuckSince = null;
@@ -424,6 +459,7 @@ export class PackageMemoryGovernor {
       }
       this.lastSampledRss = rss;
       this.lastSampledAt = Date.now();
+      this.samples++;
 
       if (!this.config.backpressureEnabled) {
          // Monitoring-only mode: sample for metrics, never flip the flag.
@@ -432,6 +468,7 @@ export class PackageMemoryGovernor {
 
       if (rss >= this.highWaterBytes && !this.backpressured) {
          this.backpressured = true;
+         this.activatedAt = this.releaseNow();
          this.lastReleaseAt = null;
          backpressureActivations().add(1);
          logger.warn(
@@ -439,6 +476,7 @@ export class PackageMemoryGovernor {
          );
       } else if (rss <= this.lowWaterBytes && this.backpressured) {
          this.backpressured = false;
+         this.activatedAt = null;
          logger.info(
             `PackageMemoryGovernor: clearing back-pressure (rss=${rss}B <= low=${this.lowWaterBytes}B).`,
          );

@@ -17,8 +17,6 @@
  * its base data.
  */
 
-import { installSettings } from "../../../src/test_helpers/settings_env";
-import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { withNativeSchema } from "../../../src/test_helpers/host_manifest";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
@@ -33,37 +31,19 @@ import {
 
 const ENV_NAME = "manifest-location-env";
 const PKG = "persist-test";
-/** The table that every manifest here binds, beside the one that live reads. */
-const BOUND_TABLE = "order_summary_of_a_host";
+const FIXTURE = path.resolve(__dirname, "../../fixtures/persist-test");
+/**
+ * The table every manifest here binds: a temporary table on the version's
+ * sandbox, made from one SELECT (raw SQL on the sandbox runs only as a single
+ * SELECT, duckdb_lockdown.ts), so its name is the one the route returns.
+ */
+let BOUND_TABLE = "";
 /** The rows BOUND_TABLE holds: a count no live answer gives. */
 const BOUND_ROWS = 13;
-const FILES = {
-   "publisher.json": JSON.stringify({ name: PKG, version: "1.0.0" }),
-   "persist_test.malloy": `source: raw_orders is warehouse.table('orders')
-
-#(materialize) name="order_summary"
-source: order_summary is raw_orders -> {
-  group_by: category
-  aggregate:
-    total_orders is count()
-    total_revenue is amount.sum()
-}
-`,
-};
-const WAREHOUSE = {
-   name: "warehouse",
-   type: "duckdb",
-   duckdbConnection: {
-      setupSQL: `CREATE TABLE IF NOT EXISTS orders AS SELECT * FROM (VALUES ('a', 1), ('b', 2)) AS t(category, amount);
-CREATE TABLE IF NOT EXISTS ${BOUND_TABLE} AS SELECT 'c' || i AS category, 1::BIGINT AS total_orders, 1::BIGINT AS total_revenue FROM range(${BOUND_ROWS}) t(i);`,
-   },
-};
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
-let fixture = "";
-let restoreSettings: (() => void) | undefined;
 
 const api = (suffix: string) =>
    `${baseUrl}/api/v0/environments/${ENV_NAME}/packages${suffix}`;
@@ -111,7 +91,7 @@ function writeManifest(name: string, sourceEntityId: string): string {
                   sourceEntityId,
                   sourceName: "order_summary",
                   physicalTableName: BOUND_TABLE,
-                  connectionName: "warehouse",
+                  connectionName: "duckdb",
                },
                [
                   { name: "category", type: "VARCHAR" },
@@ -126,7 +106,7 @@ function writeManifest(name: string, sourceEntityId: string): string {
 }
 
 /**
- * Run the persisted source: live, from `orders`; bound, from
+ * Run the persisted source: live, from the package's CSV; bound, from
  * BOUND_TABLE's BOUND_ROWS rows.
  */
 async function runOrderSummary(): Promise<{ status: number; text: string }> {
@@ -173,11 +153,6 @@ describe("a version bound to a manifest on this server's disk", () => {
       root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "manifest-location-")),
       );
-      fixture = path.join(root, "src");
-      writePackageFiles(fixture, FILES);
-      restoreSettings = installSettings({
-         env: { ...process.env, PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
-      }).restore;
       env = await startRestE2E();
       baseUrl = env.baseUrl;
       await deleteLeftoverEnvironment(baseUrl, ENV_NAME);
@@ -187,19 +162,50 @@ describe("a version bound to a manifest on this server's disk", () => {
          body: JSON.stringify({
             name: ENV_NAME,
             packages: [],
-            connections: [WAREHOUSE],
+            connections: [],
          }),
       });
       expect(created.status).toBeLessThan(300);
+      // The fixture's publisher.json declares 1.0.0.
       const published = await call("POST", "", {
          name: PKG,
-         location: fixture,
+         location: FIXTURE,
       });
       expect([published.status, published.json.versionId]).toEqual([
          200,
          "1.0.0",
       ]);
       sourceEntityId = await orderSummarySourceEntityId();
+      // The first bind to a host's manifest naming no contract location loads
+      // the version again, setting aside the contract its publish captured,
+      // on a new sandbox. Bind once and clear first, so the temporary table
+      // below is made on the copy every later bind binds in place.
+      const empty = path.join(root, "set-capture-aside.json");
+      fs.writeFileSync(
+         empty,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      for (const manifestLocation of [empty, null]) {
+         const bound = await call("PUT", `/${PKG}/versions/1.0.0/manifest`, {
+            manifestLocation,
+         });
+         expect(bound.status).toBe(200);
+      }
+      // The table every manifest here binds, in the version's own DuckDB:
+      // BOUND_ROWS rows, so an answer read from it is told from live's.
+      const created_ = await fetch(
+         `${api(`/${PKG}/connections/duckdb/sqlTemporaryTable`)}?versionId=1.0.0`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+               sqlStatement: `SELECT 'c' || i AS category, 1::BIGINT AS total_orders, 1::BIGINT AS total_revenue FROM range(${BOUND_ROWS}) t(i)`,
+            }),
+         },
+      );
+      expect(created_.status).toBeLessThan(300);
+      BOUND_TABLE = ((await created_.json()) as { table?: string }).table ?? "";
+      expect(BOUND_TABLE).not.toBe("");
    }, 180_000);
 
    afterAll(async () => {
@@ -207,7 +213,6 @@ describe("a version bound to a manifest on this server's disk", () => {
          method: "DELETE",
       }).catch(() => undefined);
       await env?.stop();
-      restoreSettings?.();
       fs.rmSync(root, { recursive: true, force: true });
    });
 
@@ -320,7 +325,7 @@ describe("a version bound to a manifest on this server's disk", () => {
       const file = writeManifest("by-publish.json", sourceEntityId);
       const placed = await call("POST", "", {
          name: PKG,
-         location: fixture,
+         location: FIXTURE,
          manifestLocation: file,
       });
       expect([placed.status, placed.json.versionId]).toEqual([200, "1.0.0"]);
@@ -343,7 +348,7 @@ describe("a version bound to a manifest on this server's disk", () => {
          }),
          await call("POST", "", {
             name: PKG,
-            location: fixture,
+            location: FIXTURE,
             manifestLocation: relative,
          }),
       ];

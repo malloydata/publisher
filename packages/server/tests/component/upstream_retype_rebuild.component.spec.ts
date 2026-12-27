@@ -32,7 +32,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -77,11 +76,13 @@ describe("R-13: a column retyped upstream re-addresses and rebuilds its sources"
    let pkg: Package;
 
    const ask = async (query: string): Promise<Answer> => {
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       const report = result.path as
          | { servedBy?: { kind?: string } }
          | undefined;

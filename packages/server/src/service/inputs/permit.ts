@@ -9,10 +9,8 @@
  * than a permit says something of the data, and asking may start a check.
  */
 
-import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import type { InputChecker, InputState, VersionInput } from "./checker";
-import type { AsRead } from "./columns_read";
-import type { Permit, Unread } from "./permit_proof";
+import type { Permit } from "./permit_proof";
 import type { LiveReads } from "./query_reads";
 
 /** Why SQL may not run. Its facts are the operator's; what a caller hears is made from them. */
@@ -25,12 +23,11 @@ type PermitRefusal =
         finding: Extract<InputState["verdict"], { state: "broken" }>["finding"];
      };
 
-export type PermitAnswer =
-   /** `checkedAt`: the oldest check behind it, when that one is overdue. */
-   | { permit: Permit; checkedAt?: Date }
+type PermitAnswer =
+   | { permit: Permit }
    | { refused: PermitRefusal }
    /** No check that counts has finished; one that did would answer. */
-   | { waiting: true; unread?: Unread };
+   | { waiting: true };
 
 /** What the SQL reads. */
 export interface PermitRequest {
@@ -41,18 +38,7 @@ export interface PermitRequest {
    reads: LiveReads;
    /** Whether the query will run; a compile that only shows its SQL does not. */
    runs: boolean;
-   /** Whether a broken input is reported only, and refuses nothing. */
-   reportsBreaks?: boolean;
-   /**
-    * What the query reads of an input, asked once one is broken by its columns:
-    * the inputs are judged again by those alone, for the finding names what has
-    * changed and not whether the others are known. Absent: every column.
-    */
-   asRead?: () => Promise<AsRead>;
 }
-
-const isBrokenByColumns = ({ verdict }: InputState): boolean =>
-   verdict.state === "broken" && verdict.finding.kind === "columns";
 
 /**
  * The permit for `request`, or why there is none. A relation outside the
@@ -60,58 +46,26 @@ const isBrokenByColumns = ({ verdict }: InputState): boolean =>
  * for.
  */
 export async function askPermit(
-   checker: Pick<InputChecker, "beforeQuery"> &
-      Partial<Pick<InputChecker, "states">>,
+   checker: Pick<InputChecker, "beforeQuery">,
    request: PermitRequest,
 ): Promise<PermitAnswer> {
-   const { environmentId, reads, loadedAt, runs, reportsBreaks, asRead } =
-      request;
+   const { environmentId, reads, loadedAt, runs } = request;
    const [outside] = reads.outside;
    if (outside) return { refused: { kind: "outside", ...outside } };
-   let { inputs } = reads;
-   let isNarrow = false;
-   const narrow = async (states: readonly InputState[]) => {
-      if (isNarrow || !asRead || reportsBreaks) return false;
-      if (!states.some(isBrokenByColumns)) return false;
-      const of = await asRead();
-      inputs = inputs.map((one) => ({ ...one, contract: of(one.contract) }));
-      return (isNarrow = true);
-   };
-   const check = () =>
-      checker.beforeQuery(
-         environmentId,
-         inputs,
-         loadedAt,
-         new Set(runs ? inputs.map(({ name }) => name.connectionName) : []),
-      );
-   // Before the check, so that a change which the query does not read makes it wait for none.
-   await narrow(checker.states?.(environmentId, inputs) ?? []);
-   let states = await check();
-   if (await narrow(states)) states = await check();
+   const { inputs } = reads;
+   const states = await checker.beforeQuery(
+      environmentId,
+      inputs,
+      loadedAt,
+      new Set(runs ? inputs.map(({ name }) => name.connectionName) : []),
+   );
    let waiting = false;
-   let unread: Unread | undefined;
-   let oldest: Date | undefined;
-   for (const [index, state] of states.entries()) {
-      const { verdict, unfinished, overdue, checkedAt } = state;
-      if (verdict.state === "broken" && !reportsBreaks) {
+   for (const [index, { verdict }] of states.entries()) {
+      if (verdict.state === "broken") {
          const { finding } = verdict;
          return { refused: { kind: "input", input: inputs[index], finding } };
       }
-      if (overdue && checkedAt && !(oldest && oldest <= checkedAt)) {
-         oldest = checkedAt;
-      }
-      if (verdict.state !== "waiting") continue;
-      waiting = true;
-      if (unfinished === undefined) continue;
-      const { connectionName } = inputs[index].name;
-      unread ??=
-         connectionName === PACKAGE_SANDBOX_CONNECTION ? "file" : "input";
+      waiting ||= verdict.state === "waiting";
    }
-   if (!waiting) {
-      return {
-         permit: {} as Permit,
-         ...(oldest ? { checkedAt: oldest } : {}),
-      };
-   }
-   return { waiting: true, ...(unread ? { unread } : {}) };
+   return waiting ? { waiting } : { permit: {} as Permit };
 }

@@ -6466,11 +6466,10 @@ components:
         the package the request names is not served by the environment; a package that exists without the version asked
         for is VERSION_NOT_FOUND, and a location a publish fails to fetch is PACKAGE_FETCH_FAILED.
         VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
-        CONTRACT_UNREADABLE (424) means a `contractLocation` a placement, a manifest bind or a reload names holds no
-        contract this server can use (nothing there, a directory or other non-file, over the size limit, not a contract,
-        or not the file that `contractHash` names), or that the contract recorded for a version can no longer be used.
-        A read that a timeout, the network or the storage stops is a 503, a malformed location is INVALID_REQUEST, and
-        one outside the allowed roots is a 424 too."
+        CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
+        contract this server can read (nothing there, a directory or other non-file, over the size limit, or not a contract; any other read failure is
+        INTERNAL); a malformed location,
+        or one outside the allowed roots, is INVALID_REQUEST."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED

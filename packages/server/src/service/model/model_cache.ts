@@ -14,7 +14,6 @@
  * ends.
  */
 
-import { logger } from "../../logger";
 import {
    observeModelCache,
    recordModelCacheRead,
@@ -38,12 +37,6 @@ export interface Kept<T> {
    failed?(error: unknown): void;
 }
 
-/** A value read again this soon after it left was still needed. */
-const NEEDED_WITHIN_MS = 60_000;
-/** So many of them say that the limit is too small, and not one odd use. */
-const READ_AGAIN_TOO_OFTEN = 10;
-const WARN_EVERY_MS = 5 * 60_000;
-
 interface Entry {
    /** Rejects, for everyone who waits, when the read fails. */
    value: Promise<unknown>;
@@ -56,11 +49,6 @@ export class ModelCache {
    /** Used longest ago first: a use moves an entry to the end. */
    private readonly entries = new Map<string, Entry>();
    private bytes = 0;
-   /** When each value left for want of room, in that order, for {@link NEEDED_WITHIN_MS}. */
-   private readonly left = new Map<string, number>();
-   /** When values were read again soon after that, since the last warning. */
-   private readAgain: number[] = [];
-   private warnedAt = -Infinity;
 
    constructor(private readonly options: { maxBytes: number }) {}
 
@@ -111,7 +99,6 @@ export class ModelCache {
       let entry = this.entries.get(key);
       recordModelCacheRead(entry ? "memory" : "disk");
       if (!entry) {
-         this.noteReadAgain(key);
          const grew = (bytes: number) => {
             started.bytes += bytes;
             // One that has left is no longer counted.
@@ -163,35 +150,7 @@ export class ModelCache {
          if (entry.uses > 0) continue;
          this.entries.delete(key);
          this.bytes -= entry.bytes;
-         this.left.delete(key);
-         this.left.set(key, Date.now());
       }
-   }
-
-   /** Warns, now and then, when values that are still needed keep leaving. */
-   private noteReadAgain(key: string): void {
-      const { maxBytes } = this.options;
-      const now = Date.now();
-      const isRecent = (at: number) => now - at < NEEDED_WITHIN_MS;
-      for (const [old, at] of this.left) {
-         if (isRecent(at)) break;
-         this.left.delete(old);
-      }
-      // A limit of 0 asks for this.
-      if (!this.left.delete(key) || maxBytes === 0) return;
-      this.readAgain = [...this.readAgain.filter(isRecent), now];
-      if (
-         this.readAgain.length < READ_AGAIN_TOO_OFTEN ||
-         now - this.warnedAt < WARN_EVERY_MS
-      ) {
-         return;
-      }
-      this.warnedAt = now;
-      logger.warn(
-         "Compiled models that queries still need are read from disk again and again, because they do not all fit in the memory allowed for them. Queries wait for this, and some may be refused. Raise PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES if the server has the memory.",
-         { maxBytes, readAgainInTheLastMinute: this.readAgain.length },
-      );
-      this.readAgain = [];
    }
 }
 

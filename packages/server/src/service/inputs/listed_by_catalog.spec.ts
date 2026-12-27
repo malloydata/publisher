@@ -145,7 +145,7 @@ describe("a type that an earlier Malloy read another way", () => {
          const columns = [{ name, ...read }] as ObservedColumn[];
          expect(
             judge(input, seenIn({ columns }), on(dialect), capturedBy),
-         ).toMatchObject(BOUND);
+         ).toEqual(BOUND);
       });
    }
 });

@@ -6,12 +6,14 @@
  * bind (ms2data/service#7795: every manifest bind recompiled every model on
  * the main thread). Driven through the real `Model` over a real in-memory
  * DuckDB, counting the copy's Malloy compiles at `GeneratedFiles.loadModel`,
- * the one seam every pass compiles through.
+ * the one seam every inline pass compiles through, and at the load worker
+ * pool for a pass a worker takes.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
+   MalloyConfig,
    modelDefToModelInfo,
    Runtime,
 } from "@malloydata/malloy";
@@ -30,6 +32,11 @@ import { installSettings } from "../../test_helpers/settings_env";
 import { materializationFixture } from "../../test_helpers/materialization_fixture";
 import type { Binding } from "../materialization/domain/binding";
 import { GeneratedFiles } from "../materialization/text/generated_files";
+import {
+   __setPackageLoadPoolForTests,
+   currentPackageLoadPool,
+   PackageLoadPool,
+} from "./load/package_load_pool";
 import { SourceMap } from "../materialization/text/source_map";
 import { compileInputOf } from "../materialization/serve/served_copy_lanes";
 import type { ServedCopyServe } from "../materialization/serve/served_copy_serve";
@@ -96,15 +103,23 @@ const STORED = "CREATE OR REPLACE TABLE mz_rebind AS SELECT 60 AS total";
 describe("a served copy compiles once per thing it is compiled from", () => {
    let restore: (() => void) | undefined;
    let compiles: ReturnType<typeof spyOn>;
-   const compileCount = () => compiles.mock.calls.length;
+   let offThread: ReturnType<typeof spyOn>;
+   /** The copy's compiles: inline, and those a load worker took. */
+   const compileCount = () =>
+      compiles.mock.calls.length +
+      offThread.mock.results.filter(
+         (r: { value: unknown }) => r.value !== undefined,
+      ).length;
    beforeEach(() => {
       restore = installSettings({
          env: {},
       }).restore;
       compiles = spyOn(GeneratedFiles.prototype, "loadModel");
+      offThread = spyOn(PackageLoadPool.prototype, "compileServedCopy");
    });
    afterEach(() => {
       compiles.mockRestore();
+      offThread.mockRestore();
       restore?.();
       restore = undefined;
    });
@@ -408,4 +423,119 @@ describe("a served copy compiles once per thing it is compiled from", () => {
          expect.objectContaining({ reason: "reroot_not_compiled" }),
       ]);
    });
+});
+
+/**
+ * A served-copy pass a load worker takes and then fails as a job (the worker
+ * exits mid-job, or the job outlives its limit) compiles inline instead, and
+ * the copy answers exactly as an inline compile does.
+ */
+describe("a served copy whose pass on the load worker fails as a job", () => {
+   let restore: (() => void) | undefined;
+   let previous: PackageLoadPool | null;
+   beforeEach(() => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      previous = currentPackageLoadPool();
+   });
+   afterEach(async () => {
+      restore?.();
+      restore = undefined;
+      delete process.env.SERVED_COPY_TEST_WORKER_MODE;
+      await __setPackageLoadPoolForTests(previous);
+   });
+
+   for (const mode of ["exit", "hang"] as const) {
+      it(`compiles inline when the worker ${mode === "exit" ? "exits mid-job" : "never answers"}`, async () => {
+         process.env.SERVED_COPY_TEST_WORKER_MODE = mode;
+         const pool = new PackageLoadPool(
+            1,
+            new URL(
+               "./load/test_fixtures/failing_served_copy_worker.ts",
+               import.meta.url,
+            ),
+            { jobTimeoutMs: 300 },
+         );
+         await __setPackageLoadPoolForTests(
+            pool,
+            new Set(previous ? [previous] : []),
+         );
+         const { model } = await buildModel(PLAIN, STORED);
+         // Bring the worker up, ready and idle.
+         await pool.loadPackage({
+            packagePath: "/nowhere",
+            packageName: "pkg",
+            environmentName: "env",
+            malloyConfig: new MalloyConfig({ connections: {} }),
+            defaultConnectionName: "duckdb",
+         });
+         const offered = spyOn(PackageLoadPool.prototype, "compileServedCopy");
+         const inline = spyOn(GeneratedFiles.prototype, "loadModel");
+         try {
+            model.setServeBindings([BINDING]);
+            await model.prepareServedCopy();
+            // The worker took the pass, the job failed, and it compiled here.
+            expect(
+               offered.mock.results.filter(
+                  (r: { value: unknown }) => r.value !== undefined,
+               ).length,
+            ).toBeGreaterThan(0);
+            expect(inline.mock.calls.length).toBeGreaterThan(0);
+            expect(model.servedCopyProblems()).toEqual([]);
+            expect(await total(model)).toBe(60);
+         } finally {
+            offered.mockRestore();
+            inline.mockRestore();
+            await pool.shutdown();
+         }
+      }, 30_000);
+   }
+
+   it("compiles inline when the worker a memory stop left it to start cannot be created", async () => {
+      const pool = new PackageLoadPool(
+         1,
+         new URL("./load/test_fixtures/slow_ready_worker.ts", import.meta.url),
+      );
+      await __setPackageLoadPoolForTests(
+         pool,
+         new Set(previous ? [previous] : []),
+      );
+      const { model } = await buildModel(PLAIN, STORED);
+      await pool.loadPackage({
+         packagePath: "/nowhere",
+         packageName: "pkg",
+         environmentName: "env",
+         malloyConfig: new MalloyConfig({ connections: {} }),
+         defaultConnectionName: "duckdb",
+      });
+      expect(await pool.stopIdleWorkers()).toBe(1);
+      // As `new Worker` throws on a machine out of threads.
+      let starts = 0;
+      (
+         pool as unknown as { spawnWorkerMetered: () => never }
+      ).spawnWorkerMetered = () => {
+         starts += 1;
+         throw Object.assign(new Error("no thread for /home/someone/worker"), {
+            code: "EAGAIN",
+         });
+      };
+      const warn = spyOn(logger, "warn");
+      try {
+         model.setServeBindings([BINDING]);
+         await model.prepareServedCopy();
+         expect(starts).toBeGreaterThan(0);
+         expect(model.servedCopyProblems()).toEqual([]);
+         expect(await total(model)).toBe(60);
+         const lines = (warn.mock.calls as unknown[][]).filter(([message]) =>
+            String(message).includes("could not start a worker"),
+         );
+         expect(lines.length).toBe(starts);
+         expect(lines[0]?.[1]).toEqual({ code: "EAGAIN" });
+         expect(JSON.stringify(lines)).not.toContain("someone");
+      } finally {
+         warn.mockRestore();
+         await pool.shutdown();
+      }
+   }, 30_000);
 });

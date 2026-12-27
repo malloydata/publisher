@@ -13,10 +13,16 @@ import { describe, expect, it } from "bun:test";
 import {
    makeBuildPlan,
    makePlanOutcome,
+   okWorkerPlan,
 } from "../../test_helpers/materialization_test_fixtures";
-import { boundOverPlan } from "../../test_helpers/bound_over_plan";
 import { contractFor } from "../../test_helpers/contract_fixture";
-import type { BuildPlan, FreshnessManifest } from "./domain/types";
+import type { Model } from "../package/model";
+import type {
+   BuildPlan,
+   FreshnessManifest,
+   ObservedColumns,
+} from "./domain/types";
+import { PackageMaterialization } from "./package_materialization";
 
 const ADDRESS = "build-orders";
 const COLUMNS = [{ name: "id", type: "INTEGER" }];
@@ -26,8 +32,8 @@ type Sharer = Partial<
    Pick<BuildPlan["sources"][string], "freshness" | "freshnessMaxSeconds">
 >;
 
-/** A bind of the table over a plan that puts `sharers` on it, in that order. */
-function boundSnapshot(sharers: readonly Sharer[]) {
+/** A facade whose plan puts `sharers` on one table, in that order. */
+async function facade(sharers: readonly Sharer[]) {
    const base = makeBuildPlan();
    const template = base.sources["orders@m.malloy"];
    const sources: BuildPlan["sources"] = {};
@@ -40,46 +46,63 @@ function boundSnapshot(sharers: readonly Sharer[]) {
          ...sharer,
       };
    });
-   return boundOverPlan(
-      makePlanOutcome({
-         plan: {
-            ...base,
-            graphs: [
-               {
-                  connectionName: "duckdb",
-                  nodes: [
-                     Object.keys(sources).map((sourceID) => ({
-                        sourceID,
-                        dependsOn: [],
-                     })),
-                  ],
-               },
-            ],
-            sources,
-         },
-         materializePlans: Object.fromEntries(
-            Object.keys(sources).map((sourceID) => [
-               sourceID,
-               {
-                  sourceName: sources[sourceID].name,
+   const m = new PackageMaterialization({
+      packageName: () => "pkg",
+      versionId: () => undefined,
+      metadata: () => ({}) as never,
+      models: () => new Map<string, Model>(),
+      modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
+      packagePath: () => "/pkg",
+      malloyConfig: () => ({}) as never,
+      connection: async () =>
+         ({
+            dialectName: "duckdb",
+            runSQL: async () => {
+               throw new Error("no reads");
+            },
+         }) as never,
+      buildPlanPackage: {} as never,
+      publishedSurface: () => undefined,
+   });
+   await m.plan.load(
+      okWorkerPlan(
+         makePlanOutcome({
+            plan: {
+               ...base,
+               graphs: [
+                  {
+                     connectionName: "duckdb",
+                     nodes: [
+                        Object.keys(sources).map((sourceID) => ({
+                           sourceID,
+                           dependsOn: [],
+                        })),
+                     ],
+                  },
+               ],
+               sources,
+            },
+            materializePlans: Object.fromEntries(
+               Object.keys(sources).map((sourceID) => [
                   sourceID,
-                  buildSourceName: `${sources[sourceID].name}__build`,
-                  columns: [],
-                  storedColumns: COLUMNS,
-                  persist: {},
-               } as never,
-            ]),
-         ),
-         databaseSourceEligibility: {
-            eligibleEntityIds: new Set([ADDRESS]),
-            refused: {},
-         },
-      }),
-      {
-         tables: hosted(),
-         observed: new Map([[ADDRESS, { columns: COLUMNS }]]),
-      },
-   ).snapshot;
+                  {
+                     sourceName: sources[sourceID].name,
+                     sourceID,
+                     buildSourceName: `${sources[sourceID].name}__build`,
+                     columns: [],
+                     storedColumns: COLUMNS,
+                     persist: {},
+                  } as never,
+               ]),
+            ),
+            databaseSourceEligibility: {
+               eligibleEntityIds: new Set([ADDRESS]),
+               refused: {},
+            },
+         }),
+      ),
+   );
+   return m;
 }
 
 /** The table, bound by a host's manifest that declares no bound or fallback of its own. */
@@ -94,13 +117,26 @@ const hosted = (): FreshnessManifest =>
       },
    }) as unknown as FreshnessManifest;
 
+const observed = (): ReadonlyMap<string, ObservedColumns> =>
+   new Map([[ADDRESS, { columns: COLUMNS }]]);
+
+async function boundSnapshot(sharers: readonly Sharer[]) {
+   const m = await facade(sharers);
+   await m.bindCompiled({
+      database: hosted(),
+      databaseAsGiven: true,
+      observed: observed(),
+   });
+   return m.binding.snapshot();
+}
+
 describe("a stored table two sources share, declaring different freshness", () => {
-   it("is held to the first sourceID's max, whichever is smaller", () => {
+   it("is held to the first sourceID's max, whichever is smaller", async () => {
       for (const [first, second] of [
          [7200, 86_400],
          [86_400, 7200],
       ]) {
-         const snapshot = boundSnapshot([
+         const snapshot = await boundSnapshot([
             { freshness: { window: "1h" }, freshnessMaxSeconds: first },
             { freshness: { window: "1h" }, freshnessMaxSeconds: second },
          ]);
@@ -112,12 +148,12 @@ describe("a stored table two sources share, declaring different freshness", () =
       }
    });
 
-   it("takes the first sourceID's fallback, never folding to the strictest", () => {
+   it("takes the first sourceID's fallback, never folding to the strictest", async () => {
       for (const order of [
          ["refuse", "live"],
          ["live", "refuse"],
       ] as const) {
-         const snapshot = boundSnapshot(
+         const snapshot = await boundSnapshot(
             order.map((fallback) => ({
                freshness: { window: "1h", fallback },
             })),

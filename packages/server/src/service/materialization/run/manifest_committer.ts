@@ -84,7 +84,7 @@ const AUTO_LOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const NOT_SERVED_CONSEQUENCE: Record<ManifestLoadStep, string> = {
    reload:
       "the package's models were not recompiled with this run's tables until its next reload or restart (or, for a published version, a rebind from the store) binds this run's manifest",
-   bind: "none of the run's tables are served, and what was served before still is, until the package's next reload or restart binds this run's manifest",
+   bind: "the run's database tables are served and its extracts' tables are not, until the package's next reload or restart binds this run's manifest",
    timeout:
       "what the package serves is undecided until the load finishes, or its next reload or restart binds this run's manifest; a hung reload holds the package's lock until it returns, so the package's reloads, publishes and PATCHes wait (queries do not)",
 };
@@ -380,7 +380,7 @@ export class ManifestCommitter {
          if (entry.physicalTableName && !entryDestination(entry)) {
             manifestEntries[sourceEntityId] = {
                tableName: entry.physicalTableName,
-               // For dialect quoting at bind (bindDatabaseEntries): the
+               // For dialect quoting at bind (Package.quoteBoundTableNames): the
                // build CREATEd it quoted, so an unquoted read misses on a
                // case-folding engine.
                connectionName: entry.connectionName,
@@ -764,6 +764,10 @@ export class ManifestCommitter {
       versionId: string,
    ): Promise<void> {
       try {
+         const environmentId = await resolveEnvironmentId(
+            this.repository,
+            environmentName,
+         );
          const environment = await this.deps.host.getEnvironment(
             parseEnvironmentName(environmentName),
             false,
@@ -772,6 +776,8 @@ export class ManifestCommitter {
             environment.rebindVersionFromStore(
                packageName,
                versionId,
+               (reader) =>
+                  this.boundEntries(environmentId, packageName, reader),
                // Its own run just committed: nothing rewrites its tables now,
                // so a transient failure keeps it serving and retries.
                { onlyIfMoved: true, keepServingOnTransient: true },
@@ -844,7 +850,12 @@ export class ManifestCommitter {
             // Read and bound under the version's lock; a version that cannot
             // be rebound is unloaded, and binds from the store when next read.
             await withCompileReason("bind", () =>
-               environment.rebindVersionFromStore(packageName, versionId),
+               environment.rebindVersionFromStore(
+                  packageName,
+                  versionId,
+                  (reader) =>
+                     this.boundEntries(environmentId, packageName, reader),
+               ),
             );
             continue;
          }

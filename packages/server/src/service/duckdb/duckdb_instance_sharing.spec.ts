@@ -880,6 +880,65 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
    });
 });
 
+describe("build-plan retries after an environment closes", () => {
+   it("cancels a pending retry and queues nothing more once the environment closes", async () => {
+      const envPath = path.join(dir, "retry-env");
+      fs.mkdirSync(envPath);
+      const env = await Environment.create("retryEnv", envPath, []);
+      const refreshBuildPlan = mock(async () => true);
+      const pkg = {
+         refreshBuildPlan,
+         isBuildPlanUnavailable: () => true,
+         markBuildPlanStale: () => {},
+         getPackageName: () => "p",
+         getVersionId: () => undefined,
+      };
+      const internals = env as unknown as {
+         schedulePlanRefresh(p: unknown, changed: string[]): void;
+         planRefreshes: {
+            scheduleRetry(p: unknown): void;
+            backoff: Map<unknown, { timer?: unknown }>;
+         };
+      };
+      const queue = internals.planRefreshes;
+
+      queue.scheduleRetry(pkg);
+      expect(queue.backoff.get(pkg)?.timer).toBeDefined();
+
+      await env.closeAllConnections();
+      expect(queue.backoff.size).toBe(0);
+
+      // Nothing queues or runs after close.
+      internals.schedulePlanRefresh(pkg, []);
+      queue.scheduleRetry(pkg);
+      expect(queue.backoff.size).toBe(0);
+      expect(refreshBuildPlan).not.toHaveBeenCalled();
+   });
+
+   it("cancels every open environment's retries on shutdown", async () => {
+      const envPath = path.join(dir, "shutdown-env");
+      fs.mkdirSync(envPath);
+      const env = await Environment.create("shutdownEnv", envPath, []);
+      const queue = (
+         env as unknown as {
+            planRefreshes: {
+               scheduleRetry(p: unknown): void;
+               backoff: Map<unknown, unknown>;
+            };
+         }
+      ).planRefreshes;
+      queue.scheduleRetry({
+         refreshBuildPlan: async () => true,
+         isBuildPlanUnavailable: () => true,
+         getPackageName: () => "p",
+      });
+      expect(queue.backoff.size).toBe(1);
+
+      Environment.cancelAllPlanRefreshes();
+      expect(queue.backoff.size).toBe(0);
+   });
+});
+
 describe("package-load workers", () => {
    // Workers are threads of this process, and the registry above lives in the
    // main thread's isolate: a worker that opened a DuckDB file would be a

@@ -11,7 +11,6 @@ import {
    loadTempPackage,
    seededDuckdb,
 } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const SEED_SQL = `
 CREATE OR REPLACE TABLE orders_daily (customer_id INTEGER, amount INTEGER);
@@ -490,7 +489,7 @@ async function withPackage(
       name: "test-pkg",
    });
    try {
-      const model = await heldModel(pkg, modelPath);
+      const model = pkg.getModel(modelPath);
       expect(model).toBeDefined();
       await run(model!);
    } finally {

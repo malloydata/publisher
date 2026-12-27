@@ -688,10 +688,7 @@ describe("the extracts contract", () => {
                expect(schemas.ErrorReason.enum).not.toContain(gone);
             }
          } else {
-            // It has one again, of a contract that cannot be read, not of an extract.
-            expect(
-               Object.keys(schemas.Error.properties?.detail?.properties ?? {}),
-            ).toEqual(["reason"]);
+            expect(schemas.Error.properties).not.toHaveProperty("detail");
          }
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(

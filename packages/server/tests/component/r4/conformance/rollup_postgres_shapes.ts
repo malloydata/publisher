@@ -184,24 +184,21 @@ ${joinParent(storage)}
          model: "joins.malloy",
          malloy:
             "run: j_parent -> { group_by: region; aggregate: j_lines.qty_total, j_lines.line_n, j_lines.qty_hi; order_by: region }",
-         expect: "live",
-         reason: "MISSING_FIELD",
+         expect: "rollup",
       },
       {
          name: "through a join_many, beside the parent's own count",
          model: "joins.malloy",
          malloy:
             "run: j_parent -> { group_by: status; aggregate: order_n, j_lines.qty_total; order_by: status }",
-         expect: "live",
-         reason: "MISSING_FIELD",
+         expect: "rollup",
       },
       {
          name: "through a join_one keyed on the grain, beside the parent's own count",
          model: "joins.malloy",
          malloy:
             "run: j_parent -> { group_by: region; aggregate: order_n, j_cust.cust_n; order_by: region }",
-         expect: "live",
-         reason: "MISSING_FIELD",
+         expect: "rollup",
       },
       {
          name: "an aggregate the query writes through the join",
@@ -223,7 +220,7 @@ ${joinParent(storage)}
          malloy:
             "run: j_parent -> { group_by: region; aggregate: order_n, j_cust.cust_segs; order_by: region }",
          expect: "live",
-         reason: "MISSING_FIELD",
+         reason: "COUNT_SEMANTICS",
       },
    ],
 });

@@ -595,6 +595,7 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
       "SD-P7",
    "controller/watch-mode.controller.ts -> service/environment/environment":
       "SD-P7",
+   "mcp/handler_utils.ts -> service/environment/environment": "SD-P7",
    "usecases/query.ts -> service/environment/environment": "SD-P7",
    "usecases/run_model_query.ts -> service/environment/environment": "SD-P7",
 };

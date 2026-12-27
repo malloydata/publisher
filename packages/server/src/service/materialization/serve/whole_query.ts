@@ -37,7 +37,7 @@ import {
    PackageManifestUnavailableError,
    StoredTableUnavailableError,
 } from "../../../errors";
-import type { Pinned, UnplannedReason } from "../domain/binding";
+import type { Pinned } from "../domain/binding";
 import type { RefusedCode } from "../domain/resolver";
 import type {
    ServedCopyProblemReason,
@@ -60,8 +60,6 @@ export interface ReachedTable {
    code?: RefusedCode;
    /** Why it did not compile, as the form's save states it. */
    reason?: ServedCopyProblemReason;
-   /** Why the plan holds no table for it, so that no build makes one. */
-   unplanned?: UnplannedReason;
    /** Whether the form reads its table. */
    inForm: boolean;
 }
@@ -84,7 +82,6 @@ export type WholeQueryChoice =
            sourceName: string | undefined;
            code: RefusedCode;
            reason?: ServedCopyProblemReason;
-           unplanned?: UnplannedReason;
            /**
             * Its table is good, and no form reads it: there is none (`no_form`), or
             * it could not be read, which the next query tries again (`form_unread`).
@@ -115,13 +112,12 @@ export function chooseForQuery(
       table,
    });
    const refused = (table: ReachedTable) => {
-      const { code = "load-table-unbuilt", reason, unplanned } = table;
+      const { code = "load-table-unbuilt", reason } = table;
       return {
          refused: {
             sourceName: nameFor(table),
             code,
             ...(reason && { reason }),
-            ...(unplanned && { unplanned }),
          },
       };
    };
@@ -195,10 +191,7 @@ export function storedTablesReached(
          refuses: refusal !== undefined,
          ...(reason
             ? { code: "load-table-withdrawn", reason }
-            : refusal && {
-                 code: refusal.code,
-                 ...(refusal.unplanned && { unplanned: refusal.unplanned }),
-              }),
+            : refusal && { code: refusal.code }),
          inForm: h.bindings.length > 0 && !leftOut.has(h.address),
       });
    }

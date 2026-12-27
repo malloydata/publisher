@@ -51,57 +51,6 @@ const ask = (inputs: string[], request: Partial<PermitRequest> = {}) => {
 };
 
 describe("askPermit", () => {
-   it("judges again by the columns that the query reads, and goes by that", async () => {
-      const column = (name: string) => ({ name, type: "number" });
-      const whole = input("t");
-      whole.contract.columns = [column("k"), column("spare")];
-      const changed: InputState = {
-         verdict: {
-            state: "broken",
-            finding: {
-               kind: "columns",
-               columns: [{ name: "spare", expected: "number" }],
-            },
-         },
-      };
-      for (const [then, answer] of [
-         ["bound", { permit: {} }],
-         ["waiting", { waiting: true }],
-         ["broken", { refused: { finding: { kind: "gone" } } }],
-      ] as const) {
-         for (const wasFound of [true, false]) {
-            const judged = (inputs: readonly VersionInput[]) =>
-               inputs.map(({ contract }) =>
-                  contract.columns.length > 1 ? changed : STATES[then],
-               );
-            const calls: number[] = [];
-            const got = await askPermit(
-               {
-                  states: (_, inputs) =>
-                     wasFound ? judged(inputs) : [STATES.bound],
-                  beforeQuery: async (_, inputs) => {
-                     calls.push(inputs[0].contract.columns.length);
-                     return judged(inputs);
-                  },
-               },
-               {
-                  environmentId: "e",
-                  loadedAt: new Date(0),
-                  reads: { inputs: [whole], outside: [] },
-                  runs: true,
-                  asRead: async () => (one) => ({
-                     ...one,
-                     columns: one.columns.slice(0, 1),
-                  }),
-               },
-            );
-            expect(got).toMatchObject(answer);
-            // What was found before is asked for by those columns at once.
-            expect(calls).toEqual(wasFound ? [1] : [2, 1]);
-         }
-      }
-   });
-
    it("tells the checker which connections the query runs SQL on", async () => {
       const bound = input("bound");
       const elsewhere = {
@@ -139,14 +88,6 @@ describe("askPermit", () => {
             },
          });
       }
-   });
-
-   it("lets a broken input pass where breaks are only reported", async () => {
-      const reportsBreaks = true;
-      expect(await ask(["broken"], { reportsBreaks })).toHaveProperty("permit");
-      expect(await ask(["broken", "waiting"], { reportsBreaks })).toEqual({
-         waiting: true,
-      });
    });
 
    it("refuses a relation the contract does not hold, and starts no check", async () => {

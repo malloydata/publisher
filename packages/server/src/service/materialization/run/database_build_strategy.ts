@@ -551,22 +551,15 @@ function generationOf(instruction: {
 
 /**
  * The column contract, read over the staging table before the swap: a
- * capture that fails, or an input that changed while the CTAS read it, drops
- * it and leaves the previous table serving.
+ * capture that fails drops it and leaves the previous table serving.
  */
 async function stagingContract(
-   {
-      connection,
-      runOptions,
-      persistSource,
-      instruction,
-      assertInputsHold,
-   }: DatabaseBuildRequest,
+   { connection, runOptions, persistSource, instruction }: DatabaseBuildRequest,
    stagingTableName: string,
    dropStaging: () => Promise<void>,
 ): Promise<ColumnContract> {
    try {
-      const contract = await captureDatabaseContract({
+      return await captureDatabaseContract({
          connection: {
             dialectName: persistSource.dialectName,
             runSQL: (sql, options) =>
@@ -576,8 +569,6 @@ async function stagingContract(
          physicalTableName: instruction.physicalTableName,
          declared: persistSourceDeclaredColumns(persistSource),
       });
-      await assertInputsHold?.();
-      return contract;
    } catch (err) {
       await dropStaging();
       throw err;

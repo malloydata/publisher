@@ -20,7 +20,6 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
-import { refusedByPublisher } from "../core/own_refusal";
 import {
    nextRefreshTimestamp,
    readSqlSchema,
@@ -33,17 +32,13 @@ export interface HeldSchemas {
    table(
       path: string,
    ): { schema: TableSourceDef } | { refused: string } | undefined;
-   sql(selectStr: string): HeldText | Promise<HeldText>;
+   sql(
+      selectStr: string,
+   ): { schema: SQLSourceDef } | { refused: string } | undefined;
 }
 
-type HeldText = { schema: SQLSourceDef } | { refused: string } | undefined;
-
 /** One read a capture made: what was asked, and what the database answered. */
-export type CapturedRead = {
-   connectionName: string;
-   /** Publisher itself refused it: no database was asked, and none can allow it. */
-   isForbidden?: true;
-} & (
+export type CapturedRead = { connectionName: string } & (
    | { kind: "table"; path: string; schema?: TableSourceDef; error?: string }
    | { kind: "sql"; selectStr: string; schema?: SQLSourceDef; error?: string }
 );
@@ -139,7 +134,7 @@ export function schemaAnswers(
          };
       },
       sql: async (sentence, options) => {
-         const answer = await held.sql(sentence.selectStr);
+         const answer = held.sql(sentence.selectStr);
          if (!answer) return missed.sql(sentence, options);
          return "refused" in answer
             ? { error: answer.refused }
@@ -184,32 +179,16 @@ function missedReads(
       ...options,
       refreshTimestamp: nextRefreshTimestamp(),
    });
-   const readTables = (
-      tables: Record<string, string>,
-      options: FetchSchemaOptions,
-   ) =>
-      refusedByPublisher(() =>
-         live.tables(tables, fresh(options)).catch((error) => ({
-            schemas: {} as Record<string, TableSourceDef>,
-            errors: Object.fromEntries(
-               Object.keys(tables).map((key) => [key, messageOf(error)]),
-            ) as Record<string, string>,
-         })),
-      );
    return {
       tables: async (tables, options) => {
-         const { answer: read, refused } = await readTables(tables, options);
-         const forbidden = new Set<string>();
-         const failed = Object.entries(tables).filter(
-            ([key]) => !read.schemas[key],
-         );
-         for (const [key, path] of refused ? failed : []) {
-            // Of several, each is asked for alone to tell which.
-            const isIt =
-               Object.keys(tables).length === 1 ||
-               (await readTables({ [key]: path }, options)).refused;
-            if (isIt) forbidden.add(key);
-         }
+         const read = await live
+            .tables(tables, fresh(options))
+            .catch((error) => ({
+               schemas: {} as Record<string, TableSourceDef>,
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key) => [key, messageOf(error)]),
+               ) as Record<string, string>,
+            }));
          const schemas: Record<string, TableSourceDef> = {};
          const errors: Record<string, string> = {};
          for (const [key, path] of Object.entries(tables)) {
@@ -221,7 +200,6 @@ function missedReads(
                ...(schema
                   ? { schema }
                   : { error: read.errors[key] ?? "no schema" }),
-               ...(forbidden.has(key) && { isForbidden: true as const }),
             });
             const answer = recorded(held.table(path));
             if ("refused" in answer) errors[key] = answer.refused;
@@ -235,22 +213,18 @@ function missedReads(
             kind: "sql" as const,
             selectStr: sentence.selectStr,
          };
-         const { answer: read, refused } = await refusedByPublisher(() =>
-            live.sql(sentence, fresh(options)).catch((error) => ({
+         const read = await live
+            .sql(sentence, fresh(options))
+            .catch((error) => ({
                error: messageOf(error),
                structDef: undefined,
-            })),
-         );
+            }));
          onMiss.capture(
             read.structDef
                ? { ...asked, schema: read.structDef }
-               : {
-                    ...asked,
-                    error: read.error,
-                    ...(refused && { isForbidden: true as const }),
-                 },
+               : { ...asked, error: read.error },
          );
-         const answer = recorded(await held.sql(sentence.selectStr));
+         const answer = recorded(held.sql(sentence.selectStr));
          return "refused" in answer
             ? { error: answer.refused }
             : { structDef: answer.schema };

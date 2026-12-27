@@ -1,103 +1,142 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The models that answer from a version's stored tables compile from the
-// version's contract (docs/inputs.md, §8): what an upstream table holds by
-// then changes neither them nor which tables they answer from. A bind compiles
-// from it too, and leaves the version held to it.
-import { unloadVersion } from "../../test_helpers/unload_version";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import * as fs from "fs";
-import type { ContractServer } from "../../test_helpers/contract_server";
-import { answerTo } from "../../test_helpers/every_query";
-import { type HeldServer, heldServer } from "../../test_helpers/held_server";
-import { withModel } from "../package/load_package";
+// A published version's served copy compiles from the version's contract
+// (docs/inputs.md, §8), on the load worker and on this thread: what an
+// upstream table holds by then changes neither the copy nor which tables it
+// answers from.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
+import * as path from "path";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
+import {
+   usePackageLoadPool,
+   writeTempPackage,
+} from "../../test_helpers/temp_package";
+import type { Binding } from "../materialization/domain/binding";
+import { unrecordedAudit } from "../governance/access_record";
+import { PackageLoadPool } from "../package/load/package_load_pool";
+import type { Model } from "../package/model";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
+import type { VersionContract } from "./contract";
 
-const FILES = {
-   "m.malloy": `source: live is warehouse.table('t') extend {
+usePackageLoadPool();
+
+const MODEL = `source: live is lake.table('t') extend {
    dimension: doubled is v * 2
-   measure: n is count()
 }
-source: also_live is warehouse.sql("SELECT k, v FROM t") extend {
+source: also_live is lake.sql("SELECT k, v FROM t") extend {
    dimension: tripled is v * 3
 }
-source: people is warehouse.table('customers') extend {
-   measure: n is count()
-}
-#(materialize)
-source: stored is warehouse.table('orders') -> { aggregate: total is amount.sum() }`,
+source: stored is lake.sql("SELECT 0 AS total")
+`;
+const BINDING: Binding = {
+   kind: "persist",
+   tier: "database",
+   sourceName: "stored",
+   connectionName: "lake",
+   virtualHandle: "h",
+   tablePath: "stored_table",
+   schema: [{ name: "total", type: "BIGINT" }],
 };
-const NAME = { environmentName: "e1", packageName: "pkg", versionId: "1.0.0" };
-const KEY = ["pkg", "1.0.0"] as const;
-const REFUSED = { refused: { name: "SourceRefusedError" } };
 
-let stand: HeldServer;
-let server: ContractServer;
-let jobs: number;
-beforeEach(async () => {
-   jobs = 0;
-   stand = await heldServer((makeSaves) => (request) => {
-      jobs++;
-      return makeSaves(request);
-   });
-   ({ server } = stand);
-   await server.warehouse.runSQL("CREATE TABLE t AS SELECT 1 AS k, 2 AS v");
-   await server.publish(FILES);
-   expect(await server.build()).toMatchObject({ failures: [] });
-});
-afterEach(() => stand.close());
+const temp = writeTempPackage({ "m.malloy": MODEL }, { name: "shop" });
+let lake: DuckDBConnection;
+const opened: DuckDBConnection[] = [];
+let config: MalloyConfig;
+let contract: VersionContract;
+const loaded: Package[] = [];
 
-const ask = async (query: string) =>
-   withModel(await server.loaded(), "m.malloy", (model) =>
-      answerTo(model!, `run: ${query}`),
+/** Connect again, as a restart does: a connection caches the schemas it read. */
+function connect(): void {
+   lake = new DuckDBConnection("lake", path.join(temp.dir, "lake.duckdb"));
+   opened.push(lake);
+   const own = lake;
+   config = new MalloyConfig({ connections: {} });
+   config.wrapConnections(
+      () => new FixedConnectionMap(new Map([["lake", own]]), "lake"),
    );
-/** As a start does: what is held of the version comes from the store alone. */
-const startAgain = () => {
-   stand.held.release(NAME);
-   unloadVersion(server.environment, ...KEY);
-};
-const check = () => server.environment.checkVersionInputs(...KEY);
+}
 
-describe("a version whose compiled models are gone", () => {
-   it.each([
-      ["dropped", "ALTER TABLE t DROP COLUMN v"],
-      ["retyped", "ALTER TABLE t ALTER v TYPE VARCHAR"],
-      ["gone with its table", "DROP TABLE t"],
-   ])("answers from its table with a column %s", async (_, change) => {
-      await server.warehouse.runSQL(change);
-      // Another sum, so that only the stored table answers 60.
-      await server.warehouse.runSQL("UPDATE orders SET amount = 0");
-      server.forgetSchemas();
-      startAgain();
-      fs.rmSync(stand.directory, { recursive: true, force: true });
-      jobs = 0;
-      expect(await ask("stored -> { select: total }")).toMatchObject({
-         rows: ['{"total":60}'],
-         servedFrom: "database",
-      });
-      expect(jobs).toBeGreaterThan(0);
+async function load(): Promise<Model> {
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: config,
+      versionId: "1.0.0",
+      ...(contract ? { inputs: { contract, refuseFailedModels: true } } : {}),
    });
+   loaded.push(pkg);
+   contract ??= pkg.getInputContract()!;
+   return pkg.getModel("m.malloy")!;
+}
+
+async function total(model: Model): Promise<number> {
+   const res = await model.runQuery(unrecordedAudit(), {
+      query: "run: stored -> { aggregate: t is total.sum() }",
+      filterParams: {},
+   });
+   return Number((res.compactResult as unknown as { t: number }[])[0].t);
+}
+
+beforeAll(async () => {
+   connect();
+   await lake.runSQL("CREATE TABLE t AS SELECT 1 AS k, 2 AS v");
+   await lake.runSQL("CREATE TABLE stored_table AS SELECT 60 AS total");
+   await load();
 });
 
-describe("a version that is bound again", () => {
-   it.each([
-      ["with the contract that its publish captured", () => {}],
-      ["once it was loaded from its contract", startAgain],
-   ])("is still held to it, %s", async (_, before) => {
-      before();
-      expect((await server.loaded()).refusedInputCount()).toBe(0);
-      await server.warehouse.runSQL("ALTER TABLE t DROP COLUMN v");
-      server.forgetSchemas();
-      expect(await stand.held.rebind(NAME)).toBeUndefined();
-      await check();
-      const pkg = await server.loaded();
-      expect(await ask("live -> { aggregate: n }")).toMatchObject(REFUSED);
-      expect(await ask("people -> { aggregate: n }")).toMatchObject({
-         rows: ['{"n":2}'],
-      });
-      const row = pkg.inputsAnswer().inputs?.find((i) => i.handle === "t");
-      expect(row?.findings?.map((f) => f.code)).toContain(
-         "load-type-field-missing",
-      );
-   });
+afterEach(async () => {
+   await lake.runSQL("CREATE OR REPLACE TABLE t AS SELECT 1 AS k, 2 AS v");
 });
+
+afterAll(async () => {
+   for (const p of loaded) await p.releaseConnections();
+   for (const c of opened) await c.close();
+   temp.cleanup();
+});
+
+describe.each([["on the load worker"], ["on this thread"]])(
+   "a version's served copy compiled %s",
+   (where) => {
+      const inline = where === "on this thread";
+
+      it.each([
+         ["dropped", "ALTER TABLE t DROP COLUMN v"],
+         ["retyped", "ALTER TABLE t ALTER v TYPE VARCHAR"],
+         ["gone with its table", "DROP TABLE t"],
+      ])("answers from its table with a column %s", async (_, change) => {
+         await lake.runSQL(change);
+         connect();
+         const model = await load();
+         const offThread = spyOn(
+            PackageLoadPool.prototype,
+            "compileServedCopy",
+         );
+         if (inline) offThread.mockImplementation(() => undefined);
+         try {
+            model.setServedCopyContext(temp.dir, config, {});
+            model.setServeBindings([BINDING]);
+            await model.prepareServedCopy();
+            expect(offThread.mock.calls.length).toBeGreaterThan(0);
+            expect(
+               offThread.mock.results.some((r) => r.value !== undefined),
+            ).toBe(!inline);
+            expect(model.servedCopyProblems()).toEqual([]);
+            expect(await total(model)).toBe(60);
+         } finally {
+            offThread.mockRestore();
+         }
+      });
+   },
+);

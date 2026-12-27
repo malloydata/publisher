@@ -47,7 +47,7 @@ type HandleBindings = ReadonlyMap<string, ReadonlyMap<string, string>>;
 type Obj = Record<string, unknown>;
 
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
-export const MAX_DEPTH = 200;
+const MAX_DEPTH = 200;
 
 class Unknown extends Error {}
 

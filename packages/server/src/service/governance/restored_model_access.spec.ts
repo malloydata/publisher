@@ -2,22 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Access rules decide the same over a model that a load serves from its save as over a
- * fresh compile of its file: the same model, and the same gates, load warnings and
- * refusals, the same published names, and for every source, caller and way to ask, the
- * same rows, access summary and SQL, or the same error.
+ * Access rules decide the same over a saved model as over a fresh compile of
+ * its files: the same model, and the same gates, load warnings and refusals, the
+ * same published names, and for every source, caller and way to ask, the same
+ * rows, access summary and SQL, or the same error.
  *
- * Each package loads once, as a server loads one: each file is compiled over the saves of
- * its imports, saved, and read back from disk. Every model it serves is compared with one
- * compiled in this process (`modelFromFile`) under the load's own policy, so nothing
- * written decides what is expected. The kinds of rule are listed in {@link RULE_KINDS},
- * and one no package shows fails the spec.
+ * Each package loads twice: once as it is, and once with every model that the
+ * load worker answered taken from its save, compiled over the saves of its
+ * imports and read back from disk (`withModelsFromSaves`). Every model of the
+ * second is compared with one compiled in this process (`modelFromFile`) under the
+ * first load's policy, so nothing written decides what is expected. The kinds
+ * of rule are listed in {@link RULE_KINDS}, and one no package shows fails
+ * the spec.
  *
  * Not here: stored tables that answer for a restored model, and the routes
  * that name a view rather than send its text.
  */
 
 import type { GivenValue } from "@malloydata/malloy";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
    afterAll,
    describe,
@@ -38,19 +43,19 @@ import {
    plain,
    refusal,
 } from "../../test_helpers/every_query";
-import { heldServer } from "../../test_helpers/held_server";
-import { modelFromFile } from "../../test_helpers/model_from_file";
-import { heldModel } from "../../test_helpers/spec_environment";
+import { withModelsFromSaves } from "../../test_helpers/models_from_saves";
 import { withSteadyNames } from "../../test_helpers/steady_names";
+import { graphDifference } from "../compile/saves/object_graph";
+import { SaveStore } from "../compile/saves/save_store";
 import {
    createTempModel,
    loadTempPackage,
    usePackageLoadPool,
-   writeTempPackage,
 } from "../../test_helpers/temp_package";
-import { SaveStore } from "../compile/saves/save_store";
+import { PackageLoadPool } from "../package/load/package_load_pool";
 import { Model } from "../package/model";
-import type { Package } from "../package/package";
+import { modelFromFile } from "../../test_helpers/model_from_file";
+import { packageFromFolder } from "../package/load_package";
 import type { FilterParams } from "./filter";
 
 setDefaultTimeout(300_000);
@@ -312,18 +317,6 @@ function callersOf(model: Model, files: Record<string, string>): Caller[] {
    ];
 }
 
-/** The cells of a notebook, each with the model it runs over. */
-const cellsOf = (model: Model) =>
-   plain(
-      withSteadyNames(
-         model["runnableNotebookCells"]?.map(({ type, text, modelDef }) => ({
-            type,
-            text,
-            modelDef,
-         })),
-      ),
-   );
-
 /** What the load decided about each source, before any caller asks. */
 function loaded(model: Model): unknown {
    const names = (model.getSources(true) ?? []).map((s) => s.name!);
@@ -372,42 +365,97 @@ describe("access rules over a saved model", () => {
    const seen: Seen = { loads: "", answers: "" };
    let compared = 0;
    const cleanups: (() => Promise<void>)[] = [];
+   const loadPackage = PackageLoadPool.prototype.loadPackage;
    const hydrated = spyOn(Model, "fromSerialized");
+   /** Whether a load is served from saves, in which folder if not its own, and its models. */
+   let writes = false;
+   let folder: string | undefined;
+   type Loaded = Awaited<ReturnType<typeof loadPackage>>["models"];
+   let written: Loaded = [];
+   let readBack: Loaded = [];
+   const spy = spyOn(
+      PackageLoadPool.prototype,
+      "loadPackage",
+   ).mockImplementation(async function (this: PackageLoadPool, request) {
+      const outcome = await loadPackage.call(this, request);
+      if (!writes) return outcome;
+      written = outcome.models;
+      const served = await withModelsFromSaves(outcome, request, folder);
+      readBack = served.models;
+      return served;
+   });
+   const whileWriting = async <T>(
+      load: () => Promise<T>,
+      saves?: string,
+   ): Promise<T> => {
+      writes = true;
+      folder = saves;
+      written = [];
+      readBack = [];
+      try {
+         return await load();
+      } finally {
+         writes = false;
+      }
+   };
    afterAll(async () => {
+      spy.mockRestore();
       hydrated.mockRestore();
       for (const cleanup of cleanups) await cleanup();
    });
 
-   /** Compares each model that `pkg` serves with a fresh compile of its file. */
    const decidesTheSame = async (
       { files, asks = [], filterParams }: RulePackage,
-      { pkg, dir }: { pkg: Package; dir: string },
+      saves?: string,
    ): Promise<void> => {
-      const paths = Object.keys(files).filter((file) =>
-         /\.malloy(nb)?$/.test(file),
+      hydrated.mockClear();
+      const { pkg, dir, malloyConfig, cleanup } = await loadTempPackage(files);
+      cleanups.push(cleanup);
+      const own = [...hydrated.mock.calls];
+      const restoredPkg = await whileWriting(
+         () =>
+            packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: dir,
+               connections: malloyConfig,
+            }),
+         saves,
       );
-      expect(paths.length).toBeGreaterThan(0);
-      for (const path of paths) {
-         const restored = pkg.getModel(path)!;
-         const [, , config, , { policy }] = hydrated.mock.calls.find(
-            ([, , , data], call) =>
-               data.modelPath === path &&
-               hydrated.mock.results[call]!.value === restored,
+      cleanups.unshift(() => restoredPkg.releaseConnections());
+      expect(written.length).toBeGreaterThan(0);
+      expect(plain(restoredPkg.getPackageMetadata())).toEqual(
+         plain(pkg.getPackageMetadata()),
+      );
+      for (const { modelPath: path, modelDef, notebookCells } of written) {
+         const restored = restoredPkg.getModel(path)!;
+         const difference = graphDifference(
+            withSteadyNames(modelDef),
+            withSteadyNames(restored.getModelDef()),
+         );
+         expect({ path, difference }).toEqual({
+            path,
+            difference: undefined,
+         });
+         const cells = readBack.find(
+            ({ modelPath }) => modelPath === path,
+         )?.notebookCells;
+         expect({
+            path,
+            cells: graphDifference(
+               withSteadyNames(notebookCells),
+               withSteadyNames(cells),
+            ),
+         }).toEqual({ path, cells: undefined });
+         const [, , config, , { policy }] = own.find(
+            ([, , , data]) => data.modelPath === path,
          )!;
          const fresh = await modelFromFile({
-            packageName: pkg.getPackageName(),
+            packageName: "pkg",
             packagePath: dir,
             modelPath: path,
             connections: config,
             policy,
-         });
-         expect({
-            path,
-            model: withSteadyNames(restored.getModelDef()),
-         }).toEqual({ path, model: withSteadyNames(fresh.getModelDef()) });
-         expect({ path, cells: cellsOf(restored) }).toEqual({
-            path,
-            cells: cellsOf(fresh),
          });
          const load = loaded(fresh);
          expect({ path, load: loaded(restored) }).toEqual({ path, load });
@@ -431,18 +479,13 @@ describe("access rules over a saved model", () => {
    };
 
    for (const rules of PACKAGES) {
-      it(`decide as a fresh compile does: ${rules.name}`, async () => {
-         hydrated.mockClear();
-         const loadedPkg = await loadTempPackage(rules.files);
-         cleanups.push(loadedPkg.cleanup);
-         await decidesTheSame(rules, loadedPkg);
-      });
+      it(`decide as a fresh compile does: ${rules.name}`, () =>
+         decidesTheSame(rules));
    }
 
    it("follow each version's own rules, where versions share their saves", async () => {
-      const stand = await heldServer();
-      cleanups.push(() => stand.close());
-      const { environment } = stand.server;
+      const saves = fs.mkdtempSync(path.join(os.tmpdir(), "shared-saves-"));
+      cleanups.push(() => fs.promises.rm(saves, { recursive: true }));
       const version = (rule: string): RulePackage => ({
          name: rule,
          files: {
@@ -463,31 +506,15 @@ source: joined is child extend { join_one: child on id = child.id }
             "apart.malloy": `source: apart is ${ACCOUNTS}`,
          },
       });
-      const files = async () =>
-         (await new SaveStore(stand.directory).list()).size;
-      const load = async (name: string, rules: RulePackage) => {
-         hydrated.mockClear();
-         const { dir, cleanup } = writeTempPackage(rules.files, {
-            manifest: { name },
-         });
-         cleanups.push(async () => cleanup());
-         await environment.setLiveRoot(name, dir);
-         const pkg = (await environment.addPackage(name))!;
-         const models = new Map<string, Model | undefined>();
-         for (const file of Object.keys(rules.files)) {
-            models.set(file, await heldModel(pkg, file));
-         }
-         pkg.getModel = (file) => models.get(file);
-         await decidesTheSame(rules, { pkg, dir });
-      };
+      const count = async () => (await new SaveStore(saves).list()).size;
       const first = version("#(access_filter) org_id in $ORGS");
-      await load("one", first);
-      expect(await files()).toBe(4);
-      await load("two", version("#(authorize) 'admin' in $ROLES"));
+      await decidesTheSame(first, saves);
+      expect(await count()).toBe(4);
+      await decidesTheSame(version("#(authorize) 'admin' in $ROLES"), saves);
       // All but the file that does not import the rule.
-      expect(await files()).toBe(7);
-      await load("three", first);
-      expect(await files()).toBe(7);
+      expect(await count()).toBe(7);
+      await decidesTheSame(first, saves);
+      expect(await count()).toBe(7);
    });
 
    for (const [name, text] of Object.entries(REFUSED)) {
@@ -498,10 +525,11 @@ source: joined is child extend { join_one: child on id = child.id }
          const fresh = await createTempModel(files, "m.malloy");
          cleanups.push(fresh.cleanup);
          const { message } = fresh.model.getCompilationError()!;
-         const refused = await loadTempPackage(files).then(
+         const refused = await whileWriting(() => loadTempPackage(files)).then(
             () => undefined,
             (error: unknown) => refusal(error).refused.message,
          );
+         expect(written.some((model) => model.compilationError)).toBe(true);
          expect(refused).toBe(refusal(new Error(message)).refused.message);
       });
    }

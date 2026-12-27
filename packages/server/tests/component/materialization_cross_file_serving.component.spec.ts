@@ -431,19 +431,13 @@ describe("sources in an importing file, served from their bases' file's tables",
    });
 
    describe("P2-41", () => {
-      const OF_AN_EXTENSION = [
-         expect.objectContaining({
-            kind: "rollup",
-            outcome: "skipped",
-            queryKind: "extension",
-         }),
-      ];
-
-      it("a cross-file extension of a table-rooted base answers live, and says why its base's rollup does not", async () => {
+      it("a cross-file extension of a table-rooted base is served from the base's rollup, and reported so", async () => {
          const [model, query] = QUERIES[4];
          const answer = await served(model, query);
-         expect(answer.servedBy?.kind).toBe("live");
-         expect(answer.considered).toEqual(OF_AN_EXTENSION);
+         expect(answer.servedBy?.kind).toBe("rollup");
+         expect(answer.considered).toEqual([
+            expect.objectContaining({ kind: "rollup", outcome: "used" }),
+         ]);
       });
 
       it("the base queried from a file whose sibling extension reads a column outside the grain is served from the rollup", async () => {
@@ -451,12 +445,22 @@ describe("sources in an importing file, served from their bases' file's tables",
          expect((await served(model, query)).servedBy?.kind).toBe("rollup");
       });
 
-      it("that sibling extension itself answers live, whatever it groups by", async () => {
-         for (const [model, query] of QUERIES.slice(6, 8)) {
-            const answer = await served(model, query);
-            expect(answer.servedBy?.kind).toBe("live");
-            expect(answer.considered).toEqual(OF_AN_EXTENSION);
-         }
+      it("that sibling extension itself is served from the rollup", async () => {
+         const [model, query] = QUERIES[6];
+         expect((await served(model, query)).servedBy?.kind).toBe("rollup");
+      });
+
+      it("a cross-file extension grouped by its own dimension over a column outside the grain answers live with a coded reason", async () => {
+         const [model, query] = QUERIES[7];
+         const answer = await served(model, query);
+         expect(answer.servedBy?.kind).toBe("live");
+         expect(answer.considered).toEqual([
+            expect.objectContaining({
+               kind: "rollup",
+               outcome: "skipped",
+               reason: "GRAIN_TOO_COARSE",
+            }),
+         ]);
       });
    });
 });

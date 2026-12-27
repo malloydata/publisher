@@ -20,9 +20,9 @@
  *   that stops the rebind outright leaves the version serving its previous
  *   binding, retried in the background, and visible in `/status` once the
  *   attempts run out.
- * - a first load while the database is full refuses the files that read it,
- *   is reported as transient, and heals by itself;
- * - a wrong password is reported at once, not as transient;
+ * - a first load while the database is full is retried in the background
+ *   and loads once the database answers, never reported as failed;
+ * - a wrong password fails at once, not as transient;
  * - a wrong port reads as transient, so it is retried, but only up to the
  *   cap: then `/status` reports it with `transient`, `attempts` and
  *   `lastError`, so the misconfiguration surfaces.
@@ -35,7 +35,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { Client } from "pg";
-import { ServiceUnavailableError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
 import { packageLoadProblems } from "../../src/service/server_root/environment_store";
@@ -58,9 +57,6 @@ import {
    POSTGRES_URL,
    type PostgresWarehouse,
 } from "./r4/postgres_warehouse";
-import type { HeldVersions } from "../../src/service/start/held_versions";
-import { rebindTo } from "../../src/test_helpers/spec_environment";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 /**
  * Every session the database has free, held until {@link Hogs.release}. A
@@ -355,7 +351,6 @@ describe.skipIf(!POSTGRES_URL)(
       let warehouse: Awaited<ReturnType<typeof openWarehouse>>;
       let env: Environment;
       let hogs: Hogs;
-      let stopBinds: (() => void) | undefined;
       let pkg: Package;
       let id: string;
       let store: Record<string, ManifestEntry> = {};
@@ -373,11 +368,13 @@ describe.skipIf(!POSTGRES_URL)(
 
       /** `summary`'s total `n`: 2 live, else the bound table's `n`. */
       const total = async (): Promise<number> => {
-         const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query: "run: summary -> { aggregate: t is n.sum() }" },
-            QueryPrivileges.of({ bypassFilters: true }),
-         );
+         const res = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: summary -> { aggregate: t is n.sum() }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
          return Number((res.compactResult as unknown as { t: number }[])[0].t);
       };
 
@@ -423,10 +420,6 @@ describe.skipIf(!POSTGRES_URL)(
             },
          });
          env.setRunStoreBindingResolver(read);
-         // As a server does, but sooner.
-         stopBinds = (
-            env as unknown as { versionHolder: HeldVersions }
-         ).versionHolder.bindEvery(200);
          const source = path.join(storage.root, "sources", "1.0.0");
          writePackageFiles(
             source,
@@ -460,7 +453,6 @@ describe.skipIf(!POSTGRES_URL)(
       }, 300_000);
 
       afterAll(async () => {
-         stopBinds?.();
          await hogs?.release();
          await env?.closeAllConnections().catch(() => undefined);
          await (storage?.db as DuckDBConnection | undefined)?.close();
@@ -474,14 +466,16 @@ describe.skipIf(!POSTGRES_URL)(
       it("serves the table the store names", async () => {
          expect(id).toBeString();
          store = { [id]: entries.summary_v1 };
-         expect(await rebindTo(env, PKG, "1.0.0", read, KEEP)).toBe(false);
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(false);
          expect(await total()).toBe(42);
       });
 
       it("keeps the version in service through a rebind while the database is full, then serves the table the store names", async () => {
          await hogs.holdAll();
          store = { [id]: entries.summary_v2 };
-         await rebindTo(env, PKG, "1.0.0", read, KEEP);
+         await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP);
          await hogs.release();
          // Still the version in service, not one loaded again after an
          // eviction. The bind could not read summary_v2's columns, so it
@@ -498,7 +492,9 @@ describe.skipIf(!POSTGRES_URL)(
       it("keeps the previous binding when a transient error stops the rebind, and retries it", async () => {
          storeFailures = 2;
          store = { [id]: entries.summary_v1 };
-         expect(await rebindTo(env, PKG, "1.0.0", read, KEEP)).toBe(true);
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(true);
          expect(await loaded()).toBe(pkg);
          expect(await total()).toBe(7);
          // Retried in the background: the third read answers.
@@ -512,7 +508,7 @@ describe.skipIf(!POSTGRES_URL)(
       it("reports a rebind the retry window ran out on as transient, still serving", async () => {
          storeFailures = 100;
          store = { [id]: entries.summary_v2 };
-         await rebindTo(env, PKG, "1.0.0", read, KEEP);
+         await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP);
          await eventually(
             "the rebind's attempts run out",
             () => problems().length > 0,
@@ -534,7 +530,9 @@ describe.skipIf(!POSTGRES_URL)(
          expect(await total()).toBe(42);
          // The database answers again: the next rebind clears it.
          storeFailures = 0;
-         expect(await rebindTo(env, PKG, "1.0.0", read, KEEP)).toBe(false);
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(false);
          expect(await total()).toBe(7);
          expect(problems()).toEqual([]);
       });
@@ -542,7 +540,9 @@ describe.skipIf(!POSTGRES_URL)(
       it("keeps a version's pending retry when another version is published as latest", async () => {
          storeFailures = 1;
          store = { [id]: entries.summary_v1 };
-         expect(await rebindTo(env, PKG, "1.0.0", read, KEEP)).toBe(true);
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(true);
          expect(await total()).toBe(7);
          // A new latest loads while 1.0.0's retry waits.
          const source = path.join(storage.root, "sources", "3.0.0");
@@ -641,50 +641,46 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       await freshLoadPool();
    });
 
-   it("while the database is full is retried, reported as transient meanwhile, and answers once the database does", async () => {
+   it("while the database is full is retried, and loads once it answers, never reported failed", async () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 1_000,
          maxDelayMs: 2_000,
          windowMs: 120_000,
       });
       const fixture = await openConfigured("tce_first");
-      const deals = async () => {
-         const loaded = await fixture.env.getPackage(
-            parsePackageName("pkg"),
-            false,
-         );
-         const result = await (await heldModel(loaded, "m.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query: "run: deals -> { aggregate: n }" },
-            QueryPrivileges.of({ bypassFilters: true }),
-         );
-         return result.compactResult;
-      };
       const hogs = new Hogs(fixture.warehouse.url);
       try {
          await hogs.holdAll();
-         const first = await deals().catch((error: Error) => error);
-         expect(first).toBeInstanceOf(ServiceUnavailableError);
-         // What was not read, by name, is for the log and not for a caller.
-         expect((first as Error).message).toBe(
-            "Model m.malloy cannot answer: something that it reads could not be read. It is tried again when the package is queried or reloaded.",
-         );
-         // In loadErrors, which strict readiness reads, while it is tried again.
-         expect(fixture.problems()).toEqual([
-            expect.objectContaining({
-               package: "pkg",
-               transient: true,
-               attempts: 1,
-               lastError: expect.stringContaining(NO_FREE_SESSION),
-            }),
-         ]);
+         const first = await fixture.env
+            .getPackage(parsePackageName("pkg"), false)
+            .then(
+               () => "loaded",
+               (error: Error) => error.message,
+            );
+         expect(first).toContain(NO_FREE_SESSION);
+         // A load not yet done, not a failure: nothing in loadErrors, and
+         // a listing does not load it again meanwhile.
+         expect(fixture.problems()).toEqual([]);
+         expect(await fixture.env.listPackages()).toEqual([]);
+         expect(fixture.problems()).toEqual([]);
          await hogs.release();
          await eventually(
             "the background retry loads the package",
-            async () =>
-               JSON.stringify(await deals()) === JSON.stringify([{ n: 3 }]),
+            () => fixture.env.describePackageStatus("pkg").serving,
          );
          expect(fixture.problems()).toEqual([]);
+         const pkg = await fixture.env.getPackage(
+            parsePackageName("pkg"),
+            false,
+         );
+         const result = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: deals -> { aggregate: n }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
+         expect(result.compactResult).toEqual([{ n: 3 }]);
       } finally {
          await hogs.release();
          await fixture.close();
@@ -712,10 +708,9 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
          );
          expect(problems[0]).not.toHaveProperty("transient");
          expect(problems[0]).not.toHaveProperty("attempts");
-         // None of its files answers, so it is not one that serves.
-         expect(problems[0]).not.toHaveProperty("stale");
          // Nothing retries it.
          await new Promise((resolve) => setTimeout(resolve, 1_000));
+         expect(fixture.env.describePackageStatus("pkg").serving).toBe(false);
          expect(fixture.problems()).toEqual(problems);
       } finally {
          await fixture.close();
@@ -729,9 +724,10 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       try {
          // The boot's load: a listing no longer loads a configured package.
          await fixture.env.loadRegisteredPackages();
-         expect(fixture.problems()).toHaveLength(1);
-         await eventually("the retries run out", () =>
-            fixture.problems()[0].message!.includes("is reloaded"),
+         expect(fixture.problems()).toEqual([]);
+         await eventually(
+            "the retries run out",
+            () => fixture.problems().length > 0,
          );
          const problems = fixture.problems();
          expect(problems).toEqual([

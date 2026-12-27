@@ -26,7 +26,6 @@ import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "../package/package";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 /** Three rows; the filter decides how many each definition counts. */
 const BASE = `duckdb.sql("SELECT * FROM (VALUES (1, 'x'), (2, 'x'), (3, 'x')) AS t(a, k)")`;
@@ -157,17 +156,19 @@ describe("a stored table filed under an address it was not built at", () => {
             entries,
          }),
       );
-      await env.updatePackage("pkg", {
-         name: "pkg",
-         manifestLocation: manifest,
-      });
-      pkg = await env.getPackage(parsePackageName("pkg"), false);
+      await (
+         env as unknown as {
+            bindManifest(pkg: Package, uri: string): Promise<void>;
+         }
+      ).bindManifest(pkg, manifest);
       const run = async (query: string) => {
-         const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query },
-            QueryPrivileges.of({ bypassFilters: true }),
-         );
+         const res = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
          return {
             n: (res.compactResult as unknown as { n: number }[])[0]?.n,
             servedBy: res.path?.servedBy.kind ?? "live",

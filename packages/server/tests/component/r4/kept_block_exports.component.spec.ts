@@ -26,7 +26,6 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ACTIVITY = "id,user_id,kind\n1,1,a\n2,1,b\n3,2,a\n";
 const USERS = "id,name\n1,x\n2,y\n";
@@ -115,11 +114,10 @@ async function runShape(
    };
 }
 
-const reasons = async (run: Run | undefined) =>
+const reasons = (run: Run | undefined) =>
    (
-      ((
-         await heldModel(run?.fixture.pkg, "activity.malloy")
-      )?.servedCopyProblems() ?? []) as { sourceName: string; reason: string }[]
+      (run?.fixture.pkg.getModel("activity.malloy")?.servedCopyProblems() ??
+         []) as { sourceName: string; reason: string }[]
    ).map((p) => `${p.sourceName}: ${p.reason}`);
 
 interface Shape {
@@ -351,10 +349,8 @@ describe("kept blocks and declared bases across exporting files", () => {
          }
 
          if (shape.expect === "live") {
-            it("does not carry the base's blocks", async () => {
-               expect((await reasons(run)).join("\n")).toContain(
-                  "fields_not_carried",
-               );
+            it("does not carry the base's blocks", () => {
+               expect(reasons(run).join("\n")).toContain("fields_not_carried");
             });
          }
       });

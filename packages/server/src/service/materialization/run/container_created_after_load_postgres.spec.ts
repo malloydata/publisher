@@ -22,14 +22,16 @@ import { parsePackageName } from "../../core/identity";
 import { QueryPrivileges } from "../../query/model_query_request";
 import type { Package } from "../../package/package";
 import { MaterializationService } from "./materialization_service";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
- * A `name=` schema created after the package loaded. The load warns of the
- * source, `container_not_found`; the operator creates the schema; a run builds
- * the table, which is served with no reload, and the warning goes. Proven by
- * staleness: after the build, a row added to the source table does not move the
- * answer. Gated on PUBLISHER_TEST_POSTGRES_URL.
+ * A `name=` schema created after the package loaded. The load refuses the
+ * source as `container_not_found`; the operator creates the schema; a run's
+ * own plan finds it and builds the table. The run derives the package's plan
+ * again before it binds, so the table is served with no reload, and its
+ * stale `persist-not-built` warning goes. Proven by staleness: after the
+ * build, a row added to the source table does not move the answer. A run
+ * whose plan agrees with the package's derives nothing. Gated on
+ * PUBLISHER_TEST_POSTGRES_URL.
  */
 
 const URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -74,7 +76,7 @@ describe.skipIf(!URL)("a name= schema created after the load", () => {
    }
 
    async function query() {
-      const model = await heldModel(await pkg(), "model.malloy");
+      const model = (await pkg()).getModel("model.malloy");
       if (!model) throw new Error("model.malloy did not load");
       const result = await model.runQuery(
          unrecordedAudit(),
@@ -109,6 +111,17 @@ describe.skipIf(!URL)("a name= schema created after the load", () => {
          if (Date.now() > deadline) throw new Error("run never settled");
          await new Promise((r) => setTimeout(r, 20));
       }
+   }
+
+   /** Count the package's plan re-derivations from here on. */
+   function countDerivations(p: Package): { count: number } {
+      const counter = { count: 0 };
+      const refresh = p.refreshBuildPlan.bind(p);
+      p.refreshBuildPlan = (options) => {
+         counter.count++;
+         return refresh(options);
+      };
+      return counter;
    }
 
    function notBuiltWarning(p: Package) {
@@ -160,7 +173,13 @@ describe.skipIf(!URL)("a name= schema created after the load", () => {
 
    it("serves the table a run built once the schema exists, with no reload", async () => {
       const loaded = await pkg();
-      expect(notBuiltWarning(loaded)?.reason).toBe("container_not_found");
+      expect(
+         Object.values(loaded.getBuildPlan()?.refusedSources ?? {}).map((r) => [
+            r.name,
+            r.reason,
+         ]),
+      ).toEqual([["by_region", "container_not_found"]]);
+      expect(notBuiltWarning(loaded)).toBeDefined();
       const live = await query();
       expect(live.rows).toEqual([
          ["EU", 50],
@@ -169,11 +188,15 @@ describe.skipIf(!URL)("a name= schema created after the load", () => {
 
       // The operator creates the schema; nothing reloads the package.
       await sql(`CREATE SCHEMA ${TARGET}`);
+      const derivations = countDerivations(loaded);
       const first = await build();
       expect(first.status).toBe("MANIFEST_FILE_READY");
       expect(first.metadata?.autoLoad).toBe("loaded");
+      expect(derivations.count).toBe(1);
 
       const served = await pkg();
+      expect(served).toBe(loaded);
+      expect(served.getBuildPlan()?.refusedSources ?? {}).toEqual({});
       expect(notBuiltWarning(served)).toBeUndefined();
 
       // A row the stored table does not hold: only a read of it still
@@ -185,5 +208,10 @@ describe.skipIf(!URL)("a name= schema created after the load", () => {
          kind: "materialized",
          tier: "database",
       });
+
+      // A run whose plan agrees with the package's derives nothing new.
+      const second = await build();
+      expect(second.status).toBe("MANIFEST_FILE_READY");
+      expect(derivations.count).toBe(1);
    });
 });

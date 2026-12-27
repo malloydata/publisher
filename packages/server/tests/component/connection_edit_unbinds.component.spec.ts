@@ -3,7 +3,8 @@
 
 /**
  * A connection edit that moves stored-table addresses unbinds the tables on
- * that connection at once, before they are bound again: a query after the edit never reads a table of the same name the edited
+ * that connection at once, while the build plan is still being made again: a
+ * query after the edit never reads a table of the same name the edited
  * connection reaches (999 here), only the live answer (100) or the source's
  * own refusal. An edit that moves no address unbinds nothing.
  *
@@ -20,7 +21,7 @@ import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import type { Package } from "../../src/service/package/package";
+import type { BindingLifecycle } from "../../src/service/materialization/binding_lifecycle";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import { locks } from "../../src/service/locks";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
@@ -29,9 +30,7 @@ import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
-const REFUSED = "The stored table of source s must be rebuilt";
 const LIVE = 100;
 const WRONG = 999;
 
@@ -80,6 +79,7 @@ type Answer = {
    total?: number;
    from: string | null;
    error?: string;
+   code?: string;
 };
 
 interface Options {
@@ -136,6 +136,11 @@ async function fixture(model: string, options: Options = {}) {
    } else {
       await env.addPackage("pkg");
    }
+   const pkg = await env.getPackage(
+      parsePackageName("pkg"),
+      false,
+      options.versioned ? { versionId: VersionRef.parse("1.0.0") } : {},
+   );
    const service = serviceOverEnvironment(
       () => repo,
       () => env,
@@ -178,29 +183,35 @@ async function fixture(model: string, options: Options = {}) {
       `UPDATE "${table}" SET ${options.column ?? "total"} = ${WRONG}`,
    );
 
-   const current = () =>
-      env.getPackage(
-         parsePackageName("pkg"),
-         false,
-         options.versioned ? { versionId: VersionRef.parse("1.0.0") } : {},
-      );
-   const ask = async (query = READ, on?: Package): Promise<Answer> => {
+   // Hold every plan made after an edit until it is let go.
+   const refresh = pkg.refreshBuildPlan.bind(pkg);
+   let letGo: () => void = () => undefined;
+   const held = new Promise<void>((resolve) => (letGo = resolve));
+   pkg.refreshBuildPlan = async (...args) => {
+      await held;
+      return refresh(...args);
+   };
+
+   const ask = async (query = READ, on = pkg): Promise<Answer> => {
       try {
-         const result = await (await heldModel(
-            on ?? (await current()),
-            "m.malloy",
-         ))!.runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+         const result = await on
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
          const rows = result.compactResult as unknown as { total: unknown }[];
          return {
             total: Number(rows[0].total),
             from: result.servedFrom ?? null,
          };
       } catch (error) {
-         return { from: null, error: (error as Error).message };
+         return {
+            from: null,
+            error: (error as Error).message,
+            code: (error as { finding?: { code?: string } }).finding?.code,
+         };
       }
    };
    return {
@@ -210,8 +221,10 @@ async function fixture(model: string, options: Options = {}) {
       service,
       settled,
       built,
+      pkg,
       first,
       ask,
+      letGo: () => letGo(),
       /** Edit the connection; `drain` closes the one it replaced now. */
       edit: async (to: never, drain = true) => {
          await env.update({ name: "e1", connections: [to] } as never);
@@ -223,7 +236,12 @@ async function fixture(model: string, options: Options = {}) {
             ).releaseAllRetiredConnectionGenerations();
          }
       },
+      planned: async () => {
+         letGo();
+         await pkg.materialization().plan.whenCurrent(60_000);
+      },
       close: async () => {
+         letGo();
          await env.closeAllConnections().catch(() => undefined);
          await db.close();
          fs.rmSync(root, { recursive: true, force: true });
@@ -305,34 +323,38 @@ describe("a connection edit that moves stored-table addresses", () => {
       ["a stored view", VIEW, "run: s -> v", {}],
    ];
    for (const [kind, model, query, options] of kinds) {
-      it(`answers ${kind} live from the edit on`, async () => {
+      it(`answers ${kind} live while the new plan is held back, and after`, async () => {
          await withFixture(model, options, async (f) => {
             expect(await f.ask(query)).toEqual({
                total: WRONG,
                from: "database",
             });
             await f.edit(connection("b"));
-            for (let i = 0; i < 20; i++) {
+            expect(f.pkg.materialization().plan.isStale()).toBe(true);
+            for (let i = 0; i < 5; i++) {
                expect(await f.ask(query)).toEqual({ total: LIVE, from: null });
             }
+            expect(f.pkg.materialization().plan.isStale()).toBe(true);
+            await f.planned();
+            expect(await f.ask(query)).toEqual({ total: LIVE, from: null });
          });
       }, 120_000);
    }
 
-   it("refuses a source whose fallback is refuse, until it is rebuilt", async () => {
+   it("refuses a source whose fallback is refuse, as a withdrawn table", async () => {
       await withFixture(REFUSING, {}, async (f) => {
          expect((await f.ask()).from).toBe("database");
          await f.edit(connection("b"));
          const answer = await f.ask();
          expect(answer.total).toBeUndefined();
-         expect(answer.error).toContain(REFUSED);
+         expect(answer.code).toBe("load-table-withdrawn");
       });
    }, 120_000);
 
    it("discards the rows of a query pinned before the edit that ran across it", async () => {
       for (const [model, expected] of [
          [SOURCE, { total: LIVE, from: "live_fallback" }],
-         [REFUSING, { error: expect.stringContaining(REFUSED), from: null }],
+         [REFUSING, { code: "load-table-withdrawn", from: null }],
       ] as const) {
          await withFixture(model, {}, async (f) => {
             const runSQL = f.first.runSQL.bind(f.first);
@@ -350,11 +372,32 @@ describe("a connection edit that moves stored-table addresses", () => {
       }
    }, 120_000);
 
-   it("binds the table again once the connection leads there again", async () => {
+   it("binds the table again once a plan holds its address again", async () => {
       await withFixture(SOURCE, {}, async (f) => {
          await f.edit(connection("b"));
          expect(await f.ask()).toEqual({ total: LIVE, from: null });
          await f.edit(connection("a"));
+         // Back at the old address, but no plan has said so yet.
+         expect(await f.ask()).toEqual({ total: LIVE, from: null });
+         await f.planned();
+         expect(await servedAgain(f.ask)).toEqual({
+            total: WRONG,
+            from: "database",
+         });
+      });
+   }, 120_000);
+
+   it("binds a manifest that arrived before the new plan once the plan is made", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         const binding = f.pkg.materialization()
+            .binding as unknown as BindingLifecycle;
+         const given = binding.givenDatabase()!;
+         expect(Object.keys(given)).toHaveLength(1);
+         await f.edit(connection("b"));
+         await f.edit(connection("a"));
+         await binding.bindCompiled({ database: given });
+         expect(await f.ask()).toEqual({ total: LIVE, from: null });
+         await f.planned();
          expect(await servedAgain(f.ask)).toEqual({
             total: WRONG,
             from: "database",
@@ -370,12 +413,13 @@ describe("a connection edit that moves stored-table addresses", () => {
          versions.cache.evict("pkg", "1.0.0");
          // The bind loads a copy off the cache, writes the row, then swaps
          // the copy in: the edit lands during the row write.
-         afterFirst(registryOf(versions), "bindVersion", () =>
+         afterFirst(registryOf(versions), "setVersionManifestPath", () =>
             f.edit(connection("b"), false),
          );
          const loaded = await versions.setManifest("pkg", "1.0.0", manifest);
          expect(versions.cache.peek("pkg", "1.0.0")).toBe(loaded);
          expect(await f.ask(READ, loaded)).toEqual({ total: LIVE, from: null });
+         await loaded.materialization().plan.whenCurrent(60_000);
          expect(await f.ask(READ, loaded)).toEqual({ total: LIVE, from: null });
       });
    }, 120_000);
@@ -413,6 +457,7 @@ describe("a connection edit that moves stored-table addresses", () => {
       f: Awaited<ReturnType<typeof fixture>>,
       edits: () => Promise<void>,
    ) {
+      f.letGo();
       const runSQL = f.first.runSQL.bind(f.first);
       let edited = false;
       f.first.runSQL = async (sql, ...rest) => {
@@ -520,12 +565,39 @@ describe("a connection edit that moves stored-table addresses", () => {
       });
    }, 120_000);
 
+   it("binds the table again after an edit that overtook its re-admission", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         const binding = f.pkg.materialization()
+            .binding as unknown as BindingLifecycle;
+         await f.edit(connection("b"));
+         await f.edit(connection("a"));
+         await binding.bindCompiled({ database: binding.givenDatabase()! });
+         // Hold the commits, so the re-admission waits behind one.
+         let release: () => void = () => undefined;
+         const chain = binding as unknown as { commitChain: Promise<unknown> };
+         chain.commitChain = chain.commitChain.then(
+            () => new Promise<void>((resolve) => (release = resolve)),
+         );
+         await f.planned();
+         await f.edit(connection("b"));
+         release();
+         await f.pkg.materialization().plan.whenCurrent(60_000);
+         await f.edit(connection("a"));
+         await f.pkg.materialization().plan.whenCurrent(60_000);
+         expect(await servedAgain(f.ask)).toEqual({
+            total: WRONG,
+            from: "database",
+         });
+      });
+   }, 120_000);
+
    it("unbinds nothing when only a credential changed", async () => {
       await withFixture(SOURCE, {}, async (f) => {
          await f.edit(connection("a", "rotated"));
-         for (let i = 0; i < 5; i++) {
-            expect(await f.ask()).toEqual({ total: WRONG, from: "database" });
-         }
+         expect(f.pkg.materialization().plan.isStale()).toBe(true);
+         expect(await f.ask()).toEqual({ total: WRONG, from: "database" });
+         await f.planned();
+         expect(await f.ask()).toEqual({ total: WRONG, from: "database" });
       });
    }, 120_000);
 });

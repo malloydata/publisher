@@ -11,7 +11,7 @@ import {
    __setPackageLoadPoolForTests,
    PackageLoadPool,
 } from "../service/package/load/package_load_pool";
-import { packageFromFolder } from "./package_from_folder";
+import { packageFromFolder } from "../service/package/load_package";
 import {
    SET,
    writeWorkflow,

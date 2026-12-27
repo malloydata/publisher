@@ -7,12 +7,8 @@
  * new publish holds for a version that has no contract.
  */
 
-import type { CaptureRequest, MissingInput } from "./capture";
-import {
-   decodeContractForms,
-   type PackageLoadInputs,
-   type VersionContract,
-} from "./contract";
+import type { CaptureRequest } from "./capture";
+import type { PackageLoadInputs } from "./contract";
 
 /** What `capture_requests` holds. */
 interface CaptureRequests {
@@ -27,79 +23,10 @@ interface CaptureRequests {
    over?: string;
    /** The texts written for extracts, which no input holds. */
    rewritten: readonly { path: string; hash: string }[];
-   /** Of a version whose capture was not whole. */
-   part?: KeptPart;
-}
-
-/**
- * What the capture of a version read when some of its files could not be compiled: a
- * contract that is whole for the files `saved` alone. A start serves those from it, and
- * asks no database.
- */
-interface KeptPart {
-   contract: object;
-   inputsHash: string;
-   saved: readonly string[];
-   /** With no word of the database's. */
-   missing: readonly MissingInput[];
 }
 
 export const requestsText = (requests: CaptureRequests): string =>
    JSON.stringify(requests);
-
-/**
- * `requests` with `part`, or with the part that `before` has where fewer of those files
- * answer now: the database may only be away.
- */
-export function withPart(
-   requests: string,
-   {
-      contract,
-      missing,
-      ...part
-   }: Omit<KeptPart, "contract"> & { contract: string },
-   before: string | null = null,
-): string {
-   const now = JSON.parse(requests) as CaptureRequests;
-   const kept = partIn(before, now.over);
-   const saved = new Set(part.saved);
-   return requestsText({
-      ...now,
-      part: kept?.saved.some((path) => !saved.has(path))
-         ? kept
-         : {
-              ...part,
-              contract: JSON.parse(contract) as object,
-              missing: missing.map(({ detail: _, ...input }) => input),
-           },
-   });
-}
-
-/** Undefined for one that was read over another file of the version's host than `over`. */
-function partIn(
-   requests: string | null,
-   over: string | undefined,
-): KeptPart | undefined {
-   const kept = JSON.parse(requests ?? "{}") as Partial<CaptureRequests>;
-   return kept.over === over ? kept.part : undefined;
-}
-
-/** What {@link withPart} kept. Undefined too for one that this release cannot read whole. */
-export function keptPart(
-   ...of: Parameters<typeof partIn>
-): (Omit<KeptPart, "contract"> & { contract: VersionContract }) | undefined {
-   const part = partIn(...of);
-   if (!part) return undefined;
-   try {
-      const { contract, skipped } = decodeContractForms({
-         schema: part.contract,
-      });
-      return skipped.length > 0 ? undefined : { ...part, contract };
-   } catch {
-      // As with none: it is captured again.
-      return undefined;
-   }
-}
 
 /** `capture_requests` of a new publish that ends with no contract, as a host's may. */
 export const REQUESTS_OF_NEW_PUBLISH = requestsText({

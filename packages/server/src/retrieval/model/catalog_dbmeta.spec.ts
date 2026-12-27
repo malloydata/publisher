@@ -14,7 +14,7 @@ import {
    storeServing,
 } from "../../test_helpers/get_context_join_fixture";
 import { getPackageIndex } from "./package_entities";
-import { buildCatalog, withCatalogInput } from "./catalog";
+import { buildCatalog, catalogInputOf } from "./catalog";
 
 const ORDERS_SQL = "select 1 as id, 2 as amount";
 const VAULT_SQL = "select 1 as id, 9 as salary";
@@ -90,9 +90,10 @@ async function catalogWithDbmeta() {
       "env",
       "pkg",
    );
-   return await withCatalogInput(pkgIndex, (input) =>
-      buildCatalog({ ...input, unservedCopies: 10 }),
-   );
+   return buildCatalog({
+      ...(await catalogInputOf(pkgIndex)),
+      unservedCopies: 10,
+   });
 }
 
 const sourceNode = (

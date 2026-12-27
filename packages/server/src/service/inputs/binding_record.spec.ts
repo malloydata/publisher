@@ -5,11 +5,15 @@
 // refuse and heal as flags with no reload, a generation that refuses a stale
 // push, and a compile started under a superseded generation that never
 // becomes active.
-import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError, InputsGenerationStaleError } from "../../errors";
+import {
+   BadRequestError,
+   CompileSupersededError,
+   InputsGenerationStaleError,
+   internalErrorToHttpError,
+} from "../../errors";
 import { VersionController } from "../../controller/version.controller";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type {
@@ -20,9 +24,6 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
-import { checkInputs } from "../../test_helpers/holder_for_specs";
-import { installSettings } from "../../test_helpers/settings_env";
-import { expectRefused } from "../../test_helpers/expect_refused";
 import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
@@ -36,7 +37,10 @@ import type { LoadFinding } from "./binding_check";
 import * as refusal from "./refusal";
 import { unrecordedAudit } from "../governance/access_record";
 import { QueryPrivileges } from "../query/model_query_request";
-import { heldModel } from "../../test_helpers/spec_environment";
+import {
+   peekVersionSlot,
+   versionSlotField,
+} from "../../test_helpers/version_slot_state";
 
 const ENV_ID = "env-1";
 const ENV_NAME = "testEnv";
@@ -48,38 +52,29 @@ let db: DuckDBConnection;
 let repo: ResourceRepository;
 let store: VersionContractStore;
 const opened: Environment[] = [];
-let settings: ReturnType<typeof installSettings>;
 
-/** A package over a table of the warehouse. */
-function tableSource(version: string): string {
-   const dir = path.join(root, "sources", `table-${version}`);
+/** A package over a CSV in its own folder. */
+function csvSource(version: string): string {
+   const dir = path.join(root, "sources", `csv-${version}`);
    writePackageFiles(
       dir,
-      { "model.malloy": `source: t is warehouse.table('t')\n` },
+      {
+         "data/t.csv": "id,label,extra\n1,a,x\n",
+         "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+      },
       { manifest: { name: PKG, version } },
    );
    return dir;
 }
 
-const TABLES = "CREATE OR REPLACE TABLE t AS SELECT 1 AS id, 'a' AS label";
-const NO_TABLES = "DROP TABLE IF EXISTS t";
-
-/** `warehouseSql`: the tables that the warehouse has, or none. */
-async function newEnvironment(warehouseSql = TABLES): Promise<Environment> {
-   const env = await Environment.create(ENV_NAME, envPath, [
-      {
-         name: "warehouse",
-         type: "duckdb",
-         duckdbConnection: { setupSQL: warehouseSql },
-      },
-   ] as never);
+async function newEnvironment(): Promise<Environment> {
+   const env = await Environment.create(ENV_NAME, envPath, []);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
       contracts: store,
    });
-   await checkInputs(env);
    opened.push(env);
    return env;
 }
@@ -96,12 +91,12 @@ async function publish(env: Environment, location: string): Promise<Package> {
    return loaded;
 }
 
-/** The version, loaded, once its inputs are checked. */
+/** The version, loaded, once the background check of its inputs has ended. */
 async function version(env: Environment, versionId: string): Promise<Package> {
    const loaded = await env.getPackage(parsePackageName(PKG), false, {
       versionId: VersionRef.parse(versionId),
    });
-   await loaded.checkInputs();
+   await inputChecksSettled(env, PKG, versionId);
    return loaded;
 }
 
@@ -112,7 +107,7 @@ async function served(): Promise<{
    connectionName: string;
    handle: string;
 }> {
-   await publish(await newEnvironment(), tableSource("1.0.0"));
+   await publish(await newEnvironment(), csvSource("1.0.0"));
    // A restart: the version loads from its row, against its stored contract.
    const env = await newEnvironment();
    const loaded = await version(env, "1.0.0");
@@ -128,7 +123,8 @@ async function served(): Promise<{
 
 /**
  * A published version 1.0.0 whose table is gone when it loads, so its own
- * check refuses it (load-table-missing).
+ * check refuses it (load-table-missing), with its timed re-check scheduled
+ * far off.
  */
 async function refusedHere(): Promise<{
    env: Environment;
@@ -136,12 +132,16 @@ async function refusedHere(): Promise<{
    connectionName: string;
    handle: string;
 }> {
-   await publish(await newEnvironment(), tableSource("1.0.0"));
-   const env = await newEnvironment(NO_TABLES);
+   await publish(await newEnvironment(), csvSource("1.0.0"));
+   fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));
+   const env = await newEnvironment();
+   Object.assign(env as unknown as Record<string, number>, {
+      refusedRecheckBaseMs: 3_600_000,
+      refusedRecheckMaxMs: 3_600_000,
+   });
    const loaded = await version(env, "1.0.0");
    const row = loaded.inputsAnswer().inputs![0];
    expect(row.verdict).toBe("refused");
-   expect(loaded.refusedInputCount()).toBe(1);
    expect(row.findings?.map((f) => f.code)).toContain("load-table-missing");
    return {
       env,
@@ -210,6 +210,14 @@ function record(
    });
 }
 
+/** `env`'s timed re-checks of refused tables, by `<package>@<version>` key. */
+function refusedRechecksOf(env: Environment) {
+   return versionSlotField<{ copy: WeakRef<Package> }>(env, {
+      get: (slot) => slot.inputs.refusedRecheck,
+      set: () => {},
+   });
+}
+
 /** The controller over `env`, as the routes call it. */
 function controllerFor(env: Environment): VersionController {
    return new VersionController({
@@ -219,9 +227,6 @@ function controllerFor(env: Environment): VersionController {
 }
 
 beforeEach(async () => {
-   settings = installSettings({
-      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
-   });
    ({ root, envPath, db, repo } = await openTempStorage("binding-record-", {
       id: ENV_ID,
       name: ENV_NAME,
@@ -232,7 +237,6 @@ beforeEach(async () => {
 afterEach(async () => {
    for (const env of opened.splice(0)) await env.closeAllConnections();
    await disposeTempStorage({ db, root });
-   settings.restore();
 });
 
 describe("a binding record's body", () => {
@@ -313,7 +317,7 @@ describe("a binding record's body", () => {
 describe("a host's push of a version's binding record", () => {
    it("refuses and heals a handle as a flag, with no reload", async () => {
       const { env, loaded, connectionName, handle } = await served();
-      const creates = spyOn(Package, "ofVersion");
+      const creates = spyOn(Package, "create");
       try {
          const controller = controllerFor(env);
          const refused = await controller.putInputs(
@@ -373,9 +377,71 @@ describe("a host's push of a version's binding record", () => {
       }
    });
 
+   it("starts no timed re-check for a missing table's refusal a push set, nor on a reload that keeps it", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      await controllerFor(env).putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+      );
+      expect(loaded.refusedInputCount()).toBe(1);
+      // The host owns the refusal: a timer would reload the version for
+      // nothing until the host heals it.
+      expect(timers.has(key)).toBe(false);
+      // A load whose check does not finish keeps the host's refusal, and
+      // still starts no timer.
+      loaded.bindingFacts.storeUnread = true;
+      const original = refusal.verdictsOf;
+      const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
+         (contract, findings, previous, at) =>
+            original(contract, findings, previous, at, new Set()),
+      );
+      try {
+         const reloaded = await env.recheckVersion(PKG, "1.0.0", "route");
+         expect(reloaded).not.toBe(loaded);
+         expect(reloaded.refusedInputCount()).toBe(1);
+         expect(timers.has(key)).toBe(false);
+      } finally {
+         verdicts.mockRestore();
+      }
+   });
+
+   it.each(["load-type-field-missing", "load-type-field-mismatch"])(
+      "starts no timed re-check for a column's refusal a push set (%s)",
+      async (code) => {
+         const { env, loaded, connectionName, handle } = await served();
+         Object.assign(env as unknown as Record<string, number>, {
+            refusedRecheckBaseMs: 50,
+            refusedRecheckMaxMs: 50,
+         });
+         const recheck = spyOn(env, "recheckVersion");
+         const timers = refusedRechecksOf(env);
+         await controllerFor(env).putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused", {}, code),
+         );
+         expect(loaded.refusedInputCount()).toBe(1);
+         // The host owns the refusal: the column reads as the contract
+         // says, yet no timer re-checks the version to heal it against the
+         // host.
+         expect(timers.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         expect(recheck).not.toHaveBeenCalled();
+         expect(loaded.refusedInputCount()).toBe(1);
+      },
+      60_000,
+   );
+
    it("keeps a host's refusal across an eviction whose reload's check finishes, until a newer record heals it", async () => {
       const { env, loaded, connectionName, handle } = await served();
       const controller = controllerFor(env);
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
       await controller.putInputs(
          ENV_NAME,
          PKG,
@@ -385,7 +451,9 @@ describe("a host's push of a version's binding record", () => {
       expect(loaded.refusedInputCount()).toBe(1);
       /** Memory pressure takes the copy, and the next request loads it again. */
       const evictAndReload = async (): Promise<Package> => {
-         unloadVersion(env, PKG, "1.0.0");
+         env.getVersionService()!.cache.evict(PKG, "1.0.0");
+         const slot = peekVersionSlot(env, PKG, "1.0.0");
+         if (slot) slot.copies.accepted = undefined;
          return version(env, "1.0.0");
       };
       const reloaded = await evictAndReload();
@@ -400,13 +468,16 @@ describe("a host's push of a version's binding record", () => {
       });
       expect(reloaded.refusedInputCount()).toBe(1);
       await expect(
-         (await heldModel(reloaded, "model.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query: "run: t -> { aggregate: n is count() }" },
-            QueryPrivileges.of({ bypassFilters: true }),
-         ),
+         reloaded
+            .getModel("model.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: t -> { aggregate: n is count() }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            ),
       ).rejects.toThrow();
       // The host owns it: no timer re-checks it (0.25.1).
+      expect(timers.has(key)).toBe(false);
       // A route re-check keeps it too.
       const rechecked = await env.recheckVersion(PKG, "1.0.0", "route");
       expect(rechecked.refusedInputCount()).toBe(1);
@@ -421,9 +492,48 @@ describe("a host's push of a version's binding record", () => {
       expect((await evictAndReload()).refusedInputCount()).toBe(0);
    }, 60_000);
 
+   it("keeps the timed re-check of a missing table its own check refused when a push refuses it too", async () => {
+      const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+      await controllerFor(env).putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "refused"),
+      );
+      // The server's own finding governs: its timer runs on.
+      expect(
+         loaded.inputsAnswer().inputs?.[0].findings?.map((f) => f.id),
+      ).toEqual(expect.arrayContaining([finding().id]));
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+   }, 60_000);
+
+   it("stops the timed re-check of a missing table its own check refused when a push heals it", async () => {
+      const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      expect(timers.get(key)?.copy.deref()).toBe(loaded);
+      await controllerFor(env).putInputs(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         record(1, connectionName, handle, "bound"),
+      );
+      expect(loaded.refusedInputCount()).toBe(0);
+      expect(timers.has(key)).toBe(false);
+   }, 60_000);
+
    it("keeps the server's own refusal beneath a host's when no copy is loaded, for the next load to keep", async () => {
       const { env, loaded, connectionName, handle } = await refusedHere();
+      const timers = refusedRechecksOf(env);
+      const key = JSON.stringify([PKG, "1.0.0"]);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      // Nor a compiled copy waiting to serve.
+      const slot = peekVersionSlot(env, PKG, "1.0.0");
+      if (slot) slot.copies.accepted = undefined;
+      expect(timers.has(key)).toBe(false);
       // No copy takes the record (the evicted one, whose contract it is
       // checked against, takes nothing): the verdicts the next load keeps do.
       const applies = spyOn(loaded, "applyRecordedVerdicts").mockReturnValue(
@@ -460,6 +570,7 @@ describe("a host's push of a version's binding record", () => {
          expect(
             reloaded.inputsAnswer().inputs?.[0].findings?.map((f) => f.id),
          ).toContain(finding().id);
+         expect(timers.get(key)?.copy.deref()).toBe(reloaded);
       } finally {
          verdicts.mockRestore();
       }
@@ -524,22 +635,21 @@ describe("a host's push of a version's binding record", () => {
    it("refuses a handle the version does not read, and a binding-target change, applying nothing", async () => {
       const { env, loaded, connectionName, handle } = await served();
       const controller = controllerFor(env);
-      await expectRefused(
+      await expect(
          controller.putInputs(
             ENV_NAME,
             PKG,
             "1.0.0",
             record(1, connectionName, "no_such_table", "refused"),
          ),
-         /reads no handle no_such_table/,
-      );
+      ).rejects.toThrow(/reads no handle no_such_table/);
       await expect(
          controller.putInputs(
             ENV_NAME,
             PKG,
             "1.0.0",
             record(1, connectionName, handle, "bound", {
-               target: "other",
+               target: "data/other.csv",
             }),
          ),
       ).rejects.toThrow(/not available in this release/);
@@ -552,6 +662,88 @@ describe("a host's push of a version's binding record", () => {
       );
       expect(loaded.refusedInputCount()).toBe(1);
       expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(1);
+   });
+
+   it("never makes active a compile started under a generation a newer push superseded", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const versions = env.getVersionService()!;
+      versions.cache.evict(PKG, "1.0.0");
+      const original = Package.create.bind(Package);
+      const made: Package[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const reached = new Promise<void>((resolve) => (entered = resolve));
+      const creates = spyOn(Package, "create").mockImplementation(
+         async (...args: Parameters<typeof Package.create>) => {
+            const pkg = await original(...args);
+            made.push(pkg);
+            // The first compile waits while a push lands.
+            if (made.length === 1) {
+               entered();
+               await gate;
+            }
+            return pkg;
+         },
+      );
+      const loading = version(env, "1.0.0");
+      try {
+         await reachedOrSettled(reached, loading);
+         // No copy is served while it compiles: the push is kept for the
+         // load, and its generation applied.
+         try {
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(1, connectionName, handle, "refused"),
+               loaded,
+            );
+         } finally {
+            release();
+         }
+         const now = await loading;
+         expect(creates).toHaveBeenCalledTimes(2);
+         expect(now).toBe(made[1]);
+         expect(now).not.toBe(made[0]);
+         expect(versions.cache.peek(PKG, "1.0.0")).toBe(made[1]);
+      } finally {
+         release();
+         await loading.catch(() => {});
+         creates.mockRestore();
+      }
+   });
+});
+
+describe("a load newer binding records keep superseding", () => {
+   it("gives up with 409 COMPILE_SUPERSEDED after its last compile again", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      const original = Package.create.bind(Package);
+      let generation = 0;
+      // Every compile is superseded by a push that lands while it runs.
+      const creates = spyOn(Package, "create").mockImplementation(
+         async (...args: Parameters<typeof Package.create>) => {
+            const pkg = await original(...args);
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(++generation, connectionName, handle, "refused"),
+               loaded,
+            );
+            return pkg;
+         },
+      );
+      try {
+         const error = await version(env, "1.0.0").catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(CompileSupersededError);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(409);
+         expect(answer.json.reason).toBe("COMPILE_SUPERSEDED");
+      } finally {
+         creates.mockRestore();
+      }
    });
 });
 
@@ -574,7 +766,7 @@ describe("a push that waited for the version's lock", () => {
       expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
       expect(loaded.refusedInputCount()).toBe(0);
       // Archived once another version is latest: refused, applying nothing.
-      await publish(env, tableSource("1.1.0"));
+      await publish(env, csvSource("1.1.0"));
       await versions.setArchived(PKG, "1.0.0", true);
       const archived = await env
          .pushBindingRecord(
@@ -644,7 +836,7 @@ describe("a package delete", () => {
          },
       });
       expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
-      await publish(env, tableSource("1.0.0"));
+      await publish(env, csvSource("1.0.0"));
       const again = await version(env, "1.0.0");
       await env.pushBindingRecord(
          PKG,
@@ -658,16 +850,15 @@ describe("a package delete", () => {
 
 describe("a later check of a copy that captured its contract", () => {
    it("refuses an input the bind's check finds broken, rather than dropping every verdict", async () => {
-      const env = await newEnvironment("SELECT 1");
-      const warehouse = (await env.getMalloyConnection(
-         "warehouse",
-      )) as unknown as { runSQL(sql: string): Promise<unknown> };
-      await warehouse.runSQL("CREATE TABLE t AS SELECT 1 AS id");
-      const location = tableSource("1.0.0");
+      const env = await newEnvironment();
+      const location = csvSource("1.0.0");
       // The publish's own copy, which captured its contract.
       const published = await publish(env, location);
       expect(published.refusedInputCount()).toBe(0);
-      await warehouse.runSQL("DROP TABLE t");
+      const versionDir = (
+         await env.getVersionService()!.getVersion(PKG, "1.0.0")
+      ).dirName;
+      fs.rmSync(path.join(envPath, PKG, versionDir, "data", "t.csv"));
       const manifest = path.join(root, "manifest.json");
       fs.writeFileSync(
          manifest,
@@ -689,14 +880,15 @@ describe("a later check of a copy that captured its contract", () => {
       const bound = await env
          .getVersionService()!
          .setManifest(PKG, "1.0.0", manifest);
-      expect(await env.recheckVersion(PKG, "1.0.0", "route")).toBe(bound);
+      // The bind answers first; the check of what it installed follows it.
+      await inputChecksSettled(env, PKG, "1.0.0");
       expect(bound.refusedInputCount()).toBe(1);
    });
 });
 
 describe("a manifest bind's check of a version with a refused model file", () => {
    it("keeps the file's load-model-refused finding beside the check's own", async () => {
-      await publish(await newEnvironment(), tableSource("1.0.0"));
+      await publish(await newEnvironment(), csvSource("1.0.0"));
       const first = await newEnvironment();
       const dir = (await first.getVersionService()!.getVersion(PKG, "1.0.0"))
          .dirName;
@@ -704,7 +896,7 @@ describe("a manifest bind's check of a version with a refused model file", () =>
       // Malloy upgrade, say), then a restart loads it.
       fs.writeFileSync(
          path.join(envPath, PKG, dir, "broken.malloy"),
-         "source: bad is warehouse.table('t') extend { dimension: x is no_such_field }\n",
+         "source: bad is duckdb.table('data/t.csv') extend { dimension: x is no_such_field }\n",
       );
       const env = await newEnvironment();
       const loaded = await version(env, "1.0.0");
@@ -738,95 +930,54 @@ describe("a manifest bind's check of a version with a refused model file", () =>
 });
 
 describe("a push while a load finishes", () => {
-   /** Each step of a load that a push can fall into, held until released. */
-   const steps = {
-      "makes its copy": (entered: () => void, gate: Promise<void>) => {
-         const original = Package.ofVersion.bind(Package);
-         return spyOn(Package, "ofVersion").mockImplementation(
-            async (...args: Parameters<typeof Package.ofVersion>) => {
-               const pkg = await original(...args);
-               entered();
-               await gate;
-               return pkg;
-            },
-         );
-      },
-      "records its compile, the copy made and not cached": (
-         entered: () => void,
-         gate: Promise<void>,
-      ) => {
-         const original = repo.recordVersionCompile.bind(repo);
-         return spyOn(repo, "recordVersionCompile").mockImplementation(
-            async (...args: Parameters<typeof repo.recordVersionCompile>) => {
-               entered();
-               await gate;
-               return original(...args);
-            },
-         );
-      },
-   };
-
-   /** Load 1.0.0 again, and push `verdict` as `generation` during `step`. */
-   async function pushDuring(
-      step: keyof typeof steps,
-      {
-         env,
-         loaded,
-         connectionName,
-         handle,
-      }: Awaited<ReturnType<typeof served>>,
-      generation: number,
-      verdict: "bound" | "refused",
-   ): Promise<Package> {
-      unloadVersion(env, PKG, "1.0.0");
+   it("reaches the copy a load accepted before it is cached", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const versions = env.getVersionService()!;
+      versions.cache.evict(PKG, "1.0.0");
+      const creates = spyOn(Package, "create");
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       let entered!: () => void;
       const reached = new Promise<void>((resolve) => (entered = resolve));
-      const held = steps[step](entered, gate);
+      const hooks = env as unknown as {
+         rebindServeBindingsFromLocalStore(pkg: Package): Promise<void>;
+      };
+      const original = hooks.rebindServeBindingsFromLocalStore.bind(env);
+      const rebind = spyOn(
+         hooks,
+         "rebindServeBindingsFromLocalStore",
+      ).mockImplementation(async (pkg: Package) => {
+         // The load's last await, after its generation check.
+         entered();
+         await gate;
+         return original(pkg);
+      });
       const loading = version(env, "1.0.0");
       try {
          await reachedOrSettled(reached, loading);
-         expect(env.peekVersion(PKG, "1.0.0")).toBeUndefined();
-         await env.pushBindingRecord(
-            PKG,
-            "1.0.0",
-            record(generation, connectionName, handle, verdict),
-            loaded,
-         );
-         release();
+         try {
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(1, connectionName, handle, "refused"),
+               loaded,
+            );
+         } finally {
+            release();
+         }
          const now = await loading;
-         expect(held).toHaveBeenCalledTimes(1);
+         expect(creates).toHaveBeenCalledTimes(1);
          expect(now).not.toBe(loaded);
-         expect(env.peekVersion(PKG, "1.0.0")).toBe(now);
-         expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(generation);
-         return now;
+         expect(versions.cache.peek(PKG, "1.0.0")).toBe(now);
+         expect(now.refusedInputCount()).toBe(1);
+         expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(1);
       } finally {
          release();
          await loading.catch(() => {});
-         held.mockRestore();
+         rebind.mockRestore();
+         creates.mockRestore();
       }
-   }
-
-   for (const step of Object.keys(steps) as (keyof typeof steps)[]) {
-      it(`reaches the copy of a load that ${step}`, async () => {
-         const now = await pushDuring(step, await served(), 1, "refused");
-         expect(now.refusedInputCount()).toBe(1);
-      });
-
-      it(`lifts an earlier refusal from the copy of a load that ${step}`, async () => {
-         const at = await served();
-         await at.env.pushBindingRecord(
-            PKG,
-            "1.0.0",
-            record(1, at.connectionName, at.handle, "refused"),
-            at.loaded,
-         );
-         expect(at.loaded.refusedInputCount()).toBe(1);
-         const now = await pushDuring(step, at, 2, "bound");
-         expect(now.refusedInputCount()).toBe(0);
-      });
-   }
+   });
 });
 
 describe("a binding record on a placement and a manifest bind (I16)", () => {
@@ -858,7 +1009,7 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       const env = await newEnvironment();
       const placed = await place(
          env,
-         tableSource("1.1.0"),
+         csvSource("1.1.0"),
          record(4, connectionName, handle, "refused"),
       );
       expect(placed.refusedInputCount()).toBe(1);
@@ -872,7 +1023,7 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       const { connectionName, handle } = await served();
       // A restart: the placement loads the version from its row.
       const env = await newEnvironment();
-      const source = path.join(root, "sources", "table-1.0.0");
+      const source = path.join(root, "sources", "csv-1.0.0");
       const placed = await place(
          env,
          source,
@@ -885,21 +1036,21 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
          source,
          record(1, connectionName, handle, "bound"),
       );
-      expect(again.refusedInputCount()).toBe(1);
+      expect(again).toBe(placed);
+      expect(placed.refusedInputCount()).toBe(1);
       expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(2);
    });
 
    it("refuses a placement naming a handle the version does not read, publishing nothing", async () => {
       const { connectionName } = await served();
       const env = await newEnvironment();
-      await expectRefused(
+      await expect(
          place(
             env,
-            tableSource("1.2.0"),
+            csvSource("1.2.0"),
             record(1, connectionName, "no_such_table", "refused"),
          ),
-         /reads no handle no_such_table/,
-      );
+      ).rejects.toThrow(/reads no handle no_such_table/);
       await expect(
          env.getVersionService()!.getVersion(PKG, "1.2.0"),
       ).rejects.toThrow();
@@ -909,9 +1060,9 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
    it("applies again on a retry of a publish refused before its row was written", async () => {
       const { connectionName, handle } = await served();
       const env = await newEnvironment();
-      const location = tableSource("1.3.0");
+      const location = csvSource("1.3.0");
       const refused = record(1, connectionName, handle, "refused");
-      await expectRefused(
+      await expect(
          env.getVersionService()!.publish(
             PKG,
             async (stagingPath) => {
@@ -926,8 +1077,7 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
                validate: () => "refused by the publish checks",
             },
          ),
-         /refused by the publish checks/,
-      );
+      ).rejects.toThrow(/refused by the publish checks/);
       expect(env.appliedGenerationOf(PKG, "1.3.0")).toBeNull();
       // The retry, with the same record, applies it.
       const placed = await place(env, location, refused);
@@ -952,37 +1102,35 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       const unknown = record(1, connectionName, "no_such_table", "refused");
       try {
          // A placement of the version already published.
-         await expectRefused(
+         await expect(
             versions.publish(
                PKG,
                async (stagingPath) => {
                   await fs.promises.cp(
-                     path.join(root, "sources", "table-1.0.0"),
+                     path.join(root, "sources", "csv-1.0.0"),
                      stagingPath,
                      { recursive: true },
                   );
                },
                {
-                  sourceLocation: path.join(root, "sources", "table-1.0.0"),
+                  sourceLocation: path.join(root, "sources", "csv-1.0.0"),
                   promotion: "on-publish",
                   manifestLocation: manifest,
                   bindingRecord: unknown,
                },
             ),
-            /reads no handle no_such_table/,
-         );
+         ).rejects.toThrow(/reads no handle no_such_table/);
          expect((await versions.getVersion(PKG, "1.0.0")).manifestPath).toBe(
             null,
          );
          // A manifest bind of a version not loaded.
-         unloadVersion(env, PKG, "1.0.0");
-         await expectRefused(
+         versions.cache.evict(PKG, "1.0.0");
+         await expect(
             controllerFor(env).setManifest(ENV_NAME, PKG, "1.0.0", {
                manifestLocation: manifest,
                bindingRecord: unknown,
             }),
-            /reads no handle no_such_table/,
-         );
+         ).rejects.toThrow(/reads no handle no_such_table/);
          // Never written, so no read reached the proposed manifest.
          expect(
             writes.mock.calls.filter((call) => call.includes(manifest)),

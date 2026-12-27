@@ -27,7 +27,6 @@ import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
 } from "../sessions/package_load_deadline";
-import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const spied = restoredSpies();
@@ -55,8 +54,9 @@ let failLoad: Set<string>;
 let heldLoads: Map<string, Promise<void>>;
 /** Called when a load of that version starts, before any hold (see loadStarts). */
 let loadStarted: Map<string, () => void>;
-/** Runs as a prepared copy is held, its row written. */
-let duringHold: (() => Promise<void>) | undefined;
+let failBind: boolean;
+/** Runs inside each bind, before it records what it bound. */
+let duringBind: (() => Promise<void>) | undefined;
 let throwOnArchive: boolean;
 /** Each deleted version's row, read when its cleanup started. */
 let rowsAtCleanup: Promise<unknown>[];
@@ -64,23 +64,25 @@ let rowsAtCleanup: Promise<unknown>[];
 function host(): VersionHost<Loaded> {
    const lock = new Lock("package", PKG);
    return {
-      ...preparedByLoad<Loaded>(
-         () => envPath,
-         async (_pkg, _path, version) => {
-            loadStarted.get(version.versionId)?.();
-            await heldLoads.get(version.versionId);
-            if (failLoad.has(version.versionId)) {
-               throw new Error(`cannot load ${version.versionId}`);
-            }
-            log.push(`load ${version.versionId}`);
-            return {
-               versionId: version.versionId,
-               manifest: version.manifestPath,
-            };
-         },
-         async () => duringHold?.(),
-      ),
+      loadVersion: async (_pkg, _path, version) => {
+         loadStarted.get(version.versionId)?.();
+         await heldLoads.get(version.versionId);
+         if (failLoad.has(version.versionId)) {
+            throw new Error(`cannot load ${version.versionId}`);
+         }
+         log.push(`load ${version.versionId}`);
+         return {
+            versionId: version.versionId,
+            manifest: version.manifestPath,
+         };
+      },
       releaseVersion: (_pkg, versionId) => log.push(`release ${versionId}`),
+      bindVersionManifest: async (loaded, manifestPath) => {
+         await duringBind?.();
+         if (failBind) throw new Error("bind failed");
+         loaded.manifest = manifestPath;
+         log.push(`bind ${loaded.versionId} ${manifestPath}`);
+      },
       downloaderFor: (_pkg, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
@@ -91,6 +93,7 @@ function host(): VersionHost<Loaded> {
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      boundManifestOf: (loaded) => loaded.manifest,
       onVersionLoaded: (_pkg, loaded, isLatest) =>
          log.push(`served ${loaded.versionId}${isLatest ? " latest" : ""}`),
       isVersionBuilding: (_pkg, versionId) => building.has(versionId),
@@ -169,7 +172,8 @@ beforeEach(async () => {
    failLoad = new Set();
    heldLoads = new Map();
    loadStarted = new Map();
-   duringHold = undefined;
+   failBind = false;
+   duringBind = undefined;
    throwOnArchive = false;
    rowsAtCleanup = [];
 });
@@ -363,7 +367,7 @@ describe("archive and unarchive", () => {
       expect(log).toEqual([]);
    });
 
-   it("loads a version again when it is unarchived, before a request names it", async () => {
+   it("unarchives a version, which loads again on its next read", async () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
@@ -373,12 +377,12 @@ describe("archive and unarchive", () => {
       expect(back.archived).toBe(false);
       expect(back.archivedAt).toBeNull();
       // Its destination tables are re-checked before it is back in service.
-      expect(log).toEqual(["recheck 1.0.0 archived", "load 1.0.0"]);
-      expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(true);
+      expect(log).toEqual(["recheck 1.0.0 archived"]);
+      expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(false);
       // Unarchiving a version in service re-checks nothing.
       log = [];
       await svc.setArchived(PKG, "1.0.0", false);
-      expect(log).toEqual(["served 1.0.0"]);
+      expect(log).toEqual([]);
       expect((await svc.getLoaded(PKG, "1.0.0"))!.loaded.versionId).toBe(
          "1.0.0",
       );
@@ -737,24 +741,24 @@ describe("deleting the last version while another version publishes", () => {
 });
 
 describe("manifest binding", () => {
-   it("binds a loaded version, and clears it with null", async () => {
+   it("binds a loaded version in place, and clears it with null", async () => {
       const svc = service();
-      await publish(svc, "1.0.0");
-      const bound = await svc.setManifest(PKG, "1.0.0", "gs://m/1.json");
-      expect(bound.manifest).toBe("gs://m/1.json");
+      const { loaded } = await publish(svc, "1.0.0");
+      expect(await svc.setManifest(PKG, "1.0.0", "gs://m/1.json")).toBe(loaded);
+      expect(loaded.manifest).toBe("gs://m/1.json");
       expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBe(
          "gs://m/1.json",
       );
-      const cleared = await svc.setManifest(PKG, "1.0.0", null);
-      expect(cleared.manifest).toBeNull();
-      expect(svc.cache.peek(PKG, "1.0.0")).toBe(cleared);
+      await svc.setManifest(PKG, "1.0.0", null);
+      expect(loaded.manifest).toBeNull();
    });
 
-   it("loads a version that is not loaded, bound to what the request names", async () => {
+   it("loads a version that is not loaded, bound from the row just written", async () => {
       await publish(service(), "1.0.0");
       const restarted = service();
       const loaded = await restarted.setManifest(PKG, "1.0.0", "s3://m.json");
       expect(loaded.manifest).toBe("s3://m.json");
+      expect(log).not.toContain("bind 1.0.0 s3://m.json");
    });
 
    it("refuses an archived version before writing anything", async () => {
@@ -919,7 +923,7 @@ describe("lifecycle races and failures", () => {
       expect(log.filter((line) => line.startsWith("served"))).toEqual([]);
    });
 
-   it("a manifest set while the version is loading is what it serves then", async () => {
+   it("a manifest set while the version is loading binds the load, not just the row", async () => {
       await publish(service(), "1.0.0");
       const restarted = service();
       const release = holdLoad("1.0.0");
@@ -927,29 +931,33 @@ describe("lifecycle races and failures", () => {
       // A read starts loading the version from the row (no manifest)...
       const read = restarted.getLoaded(PKG, "1.0.0");
       await started;
-      // ...and a rebind lands while it runs.
-      const again = loadStarts("1.0.0");
+      // ...and a rebind lands while it runs, joining that load.
+      let joined!: () => void;
+      const joining = new Promise<void>((resolve) => (joined = resolve));
+      const get = restarted.cache.get.bind(restarted.cache);
+      spyOn(restarted.cache, "get").mockImplementation((pkg, versionId) => {
+         if (restarted.cache.isLoading(pkg, versionId)) joined();
+         return get(pkg, versionId);
+      });
       const bound = restarted.setManifest(PKG, "1.0.0", "gs://m/new.json");
-      await again;
+      await joining;
       release();
-      await read;
       const loaded = await bound;
       expect(loaded.manifest).toBe("gs://m/new.json");
-      await tick();
-      expect(restarted.cache.peek(PKG, "1.0.0")).toBe(loaded);
+      expect((await read)!.loaded).toBe(loaded);
       expect((await restarted.getVersion(PKG, "1.0.0")).manifestPath).toBe(
          "gs://m/new.json",
       );
    });
 
-   it("leaves the manifest row as it was when the bind fails", async () => {
+   it("puts the manifest row back when the bind fails", async () => {
       const svc = service();
       await publish(svc, "1.0.0");
       await svc.setManifest(PKG, "1.0.0", "gs://m/old.json");
-      failLoad.add("1.0.0");
+      failBind = true;
       await expect(
          svc.setManifest(PKG, "1.0.0", "gs://m/new.json"),
-      ).rejects.toThrow("cannot load 1.0.0");
+      ).rejects.toThrow("bind failed");
       expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBe(
          "gs://m/old.json",
       );
@@ -1315,15 +1323,17 @@ describe("the registry records requests read", () => {
 });
 
 describe("a same-version publish whose load runs out of time after it recorded a new manifest", () => {
-   it("leaves the manifest location as it was", async () => {
+   it("says the manifest location stays recorded, not that nothing was committed", async () => {
       await publish(service(), "1.0.0");
+      // A server that has not loaded the version: the publish's load runs
+      // after the row is written.
       const svc = new VersionService<Loaded>(
          repo,
          ENV_ID,
          new VersionStore(envPath),
          {
             ...host(),
-            prepareVersion: async () => {
+            loadVersion: async () => {
                throw new PackageLoadTimeoutError(
                   PKG,
                   "compiling",
@@ -1348,9 +1358,12 @@ describe("a same-version publish whose load runs out of time after it recorded a
          )
          .catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
-      expect((failure as Error).message).toContain("[package-load-timeout]");
+      const message = (failure as Error).message;
+      expect(message).not.toContain("and nothing was committed");
+      expect(message).toContain("gs://bucket/build-3/manifest.json");
+      expect(message).toContain("[package-load-timeout]");
       const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
-      expect(row?.manifestPath).toBeNull();
+      expect(row?.manifestPath).toBe("gs://bucket/build-3/manifest.json");
    });
 });
 
@@ -1505,8 +1518,8 @@ describe("a same-version publish that binds a new manifest", () => {
       const dir = path.join(root, "src", "1.0.0");
       const disconnect = new AbortController();
       const gone = new Error("client disconnected");
-      // The client goes while the copy is held, after the row is written.
-      duringHold = async () => {
+      // The client goes while the bind recompiles, after the row is written.
+      duringBind = async () => {
          disconnect.abort(gone);
          await new Promise((r) => setTimeout(r, 100));
       };
@@ -1531,6 +1544,149 @@ describe("a same-version publish that binds a new manifest", () => {
       const row = await repo.getVersion(ENV_ID, PKG, "1.0.0");
       expect(row?.manifestPath).toBe("gs://bucket/build-2/manifest.json");
       expect(result.loaded.manifest).toBe("gs://bucket/build-2/manifest.json");
+   });
+});
+
+/**
+ * A service over the registry with nothing loaded, whose host records a
+ * contract location (put back by what it returns) and holds the first load
+ * until the test releases it, noting the location each load read.
+ */
+function coldServiceWithContract() {
+   const state = {
+      contract: "c0",
+      contractAtLoad: [] as string[],
+      releaseLoad: () => {},
+   };
+   const held = new Promise<void>((r) => (state.releaseLoad = r));
+   let started!: () => void;
+   const loadStarted = new Promise<void>((r) => (started = r));
+   const base = host();
+   let first = true;
+   const svc = new VersionService<Loaded>(
+      repo,
+      ENV_ID,
+      new VersionStore(envPath),
+      {
+         ...base,
+         loadVersion: async (pkg, dir, version) => {
+            state.contractAtLoad.push(state.contract);
+            if (first) {
+               first = false;
+               started();
+               await held;
+            }
+            return base.loadVersion(pkg, dir, version);
+         },
+         recordContractLocation: async (_pkg, _version, location) => {
+            const previous = state.contract;
+            state.contract = location;
+            return {
+               restore: async () => {
+                  state.contract = previous;
+               },
+               sameContract: () => false,
+            };
+         },
+      },
+   );
+   return { svc, state, loadStarted };
+}
+
+describe("a manifest bind that names a contract location and is cancelled", () => {
+   it("does not keep the shared load it started against the location it put back", async () => {
+      await publish(service(), "1.0.0");
+      const { svc, state, loadStarted } = coldServiceWithContract();
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const binding = withPackageLoadDeadline(
+         PKG,
+         () => svc.setManifest(PKG, "1.0.0", "gs://m/1.json", "c1"),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      await loadStarted;
+      disconnect.abort(gone);
+      await expect(binding).rejects.toBe(gone);
+      expect(state.contract).toBe("c0");
+      // The shared load, read against c1, finishes after the put-back.
+      state.releaseLoad();
+      await new Promise((r) => setTimeout(r, 20));
+      // The next read loads the version again, against the restored c0.
+      const read = await svc.getLoaded(PKG, "1.0.0");
+      expect(read?.loaded.versionId).toBe("1.0.0");
+      expect(state.contractAtLoad).toEqual(["c1", "c0"]);
+   });
+});
+
+describe("a placement that names a contract location and is cancelled", () => {
+   it("does not keep the shared load it started against the location it put back", async () => {
+      await publish(service(), "1.0.0");
+      // Cold: a fresh service over the same registry has nothing loaded.
+      let contract = "c0";
+      const contractAtLoad: string[] = [];
+      let releaseLoad!: () => void;
+      const held = new Promise<void>((r) => (releaseLoad = r));
+      let started!: () => void;
+      const loadStarted = new Promise<void>((r) => (started = r));
+      const base = host();
+      let first = true;
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...base,
+            loadVersion: async (pkg, dir, version) => {
+               contractAtLoad.push(contract);
+               if (first) {
+                  first = false;
+                  started();
+                  await held;
+               }
+               return base.loadVersion(pkg, dir, version);
+            },
+            recordContractLocation: async (_pkg, _version, location) => {
+               const previous = contract;
+               contract = location;
+               return {
+                  restore: async () => {
+                     contract = previous;
+                  },
+                  sameContract: () => false,
+               };
+            },
+         },
+      );
+      const dir = path.join(root, "src", "1.0.0");
+      const disconnect = new AbortController();
+      const gone = new Error("client disconnected");
+      const placement = withPackageLoadDeadline(
+         PKG,
+         () =>
+            svc.publish(
+               PKG,
+               async (staging) => {
+                  await fs.promises.cp(dir, staging, { recursive: true });
+               },
+               {
+                  sourceLocation: dir,
+                  promotion: "on-publish",
+                  contractLocation: "c1",
+               },
+            ),
+         { disconnect: disconnect.signal, startedAt: performance.now() },
+      );
+      await loadStarted;
+      disconnect.abort(gone);
+      await expect(placement).rejects.toBe(gone);
+      expect(contract).toBe("c0");
+      // The shared load, read against c1, finishes after the put-back.
+      releaseLoad();
+      await new Promise((r) => setTimeout(r, 20));
+      // The next read loads the version again, against the restored c0.
+      const read = await svc.getLoaded(PKG, "1.0.0");
+      expect(read?.loaded.versionId).toBe("1.0.0");
+      expect(contractAtLoad).toEqual(["c1", "c0"]);
    });
 });
 

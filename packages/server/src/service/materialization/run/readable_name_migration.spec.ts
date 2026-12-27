@@ -21,7 +21,6 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * Readable table names, end to end on a DuckDB warehouse. A table an earlier
@@ -126,12 +125,11 @@ describe("a table named before readable names", () => {
 
    async function who(): Promise<string> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-         unrecordedAudit(),
-         {
+      const result = await pkg
+         .getModel("model.malloy")!
+         .runQuery(unrecordedAudit(), {
             query: "run: summary -> { select: who }",
-         },
-      );
+         });
       return (result as unknown as { compactResult: { who: string }[] })
          .compactResult[0].who;
    }

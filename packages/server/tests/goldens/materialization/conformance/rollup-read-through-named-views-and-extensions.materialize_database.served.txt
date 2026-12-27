@@ -1,6 +1,6 @@
 // conformance: rollup read through named views and extensions [materialize_database]: files generated while serving
 
-// ==== <pkg>/m.malloy
+// ==== <pkg>/m.malloy (text 1 of 2)
 ##! experimental { access_modifiers persistence virtual_source }
 import { orders_ext } from "m.malloy.rollup-author.malloy"
 
@@ -17,6 +17,25 @@ source: orders is orders__rollup__region__409e9efb__served include { internal: n
   view: by_region_sorted is by_region + { order_by: region }
 }
 export { orders, orders_ext }
+
+// ==== <pkg>/m.malloy (text 2 of 2)
+##! experimental { access_modifiers persistence virtual_source }
+import { orders } from "m.malloy.rollup-author.malloy"
+
+import { orders__rollup__region__409e9efb__built is orders__rollup__region__409e9efb } from "m.malloy.preaggregate.malloy"
+source: orders__rollup__region__409e9efb__served is orders__rollup__region__409e9efb__built extend {
+  measure:
+    #(rollup) grain=["region"]
+    n is n__partial.sum()
+    #(rollup) grain=["region"]
+    total is total__partial.sum()
+}
+source: orders_ext is orders__rollup__region__409e9efb__served include { internal: n__partial, total__partial public: * } extend {
+  dimension: zone is upper(region)
+  view: by_region is { group_by: region; aggregate: total, n }
+  view: by_region_sorted is by_region + { order_by: region }
+}
+export { orders_ext, orders }
 
 // ==== <pkg>/m.malloy.preaggregate.malloy
 ##! experimental.persistence
@@ -48,8 +67,14 @@ source: orders_ext is orders extend {
   dimension: zone is upper(region)
 }
 
-// ==== <pkg>/m.malloy.rollup.malloy
+// ==== <pkg>/m.malloy.rollup.malloy (text 1 of 2)
 ##! experimental { access_modifiers persistence virtual_source }
 import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
 import { orders } from "m.malloy"
 import { orders_ext } from "m.malloy.rollup-author.malloy"
+
+// ==== <pkg>/m.malloy.rollup.malloy (text 2 of 2)
+##! experimental { access_modifiers persistence virtual_source }
+import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
+import { orders } from "m.malloy.rollup-author.malloy"
+import { orders_ext } from "m.malloy"

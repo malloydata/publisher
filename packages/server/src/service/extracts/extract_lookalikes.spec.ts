@@ -14,7 +14,6 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 const MODEL = `source: t is duckdb.sql("SELECT 1 AS a")\n`;
 
@@ -55,10 +54,9 @@ describe("a package with no extract, and text that looks like one", () => {
             "",
          ].join("\n"),
       });
-      const ran = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query: "run: t -> { select: a }" },
-      );
+      const ran = await pkg
+         .getModel("m.malloy")!
+         .runQuery(unrecordedAudit(), { query: "run: t -> { select: a }" });
       expect(ran.compactResult).toEqual([{ a: 1 }]);
    });
 
@@ -70,10 +68,9 @@ describe("a package with no extract, and text that looks like one", () => {
       it(`queries and compiles a model holding ${what}, as read and as edited since`, async () => {
          const text = `${lookalike}\n${MODEL}`;
          const pkg = await install({ "m.malloy": text });
-         const ran = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query: "run: t -> { select: a }" },
-         );
+         const ran = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), { query: "run: t -> { select: a }" });
          expect(ran.compactResult).toEqual([{ a: 1 }]);
          const errors = async (
             source: string,
@@ -110,7 +107,7 @@ describe("a package with no extract, and text that looks like one", () => {
       const pkg = await install({
          "m.malloy": `source: t is duckdb.sql("SELECT 'credible.extracts.orders__x0123456789abcdef__g2' AS a")\n`,
       });
-      const served = (await (await heldModel(pkg, "m.malloy"))!.getModel()) as {
+      const served = (await pkg.getModel("m.malloy")!.getModel()) as {
          modelDef?: string;
       };
       expect(served.modelDef).not.toContain("orders__x");

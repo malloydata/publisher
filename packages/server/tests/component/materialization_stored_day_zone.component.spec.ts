@@ -32,7 +32,6 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -192,14 +191,13 @@ describe("a stored day read by another source", () => {
    const thePackage = () => env.getPackage(parsePackageName(PKG), false);
 
    async function answer(query: string) {
-      const result = await (await heldModel(
-         await thePackage(),
-         "a.malloy",
-      ))!.runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await (await thePackage())
+         .getModel("a.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: result.compactResult as Record<string, unknown>[],
          servedBy: result.path?.servedBy?.kind ?? "live",

@@ -70,19 +70,10 @@ const filterAnnotations: DeprecatedLint = (models) =>
 
 const DEPRECATED_LINTS: readonly {
    feature: DeprecatedFeature;
-   code: string;
    lint: DeprecatedLint;
 }[] = [
-   {
-      feature: "malloynb",
-      code: DEPRECATED_MALLOYNB_NOTEBOOK,
-      lint: malloynbNotebooks,
-   },
-   {
-      feature: "filter_annotation",
-      code: DEPRECATED_FILTER,
-      lint: filterAnnotations,
-   },
+   { feature: "malloynb", lint: malloynbNotebooks },
+   { feature: "filter_annotation", lint: filterAnnotations },
 ];
 
 /** Every deprecated format's warnings, in registry order. */
@@ -93,16 +84,15 @@ export function deprecatedFormatWarnings(
 }
 
 /**
- * Count each deprecated-format warning among `warnings` as one use of its feature: a
+ * Count each deprecated-format warning as one use of its feature: a
  * `.malloynb` file or a source declaring `#(filter)`. Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.
  */
 export function recordDeprecatedFormatUsage(
-   warnings: readonly ApiPackageWarning[],
+   models: ReadonlyMap<string, Model>,
 ): void {
-   for (const { feature, code } of DEPRECATED_LINTS) {
-      const uses = warnings.filter((warning) => warning.code === code);
-      recordDeprecatedUsage(feature, uses.length);
+   for (const { feature, lint } of DEPRECATED_LINTS) {
+      recordDeprecatedUsage(feature, lint(models).length);
    }
 }

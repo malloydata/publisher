@@ -128,13 +128,21 @@ type Render = "A" | "B" | "C" | "Dbase" | "Dwith" | "Ewith" | "Ewithout";
 // moved-read check with `mv` put back, C the inlining classification over
 // every unmoved entry, D the host-supplied check without and with `oc` put
 // back, E the key check's stored join with and without `st` (a pin with
-// nothing moved). `nm-key` differs: it holds the table of the one sibling
-// reached, and nothing where both are, or neither is known to be.
+// nothing moved). One change since: two reached siblings of one key fill
+// it from the first by sourceID (`nm@m`), whatever order they were
+// reached in, so with every source reached `nm-key` is `nm_v1`.
 const OLD_PATH: Record<string, Record<Render, string[]>> = {
    all: {
-      A: ["nm-named=nm_v1", "sib=sib_v1", "st=st_v1", "strict=true"],
+      A: [
+         "nm-key=nm_v1",
+         "nm-named=nm_v1",
+         "sib=sib_v1",
+         "st=st_v1",
+         "strict=true",
+      ],
       B: [
          "mv=mv_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
@@ -142,14 +150,22 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       C: [
          "ex=ex__g1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "oc=oc_v1",
          "sib=sib_v1",
          "st=st_v1",
          "strict=false",
       ],
-      Dbase: ["nm-named=nm_v1", "sib=sib_v1", "st=st_v1", "strict=false"],
+      Dbase: [
+         "nm-key=nm_v1",
+         "nm-named=nm_v1",
+         "sib=sib_v1",
+         "st=st_v1",
+         "strict=false",
+      ],
       Dwith: [
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "oc=oc_v1",
          "sib=sib_v1",
@@ -158,12 +174,19 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       Ewith: [
          "mv=mv_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
          "strict=false",
       ],
-      Ewithout: ["mv=mv_v1", "nm-named=nm_v1", "sib=sib_v1", "strict=false"],
+      Ewithout: [
+         "mv=mv_v1",
+         "nm-key=nm_v1",
+         "nm-named=nm_v1",
+         "sib=sib_v1",
+         "strict=false",
+      ],
    },
    nm: {
       A: [
@@ -278,9 +301,16 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
    },
    none: {
-      A: ["nm-named=nm_v1", "sib=sib_v1", "st=st_v1", "strict=true"],
+      A: [
+         "nm-key=nm_v1",
+         "nm-named=nm_v1",
+         "sib=sib_v1",
+         "st=st_v1",
+         "strict=true",
+      ],
       B: [
          "mv=mv_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
@@ -288,14 +318,22 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       C: [
          "ex=ex__g1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "oc=oc_v1",
          "sib=sib_v1",
          "st=st_v1",
          "strict=false",
       ],
-      Dbase: ["nm-named=nm_v1", "sib=sib_v1", "st=st_v1", "strict=false"],
+      Dbase: [
+         "nm-key=nm_v1",
+         "nm-named=nm_v1",
+         "sib=sib_v1",
+         "st=st_v1",
+         "strict=false",
+      ],
       Dwith: [
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "oc=oc_v1",
          "sib=sib_v1",
@@ -304,12 +342,19 @@ const OLD_PATH: Record<string, Record<Render, string[]>> = {
       ],
       Ewith: [
          "mv=mv_v1",
+         "nm-key=nm_v1",
          "nm-named=nm_v1",
          "sib=sib_v1",
          "st=st_v1",
          "strict=false",
       ],
-      Ewithout: ["mv=mv_v1", "nm-named=nm_v1", "sib=sib_v1", "strict=false"],
+      Ewithout: [
+         "mv=mv_v1",
+         "nm-key=nm_v1",
+         "nm-named=nm_v1",
+         "sib=sib_v1",
+         "strict=false",
+      ],
    },
 };
 
@@ -420,14 +465,10 @@ describe("a build's upstream map", () => {
       expect(p.compilerManifest(manifest, new Set(["y@m"])).entries).toEqual(
          {},
       );
-      // Reaching `k` alone, it is `k`'s own table, and stays. Reaching both,
-      // the key may be looked up for `y`, so it holds nothing.
-      expect(p.compilerManifest(manifest, new Set(["k@m"])).entries).toEqual({
-         k: { tableName: '"k_v1"' },
-      });
+      // Reaching `k` too, it is `k`'s own table, and stays.
       expect(
          p.compilerManifest(manifest, new Set(["y@m", "k@m"])).entries,
-      ).toEqual({});
+      ).toEqual({ k: { tableName: '"k_v1"' } });
    });
 
    it("never fills a key a reached source claims with a sibling's table it does not reach", () => {
@@ -452,34 +493,10 @@ describe("a build's upstream map", () => {
       expect(p.compilerManifest(manifest, new Set(["y@m"])).entries).toEqual({
          s: { tableName: '"s_v1"' },
       });
-      // Nor is `s`'s table filed where neither is known to be reached,
-      // except for a render that only asks what else is missing.
+      // Reaching neither, the first with a table fills it.
       expect(p.compilerManifest(manifest, new Set()).entries).toEqual({
-         s: { tableName: '"s_v1"' },
-      });
-      expect(
-         p.compilerManifest(manifest, new Set(), { twins: "any" }).entries,
-      ).toEqual({
          s: { tableName: '"s_v1"' },
          K: { tableName: '"s_v1"' },
       });
-   });
-
-   it("files one table that two sources of a key both have", () => {
-      const facts2 = {
-         addressBySourceId: { "s@m": "s", "y@m": "y" },
-         compilerKeyBySourceId: { "s@m": "K", "y@m": "K" },
-         connectionsByAddress: { s: ["wh"], y: ["wh"] },
-      };
-      const entry = { connectionName: "wh" } as unknown as ManifestEntry;
-      const table = { tableName: '"t_v1"' };
-      const { entries }: { entries: Record<string, unknown> } = pinBuild(
-         { s: entry, y: entry },
-         facts2,
-      ).compilerManifest(
-         { entries: { s: table, y: table } },
-         new Set(["s@m", "y@m"]),
-      );
-      expect(entries).toEqual({ s: table, y: table, K: table });
    });
 });

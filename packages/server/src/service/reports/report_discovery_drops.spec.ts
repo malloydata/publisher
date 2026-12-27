@@ -106,6 +106,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
          path.join(rootDir, "env", "drops", "broken.malloy"),
          BROKEN,
       );
+      expect(await pkg.reloadAllModels({})).toBe(false);
       expect(listed(pkg)).toEqual([
          ["grid.malloy", "grid"],
          ["story.malloy", "linear"],

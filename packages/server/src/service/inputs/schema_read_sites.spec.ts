@@ -137,13 +137,25 @@ const COMPILE_SITES: Record<
    ],
    "service/model/translator_warm_up.ts#warmUpTranslator _loadModelFromModelDef":
       ["extends", "a made-up table, once before the server is ready"],
+   "service/package/load/package_load_worker.ts#compileServedCopy new Runtime":
+      ["compiles", "a served copy, on the load worker"],
    "service/package/load/package_load_worker.ts#jobRuntime new Runtime": [
       "compiles",
       "a package's load",
    ],
+   "service/package/load/run_binding_check.ts#checkDeclared new Runtime": [
+      "compiles",
+      "declared contracts against schemas just read",
+   ],
+   "service/package/load/served_copy_compile.ts#compileServedCopyOnWorker _loadModelFromModelDef":
+      ["extends", "a served copy the worker compiled"],
    "service/package/model.ts#Model.fromSerialized _loadModelFromModelDef": [
       "extends",
       "a model the load worker compiled",
+   ],
+   "service/package/package.ts#Package.getDatabaseInfo new ConnectionRuntime": [
+      "compiles",
+      "a package data file's columns",
    ],
 };
 
@@ -177,6 +189,7 @@ const DRIVER_SCHEMA_METHODS = [
  * capture. The name goes with the last of them.
  */
 const LIVE_UNRECORDED_SITES = [
+   "service/package/load/package_load_worker.ts#compileServedCopy READ_LIVE_UNRECORDED",
    "service/package/load/package_load_worker.ts#loadPackage READ_LIVE_UNRECORDED",
    "service/package/model.ts#Model.newServedCopy.contractConfig READ_LIVE_UNRECORDED",
    "service/package/package.ts#Package.getCompileConfig READ_LIVE_UNRECORDED",
@@ -251,9 +264,7 @@ const READER_SITES: readonly string[] = [
    "controller/connection.controller.ts#ConnectionController.getConnectionSqlSource describeSelect",
    "service/connections/db_utils.ts#withRecordMembers.readFresh readTableSchemas",
    "service/connections/types/bigquery.ts#listTablesForBigQuery describeTable",
-   // An extract's target: predicted from its query, over the contract.
-   "service/compile/saves/version_reads.ts#extractTarget readTableSchemas",
-   "service/extracts/extract_binding.ts#ExtractBoundConnection.copySchema readSqlOn",
+   "service/extracts/extract_binding.ts#ExtractBoundConnection.generationSchema readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.predictedTarget readSqlSchema",
@@ -264,11 +275,15 @@ const READER_SITES: readonly string[] = [
    "service/materialization/run/live_upstream_types.ts#liveSqlOutput uncachedReader",
    "service/materialization/run/live_upstream_types.ts#liveSqlOutput uncachedSqlRead",
    "service/materialization/simulated_build.ts#describedFields readSqlSchema",
+   "service/package/load/check_reads.ts#diagnosticSqlRead readSqlSchema",
+   "service/package/load/check_reads.ts#diagnosticSqlRead uncachedReader",
+   "service/package/load/check_reads.ts#diagnosticSqlRead uncachedSqlRead",
+   "service/package/load/check_reads.ts#diagnosticTableRead readTableSchemas",
+   "service/package/load/check_reads.ts#diagnosticTableRead uncachedReader",
+   "service/package/load/check_reads.ts#diagnosticTableRead uncachedSchemaRead",
    "service/package/load/package_load_pool.ts#PackageLoadPool.handleSchemaForSql.readSql readSqlSchema",
    "service/package/load/package_load_pool.ts#PackageLoadPool.handleSchemaForTables readTableSchemas",
    "service/package/load/package_load_pool.ts#PackageLoadPool.refetchTables readTableSchemas",
-   // A data file of a package, for its listing.
-   "service/package/raw_table_facts.ts#rawTableFacts readTableSchemas",
 ];
 
 beforeAll(() => {

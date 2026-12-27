@@ -37,7 +37,7 @@ import {
 } from "../package/load/package_load_pool";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writeTempPackage } from "../../test_helpers/temp_package";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import { variantsOf } from "../query/query_serving";
 import { type LegContext, makeLegs } from "./serve/leg";
 import { routeQuery } from "../query/query_router";

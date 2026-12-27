@@ -47,7 +47,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -129,7 +128,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -220,7 +218,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -313,7 +310,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -406,7 +402,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -488,7 +483,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -581,7 +575,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -663,7 +656,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -745,7 +737,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -761,7 +752,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -851,7 +841,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -867,7 +856,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -883,7 +871,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -979,7 +966,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -995,7 +981,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1011,7 +996,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1107,7 +1091,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1123,7 +1106,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1139,7 +1121,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1235,7 +1216,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1251,7 +1231,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1361,7 +1340,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1377,7 +1355,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1487,7 +1464,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1503,7 +1479,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1512,17 +1487,15 @@
                   },
                   {
                      "archived": false,
-                     "boundManifestDigest": null,
-                     "boundManifestUri": null,
                      "latestVersion": "1.0.0",
-                     "loaded": true,
-                     "manifestBindingStatus": "unbound",
+                     "loaded": false,
                      "name": "sales",
+                     "notLoadedMessage": "The version has not been loaded since the server started. It loads when a request next names it.",
+                     "notLoadedReason": "not_requested",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
-                        "serving": true
+                        "serving": false
                      },
                      "versionId": "1.1.0"
                   }
@@ -1615,7 +1588,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1631,7 +1603,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1647,7 +1618,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1743,7 +1713,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1759,7 +1728,6 @@
                      "manifestBindingStatus": "bound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1775,7 +1743,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1791,6 +1758,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "materializationScheduler": {
             "enabled": false
          },
@@ -1871,7 +1857,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1887,7 +1872,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1903,7 +1887,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -1919,6 +1902,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "materializationScheduler": {
             "enabled": false
          },
@@ -1999,7 +2001,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2015,7 +2016,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2031,7 +2031,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2047,6 +2046,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "materializationScheduler": {
             "enabled": false
          },
@@ -2127,7 +2145,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2143,7 +2160,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2153,10 +2169,11 @@
                   {
                      "archived": false,
                      "latestVersion": "1.0.0",
-                     "loaded": true,
+                     "loaded": false,
                      "name": "sales",
+                     "notLoadedMessage": "The version was unloaded under memory pressure. It loads again when a request next names it.",
+                     "notLoadedReason": "memory_unloaded",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": false
@@ -2172,6 +2189,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "materializationScheduler": {
             "enabled": false
          },
@@ -2252,7 +2288,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2268,7 +2303,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2278,10 +2312,11 @@
                   {
                      "archived": false,
                      "latestVersion": "1.0.0",
-                     "loaded": true,
+                     "loaded": false,
                      "name": "sales",
+                     "notLoadedMessage": "The version was unloaded under memory pressure. It loads again when a request next names it.",
+                     "notLoadedReason": "memory_unloaded",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": false
@@ -2297,6 +2332,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "materializationScheduler": {
             "enabled": false
          },
@@ -2377,7 +2431,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2393,7 +2446,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2409,6 +2461,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "materializationScheduler": {
             "enabled": false
          },
@@ -2483,7 +2554,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2565,7 +2635,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2581,7 +2650,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2671,7 +2739,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2687,7 +2754,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2785,7 +2851,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2801,7 +2866,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2891,7 +2955,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -2907,7 +2970,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -3005,7 +3067,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "anchor",
                      "resource": "/api/v0/environments/org/packages/anchor",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true
@@ -3021,7 +3082,6 @@
                      "manifestBindingStatus": "unbound",
                      "name": "sales",
                      "resource": "/api/v0/environments/org/packages/sales",
-                     "saved": true,
                      "status": {
                         "loading": false,
                         "serving": true

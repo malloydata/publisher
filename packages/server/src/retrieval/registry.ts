@@ -6,7 +6,7 @@
  *
  * Retrieval's state (index build states, the entity index cache, held result
  * pages, the embedding sync queue, memo caches, the chat model, the
- * value lookups' wording and slot pool) lives on one RetrievalRegistry. The
+ * value-lookup resolver and slot pool) lives on one RetrievalRegistry. The
  * composition root (buildApp) builds one and hands it to the
  * RetrievalService, which passes it, or the one field a callee needs, to
  * retrieval's modules as an argument. No module reads a registry it was not
@@ -26,7 +26,7 @@ import type { IndexValueFetcher } from "./index/values_index";
 import { ChatModelSlot } from "./llm/chat_model_slot";
 import type { PackageIndexCache } from "./model/package_entities";
 import { HeldResults } from "./search/held_results";
-import type { QuerySetupWording, ValueQueryDeps } from "./search/values";
+import type { QueryModelResolver, ValueQueryDeps } from "./search/values";
 
 interface RetrievalRegistryOptions {
    /**
@@ -35,10 +35,11 @@ interface RetrievalRegistryOptions {
     */
    querySlots?: QuerySlots;
    /**
-    * How a value lookup words a refusal. The composition root passes the MCP
-    * tools' words; undefined leaves the query path's (search/values.ts).
+    * Resolves the model a value lookup queries. The composition root passes
+    * the MCP tools' resolver so a refusal is worded as execute_query words
+    * it; undefined is the plain resolver (search/values.ts).
     */
-   setupWording?: QuerySetupWording;
+   queryModelResolver?: QueryModelResolver;
 }
 
 export class RetrievalRegistry implements ValueQueryDeps {
@@ -63,10 +64,10 @@ export class RetrievalRegistry implements ValueQueryDeps {
    /** Test seam: a get_context deadline shorter than the default. */
    searchDeadlineMs: number | undefined;
    readonly querySlots: QuerySlots;
-   readonly setupWording: QuerySetupWording | undefined;
+   readonly queryModelResolver: QueryModelResolver | undefined;
 
    constructor(options: RetrievalRegistryOptions = {}) {
       this.querySlots = options.querySlots ?? new QuerySlots();
-      this.setupWording = options.setupWording;
+      this.queryModelResolver = options.queryModelResolver;
    }
 }

@@ -137,7 +137,6 @@ with the same build, drop and key check.
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `materialization_service.ts`        | The run's front door: create, status, stop, drop, the load-time reclaim and resume; takes its collaborators (`RunCollaborators`) through its constructor |
 | `materialization_instructed_run.ts` | A run over host-sent instructions: resolving each instruction, the refusals, the gate each source was cleared by                                         |
-| `input_refusals.ts`                 | What a run may not build because an input is refused, decided before it claims a table, and the entries that stay for it                                 |
 | `run_instructions.ts`               | The instructions a self-instructed run derives, and its table names                                                                                      |
 | `skip_unchanged_inputs.ts`          | Which due tables are built only from stored tables with no new data, and the skip reason                                                                 |
 | `carried_hold.ts`                   | A standalone run's pre-run contract read: which tables it reads and when the run is derived again                                                        |

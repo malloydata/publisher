@@ -23,17 +23,12 @@
  * that second read no timer starts one.
  */
 
-import { trackBackgroundWork } from "../core/background_work";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { errMessage } from "../../utils";
 import { inputOf, joined, roundInputs, serves } from "./check_round";
-import {
-   recordInputCheckDuration,
-   recordInputCheckIncomplete,
-} from "./inputs_metrics";
 import type { NeededColumn } from "./judge";
 import type { InputName, Reading } from "./read_inputs";
 
@@ -230,16 +225,11 @@ export class ConnectionChecks {
     * counts as quiet, so the reads that follow it do not wait where it did not.
     */
    isQuiet(ms: number): boolean {
-      this.quiet = this.looksQuiet(ms);
-      return this.quiet;
-   }
-
-   /** {@link isQuiet}, for one who reads nothing: the next read is told the same. */
-   looksQuiet(ms: number): boolean {
       const idle =
          this.lastUse === undefined ||
          this.clock.now().getTime() - this.lastUse.getTime() > ms;
-      return idle || (this.running !== undefined && this.quiet);
+      if (idle || !this.running) this.quiet = idle;
+      return this.quiet;
    }
 
    /**
@@ -309,14 +299,14 @@ export class ConnectionChecks {
             });
          }
       }
-      const ended = outsideCallers(() =>
-         trackBackgroundWork(() => this.run(startedAt, inputs)),
-      ).then(() => {
-         this.running = undefined;
-         const { next } = this;
-         this.next = undefined;
-         if (next) void this.start(next.waitedFor).then(next.ended.resolve);
-      });
+      const ended = outsideCallers(() => this.run(startedAt, inputs)).then(
+         () => {
+            this.running = undefined;
+            const { next } = this;
+            this.next = undefined;
+            if (next) void this.start(next.waitedFor).then(next.ended.resolve);
+         },
+      );
       this.running = {
          startedAt,
          covers: new Map(inputs.map((input) => [inputOf(input), input])),
@@ -372,12 +362,6 @@ export class ConnectionChecks {
          await this.inputs.record(
             { startedAt, identity },
             found.filter(({ input }) => !doubted.has(input)),
-         );
-         recordInputCheckIncomplete(
-            readings.filter((reading) => "notFinished" in reading).length,
-         );
-         recordInputCheckDuration(
-            (this.clock.now().getTime() - startedAt.getTime()) / 1000,
          );
       } catch (error) {
          logFailure(error);
@@ -458,14 +442,13 @@ const logFailure = (error: unknown): void => {
 /** The one wait of a read for a check. */
 const WAIT_MS = 5_000;
 
-/** Whether `check` ended within `waitMs`, by default the time a read waits for one. The check goes on either way. */
+/** Whether `check` ended within the time a read waits for one. The check goes on either way. */
 export function endedInTime(
    check: Promise<void>,
    clock: CheckClock,
-   waitMs: number = WAIT_MS,
 ): Promise<boolean> {
    return new Promise((resolve) => {
-      const callOff = clock.after(waitMs, () => resolve(false));
+      const callOff = clock.after(WAIT_MS, () => resolve(false));
       void check.then(() => {
          callOff();
          resolve(true);

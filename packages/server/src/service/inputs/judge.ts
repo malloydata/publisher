@@ -30,11 +30,8 @@
 
 import { columnNamed } from "../materialization/domain/column_diff";
 import {
-   checkDeclaredPrecision,
    checkInferred,
-   columnsAdded,
    fewerOfOneName,
-   type FindingDraft,
    isSampledType,
    spellsMembers,
    withoutSharedNames,
@@ -114,8 +111,7 @@ export type ConnectionNow =
    | {
         /** The `value` of its `connectionIdentity`. */
         identity: string;
-        /** Undefined for a proxy that was not opened yet: its remote decides. */
-        dialect: string | undefined;
+        dialect: string;
         readerVersion: number;
      };
 
@@ -143,49 +139,31 @@ export type Finding =
    | { kind: "dialect_changed"; expected: string; found: string }
    /** The table is gone, or this login may no longer read it. */
    | { kind: "gone" }
-   | { kind: "columns"; columns: BrokenColumn[] }
-   /** DuckDB takes the SQL text no longer that DuckDB 1.x described. */
-   | { kind: "sql_refused" }
-   /** An earlier release refused it, and no check has read it since. */
-   | ({ kind: "refused_before" } & RefusedBefore);
-
-/** Why an earlier release refused an input, as its finding says. */
-export type RefusedBefore = Required<Pick<FindingDraft, "code" | "cause">>;
-
-/** What changed of an input and refuses nothing; a part is absent for none. */
-export interface Tolerated {
-   /** Columns whose type now holds more, and every value it held. */
-   widened?: string[];
-   /** Columns whose type now holds less. */
-   narrowed?: string[];
-   /** Columns of an inferred contract with the type that they had, spelled or read otherwise. */
-   remapped?: string[];
-   /** Numbers of a declared contract, over a type that a number reads less exactly. */
-   imprecise?: string[];
-   /** Columns that the input did not have when an inferred contract was captured. */
-   added?: string[];
-}
+   | { kind: "columns"; columns: BrokenColumn[] };
 
 type Verdict =
-   /** `unread`: a check of now finished, and the login may read nothing of it. */
-   | ({ state: "bound"; widened: string[]; unread?: true } & Tolerated)
+   /**
+    * `widened`: columns whose type now holds more, and every value it held;
+    * `narrowed`, absent for none: less, and is answered all the same.
+    */
+   | { state: "bound"; widened: string[]; narrowed?: string[] }
    /**
     * `notLookedFor`: the last check did finish, for another version, and did
-    * not read all that this contract is compared with. `readBefore`: a check
-    * did find it bound at another place, by another login or another reader.
+    * not read all that this contract is compared with.
     */
-   | { state: "waiting"; notLookedFor?: true; readBefore?: true }
+   | { state: "waiting"; notLookedFor?: true }
    /**
     * `unread`: it was found so at another place, by another login or by another
     * reader, and no check of now has finished.
     */
-   | { state: "broken"; finding: Finding; beside?: Tolerated; unread?: true };
+   | { state: "broken"; finding: Finding; unread?: true };
 
 /** The contract's columns that no longer hold, or hold less of what is there. */
-interface Differences extends Omit<Tolerated, "added"> {
+interface Differences {
    gone: string[];
    changed: string[];
    widened: string[];
+   narrowed?: string[];
 }
 
 const NONE: Differences = { gone: [], changed: [], widened: [] };
@@ -198,15 +176,12 @@ export function judge(
    capturedBy: ContractRelease | undefined,
 ): Verdict {
    if ("removed" in now) return broken({ kind: "connection_removed" });
-   const captured = (input.schema ?? {}) as { dialect?: string };
-   const dialect = now.dialect ?? captured.dialect;
-   // Neither side names one, so no type can be read.
-   if (dialect === undefined) return { state: "waiting" };
-   if (captured.dialect !== undefined && captured.dialect !== dialect) {
+   const { dialect } = (input.schema ?? {}) as { dialect?: string };
+   if (dialect !== undefined && dialect !== now.dialect) {
       return broken({
          kind: "dialect_changed",
-         expected: captured.dialect,
-         found: dialect,
+         expected: dialect,
+         found: now.dialect,
       });
    }
    const isRead =
@@ -215,12 +190,11 @@ export function judge(
       seen.readerVersion === now.readerVersion;
    const last = seen && lastFound(seen);
    const verdict: Verdict = last
-      ? standing(input, last, dialect, capturedBy)
+      ? standing(input, last, now.dialect, capturedBy)
       : { state: "waiting" };
    if (isRead) return verdict;
-   if (verdict.state === "broken") return { ...verdict, unread: true };
-   return verdict.state === "bound" && !verdict.unread
-      ? { state: "waiting", readBefore: true }
+   return verdict.state === "broken"
+      ? { ...verdict, unread: true }
       : { state: "waiting" };
 }
 
@@ -268,7 +242,7 @@ function standing(
       : input.kind === "sql" && isDescribedOnly(seen, dialect)
         ? describedDifferences(input, seen, dialect, capturedBy)
         : differences(input, seen, dialect, capturedBy);
-   const { gone, changed, widened, ...others } = found ?? NONE;
+   const { gone, changed, ...others } = found ?? NONE;
    const { later } = columns;
    const unlisted = unlistedColumns(input, columns, dialect, capturedBy);
    const changedSince = surelyChanged(
@@ -299,55 +273,10 @@ function standing(
          : [];
    });
    const refused = [...shared, ...single];
-   const added = addedColumns(whole, seen, dialect);
-   if (refused.length > 0) {
-      const isRefused = (name: string) => refused.some((c) => c.name === name);
-      const beside = tolerated({
-         ...Object.fromEntries(
-            Object.entries({ widened, ...others }).map(([kind, names]) => [
-               kind,
-               names.filter((name) => !isRefused(name)),
-            ]),
-         ),
-         added,
-      });
-      return {
-         ...broken({ kind: "columns", columns: refused }),
-         ...(Object.keys(beside).length > 0 ? { beside } : {}),
-      };
-   }
-   const isUnread = isKept && Object.keys(before).length === 0;
+   if (refused.length > 0) return broken({ kind: "columns", columns: refused });
    return found
-      ? {
-           state: "bound",
-           widened,
-           ...tolerated({ ...others, added }),
-           ...(isUnread ? { unread: true } : {}),
-        }
+      ? { state: "bound", ...others }
       : { state: "waiting", notLookedFor: true };
-}
-
-/** `changes` without its empty parts. */
-const tolerated = (changes: Tolerated): Tolerated =>
-   Object.fromEntries(
-      Object.entries(changes).filter(([, names]) => names.length > 0),
-   );
-
-/** The columns that the last check saw, and that an inferred contract's capture did not. */
-function addedColumns(
-   input: InputContract,
-   seen: Columns,
-   dialect: string,
-): string[] {
-   if (input.origin !== "inferred") return [];
-   const listed = newestCatalog(seen) ?? [];
-   // Malloy may spell a listed name in another case.
-   const others = (seen.malloy ?? []).filter(
-      ({ name }) => !columnNamed(listed, name),
-   );
-   return columnsAdded(input, [...listed, ...others]).filter(
-      (name) => !isPseudoColumn(dialect, name),
-   );
 }
 
 /** The columns of a table that the contract has the database's type of, and that its catalog, which answered, does not list. */
@@ -417,7 +346,6 @@ function describedDifferences(
    const isTyped = hasDatabaseTypes(input, capturedBy);
    const gone: string[] = [];
    const changed: string[] = [];
-   const remapped: string[] = [];
    const told: ContractColumn[] = [];
    const untold: ContractColumn[] = [];
    for (const want of input.columns) {
@@ -426,9 +354,8 @@ function describedDifferences(
          : undefined;
       const listed = columnNamed(catalog ?? [], want.name);
       const read = columnNamed(malloy ?? [], want.name);
-      if (relation === "same") continue;
-      if (relation === "remapped") remapped.push(want.name);
-      else if (relation === "changed") changed.push(want.name);
+      if (relation === "same" || relation === "remapped") continue;
+      if (relation === "changed") changed.push(want.name);
       else if (catalog && !listed) {
          gone.push(want.name);
       } else if (read && relation !== undefined && !isKindAlone(read)) {
@@ -444,7 +371,7 @@ function describedDifferences(
          else if (stand === "untold") untold.push(want);
       }
    }
-   const all: Differences[] = [{ ...NONE, gone, changed, remapped }];
+   const all: Differences[] = [{ ...NONE, gone, changed }];
    if (told.length > 0) {
       const now = { catalog, malloy };
       all.push(differences(only(told), now, dialect, capturedBy) ?? NONE);
@@ -456,12 +383,12 @@ function describedDifferences(
       const then = { catalog: before.catalog, malloy: before.malloy };
       all.push(describedDifferences(only(known), then, dialect, capturedBy));
    }
+   const narrowed = all.flatMap((d) => d.narrowed ?? []);
    return {
       gone: all.flatMap((d) => d.gone),
       changed: all.flatMap((d) => d.changed),
       widened: all.flatMap((d) => d.widened),
-      narrowed: all.flatMap((d) => d.narrowed ?? []),
-      remapped: all.flatMap((d) => d.remapped ?? []),
+      ...(narrowed.length > 0 ? { narrowed } : {}),
    };
 }
 
@@ -485,11 +412,7 @@ function differences(
    if (!fields || (!seen.malloy && !isTold)) {
       // A type that is surely another needs no word of Malloy's.
       const changed = surelyChanged(needed, catalog, dialect);
-      if (!isTold && changed.length === 0) return undefined;
-      const remapped = needed
-         .filter((c) => relationNow(c, catalog, dialect) === "remapped")
-         .map(({ name }) => name);
-      return { ...NONE, changed, remapped };
+      return isTold || changed.length > 0 ? { ...NONE, changed } : undefined;
    }
    if (input.origin === "declared") {
       const { live } = alignDuckdbTypes(
@@ -497,20 +420,7 @@ function differences(
          { schema: { dialect, fields } },
          capturedBy,
       );
-      const imprecise = checkDeclaredPrecision(
-         input,
-         {
-            schema: live.schema,
-            nativeTypes: new Map(
-               (catalog ?? []).map((c) => [c.name, c.nativeType]),
-            ),
-         },
-         [""],
-      ).flatMap((f) => (f.detail?.tableColumns ?? []) as string[]);
-      return {
-         ...declaredDifferences(input, live.schema.fields),
-         imprecise,
-      };
+      return declaredDifferences(input, live.schema.fields);
    }
    const byDatabase =
       hasDatabaseTypes(input, capturedBy) &&
@@ -544,12 +454,12 @@ function differences(
       found
          .filter((f) => f.code === code)
          .flatMap((f) => f.detail?.tableColumns ?? []) as string[];
+   const narrowed = named("load-type-field-narrowed");
    return {
       gone: named("load-type-field-missing"),
       changed: named("load-type-field-mismatch"),
       widened: named("load-type-field-widened"),
-      narrowed: named("load-type-field-narrowed"),
-      remapped: named("load-type-field-remapped"),
+      ...(narrowed.length > 0 ? { narrowed } : {}),
    };
 }
 
@@ -740,7 +650,7 @@ function foundText(want: ContractColumn, { catalog, malloy }: Columns): string {
 }
 
 /** A development build (`0.0.0-dev`) is this release. */
-export function isBefore031(by: ContractRelease | undefined): boolean {
+function isBefore031(by: ContractRelease | undefined): boolean {
    if (!by) return true;
    const [major, minor] = by.publisher.split(".").map(Number);
    return major === 0 && minor > 0 && minor < 31;

@@ -123,8 +123,8 @@ setting or metric to the server. From the main thread it measures:
   not counted;
 - **the longest event-loop block**, from a 10 ms timer's lateness (and
   `monitorEventLoopDelay`, reported for reference);
-- **load dispatches**, by counting `load-package` and `make-saves` messages
-  posted to the load worker pool;
+- **load dispatches**, by counting `load-package` messages posted to the load
+  worker pool;
 - **main-thread Malloy translations**, by wrapping the static `Malloy.compile`
   in the `@malloydata/malloy` the bundle resolves (every path that translates
   Malloy text goes through it), each attributed to the bundle function that

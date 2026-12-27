@@ -164,7 +164,6 @@ export function createDuckDBRepository(
          versions.setLatest(environmentId, packageName, versionId, onlyIf),
       setVersionArchived: (environmentId, packageName, versionId, archived) =>
          versions.setArchived(environmentId, packageName, versionId, archived),
-      bindVersion: (...bind) => writing(() => versions.bindVersion(...bind)),
       setVersionManifestPath: (
          environmentId,
          packageName,
@@ -210,16 +209,12 @@ export function createDuckDBRepository(
          versionId,
          contentHash,
          contract,
-         over,
       ) =>
          contracts.keepWhole(
             [environmentId, packageName, versionId],
             contentHash,
             contract,
-            over,
          ),
-      getContractMark: (environmentId, packageName, versionId) =>
-         contracts.getMark(environmentId, packageName, versionId),
       getCaptureRequests: (environmentId, packageName, versionId) =>
          contracts.getRequests(environmentId, packageName, versionId),
       putCaptureRequests: (
@@ -228,25 +223,11 @@ export function createDuckDBRepository(
          versionId,
          contentHash,
          requests,
-         over,
       ) =>
          contracts.putRequests(
             [environmentId, packageName, versionId],
             contentHash,
             requests,
-            over,
-         ),
-      nameVersionContract: (
-         environmentId,
-         packageName,
-         versionId,
-         contentHash,
-         named,
-      ) =>
-         contracts.name(
-            [environmentId, packageName, versionId],
-            contentHash,
-            named,
          ),
       listInputObservations: () => observations.listInputObservations(),
       putInputObservations: (rows) => observations.putInputObservations(rows),

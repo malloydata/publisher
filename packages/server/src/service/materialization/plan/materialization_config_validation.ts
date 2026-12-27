@@ -43,7 +43,7 @@ export interface QueryMetadataDeclaration {
    queryMetadata: QueryMetadata;
 }
 
-export interface MaterializationConfigInput {
+interface MaterializationConfigInput {
    /**
     * Every `queryMetadata` bag an author declared, at whatever level, as
     * declared rather than resolved: a declaration answers "which line do I

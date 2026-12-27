@@ -35,7 +35,6 @@ import {
    MANIFEST,
    PACKAGE_NAME,
 } from "../../fixtures/own-lock-inherited-filter/files";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ANALYST: Record<string, GivenValue> = {
    GROUPS: [1],
@@ -54,7 +53,7 @@ beforeAll(async () => {
       name: PACKAGE_NAME,
       manifest: MANIFEST,
    });
-   const m = await heldModel(loaded.pkg, "model.malloy");
+   const m = loaded.pkg.getModel("model.malloy");
    if (!m) throw new Error("fixture model did not load");
    model = m;
 });

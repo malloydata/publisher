@@ -127,7 +127,7 @@ loaded versions depends on besides, on the system it runs on:
 | `steps`    | Live heap and RSS per loaded version, bound and unbound. Under Node, also how near the heap comes to its ceiling                         |
 | `replace`  | Where RSS settles while versions are loaded and unloaded at the budget, one every 10 seconds and one every 2                             |
 | `unload`   | Whether the runtime collects on its own after an unload, what a collection returns, and whether the process's RSS and the kernel's agree |
-| `governor` | What RSS does while the memory governor, over its high-water mark, refuses loads with idle versions loaded                               |
+| `governor` | Whether the memory governor, over its high-water mark with idle versions loaded, unloads more than it needs                              |
 | `saved`    | Versions loaded from a save. Skipped until saved compiled models exist                                                                   |
 
 In the Docker image, which has the server but not the harness, mount the harness beside it. `/m0`
@@ -175,7 +175,7 @@ one fingerprint query, and only `GET …/entities` reads the result
 publishes one `--m0-preset` package `--fingerprint-loads` times under new names (each publish is
 one load), first with no `#(index)` (`plain`), then with the four indexable dimensions of every
 source tagged (`indexed`). It reports, per load, the mean of each phase of
-`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `total`, and `index_upstreams` of a build before 0.31.0),
+`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `index_upstreams`, `total`),
 plus the fingerprinted dimensions and the worker's entities-plan time from the "Package entities
 computed" log line. The `indexed − plain` row is what the fingerprints cost one load. It is a
 measurement for deciding #1727's fix; the harness changes nothing about how loads plan entities.

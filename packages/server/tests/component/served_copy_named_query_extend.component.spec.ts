@@ -39,7 +39,6 @@ import {
    withNativeSchema,
 } from "../../src/test_helpers/host_manifest";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -306,11 +305,13 @@ function servedCopyWarnings(pkg: Package) {
 }
 
 async function total(pkg: Package) {
-   const result = await (await heldModel(pkg, MODEL_PATH))!.runQuery(
-      unrecordedAudit(),
-      { query: "run: user_sessions -> { aggregate: t is total }" },
-      QueryPrivileges.of({ bypassFilters: true }),
-   );
+   const result = await pkg
+      .getModel(MODEL_PATH)!
+      .runQuery(
+         unrecordedAudit(),
+         { query: "run: user_sessions -> { aggregate: t is total }" },
+         QueryPrivileges.of({ bypassFilters: true }),
+      );
    return {
       t: Number((result.compactResult as unknown as { t: unknown }[])[0].t),
       servedBy: result.path?.servedBy,
@@ -372,11 +373,13 @@ describe("a persisted refinement of a stored or filtering base", () => {
          ),
       ).toEqual([]);
       // A query on it reads its own table's sentinel, not its base's.
-      const result = await (await heldModel(pkg, MODEL_PATH))!.runQuery(
-         unrecordedAudit(),
-         { query: "run: sessions_by_user -> { aggregate: t is total }" },
-         QueryPrivileges.of({ bypassFilters: true }),
-      );
+      const result = await pkg
+         .getModel(MODEL_PATH)!
+         .runQuery(
+            unrecordedAudit(),
+            { query: "run: sessions_by_user -> { aggregate: t is total }" },
+            QueryPrivileges.of({ bypassFilters: true }),
+         );
       expect(
          Number((result.compactResult as unknown as { t: unknown }[])[0].t),
       ).toBe(600);

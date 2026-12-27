@@ -277,7 +277,6 @@ export function setPackage(
       isBuildPlanUnavailable: () => false,
       // Binds no key check, so there is none to forget.
       forgetKeyUniqueness: () => undefined,
-      isCompiledOnKeysOf: () => false,
       ...pkgOverrides,
    };
    (environmentStore.getEnvironment as sinon.SinonStub).resolves({

@@ -41,7 +41,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -81,11 +80,13 @@ for (const failure of ["reload", "publish"] as const) {
 
       const ask = async (query: string): Promise<Answer> => {
          try {
-            const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-               unrecordedAudit(),
-               { query } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
+            const result = await pkg
+               .getModel("m.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+               );
             return {
                rows: result.compactResult,
                kind: result.path?.servedBy?.kind,
@@ -120,11 +121,16 @@ for (const failure of ["reload", "publish"] as const) {
          });
       };
 
-      const rebind = () =>
-         bindTables(
-            pkg,
+      const rebind = (ifChanged: boolean) =>
+         pkg.reloadAllModels(
             pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
+            { ifChanged },
          );
+
+      const refreshPlan = async () => {
+         pkg.markBuildPlanStale();
+         expect(await pkg.refreshBuildPlan()).toBe(true);
+      };
 
       const build = async (): Promise<Materialization> => {
          const created = await service.createMaterialization(ENV, PKG, {});
@@ -283,17 +289,28 @@ for (const failure of ["reload", "publish"] as const) {
          expect(problems.filter((p) => p.transient)).toEqual([]);
       });
 
-      it("keeps side serving across a manifest rebind while the read fails", async () => {
-         await rebind();
+      it("keeps side serving across a manifest rebind and a plan refresh while the read fails", async () => {
+         // The first may recompile; the second binds an unchanged manifest
+         // without recompiling.
+         await rebind(true);
+         expect(await rebind(true)).toBe(false);
+         await refreshPlan();
+         await expectSideStored();
+      });
+
+      it("keeps side serving once every file compiles again, while the read fails", async () => {
+         await rebind(false);
+         await refreshPlan();
          await expectSideStored();
       });
 
       it("serves side on once the read succeeds", async () => {
          fault.on = false;
-         await rebind();
+         await rebind(true);
          expect(
             packageLoadProblems("e1", env).filter((p) => p.transient),
          ).toEqual([]);
+         await refreshPlan();
          await expectSideStored();
       });
    });

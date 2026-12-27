@@ -37,7 +37,6 @@ import { serviceOverEnvironment } from "../../../test_helpers/materialization_se
 import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../core/identity";
 import { MaterializationService } from "./materialization_service";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -318,12 +317,11 @@ for (const shape of SHAPES) {
 
       async function answer(): Promise<unknown> {
          const pkg = await env.getPackage(parsePackageName("pa"), false);
-         const r = await (await heldModel(
-            pkg,
-            shape.query ?? "model.malloy",
-         ))!.runQuery(unrecordedAudit(), {
-            query: `run: ${shape.reader} -> { select: * }`,
-         });
+         const r = await pkg
+            .getModel(shape.query ?? "model.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: `run: ${shape.reader} -> { select: * }`,
+            });
          return (r as unknown as { compactResult: unknown[] }).compactResult;
       }
 

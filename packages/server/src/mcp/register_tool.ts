@@ -19,9 +19,6 @@ import {
 import { classifyToolError } from "./handler_utils";
 import { heldHandler, markHeld } from "./package_scope";
 import type { RequestExtra } from "./request_extra";
-import { ServerStartingError } from "../errors";
-import { isStarting } from "../starting";
-import { buildMalloyUri } from "./handler_utils";
 import { toolInputSchema } from "./tool_schema";
 import { jsonToolError, type ToolResult } from "./tool_response";
 
@@ -230,9 +227,6 @@ interface ToolConfigExtras {
    _meta?: Record<string, unknown>;
 }
 
-/** They read nothing of an environment. */
-const ANSWERS_WHILE_STARTING = new Set(["get_status", "search_malloy_docs"]);
-
 /**
  * Registers an instrumented tool. On a package URL's server, the call is held
  * to that package (package_scope.ts) inside the instrumentation, so a refusal
@@ -246,18 +240,9 @@ export function registerTool<Shape extends z.ZodRawShape>(
    handler: ToolHandler<Shape>,
    extras?: ToolConfigExtras,
 ): void {
-   const held = heldHandler(
-      server,
+   const instrumented = instrumentTool(
       name,
-      handler as never,
-   ) as ToolHandler<Shape>;
-   const instrumented = instrumentTool<Shape>(name, async (params, extra) =>
-      isStarting() && !ANSWERS_WHILE_STARTING.has(name)
-         ? jsonToolError(
-              buildMalloyUri({}, name),
-              classifyToolError(name, "server", new ServerStartingError()),
-           )
-         : held(params, extra),
+      heldHandler(server, name, handler as never) as ToolHandler<Shape>,
    );
    const callback = (
       params: Params<Shape>,

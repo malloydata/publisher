@@ -16,6 +16,7 @@ import { ManifestEntry } from "../domain/types";
 import {
    fetchManifestEntries,
    isManifestNotFound,
+   isTransientManifestFetchError,
    LocationNotAFileError,
    ManifestFetchTimeoutError,
    ManifestUnusableError,
@@ -60,7 +61,7 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({
          b1: { tableName: "schema.orders_mz" },
          // connectionName is carried through so the bind step can quote the
-         // table path for that connection's dialect (bindDatabaseEntries).
+         // table path for that connection's dialect (Package.quoteBoundTableNames).
          b2: { tableName: "schema.daily_mz", connectionName: "bq" },
       });
       expect(extractEntries).toEqual({});
@@ -825,5 +826,101 @@ describe("fetchManifestEntries with a deadline", () => {
       } finally {
          request.mockRestore();
       }
+   });
+});
+
+describe("isTransientManifestFetchError", () => {
+   it.each([
+      [
+         "a fetch past its deadline",
+         new ManifestFetchTimeoutError("gs://b/m", 1),
+      ],
+      [
+         "a GCS ApiError 503",
+         Object.assign(new Error("Service Unavailable"), { code: 503 }),
+      ],
+      [
+         "a GCS ApiError 429",
+         Object.assign(new Error("Too Many Requests"), { code: 429 }),
+      ],
+      [
+         "a gaxios 502",
+         Object.assign(new Error("Bad Gateway"), {
+            response: { status: 502 },
+         }),
+      ],
+      [
+         "an S3 ServiceUnavailable",
+         Object.assign(new Error("Service Unavailable"), {
+            name: "ServiceUnavailable",
+            $metadata: { httpStatusCode: 503 },
+         }),
+      ],
+      [
+         "an S3 SlowDown",
+         Object.assign(new Error("Slow Down"), { name: "SlowDown" }),
+      ],
+      [
+         "an Azure ServerBusy",
+         Object.assign(new Error("Server Busy"), {
+            code: "ServerBusy",
+            statusCode: 503,
+         }),
+      ],
+      [
+         "an Azure request that got no answer",
+         Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "REQUEST_SEND_ERROR",
+         }),
+      ],
+      [
+         "a reset connection",
+         Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      ],
+      [
+         "a DNS failure that passes",
+         Object.assign(new Error("getaddrinfo EAI_AGAIN"), {
+            code: "EAI_AGAIN",
+         }),
+      ],
+      [
+         "a transient error as the cause",
+         new Error("wrapped", {
+            cause: Object.assign(new Error("x"), { code: 500 }),
+         }),
+      ],
+   ])("reads %s as transient", (_label, error) => {
+      expect(isTransientManifestFetchError(error)).toBe(true);
+   });
+
+   it.each([
+      [
+         "nothing at the location",
+         new ManifestUnusableError("not_found", "No build manifest at x"),
+      ],
+      ["not a manifest", new ManifestUnusableError("invalid", "not JSON")],
+      ["a refusal (403)", Object.assign(new Error("Forbidden"), { code: 403 })],
+      [
+         "an S3 AccessDenied",
+         Object.assign(new Error("Access Denied"), {
+            name: "AccessDenied",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
+      [
+         "a database error",
+         Object.assign(new Error("too many clients"), { code: "53300" }),
+      ],
+      ["a plain error", new Error("boom")],
+      ["not an error", "boom"],
+      [
+         "a clock skew (S3 RequestTimeTooSkewed), which a retry meets again",
+         Object.assign(new Error("skewed"), {
+            name: "RequestTimeTooSkewed",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
+   ])("does not read %s as transient", (_label, error) => {
+      expect(isTransientManifestFetchError(error)).toBe(false);
    });
 });

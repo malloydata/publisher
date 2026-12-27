@@ -33,7 +33,6 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const CSV =
    "id,d,ts,n\n1,2024/01/02,2024-01-02 03:04:05,.5\n2,2024/01/03,2024-01-03 03:04:05,1.50\n";
@@ -186,14 +185,13 @@ source: by_default is orgs extend { where: $ROLE = 'analyst' }
                query: string,
                givens?: Record<string, string>,
             ) => {
-               const answer = await (await heldModel(
-                  pkg,
-                  "m.malloy",
-               ))!.runQuery(
-                  unrecordedAudit(),
-                  { query, givens } as never,
-                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-               );
+               const answer = await pkg
+                  .getModel("m.malloy")!
+                  .runQuery(
+                     unrecordedAudit(),
+                     { query, givens } as never,
+                     QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+                  );
                return {
                   from: answer.servedFrom,
                   rows: answer.compactResult as unknown as Record<

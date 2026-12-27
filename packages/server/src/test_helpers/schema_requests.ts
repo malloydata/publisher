@@ -23,16 +23,11 @@ export interface SchemaRequestLog {
    /** Run `compile`, filing what it asks for under `kind`. One at a time. */
    during<T>(kind: string, compile: () => Promise<T>): Promise<T>;
    of(kind: string): SchemaRequests;
-   /** What was asked for while no kind ran: a compile that outlived its call. */
-   stray(): SchemaRequests;
    restore(): void;
 }
 
 const tableRequest = (path: string) => `table ${path}`;
 const sqlRequest = (text: string) => `sql ${text.replace(/\s+/g, " ").trim()}`;
-
-/** The kind while none runs. */
-const NONE = "none named";
 
 type Method = (...args: never[]) => unknown;
 
@@ -50,7 +45,7 @@ function ownerOf(method: string): Record<string, Method> {
 
 export function logSchemaRequests(connectionName: string): SchemaRequestLog {
    const byKind = new Map<string, SchemaRequests>();
-   let current = NONE;
+   let current = "none named";
    const of = (kind: string) => {
       const requests = byKind.get(kind) ?? { asked: {}, read: {} };
       byKind.set(kind, requests);
@@ -95,11 +90,10 @@ export function logSchemaRequests(connectionName: string): SchemaRequestLog {
          try {
             return await compile();
          } finally {
-            current = NONE;
+            current = "none named";
          }
       },
       of,
-      stray: () => of(NONE),
       restore() {
          for (const spy of spies) spy.mockRestore();
       },

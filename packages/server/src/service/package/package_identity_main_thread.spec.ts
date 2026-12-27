@@ -40,7 +40,7 @@ import {
    writeCapPackage,
    type Shape,
 } from "../../../tests/perf/skills_cap_package";
-import { servedFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "./load_package";
 import type { Package } from "./package";
 import {
    SKILL_SET_ASSETS_MAX_FILES,
@@ -94,7 +94,7 @@ describe("loading and reloading a cap-size package", () => {
          path.join(dir, "publisher.json"),
          JSON.stringify({ name: "pkg", version: "1", ...declared }),
       );
-      await servedFromFolder({
+      await packageFromFolder({
          environmentName: "env",
          packageName: "pkg",
          packagePath: dir,
@@ -132,13 +132,13 @@ describe("loading and reloading a cap-size package", () => {
       try {
          await Bun.sleep(20);
          last = performance.now();
-         const served = await servedFromFolder({
+         pkg = await packageFromFolder({
             environmentName: "env",
             packageName: "pkg",
             packagePath: dir,
             connections: malloyConfig,
          });
-         pkg = await served.reload();
+         await pkg.reloadAllModels({});
          // A last tick, so a block at the very end is measured too.
          await Bun.sleep(20);
       } finally {

@@ -29,7 +29,6 @@ import {
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../../src/test_helpers/temp_storage";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -151,11 +150,13 @@ export async function openPostgresWarehouse(
             }
          },
          async ask(model, query, givens) {
-            const result = await (await heldModel(pkg, model))!.runQuery(
-               unrecordedAudit(),
-               { query, ...(givens ? { givens } : {}) } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
+            const result = await pkg
+               .getModel(model)!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query, ...(givens ? { givens } : {}) } as never,
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+               );
             const considered = (result.path?.considered ?? []) as {
                detail?: string;
             }[];

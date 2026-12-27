@@ -312,8 +312,8 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
-            "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
+            "declineCode": "rollup_count_semantics",
+            "detail": "the query source's primary key `id` was not checked unique and never NULL when the rollup of `lines` was built, so a row of it could be read once per row that shares it",
             "grain": [
               "order_id"
             ],
@@ -321,7 +321,7 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "through_join",
-            "reason": "MISSING_FIELD",
+            "reason": "COUNT_SEMANTICS",
             "sourceName": "lines",
             "tableId": "370666502c43a4e6dd3194cf9418e29ead4b4862f48d387eaf35e729a4a805e5",
             "viewCount": 0
@@ -444,8 +444,8 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
-            "detail": "the query reads `id`, which the rollup's grain does not keep",
+            "declineCode": "rollup_missing_field",
+            "detail": "the query aggregates `lines.line_n`, which the rollup does not store",
             "grain": [
               "order_id"
             ],
@@ -453,14 +453,14 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "through_join",
-            "reason": "GRAIN_TOO_COARSE",
+            "reason": "MISSING_FIELD",
             "sourceName": "lines",
             "tableId": "370666502c43a4e6dd3194cf9418e29ead4b4862f48d387eaf35e729a4a805e5",
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
-            "detail": "the query reads `id`, which the rollup's grain does not keep",
+            "declineCode": "rollup_missing_field",
+            "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
             "grain": [
               "order_id",
               "sku"
@@ -469,7 +469,7 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "through_join",
-            "reason": "GRAIN_TOO_COARSE",
+            "reason": "MISSING_FIELD",
             "sourceName": "lines",
             "tableId": "cd1eb2729f59834e704da91879564f0e7511a2f013d643c443315404949c1353",
             "viewCount": 0

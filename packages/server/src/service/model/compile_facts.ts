@@ -116,19 +116,6 @@ export function readMetadata<F extends MetadataFacts>(
    );
 }
 
-/**
- * `probe` as a version's file holds it, for {@link probeSaved} alone: it is
- * neither run nor shown.
- */
-export function savedProbe(probe: ProbeSql): string {
-   const sql = probeTexts.get(probe);
-   if (sql === undefined) throw new Error("not a probe of this module");
-   return sql;
-}
-
-/** The probe that {@link savedProbe} gave `text` of. */
-export const probeSaved = (text: string): ProbeSql => probeOf(text);
-
 /** A probe's identity, for a map key or a set: its SQL's sha256, hex. */
 export function probeKey(probe: ProbeSql): string {
    const sql = probeTexts.get(probe);

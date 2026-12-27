@@ -34,7 +34,6 @@ import {
    loadFixture,
    type Outcome,
 } from "../../src/test_helpers/conformance/package_runner";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const DATA = {
    "deals.csv": "deal_id,region,amt\n1,a,10\n2,b,20\n3,a,30\n",
@@ -323,16 +322,18 @@ describe("a stored query-shaped source reached through an import of an import", 
       const pkg = fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const entry = planned(fixture, "q_db");
-      await bindTables(pkg, {
-         [entry.sourceEntityId]: {
-            tableName: fixture?.tables[entry.sourceEntityId],
-            connectionName: "duckdb",
-            contract: contractFor(),
-            // Past q_db's declared window and its bound.
-            dataAsOf: "2020-01-01T00:00:00Z",
-         },
-      } as never);
-      await (await heldModel(pkg, "top.malloy"))?.prepareServedCopy();
+      await pkg.materialization().bindCompiled({
+         database: {
+            [entry.sourceEntityId]: {
+               tableName: fixture?.tables[entry.sourceEntityId],
+               connectionName: "duckdb",
+               contract: contractFor(),
+               // Past q_db's declared window and its bound.
+               dataAsOf: "2020-01-01T00:00:00Z",
+            },
+         } as never,
+      });
+      await pkg.getModel("top.malloy")?.prepareServedCopy();
       const after = await fixture?.run(
          SERVED[STALE].model,
          SERVED[STALE].query,

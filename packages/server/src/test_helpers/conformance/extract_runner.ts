@@ -45,7 +45,6 @@ import {
 import { writePackageFiles } from "../temp_package";
 import { openTempStorage } from "../temp_storage";
 import { answerOf, freshLoadPool, type Outcome } from "./package_runner";
-import { heldModel } from "../spec_environment";
 
 /** The managed connection, and the storage destination over its catalog. */
 const MANAGED = "credible";
@@ -55,11 +54,6 @@ const POSTGRES_ORIGIN = "pg";
 export const WAREHOUSE_ORIGIN = "wh";
 
 export interface ExtractEnvironment {
-   readonly environment: Environment;
-   /** Its store, where the environment is `env-1`. */
-   readonly repository: ResourceRepository;
-   /** Runs its packages' builds. */
-   readonly service: MaterializationService;
    /**
     * Write `files` as package `name` and load it; the load's error message
     * when it fails, else undefined.
@@ -133,8 +127,6 @@ export async function openExtractEnvironment(options: {
    postgresOrigin?: boolean;
    /** Also configure this warehouse connection as the origin, `wh`. */
    warehouseOrigin?: Record<string, unknown>;
-   /** The storage destination's name, where it is not the managed connection's. */
-   destination?: string;
 }): Promise<ExtractEnvironment> {
    await freshLoadPool();
    const token = `${process.pid}_${Date.now().toString(36)}`;
@@ -225,7 +217,7 @@ export async function openExtractEnvironment(options: {
          ] as never,
          [
             {
-               name: options.destination ?? MANAGED,
+               name: MANAGED,
                type: "ducklake",
                ducklakeConnection: {
                   catalog,
@@ -262,9 +254,6 @@ export async function openExtractEnvironment(options: {
       );
 
    return {
-      environment: env,
-      repository: repo,
-      service,
       async addPackage(name, files) {
          writePackageFiles(path.join(envPath, name), files, {
             manifest: { name, description: "extract conformance fixture" },
@@ -282,7 +271,7 @@ export async function openExtractEnvironment(options: {
       },
       async run(name, model, query, givens, request) {
          try {
-            const loaded = await heldModel(await packageOf(name), model);
+            const loaded = (await packageOf(name)).getModel(model);
             if (!loaded) return { error: `${model} did not load` };
             return {
                answer: answerOf(await runOn(loaded, query, givens, request)),
@@ -294,7 +283,7 @@ export async function openExtractEnvironment(options: {
          }
       },
       async httpError(name, model, query) {
-         const loaded = await heldModel(await packageOf(name), model);
+         const loaded = (await packageOf(name)).getModel(model);
          if (!loaded) throw new Error(`${model} did not load`);
          try {
             await runOn(loaded, query);

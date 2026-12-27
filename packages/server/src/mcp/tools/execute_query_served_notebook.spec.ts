@@ -16,7 +16,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../../service/package/load/package_load_pool";
 import type { EnvironmentStore } from "../../service/server_root/environment_store";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../../service/package/load_package";
 import { registerExecuteQueryTool } from "./execute_query_tool";
 import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";

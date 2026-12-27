@@ -59,7 +59,6 @@ import {
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import * as addressing from "../../src/service/materialization/plan/addressing";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 setDefaultTimeout(120_000);
 
@@ -282,11 +281,13 @@ describe("a database rollup over a database #(materialize) base", () => {
 
    async function answer(query: string, givens?: Record<string, string>) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query, ...(givens ? { givens } : {}) } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query, ...(givens ? { givens } : {}) } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: normalized(result.compactResult as Record<string, unknown>[]),
          servedBy: result.path?.servedBy?.kind ?? "live",
@@ -296,11 +297,13 @@ describe("a database rollup over a database #(materialize) base", () => {
    /** A query's rows, each value as a string (never through a double), and which table answered. */
    async function exactAnswer(query: string) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: (result.compactResult as Record<string, unknown>[]).map((r) =>
             Object.fromEntries(

@@ -4,11 +4,11 @@
 // The contract-backed connection (docs/inputs.md, §8): a published version
 // with a stored contract compiles against it, never a live schema fetch, and
 // compiles exactly as it did live when the contract was captured.
-import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
+import { MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
 import * as path from "path";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
@@ -19,48 +19,33 @@ import { setInputCheckModeForTests } from "./binding_check";
 
 usePackageLoadPool();
 
-const ORDERS = `SELECT * FROM (VALUES
-   (1::BIGINT, 'x', 0.5::DOUBLE, 'a'), (9007199254740993, 'y', 1.5, 'b'))
-   AS t(id, region, discount, note)`;
+const CSV = "id,region,discount,note\n1,x,0.5,a\n9007199254740993,y,1.5,b\n";
 const FILES = {
-   "orders.malloy": `source: orders is wh.table('orders') extend {
+   "data/orders.csv": CSV,
+   "orders.malloy": `source: orders is duckdb.table('data/orders.csv') extend {
    dimension: discounted is discount * 2
    view: by_region is { group_by: region; aggregate: n is count() }
 }
-source: via_sql is wh.sql("""SELECT id, region FROM orders""")
+source: via_sql is duckdb.sql("""SELECT id, region FROM 'data/orders.csv'""")
 `,
 };
 
 const temp = writeTempPackage(FILES, { name: "shop" });
 const loaded: Package[] = [];
-const wh = new DuckDBConnection("wh", path.join(temp.dir, "wh.duckdb"));
-
-const writeOrders = (select: string) =>
-   wh.runSQL(`CREATE OR REPLACE TABLE orders AS ${select}`);
 
 afterAll(async () => {
    for (const p of loaded) await p.releaseConnections();
-   await wh.close();
    temp.cleanup();
 });
-
-function connections(): MalloyConfig {
-   const config = new MalloyConfig({ connections: {} });
-   config.wrapConnections(
-      () => new FixedConnectionMap(new Map([["wh", wh]]), "wh"),
-   );
-   return config;
-}
 
 async function load(inputs?: PackageLoadInputs): Promise<Package> {
    const pkg = await packageFromFolder({
       environmentName: "env",
       packageName: "shop",
       packagePath: temp.dir,
-      connections: connections(),
+      connections: new MalloyConfig({ connections: {} }),
       versionId: "1.0.0",
-      contract: inputs?.contract,
-      ...(inputs?.check === "later" && { isUnchecked: true }),
+      ...(inputs ? { inputs } : {}),
    });
    loaded.push(pkg);
    return pkg;
@@ -76,7 +61,6 @@ describe("a version compiled against its stored contract", () => {
    // Each test reads the capture, so it is made before any of them runs,
    // whichever are selected.
    beforeAll(async () => {
-      await writeOrders(ORDERS);
       captured = await load();
       contract = captured.getInputContract()!;
    });
@@ -87,7 +71,7 @@ describe("a version compiled against its stored contract", () => {
          "table",
       ]);
       const fromContract = await load({ contract });
-      expect(fromContract.inputsAnswer().contract).toBeUndefined();
+      expect(fromContract.capturedInputContract()).toBe(false);
       expect(modelDefOf(fromContract)).toEqual(modelDefOf(captured));
       // Answered from the stored schemas (enforce), the compile is the same.
       setInputCheckModeForTests("enforce");
@@ -110,8 +94,9 @@ describe("a version compiled against its stored contract", () => {
    // `refuseOnDrift` on or off: off only stops the refusals (D44).
    for (const mode of ["observe", "enforce"] as const) {
       it(`under ${mode}, never fetches: a column dropped since still compiles, and only the check reports it`, async () => {
-         await writeOrders(
-            "SELECT 1::BIGINT AS id, 'x' AS region, 'a' AS note",
+         fs.writeFileSync(
+            path.join(temp.dir, "data/orders.csv"),
+            "id,region,note\n1,x,a\n",
          );
          setInputCheckModeForTests(mode);
          try {
@@ -122,13 +107,14 @@ describe("a version compiled against its stored contract", () => {
             ).toContain("load-type-field-missing");
          } finally {
             setInputCheckModeForTests(undefined);
-            await writeOrders(ORDERS);
+            fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
          }
       });
 
       it(`under ${mode}, compiles a column retyped since at the type the contract holds`, async () => {
-         await writeOrders(
-            "SELECT 1::BIGINT AS id, 'x' AS region, 'none' AS discount, 'a' AS note",
+         fs.writeFileSync(
+            path.join(temp.dir, "data/orders.csv"),
+            "id,region,discount,note\n1,x,none,a\n",
          );
          setInputCheckModeForTests(mode);
          try {
@@ -137,14 +123,17 @@ describe("a version compiled against its stored contract", () => {
             );
          } finally {
             setInputCheckModeForTests(undefined);
-            await writeOrders(ORDERS);
+            fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);
          }
       });
    }
 
    it("refuses a contract that would put another table path in the SQL", async () => {
       try {
-         for (const tablePath of ["other_table", "orders; DROP TABLE x"]) {
+         for (const tablePath of [
+            "other_table",
+            "data/orders.csv; DROP TABLE x",
+         ]) {
             const tampered = JSON.parse(
                JSON.stringify(contract),
             ) as VersionContract;
@@ -153,7 +142,7 @@ describe("a version compiled against its stored contract", () => {
             for (const mode of ["observe", "enforce"] as const) {
                setInputCheckModeForTests(mode);
                await expect(load({ contract: tampered })).rejects.toThrow(
-                  /inputs\[\d\]\.schema is not the table its handle and connection name/,
+                  /is not the table asked for; it is refused/,
                );
             }
          }

@@ -6,7 +6,6 @@
  * `contentHash`, the one its `PackageVersion` has, whatever is loaded:
  * over the real routes, controllers, Environment and registry.
  */
-import { unloadVersion } from "../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -153,7 +152,7 @@ describe("a Package's contentHash", () => {
       await publish(source("1.0.0", 1));
       await publish(source("2.0.0", 2));
       const one = await versionHash("1.0.0");
-      unloadVersion(env, PKG, "1.0.0");
+      env.unloadVersionForMemory(PKG, "1.0.0");
       expect(
          (await get(`${PACKAGES}/${PKG}?versionId=1.0.0`)).contentHash,
       ).toBe(one);

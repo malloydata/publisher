@@ -175,7 +175,6 @@ async function bound(restart: boolean) {
       env: server.env,
       controller: server.controller,
       contractLocation,
-      held: server.copy.getInputContract()!.inputs,
    };
 }
 
@@ -217,8 +216,7 @@ describe("a PUT that names the recorded https manifest again", () => {
          ["refuse", 400],
       ] as const) {
          it(`answers the bind's ${status} when it also changes the contract location and the read ${failure === "timeout" ? "times out" : "is refused"} (restart: ${restart})`, async () => {
-            const { env, controller, contractLocation, held } =
-               await bound(restart);
+            const { env, controller, contractLocation } = await bound(restart);
             mode = failure;
             requested.length = 0;
 
@@ -239,8 +237,8 @@ describe("a PUT that names the recorded https manifest again", () => {
             expect(
                (
                   await env().getVersionService()!.getLoaded(PKG, V)
-               )?.loaded.getInputContract()?.inputs,
-            ).toEqual(held);
+               )?.loaded.getLoadedContractLocation() ?? null,
+            ).toBeNull();
          });
       }
 

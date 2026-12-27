@@ -42,7 +42,6 @@ async function planOver(
          Object.entries(declared).map(([modelPath, d]) => [
             modelPath,
             {
-               getPath: () => modelPath,
                getDeclaredQueryMetadata: () => d.model,
                getDeclaredSourceQueryMetadata: () =>
                   Object.entries(d.sources ?? {}).map(
@@ -54,8 +53,7 @@ async function planOver(
             },
          ]),
       ),
-      packageMetadata: {},
-      allMaterialization: {
+      mz: {
          plan: {
             refreshExtractPlan: async (
                make: () => Promise<readonly PlannedExtract[]>,

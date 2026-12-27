@@ -14,7 +14,6 @@ import {
 import type { Model } from "../package/model";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 describe("createEventLoopYielder", () => {
    afterEach(() => {
@@ -90,10 +89,9 @@ ${views}
       );
       const env = await Environment.create("testEnv", envPath, []);
       await env.addPackage("pkg");
-      return (await heldModel(
-         await env.getPackage(parsePackageName("pkg"), false),
+      return (await env.getPackage(parsePackageName("pkg"), false)).getModel(
          "m.malloy",
-      ))!;
+      )!;
    }
 
    beforeEach(async () => {
@@ -121,8 +119,6 @@ ${views}
       "fires a timer during a long validation without changing its findings",
       async () => {
          const model = await loadModel();
-         // The first run loads the validator, which lets the timer run.
-         await validate(model);
 
          setEventLoopYieldBudgetMsForTesting(Infinity);
          const blocking = await validate(model);

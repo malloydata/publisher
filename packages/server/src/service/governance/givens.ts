@@ -96,22 +96,3 @@ export function isUnboundGivenError(err: unknown): boolean {
    // MALLOY-GAP(unfiled): Model.bindGivens / an exported isGivenError
    return (err as { code?: unknown })?.code === "compiler-given-no-value";
 }
-
-/**
- * A value for each given with no default, for a compile that only asks
- * whether a query compiles: `null`, or an empty filter for a `filter<T>`
- * given, whose SQL needs a filter literal (as model_info.ts does for the same
- * reason).
- */
-export function placeholderGivens(
-   givens:
-      | readonly { name?: string; type?: string; default?: unknown }[]
-      | undefined,
-): Record<string, GivenValue> {
-   const out: Record<string, GivenValue> = {};
-   for (const given of givens ?? []) {
-      if (!given.name || given.default !== undefined) continue;
-      out[given.name] = /^filter\b/i.test(given.type ?? "") ? "" : null;
-   }
-   return out;
-}

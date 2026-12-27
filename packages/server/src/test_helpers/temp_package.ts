@@ -25,7 +25,7 @@ import {
 } from "../service/package/load/package_load_pool";
 import type { Model } from "../service/package/model";
 import { modelFromFile } from "./model_from_file";
-import { packageFromFolder } from "./package_from_folder";
+import { packageFromFolder } from "../service/package/load_package";
 import type { Package } from "../service/package/package";
 
 /**

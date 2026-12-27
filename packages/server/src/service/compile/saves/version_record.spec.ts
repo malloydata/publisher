@@ -13,7 +13,7 @@ import { REPORT_SURFACE_FILES } from "../../entities/__fixtures__/report_surface
 import { ModelCache } from "../../model/model_cache";
 import { publishedSurface } from "../../model/published_surface";
 import { versionFact } from "../../model/version_facts";
-import { packageFromFolder } from "../../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../../package/load_package";
 import type { Package } from "../../package/package";
 import { savesOf } from "../../../test_helpers/models_from_saves";
 import { VersionRecord } from "./version_record";
@@ -50,19 +50,29 @@ const VERSION = {
          inputs: [TABLE],
       },
    ],
+   warnings: [],
 } as unknown as VersionFile;
 const COMPILED = { key: key("a"), version: VERSION };
 const never = async () => {
    throw new Error("nothing is made here");
 };
 
-const bound = (tables: Record<string, object>) => ({ tables });
+/** A binding of `tables`, with the answer `said` of the connection `wh` under `identity`. */
+const bound = (
+   tables: Record<string, object>,
+   identity?: string,
+   said?: string,
+) => ({
+   tables,
+   identities: new Map(identity ? [["wh", identity]] : []),
+   answers: new Map(said ? [[key("1"), new Map([["wh", said]])]] : []),
+});
 
 describe("the record of a version", () => {
    it("says what there is of each file", () => {
-      const record = new VersionRecord();
+      const record = new VersionRecord<string>();
       expect(record.current.file("a.malloy", never)).toBeUndefined();
-      record.compile(COMPILED);
+      record.compile({ ...COMPILED, whyUnread: ({ kind }) => `no ${kind}` });
       const { current } = record;
       expect(current.file("a.malloy", never)).toMatchObject({
          state: "saved",
@@ -74,7 +84,7 @@ describe("the record of a version", () => {
       });
       expect(current.file("c.malloy", never)).toEqual({
          state: "refused",
-         inputs: [TABLE],
+         inputs: [{ ...TABLE, why: "no table" }],
       });
       expect(current.file("d.malloy", never)).toBeUndefined();
    });
@@ -87,7 +97,7 @@ describe("the record of a version", () => {
          store,
          new ModelCache({ maxBytes: 1 << 30 }),
       );
-      const record = new VersionRecord();
+      const record = new VersionRecord<string>();
       record.compile(COMPILED);
       const query = async () => {
          const found = record.current.file("a.malloy", async () => {
@@ -116,7 +126,7 @@ describe("the record of a version", () => {
       // Under this limit a model leaves when its query ends.
       const models = new ModelsInMemory(store, new ModelCache({ maxBytes: 0 }));
       let made = 0;
-      const record = new VersionRecord();
+      const record = new VersionRecord<string>();
       record.compile(COMPILED);
       const fact = versionFact<number>("a fact");
       const get = spyOn(store, "get");
@@ -136,12 +146,35 @@ describe("the record of a version", () => {
       expect(await query()).toBe(2);
    });
 
+   it("keeps a database's answer only while the connection is the same", () => {
+      const record = new VersionRecord<string>();
+      record.compile(COMPILED);
+      const answer = (identity: string) =>
+         record.current.answer(key("1"), "wh", identity);
+      record.bind(bound({}, "here", "first"));
+      expect([answer("here"), answer("there")]).toEqual(["first", undefined]);
+
+      // A bind that got no answer keeps the last; one that got one takes it.
+      record.bind(bound({}, "here"));
+      expect(answer("here")).toBe("first");
+      record.bind(bound({}, "here", "second"));
+      expect(answer("here")).toBe("second");
+
+      // Another database under the same name was never asked.
+      record.bind(bound({}, "there"));
+      expect([answer("here"), answer("there")]).toEqual([undefined, undefined]);
+      record.bind(bound({}, "there", "third"));
+      record.bind(bound({}));
+      record.bind(bound({}, "there"));
+      expect(answer("there")).toBeUndefined();
+   });
+
    it("has one revision for equal content and tables, over a restart too", () => {
       const revision = (
          compiled: typeof COMPILED | undefined,
          binding = bound({}),
       ) => {
-         const record = new VersionRecord();
+         const record = new VersionRecord<string>();
          if (compiled) record.compile(compiled);
          record.bind(binding);
          return record.current.servedRevision;
@@ -158,15 +191,12 @@ describe("the record of a version", () => {
          } as never),
       ];
       expect(new Set(all).size).toBe(all.length);
-      // How a database compares strings is not what is served.
-      const strings = { questions: [], answers: new Map() };
-      expect(revision(COMPILED, { ...bound({}), strings } as never)).toBe(
-         all[0],
-      );
+      // An answer of a database is not what is served.
+      expect(revision(COMPILED, bound({}, "here", "said"))).toBe(all[0]);
    });
 
    it("lists a report that does not compile, with its layout", () => {
-      const record = new VersionRecord();
+      const record = new VersionRecord<string>();
       const [saved, failed] = VERSION.files;
       const report = { layout: "grid" } as const;
       record.compile({
@@ -179,93 +209,12 @@ describe("the record of a version", () => {
    });
 
    it("leaves a query with what it took, whole", () => {
-      const record = new VersionRecord();
+      const record = new VersionRecord<string>();
       record.compile(COMPILED);
       const before = record.current;
       record.bind(bound({ id: {} }));
       expect(before.binding.tables).toEqual({});
       expect(record.current.binding.tables).toEqual({ id: {} });
-   });
-
-   it("tells a query that runs when its tables are bound no more, and only that one", () => {
-      const record = new VersionRecord();
-      record.compile(COMPILED);
-      const binds = () =>
-         record.bind({
-            tables: { a: {} },
-            bound: { snapshot: { entries: {} } } as never,
-         });
-      const isLost = ({ binding }: typeof record.current) =>
-         binding.bound!.snapshot.lost!("a");
-      binds();
-      const before = record.current;
-      expect(isLost(before)).toBe(false);
-
-      // A later bind takes nothing from it.
-      binds();
-      expect(isLost(before)).toBe(false);
-
-      record.unbind();
-      expect(isLost(before)).toBe(true);
-      expect(isLost(record.current)).toBe(true);
-      expect(record.current.binding.tables).toEqual({});
-
-      binds();
-      expect(isLost(record.current)).toBe(false);
-      expect(isLost(before)).toBe(true);
-   });
-
-   it("relies on no key check of a table that is about to be written, whichever bind lands", async () => {
-      const passed = (name: string) => {
-         const keyUniqueness = { unique: true, parentKeys: { [name]: true } };
-         const entries = { one: { keyUniqueness }, two: { keyUniqueness } };
-         const of = (virtualHandle: string) => ({
-            virtualHandle,
-            primaryKeys: { [name]: true, repeated: false },
-         });
-         const bindings = [of("one"), of("two")];
-         return {
-            tables: {},
-            // Counts through an inlined join are compiled on the check.
-            written: [
-               ...bindings.map((binding) => ({
-                  kind: "form",
-                  key: binding.virtualHandle,
-                  bindings: [binding],
-               })),
-               { kind: "rollup", key: "small" },
-            ],
-            bound: {
-               admitted: entries,
-               snapshot: { entries, bindings, handles: new Map() },
-            },
-         } as never;
-      };
-      const record = new VersionRecord();
-      const checks = () => {
-         const { bound, written } = record.current.binding;
-         const { entries, bindings } = bound!.snapshot;
-         return {
-            entries: Object.values(entries).map((e) => e.keyUniqueness?.unique),
-            bindings: bindings.map((b) => Object.keys(b.primaryKeys!)),
-            written: written!.map(({ key }) => key),
-         };
-      };
-      record.compile(COMPILED);
-      record.bind(passed("a"));
-      const before = record.beginBind();
-      record.forgetPassedKeys(new Set(["one"]));
-      const forgotten = (name: string) => ({
-         entries: [undefined, true],
-         bindings: [["repeated"], [name, "repeated"]],
-         written: ["two", "small"],
-      });
-      expect(checks()).toEqual(forgotten("a"));
-      const after = record.beginBind();
-      await before(async () => record.bind(passed("b")));
-      expect(checks()).toEqual(forgotten("b"));
-      await after(async () => record.bind(passed("c")));
-      expect(checks().entries).toEqual([true, true]);
    });
 });
 
@@ -298,54 +247,28 @@ describe.each([
    afterAll(() => duckdb.close());
 
    it("are those of the loaded models, from the version's file alone", async () => {
-      const paths = Object.keys(texts).filter((file) =>
-         /\.malloy(nb)?$/.test(file),
-      );
-      const surface = {
-         mode: "declared" as const,
-         explores: new Set(["index.malloy"]),
-         indexModel: true,
-      };
-      // What the loaded models themselves say that they define, and where.
-      const served = publishedSurface(
-         paths.map((file) => {
-            const model = pkg.getModel(file)!;
-            const defined = (entries: readonly { name?: string }[] = []) =>
-               entries.map(({ name }) => ({
-                  name: name!,
-                  identity: model.definitionIdentity(name!),
-               }));
-            return {
-               path: file,
-               exports: () => ({
-                  sources: defined(model.getSources()),
-                  queries: defined(model.getQueries()),
-               }),
-               report: file.endsWith(".malloy")
-                  ? pkg["reports"].get(file)
-                  : undefined,
-            };
-         }),
-         surface,
-      );
-      const made = await savesOf(dir, paths, duckdb);
-      const record = new VersionRecord();
+      const served = pkg["modelPolicy"]["boundaries"]!;
+      const made = await savesOf(dir, [...served.keys()], duckdb);
+      const record = new VersionRecord<string>();
       record.compile({
          key: key("a"),
          version: { ...VERSION, files: made as VersionFile["files"] },
       });
       const { boundaries, sourceAddresses } = publishedSurface(
          record.current.surfaceFiles(),
-         surface,
+         {
+            mode: "declared",
+            explores: new Set(["index.malloy"]),
+            indexModel: true,
+         },
       );
       // The report's text is with its model, which the query has at hand.
-      const withoutText = [...served.boundaries].map(
+      const withoutText = [...served].map(
          ([name, boundary]) =>
             [name, { ...boundary, derivationText: undefined }] as const,
       );
       expect(boundaries).toEqual(new Map(withoutText));
-      expect(sourceAddresses).toEqual(served.sourceAddresses);
-      expect(pkg["servedSourceAddresses"]).toEqual(served.sourceAddresses);
+      expect(sourceAddresses).toEqual(pkg["servedSourceAddresses"]);
       expect(sourceAddresses.size).toBeGreaterThan(0);
       expect([...boundaries.values()].some(({ layout }) => layout)).toBe(true);
       expect(boundaries.get("index.malloy")!.layout).toBeUndefined();

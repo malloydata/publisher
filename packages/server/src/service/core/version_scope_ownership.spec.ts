@@ -14,7 +14,7 @@ import { initializeSchema } from "../../storage/duckdb/schema";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { parsePackageName, VersionRef } from "./identity";
-import { readPackageManifest } from "./package_manifest";
+import { declaredPackageScope, readPackageManifest } from "./package_manifest";
 import type { ServingReader } from "../materialization/domain/serving_line";
 import { readManifestVersion } from "../versions/version_store";
 
@@ -104,6 +104,32 @@ describe("a version's materialization scope", () => {
       // The read before the compile, which the compile's extract entries
       // come from.
       expect(readers[0]).toEqual({ versionId: "1.0.0", owned: "1.0.0" });
+   });
+
+   it("reads the canonical home, the deprecated root, and neither", async () => {
+      const at = (manifest: unknown) => {
+         const dir = fs.mkdtempSync(path.join(root, "m-"));
+         fs.writeFileSync(
+            path.join(dir, "publisher.json"),
+            JSON.stringify(manifest),
+         );
+         return dir;
+      };
+      expect(
+         await declaredPackageScope(
+            at({ materialization: { scope: "version" } }),
+         ),
+      ).toBe("version");
+      expect(await declaredPackageScope(at({ scope: "version" }))).toBe(
+         "version",
+      );
+      expect(await declaredPackageScope(at({}))).toBe("package");
+      // A conflict fails the load, so it is no answer here.
+      expect(
+         await declaredPackageScope(
+            at({ scope: "package", materialization: { scope: "version" } }),
+         ),
+      ).toBeUndefined();
    });
 });
 

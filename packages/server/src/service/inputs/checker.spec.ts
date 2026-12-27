@@ -62,8 +62,6 @@ let columns: Record<string, string[]>;
 let held: PromiseWithResolvers<void> | undefined;
 let unreachable: boolean;
 let undescribed: boolean;
-/** Whether the login may not read the catalog of a database other than DuckDB. */
-let catalogDenied: boolean;
 /** Why Malloy reads no schema of a table that {@link malloyReads} lacks. */
 let schemaError: string;
 /** Tables that do not exist. */
@@ -97,7 +95,6 @@ beforeEach(async () => {
    unreachable = false;
    gone = [];
    undescribed = false;
-   catalogDenied = false;
    schemaError = "permission denied";
    sent = [];
    checker = new InputChecker({
@@ -110,10 +107,7 @@ beforeEach(async () => {
          ({
             name,
             dialectName: dialect,
-            runSQL: async () => {
-               if (catalogDenied) throw new Error("permission denied");
-               return { rows: catalog, totalRows: catalog.length };
-            },
+            runSQL: async () => ({ rows: catalog, totalRows: catalog.length }),
             uncachedSchemaRead: async ({ table }: { table: string }) => {
                onSchemaRead();
                const fields =
@@ -612,7 +606,7 @@ describe("where Malloy's read may start a warehouse", () => {
                      ],
                   },
                },
-               unfinished: expect.stringContaining("can start a warehouse"),
+               unfinished: true,
             },
          ]);
       });
@@ -785,91 +779,6 @@ describe("an edit of the connection of an input that was refused", () => {
       unreachable = true;
       edit("two");
       expect(await states(B)).toEqual(["waiting"]);
-   });
-});
-
-describe("an input that an earlier release refused", () => {
-   const why = {
-      code: "load-type-field-mismatch",
-      cause: "origin",
-   } as const;
-   const REFUSED: Input = { ...A, refusedBefore: why };
-   const UNREAD: Input = { ...A, refusedBefore: "unread" };
-   const refusal = [
-      {
-         verdict: {
-            state: "broken",
-            finding: { kind: "refused_before", ...why },
-         },
-      },
-   ];
-   const edit = (value: string) => {
-      clock.ms += MINUTE;
-      facts!.identity = { value, lasting: true };
-      facts!.editedAt = clock.now();
-   };
-
-   it("answers the query that waited for a check which found it whole", async () => {
-      expect(await states(REFUSED)).toEqual(["bound"]);
-      // That answer decides alone from then on.
-      unreachable = true;
-      edit("two");
-      expect(await states(REFUSED)).toEqual(["waiting"]);
-   });
-
-   it("is refused by what the first check found, once one has read it", async () => {
-      holds.a = [{ name: "id", nativeType: "VARCHAR" }];
-      expect(await query(REFUSED)).toMatchObject([
-         { verdict: { state: "broken", finding: { kind: "columns" } } },
-      ]);
-   });
-
-   it("stays refused while no check gets an answer", async () => {
-      unreachable = true;
-      for (let i = 0; i < 2; i++) {
-         expect(await query(REFUSED)).toMatchObject(refusal);
-         expect(await states(A)).toEqual(["waiting"]);
-         clock.ms += 2 * MINUTE;
-      }
-      unreachable = false;
-      expect(await states(REFUSED)).toEqual(["bound"]);
-   });
-
-   it("is not answered before a check either where age starts none", async () => {
-      facts!.measured = false;
-      expect(await states(A)).toEqual(["bound"]);
-      const other = { ...B, refusedBefore: why };
-      expect(await query(other)).toMatchObject(refusal);
-      await settled();
-      expect(await states(other)).toEqual(["bound"]);
-   });
-
-   it("stays refused while the login may not read the catalog, though Malloy reads the table", async () => {
-      facts!.dialect = "postgres";
-      dialect = "postgres";
-      catalogDenied = true;
-      malloyReads.a = [{ name: "id", type: "number", numberType: "integer" }];
-      const onPostgres = (refusedBefore?: Input["refusedBefore"]): Input => ({
-         ...A,
-         contract: { ...A.contract, schema: { dialect: "postgres" } },
-         ...(refusedBefore ? { refusedBefore } : {}),
-      });
-      expect(await states(onPostgres())).toEqual(["bound"]);
-      expect(await query(onPostgres(why))).toMatchObject(refusal);
-      expect(await states(onPostgres("unread"))).toEqual(["waiting"]);
-   });
-
-   it("waits for a check, also where age starts none, when it was refused only until one", async () => {
-      facts!.measured = false;
-      unreachable = true;
-      expect(await states(UNREAD)).toEqual(["waiting"]);
-      unreachable = false;
-      clock.ms += 2 * MINUTE;
-      expect(await states(UNREAD)).toEqual(["bound"]);
-      // As any other input from then on.
-      unreachable = true;
-      edit("two");
-      expect(await states(UNREAD)).toEqual(["bound"]);
    });
 });
 
@@ -1067,19 +976,6 @@ describe("a build or a request", () => {
       const [state] = await checker.check("e", [A], clock.now());
       expect(state.checkedAt).toEqual(clock.now());
       expect(sent).toEqual(["a", "a"]);
-   });
-
-   it("waits for a minute at most, then says how the input stood before", async () => {
-      await query(A);
-      const before = clock.now();
-      clock.ms += 1;
-      held = Promise.withResolvers();
-      const asked = checker.check("e", [A], clock.now());
-      await settled();
-      await clock.pass(MINUTE);
-      const [state] = await asked;
-      expect(state.checkedAt).toEqual(before);
-      held.resolve();
    });
 
    it("does not wait for the hour after a check that did not finish, and shows that none did", async () => {

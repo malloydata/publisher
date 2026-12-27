@@ -68,63 +68,14 @@ describe("judge", () => {
       ).toEqual(BOUND);
    });
 
-   it("lets a column be added, renamed by case alone, or spelled otherwise, which it tells", () => {
+   it("lets a column be added, renamed by case alone, or spelled otherwise", () => {
       expect(
          judge(
             inputOf(ID, DAY),
-            seen({ ID: "INTEGER", day: "DATE", x: "BLOB" }),
+            seen({ ID: "int", day: "DATE", x: "BLOB" }),
             NOW,
          ),
       ).toEqual(BOUND);
-      expect(
-         judge(inputOf(ID, DAY), seen({ id: "int", day: "DATE" }), NOW),
-      ).toEqual({ ...BOUND, remapped: ["id"] });
-   });
-
-   it("tells another spelling from the catalog alone, and beside a column that is refused", () => {
-      const on = { ...NOW, dialect: "postgres" };
-      const input = (...columns: ContractColumn[]) => ({
-         ...inputOf(...columns),
-         schema: { dialect: "postgres" },
-      });
-      const id = { ...ID, nativeType: "integer" };
-      expect(judge(input(id), seen({ id: "int4" }), on)).toEqual({
-         ...BOUND,
-         remapped: ["id"],
-      });
-      expect(
-         judge(input(id, DAY), seen({ id: "int4", day: "text" }), on),
-      ).toMatchObject({
-         finding: { columns: [{ name: "day" }] },
-         beside: { remapped: ["id"] },
-      });
-   });
-
-   it("tells a declared number over a type that a number reads less exactly", () => {
-      const declared = (name: string): ContractColumn => ({
-         name,
-         type: "number",
-      });
-      const input: InputContract = {
-         ...inputOf(declared("big"), declared("wide"), declared("small")),
-         origin: "declared",
-      };
-      const now = seen({
-         big: "BIGINT",
-         wide: "DECIMAL(38,2)",
-         small: "INTEGER",
-      });
-      expect(judge(input, now, NOW)).toEqual({
-         ...BOUND,
-         imprecise: ["big", "wide"],
-      });
-      const { big, wide } = {
-         big: { ...ID, name: "big", nativeType: "BIGINT" },
-         wide: { ...ID, name: "wide", nativeType: "DECIMAL(38,2)" },
-      };
-      big.numberKind = "bigint";
-      expect(judge(inputOf(big), now, NOW)).not.toHaveProperty("imprecise");
-      expect(judge(inputOf(wide), now, NOW)).not.toHaveProperty("imprecise");
    });
 
    it("names each column that is gone or has another type", () => {
@@ -191,10 +142,7 @@ describe("judge", () => {
          expect(stateOn("postgres", [id, id, id], [id, id])).toEqual(
             ID_GONE("id"),
          );
-         expect(stateOn("postgres", [id, id], [k])).toEqual({
-            ...ID_GONE("id"),
-            beside: { added: ["k"] },
-         } as ReturnType<typeof judge>);
+         expect(stateOn("postgres", [id, id], [k])).toEqual(ID_GONE("id"));
          expect(stateOn("postgres", [k, id], [k, id, id])).toEqual(BOUND);
       });
 
@@ -222,10 +170,7 @@ describe("judge", () => {
       it("takes names that differ by case for one where the database does", () => {
          const [id, ID] = [col("id"), col("ID")];
          expect(stateOn("postgres", [id, ID], [id, ID])).toEqual(BOUND);
-         expect(stateOn("postgres", [id, id], [id, ID])).toEqual({
-            ...ID_GONE("id"),
-            beside: { added: ["ID"] },
-         } as ReturnType<typeof judge>);
+         expect(stateOn("postgres", [id, id], [id, ID])).toEqual(ID_GONE("id"));
          expect(stateOn("trino", [id, ID], [id, ID])).toEqual(BOUND);
          expect(stateOn("trino", [id, ID], [id])).toEqual(ID_GONE("id", "ID"));
       });
@@ -321,10 +266,7 @@ describe("judge", () => {
       expect(judge(input, undefined, NOW)).toEqual(WAITING);
       expect(judge(input, unfinished, NOW)).toEqual(WAITING);
       for (const changed of [{ identity: "b" }, { readerVersion: 2 }]) {
-         expect(judge(input, passed, { ...NOW, ...changed })).toEqual({
-            ...WAITING,
-            readBefore: true,
-         });
+         expect(judge(input, passed, { ...NOW, ...changed })).toEqual(WAITING);
       }
    });
 
@@ -386,7 +328,7 @@ describe("judge", () => {
       // Of another login, it counts for nothing.
       expect(
          judge(inputOf(ID), id("integer"), { ...NOW, identity: "b" }),
-      ).toEqual({ ...WAITING, readBefore: true });
+      ).toEqual(WAITING);
    });
 
    it("waits for a column that the last check did not look for", () => {

@@ -59,42 +59,25 @@ function readOf(types: UpstreamSchemaReading): UpstreamSchemaReading {
    return { columns, ...(dialect !== undefined && { dialect }) };
 }
 
-/** Each name that a plan may know the table by. */
-function namesOf({
-   connection: connectionName,
-   name,
-   schema,
-}: Extract<GivenInput, { kind: "table" }>): UpstreamTable[] {
-   return [name, schema?.tablePath ?? name].map((table) => ({
-      connectionName,
-      table,
-   }));
-}
-
 /** The types of `inputs`, by each name a plan may know the table by. */
 export function typesOf(inputs: readonly GivenInput[]) {
    const types = new Map<string, UpstreamSchemaReading>();
    for (const input of inputs) {
       if (input.kind !== "table" || !input.types) continue;
+      const { connection: connectionName, name, schema } = input;
       const read = readOf(input.types);
-      for (const table of namesOf(input)) {
-         types.set(upstreamTableKey(table), read);
+      for (const table of [name, schema?.tablePath ?? name]) {
+         types.set(upstreamTableKey({ connectionName, table }), read);
       }
    }
    return (table: UpstreamTable) => types.get(upstreamTableKey(table));
 }
 
-/**
- * What of `job` and `inputs` is in the version's inputs hash. The plan holds the
- * types of the tables it `asked` for alone. A start has a word on every table and a
- * capture may not, so what is said of another table is left out.
- */
+/** What of `job` and `inputs` is in the version's inputs hash. */
 export function hashedOf(
    { version, ...job }: StoredTablesJob,
    inputs: readonly GivenInput[],
-   asked: readonly UpstreamTable[],
 ): object {
-   const planned = new Set(asked.map(upstreamTableKey));
    const byContent = version?.files && !version.files.overCaps;
    return {
       ...job,
@@ -103,9 +86,7 @@ export function hashedOf(
       version: version ? { id: byContent ? null : version.id } : null,
       types: inputs
          .flatMap((input) =>
-            input.kind === "table" &&
-            input.types &&
-            namesOf(input).some((table) => planned.has(upstreamTableKey(table)))
+            input.kind === "table" && input.types
                ? [[input.connection, input.name, readOf(input.types)] as const]
                : [],
          )

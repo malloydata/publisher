@@ -12,14 +12,12 @@ What this directory does not do:
 - Compile, or decide which saves are in use or when one is deleted.
 - Keep anything that must last. Any file may be deleted at any time.
 
-The server answers each version that it holds from these files: `service/start/` writes and binds them, and
-`toServe` ([`version_to_serve.ts`](./version_to_serve.ts)) gives a package its models from them.
+Nothing serves from it yet.
 
 ## Interface
 
-**Public files:** `copy_reports.ts`, `kept_versions.ts`, `make_once.ts`, `models_in_memory.ts`,
-`save_store.ts`, `version_capture.ts`, `version_file.ts`, `version_maker.ts`, `version_reads.ts`, `version_record.ts`, `version_to_list.ts`,
-`version_to_serve.ts` and `whole_saves.ts`.
+**Public files:** `models_in_memory.ts`, `version_capture.ts`, `version_file.ts` and
+`whole_saves.ts`.
 
 - [`save_store.ts`](./save_store.ts): `SaveStore(directory)`:
    - `put(key, value)` flushes the file, then renames it into place. It throws
@@ -104,8 +102,6 @@ The server answers each version that it holds from these files: `service/start/`
   tables bound to a version (`writtenModelsOf` in `service/materialization/`), but for
   those that have a save, and answers those that got none. It asks `given` for the
   version's inputs only when one has to be compiled.
-- [`copy_reports.ts`](./copy_reports.ts): what each such model leaves unserved and why, a small save
-  of its own beside the model's, so that a bind reads it and no model.
 - [`written_saves.ts`](./written_saves.ts): the job that compiles them, each from the
   save of its file. A model that does not compile is saved with the reason.
 - [`kept_versions.ts`](./kept_versions.ts): what a start does with the versions of
@@ -113,7 +109,6 @@ The server answers each version that it holds from these files: `service/start/`
   disk after deleting what nothing lists, and gives a reason fit for callers for
   each that has none. `deleteUnlisted` deletes the files that nothing lists, only
   while no job makes a save.
-
 - [`version_capture.ts`](./version_capture.ts): `captureVersion`, the one compile
   of a version that may read its databases. The load worker makes the saves, a
   `Capture` of `service/inputs/` answers it, and the result is the contract's text or
@@ -121,17 +116,8 @@ The server answers each version that it holds from these files: `service/start/`
   stored tables asks for, and a second one plans them over those types.
   Reading may take half of the job's time. A new publish that is
   not whole is refused, and then nothing of it is to be written. `savesOver` is the
-  same with no contract; the capture itself uses it. It is here, as
+  same with no contract, for edited texts. Nothing calls it yet. It is here, as
   `service/inputs/` may not import this directory.
-
-- [`version_to_list.ts`](./version_to_list.ts): `toList(directory, saves)`, what
-  `Package.listVersion` works out a version's `listing` from, for the hook `list` of a
-  `VersionToMake`. It reads one save at a time and opens no connection.
-
-- [`version_to_serve.ts`](./version_to_serve.ts): `toServe(record, models, make)`, a
-  held version as `Package.ofVersion` reads it. Each call to `use` keeps the models
-  that it names in memory until its work ends.
-
 - [`version_file.ts`](./version_file.ts): `VersionFiles(directory)`, one file for each
   version: `put(key, version)`, and `get(key)`, which also says whose saves are
   `gone`. Its `store` lists and deletes them. `writeVersionFile` (`whole_saves.ts`)
@@ -149,8 +135,7 @@ The server answers each version that it holds from these files: `service/start/`
   Its `makes` is the server's `MakeOnce`.
 - [`version_record.ts`](./version_record.ts): `VersionRecord`, what is always in
   memory of a version: the keys of its saves, the names they export, and what is
-  bound to it (its tables, and how its sources compare strings), replaced in one
-  step. It holds no model.
+  bound to it, replaced in one step. It holds no model.
 - [`model_entry.ts`](./model_entry.ts): `ModelEntry`, one model in memory: what the
   save held, its query model, built at first use, and at most 32 copies, each counted.
   `model()` and `copy(…)` give a model that `over(runtime)` puts on a query's own
@@ -243,7 +228,6 @@ What a caller must know:
 | `version_capture.ts`   | the saves and the contract of one version, by one capture         |
 | `package_files.ts`     | the package's files, each read once                               |
 | `stored_tables_job.ts` | what the plan of the stored tables is made from                   |
-| `copy_reports.ts`      | what those models leave unserved, which a bind reads              |
 | `written_saves.ts`     | the models over a version's stored tables, each from its file     |
 | `make_once.ts`         | one compile for each key, with everyone else waiting for it       |
 | `models_in_memory.ts`  | the models in use, read one save at a time                        |
@@ -261,6 +245,6 @@ Rules that hold here:
 
 ## Where to start reading
 
-`SaveStore`, then `unpackSaveInTurns` in `save_file.ts`, then the header of
+`SaveStore`, then `unpackSave` in `save_file.ts`, then the header of
 `object_graph.ts`. `saved_models.spec.ts` saves and reads back every model of
 the example and test packages.

@@ -41,7 +41,6 @@ import {
 import { serviceOverEnvironment } from "../../../../../src/test_helpers/materialization_service_harness";
 import { writePackageFiles } from "../../../../../src/test_helpers/temp_package";
 import type { WarehouseTarget } from "./targets";
-import { heldModel } from "../../../../../src/test_helpers/spec_environment";
 
 /** Settled run statuses. */
 const TERMINAL = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
@@ -240,7 +239,7 @@ async function runQuery(
    pkg: Package,
    q: { model: string; malloy: string; givens?: Record<string, unknown> },
 ): Promise<Outcome> {
-   const model = await heldModel(pkg, q.model);
+   const model = pkg.getModel(q.model);
    if (!model) return { error: `${q.model} did not load` };
    try {
       const result = await model.runQuery(

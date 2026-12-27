@@ -20,7 +20,6 @@ import type { Package } from "../../src/service/package/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 let rootDir: string;
 let envPath: string;
@@ -74,7 +73,7 @@ async function run(
    query: string,
    options: { includeHidden?: boolean; givens?: Record<string, unknown> } = {},
 ) {
-   const model = await heldModel(pkg, modelPath);
+   const model = pkg.getModel(modelPath);
    if (!model) throw new Error(`${modelPath} did not load`);
    return model.runQuery(
       unrecordedAudit(),
@@ -109,13 +108,15 @@ async function buildRollups(pkg: Package): Promise<string> {
       `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
    );
    // As every server bind commits, with what read admission looks up.
-   await bindTables(pkg, {
-      [ids[0]]: {
-         tableName: "built_rollup",
-         connectionName: "duckdb",
-         contract: contractFor(),
-      },
-   } as never);
+   await pkg.materialization().bindCompiled({
+      database: {
+         [ids[0]]: {
+            tableName: "built_rollup",
+            connectionName: "duckdb",
+            contract: contractFor(),
+         },
+      } as never,
+   });
    return ids[0];
 }
 
@@ -240,13 +241,15 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
       "duck",
    )) as DuckDBConnection;
    await connection.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`);
-   await bindTables(pkg, {
-      [entry.sourceEntityId]: {
-         tableName: table,
-         connectionName: "duck",
-         contract: contractFor(),
-      },
-   } as never);
+   await pkg.materialization().bindCompiled({
+      database: {
+         [entry.sourceEntityId]: {
+            tableName: table,
+            connectionName: "duck",
+            contract: contractFor(),
+         },
+      } as never,
+   });
    return entry.sourceEntityId;
 }
 
@@ -377,7 +380,7 @@ async function buildAll(pkg: Package): Promise<void> {
          connectionName: "duckdb",
       };
    }
-   await bindTables(pkg, database as never);
+   await pkg.materialization().bindCompiled({ database: database as never });
 }
 
 describe("the verdicts and path report agree on one package", () => {

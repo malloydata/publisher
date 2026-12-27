@@ -194,7 +194,7 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       const missing = await put(ENV, PKG, "1.0.0", {
          contractLocation: path.join(root, "env", "no-such-contract.json"),
       });
-      expect(missing.body.message).toContain("No contract could be read at");
+      expect(missing.body.message).toContain("No contract at");
       expect(missing.status).toBe(424);
       expect(missing.body.reason).toBe("CONTRACT_UNREADABLE");
       const outside = await put(ENV, PKG, "1.0.0", {
@@ -210,15 +210,13 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       expect(JSON.stringify(link.body)).not.toContain("s3cr3t");
    });
 
-   it("reads a link only under an allowed root, also with a contractHash, and minds no contractHash alone", async () => {
+   it("takes a contractHash and checks none: with a signed link it binds as if no contract were named", async () => {
       await publish("1.0.0");
-      const link = await put(ENV, PKG, "1.0.0", {
+      const bound = await put(ENV, PKG, "1.0.0", {
          contractLocation: "https://h.test/c.json?sig=s3cr3t",
          contractHash: "not the hash",
       });
-      expect(link.status).toBe(424);
-      expect(link.body.reason).toBe("CONTRACT_LOCATION_NOT_ALLOWED");
-      expect(JSON.stringify(link.body)).not.toContain("s3cr3t");
+      expect(bound.status).toBe(200);
       const alone = await put(ENV, PKG, "1.0.0", { contractHash: 7 });
       expect(alone.status).toBe(200);
       const unread = await put(ENV, PKG, "1.0.0", {
@@ -333,12 +331,6 @@ describe("every version route names a package held nowhere", () => {
 describe("GET …/versions/{v}/contract on a held version with no contract", () => {
    it("stays a 404 with no reason", async () => {
       await publish("1.0.0");
-      // Its contract is in no store, so a server that starts now has none.
-      await env.closeAllConnections();
-      env = await Environment.create(ENV, path.join(root, "env"), []);
-      env.bindVersions(createDuckDBRepository(db), ENV_ID, {
-         downloaderFor: () => async () => {},
-      });
       const res = await request(app()).get(
          `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0/contract`,
       );

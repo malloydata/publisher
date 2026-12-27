@@ -44,7 +44,6 @@ import type { Package } from "../../src/service/package/package";
 import { lastRunStatementText } from "../../src/service/core/query_text";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 /** The guard logs its reason under one of these: the inherited-filter walk, or a grafted gate's proof. */
 const DENY_MESSAGES = [
@@ -232,7 +231,7 @@ async function serve(
          files,
          async ({ env, pkg }) => {
             const ran = await withDenialSpy(async () => {
-               const r = await (await heldModel(pkg, "index.malloy"))!.runQuery(
+               const r = await pkg.getModel("index.malloy")!.runQuery(
                   unrecordedAudit(),
                   {
                      queryName: namedQuery,
@@ -300,14 +299,13 @@ async function serveCell(id: string, notebook: string): Promise<Outcome> {
          { "nb.malloynb": notebook },
          async ({ pkg }) =>
             withDenialSpy(async () => {
-               const r = await (await heldModel(pkg, "nb.malloynb"))!.runQuery(
-                  unrecordedAudit(),
-                  {
+               const r = await pkg
+                  .getModel("nb.malloynb")!
+                  .runQuery(unrecordedAudit(), {
                      query: cellQuery(notebook, 1),
                      filterParams: {},
                      givens: {},
-                  },
-               );
+                  });
                return {
                   kind: "SERVED",
                   detail: firstCellValue(r.compactResult),
@@ -1099,7 +1097,7 @@ ${BASE}`,
       const id = "I5-caller-where-before-dim-bypass";
       const outcome = await withPackage({ "index.malloy": BASE }, ({ pkg }) =>
          withDenialSpy(async () => {
-            const r = await (await heldModel(pkg, "index.malloy"))!.runQuery(
+            const r = await pkg.getModel("index.malloy")!.runQuery(
                unrecordedAudit(),
                {
                   query: CALLER_Z,

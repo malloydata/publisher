@@ -51,7 +51,6 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../../src/test_helpers/temp_storage";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
@@ -176,7 +175,7 @@ for (const [shape, deals] of Object.entries(SHAPES)) {
 
          async function ask(model: string, malloy: string): Promise<Answer> {
             const pkg = await env!.getPackage(parsePackageName(PKG), false);
-            const m = await heldModel(pkg, model);
+            const m = pkg.getModel(model);
             if (!m) throw new Error(`${model} did not load`);
             const result = await m.runQuery(
                unrecordedAudit(),
@@ -366,10 +365,9 @@ for (const [shape, deals] of Object.entries(SHAPES)) {
 
          it("leaves no join out of the served copy", async () => {
             const pkg = await env!.getPackage(parsePackageName(PKG), false);
-            const problems = (await (await heldModel(
-               pkg,
-               "deals.malloy",
-            ))!.servedCopyProblems()) as {
+            const problems = (await pkg
+               .getModel("deals.malloy")!
+               .servedCopyProblems()) as {
                sourceName?: string;
                reason: string;
             }[];

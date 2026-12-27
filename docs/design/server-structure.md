@@ -216,7 +216,8 @@ bounded context of its own (the admin server; the application layer), and `catal
 - **10 import nothing relative** and are placed by hand: `access_record_audit`, `gate_load_warnings` →
   `governance/`; `annotation_route_ratchet` → `core/annotations/`; `malloy_text_ratchet` → `core/`;
   `drill_probe` → `query/`; `duckdb_instance_isolation` →
-  `duckdb/`; `exports_probe` → `model/`; `latest_moved_listeners` → `environment/`.
+  `duckdb/`; `exports_probe` → `model/`; `latest_moved_listeners` → `environment/`;
+  `reload_all_models_callers_ratchet` → `package/`.
 - Specs that test across many modules through the HTTP or MCP surface belong in `tests/`; none is
   moved there in this push.
 

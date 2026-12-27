@@ -47,7 +47,6 @@ describe("createMainApp", () => {
          "<anonymous>", // legacy package name (URL)
          "route /health",
          "<anonymous>", // rate limit
-         "startingGuard", // the data apps
          "route /sdk",
          "route /environments",
          "corsMiddleware",
@@ -55,7 +54,6 @@ describe("createMainApp", () => {
          "jsonParser",
          "<anonymous>", // legacy package name (body)
          "drainingGuard",
-         "startingGuard",
          "<api routes>",
          "refuseBadBody", // the manifest PUT's body-parse 400 (INVALID_REQUEST)
          "<api routes>",

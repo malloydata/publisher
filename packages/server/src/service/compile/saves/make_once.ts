@@ -47,7 +47,13 @@ const READ_AGAIN_AFTER_MS = [50, 500];
 export class MakeOnce {
    private readonly making = new Map<string, Promise<void>>();
 
-   constructor(private readonly saves: Pick<SaveStore, "get">) {}
+   constructor(private readonly saves: Pick<SaveStore, "has" | "get">) {}
+
+   /** Return once there is a save of `key`. A save that is there is not read. */
+   async ensure(key: string, make: Make): Promise<void> {
+      if (await steadily(() => this.saves.has(key))) return;
+      await this.once(key, make);
+   }
 
    /** What is saved for `key`, from the store also when it was made just now. */
    async read(key: string, make: Make): Promise<Unpacked> {

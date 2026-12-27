@@ -29,9 +29,6 @@ import {
 } from "../materialization/package_materialization";
 import { MATERIALIZATION_UNREACHABLE_CODE } from "../materialization/serve/serve_verdict";
 import { recordConnectionsAsForTests } from "./connection_type";
-import { boundTo } from "../../test_helpers/spec_environment";
-import type { Model } from "../package/model";
-import type { Package } from "../package/package";
 import { contractFor } from "../../test_helpers/contract_fixture";
 
 // The package sandbox stands in for a warehouse in these fixtures.
@@ -70,19 +67,6 @@ function byName<T extends { sourceName: string }>(
    verdicts: T[],
 ): Record<string, T> {
    return Object.fromEntries(verdicts.map((v) => [v.sourceName, v]));
-}
-
-/** What finds the entry points of `pkg`, and its models of `files`. */
-function entryPointsOf(pkg: Package, files: readonly string[]) {
-   const { verdicts } = pkg.materialization() as unknown as {
-      verdicts: {
-         host: { versionTables(): object; models(): Map<string, Model> };
-         ofModels(): { index: unknown };
-         buildEntryPointIndex(models: Map<string, Model>): unknown;
-      };
-   };
-   const models = new Map(files.map((file) => [file, pkg.getModel(file)!]));
-   return { verdicts, models };
 }
 
 describe("a package's serve verdicts", () => {
@@ -137,17 +121,18 @@ describe("a package's serve verdicts", () => {
          "empty.malloynb": "",
          "notes.malloynb": ">>>markdown\n# Notes\nProse only.\n",
       });
-      const { verdicts, models } = entryPointsOf(loaded.pkg, [
-         "orders.malloy",
-         "empty.malloynb",
-         "notes.malloynb",
-      ]);
-      // Neither notebook has a model definition. Neither may leave the whole
-      // index unknown, which silences `unreachable` and the gate check: not
-      // when it is read from the version's file, nor from the models that a
-      // dry run has.
-      expect(verdicts.ofModels().index).toBeDefined();
-      expect(verdicts.buildEntryPointIndex(models)).toBeDefined();
+      const models = (loaded.pkg as unknown as { models: Map<string, object> })
+         .models;
+      const verdicts = (
+         loaded.pkg.materialization() as unknown as {
+            verdicts: {
+               entryPointIndex(models: Map<string, object>): unknown;
+            };
+         }
+      ).verdicts;
+      // Neither notebook has a model definition. Before, either one left the
+      // whole index unknown, which silences `unreachable` and the gate check.
+      expect(verdicts.entryPointIndex(models)).toBeDefined();
       expect(
          loaded.pkg
             .materialization()
@@ -164,10 +149,8 @@ describe("a package's serve verdicts", () => {
          "orders.malloy": ORDERS,
          "empty.malloynb": "",
       });
-      const { verdicts, models } = entryPointsOf(loaded.pkg, [
-         "orders.malloy",
-         "empty.malloynb",
-      ]);
+      const models = (loaded.pkg as unknown as { models: Map<string, object> })
+         .models;
       // A load refuses a model that does not compile, so stand one in: a
       // placeholder a failed reload leaves has no definition and names
       // nothing, as an empty notebook does, but carries its error.
@@ -175,30 +158,21 @@ describe("a package's serve verdicts", () => {
       const failed = spyOn(placeholder, "getCompilationError").mockReturnValue(
          new Error("did not compile"),
       );
-      const undefinedYet = spyOn(placeholder, "getModelDef").mockReturnValue(
-         undefined,
-      );
+      const verdicts = (
+         loaded.pkg.materialization() as unknown as {
+            verdicts: {
+               buildEntryPointIndex(models: Map<string, object>): unknown;
+            };
+         }
+      ).verdicts;
       try {
          // Unknown, not empty: a source it might reach is never called
          // unreachable on its account.
          expect(verdicts.buildEntryPointIndex(models)).toBeUndefined();
       } finally {
          failed.mockRestore();
-         undefinedYet.mockRestore();
       }
       expect(verdicts.buildEntryPointIndex(models)).toBeDefined();
-      // The same of a version whose file has no model of a file of it.
-      const { host } = verdicts;
-      const tables = host.versionTables();
-      const unread = spyOn(host, "versionTables").mockReturnValue({
-         ...tables,
-         readable: () => false,
-      });
-      try {
-         expect(verdicts.ofModels().index).toBeUndefined();
-      } finally {
-         unread.mockRestore();
-      }
    });
 
    it("reaches a source only an exported query-source or join reads", async () => {
@@ -342,24 +316,29 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
       });
    });
 
-   // GET …/status reads the verdicts on every poll, so a read of them takes no
-   // model from disk.
-   it("reads the verdicts with no model, however often they are read", async () => {
+   // GET …/status reads the verdicts on every poll: the entry-point walk is
+   // done once per load, not once per read.
+   it("walks the entry points once per load, however often the verdicts are read", async () => {
       loaded = await loadTempPackage({
          "orders.malloy": ORDERS,
          "index.malloy": `import "orders.malloy"\nexport { orders_public }\n`,
       });
-      const { verdicts } = entryPointsOf(loaded.pkg, []);
-      const models = spyOn(verdicts.host, "models");
+      const first = loaded.pkg.materialization().serveVerdicts();
+      const models = [
+         ...(
+            loaded.pkg as unknown as { models: Map<string, object> }
+         ).models.values(),
+      ];
+      const spies = models.map((model) =>
+         spyOn(model as { getModelDef(): unknown }, "getModelDef"),
+      );
       try {
-         const first = loaded.pkg.materialization().serveVerdicts();
-         expect(first.map((v) => v.sourceName)).toEqual(["orders", "staging"]);
          for (let i = 0; i < 3; i++) {
             expect(loaded.pkg.materialization().serveVerdicts()).toEqual(first);
          }
-         expect(models).not.toHaveBeenCalled();
+         for (const spy of spies) expect(spy).not.toHaveBeenCalled();
       } finally {
-         models.mockRestore();
+         for (const spy of spies) spy.mockRestore();
       }
    });
 
@@ -370,18 +349,16 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          (s) => s.name === "orders",
       );
       expect(orders).toBeDefined();
-      const duckdb = await loaded.pkg.getMalloyConnection("duckdb");
-      await duckdb.runSQL(
-         "CREATE TABLE orders_t AS SELECT 1 AS id, 'east' AS region, 10 AS amount",
-      );
-      const bound = await boundTo(loaded.pkg, {
-         [orders!.sourceEntityId]: {
-            tableName: "orders_t",
-            connectionName: "duckdb",
-            contract: contractFor(),
+      await loaded.pkg.materialization().bindCompiled({
+         database: {
+            [orders!.sourceEntityId]: {
+               tableName: "orders_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+            },
          },
       });
-      const verdicts = byName(bound.materialization().serveVerdicts());
+      const verdicts = byName(loaded.pkg.materialization().serveVerdicts());
       expect(verdicts.orders.verdict).toBe("serves");
       expect(verdicts.staging.verdict).toBe("awaiting_build");
    });

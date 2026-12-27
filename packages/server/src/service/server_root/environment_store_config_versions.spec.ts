@@ -114,46 +114,6 @@ async function versionsOf(s: EnvironmentStore, packageName: string) {
 }
 
 describe("configured packages", () => {
-   it.each([
-      ["one at a time by default", undefined, 1],
-      ["as many at once as the server has load workers", "2", 2],
-   ])("are published %s", async (_, workers, atOnce) => {
-      if (workers) env.PUBLISHER_PACKAGE_LOAD_WORKERS = workers;
-      const names = ["one", "two", "three"];
-      configure(
-         names.map((name) => ({ name, location: source(name, "1.0.0") })),
-      );
-      const { publish } = VersionService.prototype;
-      let now = 0;
-      let most = 0;
-      const publishes = spyOn(
-         VersionService.prototype,
-         "publish",
-      ).mockImplementation(async function (
-         this: VersionService<never>,
-         ...given: Parameters<typeof publish>
-      ) {
-         most = Math.max(most, ++now);
-         try {
-            return await publish.apply(this, given);
-         } finally {
-            now--;
-         }
-      } as never);
-      try {
-         const started = await openStore();
-         expect(most).toBe(atOnce);
-         for (const name of names) {
-            expect(await versionsOf(started, name)).toEqual({
-               latest: "1.0.0",
-               ids: ["1.0.0"],
-            });
-         }
-      } finally {
-         publishes.mockRestore();
-      }
-   });
-
    it("publishes each as the version its publisher.json declares, and restores it on a later boot", async () => {
       configure([{ name: "sales", location: source("sales", "1.2.0") }]);
 

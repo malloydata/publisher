@@ -39,7 +39,6 @@ import {
    type Row,
 } from "./harness";
 import { serviceOverEnvironment } from "../../../src/test_helpers/materialization_service_harness";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -174,11 +173,13 @@ function entries(m: Materialization): Entry[] {
 
 /** The package's answer to `query`, as rows. */
 async function ask(f: ServiceFixture, query: string): Promise<Row[]> {
-   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
-      unrecordedAudit(),
-      { query } as never,
-      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-   );
+   const result = await f.pkg
+      .getModel("m.malloy")!
+      .runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
    return result.compactResult as Row[];
 }
 
@@ -187,11 +188,13 @@ async function servedBy(
    f: ServiceFixture,
    query: string,
 ): Promise<{ kind?: string; via?: string }> {
-   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
-      unrecordedAudit(),
-      { query } as never,
-      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-   );
+   const result = await f.pkg
+      .getModel("m.malloy")!
+      .runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
    return {
       kind: result.path?.servedBy?.kind,
       via: result.path?.servedBy?.via,

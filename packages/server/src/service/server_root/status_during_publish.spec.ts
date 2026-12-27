@@ -172,14 +172,14 @@ describe("/status while a version is published", () => {
       // in flight.
       const compile = gate();
       const internals = environment as unknown as {
-         prepareVersion: (...args: unknown[]) => Promise<unknown>;
+         loadVersionPackage: (...args: unknown[]) => Promise<unknown>;
       };
-      const prepareVersion = internals.prepareVersion.bind(environment);
+      const loadVersionPackage = internals.loadVersionPackage.bind(environment);
       const compiling = gate();
-      internals.prepareVersion = async (...args: unknown[]) => {
+      internals.loadVersionPackage = async (...args: unknown[]) => {
          compiling.open();
          await compile.wait;
-         return prepareVersion(...args);
+         return loadVersionPackage(...args);
       };
       const { held, reached } = holdCommits(versions);
 

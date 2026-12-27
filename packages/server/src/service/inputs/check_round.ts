@@ -12,7 +12,7 @@ import type { InputName } from "./read_inputs";
 export const inputOf = ({ kind, asked }: InputName): string =>
    `${kind}:${asked}`;
 
-export const columnKey = ({ name, nativeType }: NeededColumn): string =>
+const columnKey = ({ name, nativeType }: NeededColumn): string =>
    JSON.stringify([name, nativeType]);
 
 /**

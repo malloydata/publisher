@@ -426,7 +426,6 @@ describe("which connections are metered", () => {
                      abortSignal: undefined,
                      maxRows: 10,
                      queryMetadata: () => undefined,
-                     shown: async ({ sql }: { sql: string }) => sql,
                      usage: {
                         source: (n: string) =>
                            n === "sales"
@@ -468,7 +467,6 @@ describe("which connections are metered", () => {
                   abortSignal: undefined,
                   maxRows: 10,
                   queryMetadata: () => undefined,
-                  shown: async ({ sql }: { sql: string }) => sql,
                   usage: {
                      source: () => {
                         throw new Error("lookup failed");

@@ -17,9 +17,7 @@ const SQL_QUERY = 'run: duckdb.sql("SELECT 2 AS two") -> { select: two }';
 let connection: DuckDBConnection;
 beforeAll(async () => {
    connection = new DuckDBConnection("duckdb", ":memory:");
-   await connection.runSQL(
-      "CREATE OR REPLACE TABLE t AS SELECT 1 AS id, 'a' AS name",
-   );
+   await connection.runSQL("CREATE TABLE t AS SELECT 1 AS id, 'a' AS name");
 });
 afterAll(() => connection.close());
 

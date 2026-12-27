@@ -40,6 +40,7 @@ import {
    type LoadPackageJob,
    type LoadPackageOutcome,
 } from "./load/package_load_pool";
+import { PackageLoadProtocolError } from "./load/protocol_decode";
 import { expectWarning } from "../../test_helpers/expect_warning";
 import { servingIdentityOutcome } from "../../test_helpers/serving_identity";
 import { fakeOf } from "../../test_helpers/store_fakes";
@@ -52,7 +53,7 @@ import {
    type CompileSourceHost,
 } from "../compile/compile_source";
 import type { PackageLookup } from "../server_root/environment_ports";
-import { servedFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "./load_package";
 import { Package } from "./package";
 import {
    boundedDeclaration,
@@ -64,7 +65,6 @@ import {
    SKILL_MD as HOSTILE_SKILL_MD,
    writeSkill as writeHostileSkill,
 } from "../skills/__fixtures__/skill-directory/fixture";
-import { readPackageMetadata } from "./load/package_metadata";
 import {
    readPackageWorkflows,
    SKILL_FILE_SKIPPED,
@@ -73,6 +73,7 @@ import {
    SKILL_SETS_NOT_SERVED,
    SKILLS_PER_SET_MAX,
    workflowFileServed,
+   workflowsToWire,
 } from "../skills/package_workflows";
 import { restoredSpies } from "../../test_helpers/restored_spies";
 
@@ -161,18 +162,13 @@ describe("package workflows", () => {
       );
    }
 
-   /** What answers once the package that `load` gave last is reloaded. */
-   let reload: () => Promise<Package>;
-   const load = async () => {
-      const served = await servedFromFolder({
+   const load = () =>
+      packageFromFolder({
          environmentName: "env",
          packageName: "pkg",
          packagePath: dir,
          connections: malloyConfig,
       });
-      ({ reload } = served);
-      return served.pkg;
-   };
 
    /** A skill set's file as the tests that are not about a changed file expect it: served, or not served at all. */
    const fileOf = async (pkg: Package, skillSet: string, file: string) => {
@@ -382,9 +378,9 @@ describe("package workflows", () => {
       "finishes a reload whose %s value is nested past the stack",
       async (key) => {
          manifest({ workflows: { analyst: analyst() } });
-         let pkg = await load();
+         const pkg = await load();
          writeDeepDeclaration(key);
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(pkg.listWorkflows()).toEqual([]);
          expect(pkg.getSourceContentSha()).toMatch(/^[0-9a-f]{64}$/);
       },
@@ -540,7 +536,7 @@ describe("package workflows", () => {
    describe("reload and metadata PATCH", () => {
       it("picks up a workflow edit on reload and re-pins the sha", async () => {
          manifest({ workflows: { analyst: analyst() } });
-         let pkg = await load();
+         const pkg = await load();
          const before = pkg.getSourceContentSha();
          const beforeDefinition =
             pkg.getWorkflow("analyst")!.source.definitionSha;
@@ -549,7 +545,7 @@ describe("package workflows", () => {
          manifest({
             workflows: { analyst: analyst(), other: other() },
          });
-         pkg = await reload();
+         await pkg.reloadAllModels({});
 
          expect(pkg.getWorkflow("analyst")!.instructions).toBe("after reload");
          expect(pkg.getWorkflow("analyst")!.source.definitionSha).not.toBe(
@@ -564,14 +560,14 @@ describe("package workflows", () => {
 
       it("finishes a reload, with a warn finding, when a skill's frontmatter is not valid YAML", async () => {
          manifest({ workflows: { analyst: analyst() } });
-         let pkg = await load();
+         const pkg = await load();
          const before = pkg.getSourceContentSha();
 
          write(
             `${MAIN}/odd/SKILL.md`,
             "---\nname: odd\ndescription: Use when: x\n---\n\nbody\n",
          );
-         pkg = await reload();
+         await pkg.reloadAllModels({});
 
          expect(
             pkg
@@ -613,9 +609,9 @@ describe("package workflows", () => {
 
       it("drops a workflow on reload when the manifest removes it", async () => {
          manifest({ workflows: { analyst: analyst() } });
-         let pkg = await load();
+         const pkg = await load();
          manifest({});
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(pkg.listWorkflows()).toEqual([]);
       });
 
@@ -668,10 +664,10 @@ describe("package workflows", () => {
 
       it("follow a reload", async () => {
          manifest({ skillSets: { default: { path: MAIN } } });
-         let pkg = await load();
+         const pkg = await load();
          expect(skillsOf(pkg)).toEqual(["conventions"]);
          manifest({ workflows: { other: other() } });
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(skillsOf(pkg)).toEqual([]);
       });
    });
@@ -797,7 +793,7 @@ describe("package workflows", () => {
 
       it("warns of an agents key, with its code, and counts the package once per load", async () => {
          manifest({ agents: { analyst: analyst() } });
-         let pkg = await load();
+         const pkg = await load();
          expect(pkg.listWorkflows()).toEqual([]);
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter(
@@ -812,7 +808,7 @@ describe("package workflows", () => {
             },
          ]);
          expect(await used("agents")).toBe(1);
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(await used("agents")).toBe(2);
       });
 
@@ -822,7 +818,7 @@ describe("package workflows", () => {
             "---\nname: old\ndescription: d\n---\n\nbody\n",
          );
          manifest({ workflows: { analyst: analyst() } });
-         let pkg = await load();
+         const pkg = await load();
          expect(pkg.defaultSkills().skills).toEqual([]);
          expect(
             (pkg.getPackageMetadata().warnings ?? []).filter(
@@ -837,7 +833,7 @@ describe("package workflows", () => {
             },
          ]);
          expect(await used("skills_dir")).toBe(1);
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(await used("skills_dir")).toBe(2);
       });
 
@@ -1237,12 +1233,12 @@ describe("package workflows", () => {
 
       it("moves definitionSha and the content sha when an asset changes", async () => {
          write(`${ASSETS}/index.html`, "one");
-         let pkg = await load();
+         const pkg = await load();
          const definition = pkg.getWorkflow("analyst")!.source.definitionSha;
          const content = pkg.getSourceContentSha();
 
          write(`${ASSETS}/index.html`, "two");
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(pkg.getWorkflow("analyst")!.source.definitionSha).not.toBe(
             definition,
          );
@@ -1296,22 +1292,22 @@ describe("package workflows", () => {
          );
          write(`${MAIN}/top/scripts/run.py`, "print(1)");
          write(`${MAIN}/top/scripts/run_test.py`, "assert True");
-         let pkg = await load();
+         const pkg = await load();
          const base = pkg.getSourceContentSha();
 
          write(`${MAIN}/top/scripts/run.py`, "print(2)");
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          const edited = pkg.getSourceContentSha();
          expect(edited).not.toBe(base);
 
          // Ignored by nothing yet, so editing the test file moves the hash;
          // once ignored, it no longer does.
          write(`${MAIN}/top/.skillignore`, "*_test.py\n");
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          const ignored = pkg.getSourceContentSha();
          expect(ignored).not.toBe(edited);
          write(`${MAIN}/top/scripts/run_test.py`, "assert False");
-         pkg = await reload();
+         await pkg.reloadAllModels({});
          expect(pkg.getSourceContentSha()).toBe(ignored);
       });
 
@@ -1406,10 +1402,8 @@ describe("package workflows", () => {
             await hold.reached;
             // A skill file, which a reload installs as it reads it.
             write(`${ASSETS}/other.html`, "<h1>new</h1>");
-            const reloaded = await reload();
-            expect(reloaded.getSourceContentSha()).not.toBe(
-               began.sourceContentSha,
-            );
+            await pkg.reloadAllModels({});
+            expect(pkg.getSourceContentSha()).not.toBe(began.sourceContentSha);
             hold.release();
             expect(await pending).toMatchObject({
                file_contents: "<h1>hi</h1>",
@@ -1797,6 +1791,31 @@ describe("package workflows", () => {
          }
       }
 
+      /** Sends the worker the bundled skill names a test gives it, in place of the real ones. */
+      class NamingPool extends PackageLoadPool {
+         names: readonly string[] = [];
+         override loadPackage(request: LoadPackageJob) {
+            return super.loadPackage(
+               request.readWorkflows
+                  ? {
+                       ...request,
+                       readWorkflows: { bundledSkillNames: this.names },
+                    }
+                  : request,
+            );
+         }
+      }
+
+      /** Lets a test change what the worker answered, as a worker that left something out would. */
+      class TamperingPool extends PackageLoadPool {
+         tamper?: (outcome: LoadPackageOutcome) => void;
+         override async loadPackage(request: LoadPackageJob) {
+            const outcome = await super.loadPackage(request);
+            this.tamper?.(outcome);
+            return outcome;
+         }
+      }
+
       const usePool = (pool: PackageLoadPool) =>
          __setPackageLoadPoolForTests(pool);
 
@@ -1813,6 +1832,20 @@ describe("package workflows", () => {
          });
 
          const readsWorkflows = () => pool.requests.map((j) => j.readWorkflows);
+         const asked = { bundledSkillNames: BUNDLED_SKILL_NAMES };
+
+         it("asks on a create and on a reload, with the bundled skill names, and not for a build plan refresh", async () => {
+            const pkg = await load();
+            expect(readsWorkflows()).toEqual([asked]);
+            await pkg.reloadAllModels({});
+            expect(readsWorkflows()).toEqual([asked, asked]);
+            pool.requests.length = 0;
+            pkg.markBuildPlanStale();
+            await pkg.refreshBuildPlan();
+            expect(pool.requests).toHaveLength(1);
+            expect(pool.requests[0]!.computeBuildPlan).toBe(true);
+            expect(readsWorkflows()).toEqual([undefined]);
+         });
 
          it("does not ask for a compile, which serves nothing", async () => {
             const pkg = await load();
@@ -2055,23 +2088,24 @@ describe("package workflows", () => {
             expect(clash(await load())).toEqual([]);
          });
 
-         it("reads a clash against the names it is given, never a catalog of its own", async () => {
+         it("reads a clash against the names the worker is sent, never a catalog of its own", async () => {
             const bundled = BUNDLED_SKILL_NAMES[0]!;
             write(
                `${MAIN}/${bundled}/SKILL.md`,
                `---\nname: ${bundled}\ndescription: d\n---\n\nbody\n`,
             );
             manifest({ workflows: { analyst: analyst() } });
-            const clashes = async (bundledSkillNames: readonly string[]) =>
-               JSON.stringify(
-                  (
-                     await readPackageMetadata(dir, ["model.malloy"], {
-                        bundledSkillNames,
-                     })
-                  ).workflowsRead,
-               ).includes("is named like a bundled skill");
-            expect(await clashes([])).toBe(false);
-            expect(await clashes([bundled])).toBe(true);
+            const pool = new NamingPool(1);
+            await usePool(pool);
+            const clashes = async () =>
+               (await load())
+                  .getPackageMetadata()
+                  .warnings?.filter((w) =>
+                     w.message?.includes("is named like a bundled skill"),
+                  ) ?? [];
+            expect(await clashes()).toEqual([]);
+            pool.names = [bundled];
+            expect(await clashes()).toHaveLength(1);
          });
 
          it("hands nothing to the main thread's disk: adopting reads no file", async () => {
@@ -2101,6 +2135,46 @@ describe("package workflows", () => {
                for (const spy of reads) spy.mockRestore();
             }
             expect(pkg.getSourceContentSha()).toMatch(/^[0-9a-f]{64}$/);
+         });
+
+         it("reports a dry run's workflow warnings and unread skills/ without counting them", async () => {
+            const harness = await startMetricsHarness();
+            resetDeprecatedUsageMetricsForTest();
+            try {
+               write(
+                  "skills/old/SKILL.md",
+                  "---\nname: old\ndescription: d\n---\n\nbody\n",
+               );
+               manifest({
+                  workflows: {
+                     analyst: analyst(),
+                     refused: { surprise: 1 },
+                  },
+               });
+               const pkg = await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: dir,
+                  connections: malloyConfig,
+                  dryRun: true,
+               });
+               const warnings = pkg.getPackageMetadata().warnings ?? [];
+               expect(warnings.map((w) => w.code)).toContain(
+                  "package-skills-dir-not-read",
+               );
+               expect(warnings.map((w) => w.message).join("\n")).toContain(
+                  "Workflow 'refused' is not served",
+               );
+               expect(
+                  await harness.collectCounter(
+                     "publisher_deprecated_usage_total",
+                     { feature: "skills_dir" },
+                  ),
+               ).toBe(0);
+            } finally {
+               resetDeprecatedUsageMetricsForTest();
+               await harness.shutdown();
+            }
          });
       });
 
@@ -2172,6 +2246,25 @@ describe("package workflows", () => {
                   skillSet: "broken",
                   code: "skill-set-not-served",
                });
+            } finally {
+               warn.mockRestore();
+            }
+         });
+
+         it("is not written for a dry run, which adopts the same walk", async () => {
+            manifest({
+               workflows: { analyst: analyst(), refused: { surprise: 1 } },
+            });
+            const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+            try {
+               await packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: dir,
+                  connections: malloyConfig,
+                  dryRun: true,
+               });
+               expect(refusalLogs(warn)).toEqual([]);
             } finally {
                warn.mockRestore();
             }
@@ -2492,12 +2585,12 @@ describe("package workflows", () => {
          it.skipIf(isRoot || isWindows)(
             "serves its workflows again once the folder can be read and the package reloads",
             unreadable(async () => {
-               let pkg = await load();
+               const pkg = await load();
                expect(() => pkg.listWorkflows()).toThrow(
                   SkillSetsUnavailableError,
                );
                fs.chmodSync(path.join(dir, HIDDEN), 0o755);
-               pkg = await reload();
+               await pkg.reloadAllModels({});
                expect(pkg.listWorkflows().map((w) => w.name)).toEqual([
                   "analyst",
                ]);
@@ -2508,15 +2601,28 @@ describe("package workflows", () => {
       describe("a notebook in the package", () => {
          const NOTEBOOK =
             '>>>markdown\n# Notes\n>>>malloy\nrun: duckdb.sql("select 1 as id")\n';
-         beforeEach(() => {
+         let pool: TamperingPool;
+         let outcome: LoadPackageOutcome | undefined;
+         beforeEach(async () => {
+            pool = new TamperingPool(1);
+            pool.tamper = (o) => {
+               outcome = o;
+            };
+            outcome = undefined;
+            await usePool(pool);
             manifest({ skillSets: undefined });
             write("nb.malloynb", NOTEBOOK);
          });
 
-         it("hashes into the source pin", async () => {
+         it("hashes into the source pin without joining the digests that keep a last good model serving", async () => {
             const pkg = await load();
-            // Over the model and the notebook, which declare nothing else.
-            expect(pkg.getSourceContentSha()).toBe(
+            expect(
+               Object.keys(outcome!.fileDigests!).some((url) =>
+                  url.endsWith("nb.malloynb"),
+               ),
+            ).toBe(false);
+            // The worker ships the one hash, over the model and the notebook, which declare nothing else.
+            expect(outcome!.sourceContentSha).toBe(
                computeSourceContentSha(
                   new Map([
                      [
@@ -2532,6 +2638,11 @@ describe("package workflows", () => {
                   ]),
                ),
             );
+            const compiledFrom = (
+               pkg as unknown as { compiledFrom: Map<string, unknown> }
+            ).compiledFrom;
+            expect(compiledFrom.has("nb.malloynb")).toBe(false);
+            expect(compiledFrom.has("model.malloy")).toBe(true);
             const before = pkg.getSourceContentSha();
             write("nb.malloynb", `${NOTEBOOK}\n`);
             expect((await load()).getSourceContentSha()).not.toBe(before);
@@ -2692,29 +2803,30 @@ describe("package workflows", () => {
       });
 
       describe("a walk over a package path that no longer resolves", () => {
-         /** The package, with what a walk reads when `realpath` of its folder fails. */
-         async function unresolved(): Promise<Package> {
+         let pool: TamperingPool;
+         beforeEach(async () => {
+            pool = new TamperingPool(1);
+            await usePool(pool);
             manifest({ workflows: { analyst: analyst() } });
-            const pkg = await load();
-            (
-               pkg as unknown as {
-                  adoptOutcomeMetadata: (o: LoadPackageOutcome) => void;
-               }
-            ).adoptOutcomeMetadata(
-               servingIdentityOutcome(
-                  path.join(dir, "gone"),
-                  {
-                     skillSets: HOUSE_SET,
-                     workflows: { analyst: analyst() },
-                  },
-                  [],
-               ),
-            );
-            return pkg;
-         }
+            // What the worker ships when `realpath` of the package fails, made by the same reader.
+            pool.tamper = (o) => {
+               o.packageMetadata.workflowsRead = {
+                  walk: workflowsToWire(
+                     readPackageWorkflows(
+                        path.join(dir, "gone"),
+                        {
+                           skillSets: HOUSE_SET,
+                           workflows: { analyst: analyst() },
+                        },
+                        [],
+                     ),
+                  ),
+               };
+            };
+         });
 
          it("answers every set and workflow read 409, never 404, though the set it names is not on disk, and a name never declared 404", async () => {
-            const pkg = await unresolved();
+            const pkg = await load();
             expect(pkg.getModelPaths()).toEqual(["model.malloy"]);
             const controller = new SkillController(storeFor(pkg));
             for (const call of [
@@ -2748,7 +2860,7 @@ describe("package workflows", () => {
          });
 
          it("answers get_workflow and get_skill_set with the reason as a tool error", async () => {
-            const pkg = await unresolved();
+            const pkg = await load();
             const scopes = [{ environment: "env", package: "pkg" }];
             for (const reply of [
                await toolFor(pkg)({ scopes }),
@@ -2767,6 +2879,55 @@ describe("package workflows", () => {
                JSON.parse(undeclared.content[0]!.resource!.text).reason,
             ).toBe("WORKFLOW_NOT_DECLARED");
          });
+      });
+
+      describe("a worker that leaves out what the serving identity needs", () => {
+         let pool: TamperingPool;
+         beforeEach(async () => {
+            pool = new TamperingPool(1);
+            await usePool(pool);
+            manifest({ workflows: { analyst: analyst() } });
+         });
+
+         it("fails a create", async () => {
+            pool.tamper = (o) => {
+               delete o.sourceContentSha;
+            };
+            await expect(load()).rejects.toBeInstanceOf(
+               PackageLoadProtocolError,
+            );
+         });
+
+         for (const [label, tamper] of [
+            [
+               "the source content sha",
+               (o: LoadPackageOutcome) => {
+                  delete o.sourceContentSha;
+               },
+            ],
+            [
+               "the whole walk",
+               (o: LoadPackageOutcome) => {
+                  delete o.packageMetadata.workflowsRead;
+               },
+            ],
+         ] as const) {
+            it(`fails a reload that lacks ${label}, and the package keeps serving what it had`, async () => {
+               const pkg = await load();
+               const served = {
+                  revision: pkg.getServedRevision(),
+                  sha: pkg.getSourceContentSha(),
+                  workflows: pkg.listWorkflows(),
+               };
+               pool.tamper = tamper;
+               await expect(pkg.reloadAllModels({})).rejects.toBeInstanceOf(
+                  PackageLoadProtocolError,
+               );
+               expect(pkg.getServedRevision()).toBe(served.revision);
+               expect(pkg.getSourceContentSha()).toBe(served.sha);
+               expect(pkg.listWorkflows()).toEqual(served.workflows);
+            });
+         }
       });
    });
 });

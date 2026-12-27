@@ -27,7 +27,6 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * R-13 when the catalog cannot be read: a source whose upstream table has no
@@ -95,7 +94,7 @@ describe("an upstream table whose catalog read fails", () => {
          this: MalloyDuckDB,
          ...args: Parameters<typeof runSQL>
       ) {
-         if (/^DESCRIBE\b[\s\S]*\bSELECT \* FROM ev\b/.test(args[0])) {
+         if (args[0] === "DESCRIBE SELECT * FROM ev") {
             if (failing.on) {
                return Promise.reject(new Error("catalog unavailable"));
             }
@@ -193,7 +192,7 @@ describe("an upstream table whose catalog read fails", () => {
       kind: string;
       tableId?: string;
    }> {
-      const model = (await heldModel(await pkg(), "model.malloy"))!;
+      const model = (await pkg()).getModel("model.malloy")!;
       const run = () =>
          model.runQuery(
             unrecordedAudit(),
@@ -297,7 +296,7 @@ query: lowest is ev -> { group_by: region; aggregate: low is amt.min() }
 
       /** Each query's answer: what served it, or its refusal. */
       async function answers(queries: Record<string, string> = QUERIES) {
-         const served = (await heldModel(await pkg(), "model.malloy"))!;
+         const served = (await pkg()).getModel("model.malloy")!;
          const out: Record<string, string> = {};
          for (const [form, query] of Object.entries(queries)) {
             try {
@@ -381,7 +380,6 @@ query: lowest is ev -> { group_by: region; aggregate: low is amt.min() }
          await env.getVersionService()!.publish("pv", download, {
             sourceLocation: files,
             promotion: "on-publish",
-            accepted: true,
          });
          name = "pv";
          const unread = all("This does not clear by itself");

@@ -27,18 +27,17 @@ export function brandsDoNotMix(
       abortSignal: undefined,
       maxRows: 1,
       queryMetadata: () => undefined,
-      shown: async ({ sql }: { sql: string }) => sql,
    };
    // @ts-expect-error a checked query cannot be run
    void prepareAndRun(checked, {}, run);
    // @ts-expect-error nor prepared as a run's SQL
-   void preparedSQL(checked, {}, run.shown);
+   void preparedSQL(checked, {});
    // @ts-expect-error a governed query to run is not a check's result
-   void compiledSQL(governed, {}, run.shown);
+   void compiledSQL(governed, {});
    // @ts-expect-error a checked query has no SQL method of its own
    void checked.getPreparedResult;
    // The one use it has: its SQL text.
-   void compiledSQL(checked, {}, run.shown);
+   void compiledSQL(checked, {});
 }
 
 describe("CheckedRunnable", () => {

@@ -26,7 +26,6 @@ import {
    type Outcome,
    withSwitch,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const MODEL = `##! experimental { persistence givens }
 given: ACCT :: number
@@ -166,10 +165,7 @@ describe("a database table whose build captured nothing, altered after its build
 
    for (const c of CASES) {
       it(`${c.name}: the path report says contract_missing`, async () => {
-         const result = await (await heldModel(
-            fixture.pkg,
-            "m.malloy",
-         ))!.runQuery(
+         const result = await fixture.pkg.getModel("m.malloy")!.runQuery(
             unrecordedAudit(),
             {
                query: c.query,

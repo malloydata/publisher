@@ -284,8 +284,25 @@ describe("PlanLifecycle staleness and refresh", () => {
          }),
       ).toBe(false);
       expect(plan.failed).toBe(true);
+      // A compute failure, not the pool's.
+      expect(plan.lastRefreshFailedTransiently()).toBe(false);
       expect(plan.isStale()).toBe(false);
       expect(refreshed()).toBe(1);
+   });
+
+   it("tells a pool failure (transient) from a compute failure", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => {
+            throw new Error("worker timed out");
+         }),
+      ).toBe(false);
+      expect(plan.lastRefreshFailedTransiently()).toBe(true);
+      plan.markStale();
+      expect(await plan.refresh(async () => failedWorkerPlan())).toBe(false);
+      expect(plan.lastRefreshFailedTransiently()).toBe(false);
    });
 
    it("re-derives a failed plan only when a retry is asked for", async () => {

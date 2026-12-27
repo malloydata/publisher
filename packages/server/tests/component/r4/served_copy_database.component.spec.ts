@@ -32,10 +32,6 @@ import {
    expectPairServedVia,
    itLeavesNoServedCopyProblem,
 } from "./harness";
-import {
-   bindTables,
-   heldModel,
-} from "../../../src/test_helpers/spec_environment";
 
 /** Measures that count through the inlined path (see {@link expectPairServedVia}). */
 const PATH_COUNTS: string[] = [];
@@ -415,13 +411,42 @@ source: gated is orders_raw extend {
          expect(fixture.verdicts).toEqual(["gated:serves"]);
          // A database bind alone reaches the served copy: unbound, the
          // query is live; bound again, served.
-         await bindTables(fixture.pkg, {});
+         const entries =
+            fixture.pkg
+               .materialization()
+               .boundTables()
+               .boundDatabaseEntries() ?? {};
+         await fixture.pkg.materialization().bindCompiled({ database: {} });
          const unbound = await fixture.run("m.malloy", QUERY, {
             REGIONS: CALLERS[0],
          });
          if ("error" in unbound) throw new Error(unbound.error);
          expect(unbound.answer.servedBy).toBe("live");
-         await fixture.rebind();
+         // Eligibility unknown (a plan that could not be re-derived) admits
+         // nothing, even through a bind that records the manifest unfiltered
+         // (a reload): the served copy's bind applies it itself.
+         const materialization = fixture.pkg.materialization() as unknown as {
+            plan: { databaseSourceEligibility: unknown };
+            bindCompiled(update: {
+               database: Record<string, unknown>;
+               databaseAsGiven: true;
+            }): Promise<void>;
+         };
+         const known = materialization.plan.databaseSourceEligibility;
+         materialization.plan.databaseSourceEligibility = undefined;
+         await materialization.bindCompiled({
+            database: entries,
+            databaseAsGiven: true,
+         });
+         const model = fixture.pkg.getModel("m.malloy") as unknown as {
+            servedCopy: { hasBindings(): boolean };
+         };
+         expect(model.servedCopy.hasBindings()).toBe(false);
+         materialization.plan.databaseSourceEligibility = known;
+         await fixture.pkg
+            .materialization()
+            .bindCompiled({ database: entries });
+         expect(model.servedCopy.hasBindings()).toBe(true);
          for (const [i, REGIONS] of CALLERS.entries()) {
             const outcome = await fixture.run("m.malloy", QUERY, { REGIONS });
             if ("error" in outcome) throw new Error(outcome.error);
@@ -466,10 +491,7 @@ source: v1 is orders_raw -> {
             rowDifference(live.answer.rows, served.answer.rows),
          ).toBeUndefined();
          // Bound on the served copy, not left to Malloy's build manifest.
-         const model = (await heldModel(
-            fixture.pkg,
-            "m.malloy",
-         )) as unknown as {
+         const model = fixture.pkg.getModel("m.malloy") as unknown as {
             servedCopy: { hasBindings(): boolean };
          };
          expect(model.servedCopy.hasBindings()).toBe(true);

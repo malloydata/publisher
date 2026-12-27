@@ -8,17 +8,21 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import type { Connection } from "@malloydata/malloy";
+import { MalloyConfig, type Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { managedLake } from "../../../test_helpers/managed_lake";
+import {
+   managedSchemas,
+   recordConnectionType,
+} from "../../connections/connection_type";
+import { recordManagedScope } from "../../connections/types/ducklake_catalog";
 import {
    ExtractBinder,
    type ExtractBoundConnection,
 } from "../../extracts/extract_binding";
-import { savedTargetPath } from "../../core/saved_target";
+import { snapshotsChangingTables } from "../../materialization/run/extract_catalog";
 import type { GivenInput } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
 import { SaveStore } from "./save_store";
@@ -26,6 +30,10 @@ import type { SavedModel } from "./saved_model";
 import { makeWholeSaves } from "./whole_saves";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "saved-extracts-"));
+const lake = path.join(tmp, "data") + "/";
+const catalog = {
+   postgresConnection: { host: "catalog.test", port: 5432, databaseName: "l" },
+};
 
 const FILES = {
    "copy.malloy": `#(extract) into="credible.orders" freshness.window="1h"
@@ -41,12 +49,44 @@ source: copied is orders_extract extend { measure: n is count() }
 `,
 };
 
-let lake: Awaited<ReturnType<typeof managedLake>>;
+let destination: DuckDBConnection;
+let managed: DuckDBConnection;
+let destinations: MalloyConfig;
+
 beforeAll(async () => {
-   lake = await managedLake(tmp);
+   destination = new DuckDBConnection("lake", path.join(tmp, "dest.duckdb"));
+   await destination.runSQL("INSTALL ducklake");
+   await destination.runSQL("LOAD ducklake");
+   await destination.runSQL(
+      `ATTACH 'ducklake:${path.join(tmp, "meta.ducklake")}' AS credible (DATA_PATH '${lake}')`,
+   );
+   await destination.runSQL("CREATE SCHEMA credible.extracts");
+   destinations = new MalloyConfig({ connections: {} });
+   destinations.wrapConnections(() => ({
+      lookupConnection: async () => destination,
+   }));
+   managed = recordConnectionType(
+      new DuckDBConnection("credible", path.join(tmp, "managed.duckdb")),
+      "ducklake",
+      {
+         managed: true,
+         schemas: managedSchemas(),
+         config: {
+            name: "credible",
+            type: "ducklake",
+            managed: true,
+            ducklakeConnection: { catalog, storage: { bucketUrl: lake } },
+         },
+      },
+   );
+   // Opened first: a scope is recorded on the instance the connection holds.
+   await managed.runSQL("SELECT 1");
+   recordManagedScope(managed, "credible", [`${lake}main/`]);
 });
+
 afterAll(async () => {
-   await lake?.close();
+   await managed?.close();
+   await destination?.close();
    fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -65,12 +105,25 @@ async function savesIn(
    try {
       await origin.runSQL(`CREATE TABLE src_orders (id INTEGER, ${amount})`);
       const connectionOf = async (name?: string) =>
-         (name === "credible" ? lake.managed : origin) as Connection;
+         (name === "credible" ? managed : origin) as Connection;
       const binder = new ExtractBinder(
          { packageName, packagePath: folder },
          {
             environmentName,
-            ...lake.extracts,
+            snapshotsChangingTables,
+            destinations: () =>
+               [
+                  {
+                     name: "credible",
+                     type: "ducklake",
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: lake },
+                        destinationSchema: "extracts",
+                     },
+                  },
+               ] as never,
+            destinationConfig: () => destinations,
          },
          connectionOf,
       );
@@ -87,10 +140,7 @@ async function savesIn(
             ).fetchSchemaForTables({ table: input.name }, {});
             if (!schemas.table) throw new Error(errors.table);
             // The binder answers with the path of today's address.
-            const schema = {
-               ...schemas.table,
-               tablePath: savedTargetPath(input.name),
-            };
+            const schema = { ...schemas.table, tablePath: input.name };
             inputs.push({ ...input, schema });
          }
          return { inputs, connections: [] };

@@ -272,13 +272,17 @@ function upstreamReaderOf(
    warnOfTargets: boolean;
 } {
    const read = pkg.readUpstreamSchemas?.bind(pkg);
-   // A run leaves the check to the build, which stops before it writes.
+   const versioned = pkg.getVersionId() !== undefined;
+   // A version's run leaves the check to the build, which stops before it
+   // writes; its load only warns.
    const containers =
-      use === "run" ? undefined : pkg.readTargetContainers?.bind(pkg);
+      versioned && use === "run"
+         ? undefined
+         : pkg.readTargetContainers?.bind(pkg);
    return {
       ...(read ? { readUpstreamSchemas: (tables) => read(tables, use) } : {}),
       ...(containers ? { readTargetContainers: containers } : {}),
-      warnOfTargets: pkg.getVersionId() !== undefined,
+      warnOfTargets: versioned,
    };
 }
 

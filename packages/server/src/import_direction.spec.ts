@@ -784,7 +784,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/environment/binding/binding_coordinator.ts",
-               `import { s } from "../status_snapshot";`,
+               `import { q } from "../plan_refresh_queue";`,
             ),
          ),
       ).toEqual(["R18"]);
@@ -818,7 +818,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/x.ts",
-               `import type { B } from "./environment/binding/bind_policy";`,
+               `import type { B } from "./environment/binding/binding_sources";`,
             ),
          ),
       ).toEqual(["R18"]);
@@ -842,7 +842,7 @@ describe("import-direction rule: fixtures", () => {
       expect(
          lint(
             "service/environment/binding/binding_coordinator.ts",
-            `import { s } from "./bind_policy";\nimport type { V } from "../version_slot";`,
+            `import { s } from "./binding_sources";\nimport type { V } from "../version_slot";`,
          ),
       ).toEqual([]);
       expect(
@@ -993,7 +993,7 @@ function listTs(dir: string): string[] {
  */
 const ALLOWLIST_SIZE = {
    materialization: 44,
-   serverDomain: 7,
+   serverDomain: 8,
 };
 
 describe("import-direction allowlist", () => {

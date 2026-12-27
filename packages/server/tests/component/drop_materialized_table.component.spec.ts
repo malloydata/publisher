@@ -57,7 +57,6 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -374,12 +373,11 @@ for (const warehouse of WAREHOUSES) {
 
       async function answer(): Promise<string> {
          const pkg = await env.getPackage(parsePackageName(PKG), false);
-         const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-            unrecordedAudit(),
-            {
+         const result = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
                query: "run: summary -> { select: who }",
-            },
-         );
+            });
          return (result as unknown as { compactResult: { who: string }[] })
             .compactResult[0].who;
       }

@@ -40,7 +40,6 @@ import { serviceOverEnvironment } from "../../../test_helpers/materialization_se
 import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../core/identity";
 import { MaterializationService } from "./materialization_service";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -222,12 +221,11 @@ for (const shape of SHAPES) {
 
       async function orders(): Promise<unknown> {
          const pkg = await env.getPackage(parsePackageName("pa"), false);
-         const r = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-            unrecordedAudit(),
-            {
+         const r = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
                query: "run: rollup -> { select: orders }",
-            },
-         );
+            });
          return (r as unknown as { compactResult: { orders: unknown }[] })
             .compactResult[0]?.orders;
       }

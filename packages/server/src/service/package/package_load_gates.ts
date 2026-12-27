@@ -10,12 +10,18 @@ import {
    PackageManifestError,
    ServiceUnavailableError,
 } from "../../errors";
+import { operatorLlmConfigured } from "../../config";
 import { logger } from "../../logger";
+import type { LoadPackageOutcome } from "./load/package_load_pool";
 import { PackageLoadProtocolError } from "./load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
 import { ExtractDeclarationError } from "../extracts/extract_binding";
 import { EXTRACT_DECLARATIONS_HEADER } from "../extracts/extract_scan";
 import type { components } from "../../api";
+import {
+   DEFAULT_PACKAGE_RETRIEVAL,
+   assertRequiredStagesAvailable,
+} from "./package_retrieval_settings";
 
 type ApiPackage = components["schemas"]["Package"];
 /** The listing fields a load is judged under. */
@@ -38,16 +44,14 @@ export interface LoadGatedPackage {
 
 /**
  * Await a package-load worker job, rewrapping a pool-infrastructure failure as
- * a 503. One that `signal` stopped rejects with its reason, as it is.
+ * a 503.
  */
-export async function loadOutcomeOrThrow<T>(
-   job: Promise<T>,
-   signal?: AbortSignal,
-): Promise<T> {
+export async function loadOutcomeOrThrow(
+   job: Promise<LoadPackageOutcome>,
+): Promise<LoadPackageOutcome> {
    try {
       return await job;
    } catch (err: unknown) {
-      if (signal?.aborted) throw err;
       // A pool rejection is an infra failure (shutdown, spawn, crash, RPC
       // timeout) the client should retry. Compile and manifest errors keep
       // their class across the wire and bubble untouched for their 4xx, as
@@ -79,6 +83,33 @@ export async function loadOutcomeOrThrow<T>(
          // The cause may be a refused filesystem access, which the error
          // mapper reads from it; a bare 503 would read as "retry".
          { cause: realError },
+      );
+   }
+}
+
+/**
+ * A stage the package requires (`enabled: true`) needs the operator's
+ * LLM; without one the package does not load.
+ */
+export function assertOutcomeStagesAvailable(
+   outcome: LoadPackageOutcome,
+): void {
+   assertRequiredStagesAvailable(
+      outcome.packageMetadata.retrieval ?? DEFAULT_PACKAGE_RETRIEVAL,
+      operatorLlmConfigured(),
+   );
+}
+
+/** Checked before anything is installed, so a worker that left out the walk or the source content sha fails the load instead of half of a reload. */
+export function assertServingIdentityShipped(
+   outcome: LoadPackageOutcome,
+): void {
+   if (
+      !outcome.packageMetadata.workflowsRead ||
+      outcome.sourceContentSha === undefined
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result for an installing load has no workflows walk or source content sha`,
       );
    }
 }

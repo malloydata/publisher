@@ -20,6 +20,7 @@ import {
    PackageMemoryGovernor,
    RELEASE_INTERVAL_MS,
    STUCK_RSS_FALL_FRACTION,
+   SUSTAINED_PRESSURE_MS,
 } from "./package_memory_governor";
 
 const ONE_GB = 1024 * 1024 * 1024;
@@ -242,12 +243,12 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       const rss = new FakeRssSampler(0);
       let now = 1_000_000;
       const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
-      let passes = 0;
+      const passes: { unload: boolean }[] = [];
       let finish: () => void = () => {};
       let hold = false;
       gov.setReleaser(
-         async () => {
-            passes++;
+         async (options) => {
+            passes.push({ unload: options.unload() });
             if (hold) await new Promise<void>((resolve) => (finish = resolve));
          },
          () => now,
@@ -255,7 +256,7 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       return {
          rss,
          gov,
-         passes: () => passes,
+         passes,
          advance: (ms: number) => (now += ms),
          holdPasses: () => (hold = true),
          finishPass: () => {
@@ -270,11 +271,11 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       h.rss.set(0.5 * ONE_GB);
       h.gov.tick();
       await h.gov.whenReleased();
-      expect(h.passes()).toBe(0);
+      expect(h.passes).toEqual([]);
       h.rss.set(0.9 * ONE_GB);
       h.gov.tick();
       await h.gov.whenReleased();
-      expect(h.passes()).toBe(1);
+      expect(h.passes).toEqual([{ unload: false }]);
    });
 
    it("repeats at most every RELEASE_INTERVAL_MS while it holds", async () => {
@@ -285,11 +286,25 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       h.advance(RELEASE_INTERVAL_MS - 1);
       h.gov.tick();
       await h.gov.whenReleased();
-      expect(h.passes()).toBe(1);
+      expect(h.passes.length).toBe(1);
       h.advance(1);
       h.gov.tick();
       await h.gov.whenReleased();
-      expect(h.passes()).toBe(2);
+      expect(h.passes.length).toBe(2);
+   });
+
+   it("lets a pass unload only once pressure has lasted SUSTAINED_PRESSURE_MS", async () => {
+      const h = harness();
+      h.rss.set(0.9 * ONE_GB);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.advance(RELEASE_INTERVAL_MS);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      h.advance(SUSTAINED_PRESSURE_MS - RELEASE_INTERVAL_MS);
+      h.gov.tick();
+      await h.gov.whenReleased();
+      expect(h.passes.map((p) => p.unload)).toEqual([false, false, true]);
    });
 
    it("never overlaps passes", async () => {
@@ -299,12 +314,12 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       h.gov.tick();
       h.advance(RELEASE_INTERVAL_MS * 3);
       h.gov.tick();
-      expect(h.passes()).toBe(1);
+      expect(h.passes.length).toBe(1);
       h.finishPass();
       await h.gov.whenReleased();
       h.gov.tick();
       await h.gov.whenReleased();
-      expect(h.passes()).toBe(2);
+      expect(h.passes.length).toBe(2);
    });
 
    it("starts over when pressure clears and comes back", async () => {
@@ -312,15 +327,141 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       h.rss.set(0.9 * ONE_GB);
       h.gov.tick();
       await h.gov.whenReleased();
-      h.advance(RELEASE_INTERVAL_MS - 1);
+      h.advance(SUSTAINED_PRESSURE_MS);
       h.rss.set(0.5 * ONE_GB);
       h.gov.tick();
       await h.gov.whenReleased();
       h.rss.set(0.9 * ONE_GB);
       h.gov.tick();
       await h.gov.whenReleased();
-      // A fresh activation: a pass at once.
-      expect(h.passes()).toBe(2);
+      // A fresh activation: a pass at once, and not yet sustained.
+      expect(h.passes).toEqual([{ unload: false }, { unload: false }]);
+   });
+
+   it("does not unload when the pass's cheaper steps cleared the pressure", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const answers: boolean[] = [];
+      gov.setReleaser(
+         async ({ unload }) => {
+            // The flush and squeeze freed enough before the unload decision.
+            rss.set(0.5 * ONE_GB);
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      rss.set(0.9 * ONE_GB);
+      gov.tick(); // a fresh activation
+      await gov.whenReleased();
+      expect(answers).toEqual([false, false]);
+      expect(gov.isBackpressured()).toBe(false);
+   });
+
+   it("unloads only within the episode the pass began under", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const answers: boolean[] = [];
+      gov.setReleaser(
+         async ({ unload }) => {
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, true]);
+   });
+
+   it("does not unload when the pressure cleared and came back during the pass", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const answers: boolean[] = [];
+      let flap = false;
+      gov.setReleaser(
+         async ({ unload }) => {
+            if (flap) {
+               rss.set(0.5 * ONE_GB);
+               gov.tick(); // clears
+               rss.set(0.9 * ONE_GB);
+               gov.tick(); // a new episode, just begun
+            }
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      flap = true;
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, false]);
+   });
+
+   it("does not unload when RSS fell during a sustained pass, before any other sample", async () => {
+      const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
+      const answers: boolean[] = [];
+      let lower = false;
+      gov.setReleaser(
+         async ({ unload }) => {
+            // The squeeze freed enough; nothing has sampled since.
+            if (lower) rss.set(0.5 * ONE_GB);
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      lower = true;
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, false]);
+   });
+
+   it("does not unload on a sample that failed", async () => {
+      let fail = false;
+      const rss = 0.9 * ONE_GB;
+      let now = 0;
+      const gov = new PackageMemoryGovernor(makeConfig(), () => {
+         if (fail) throw new Error("no sample");
+         return rss;
+      });
+      const answers: boolean[] = [];
+      gov.setReleaser(
+         async ({ unload }) => {
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      now += SUSTAINED_PRESSURE_MS;
+      gov.tick(); // a pass, sustained
+      await gov.whenReleased();
+      now += RELEASE_INTERVAL_MS;
+      gov.setReleaser(
+         async ({ unload }) => {
+            fail = true;
+            answers.push(unload());
+         },
+         () => now,
+      );
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, true, false]);
+      expect(gov.isBackpressured()).toBe(true);
    });
 
    it("a started governor clears back-pressure as soon as a pass frees enough", async () => {
@@ -356,13 +497,30 @@ describe("PackageMemoryGovernor releases memory under pressure", () => {
       expect(passes).toBe(1);
    });
 
-   it("samples no more once it stops, though a pass still runs", async () => {
+   it("unloads nothing from a pass still running when the governor stops", async () => {
       const rss = new FakeRssSampler(0.9 * ONE_GB);
+      let now = 0;
       const gov = new PackageMemoryGovernor(makeConfig(), rss.sampler);
-      gov.setReleaser(async () => gov.stop());
+      const answers: boolean[] = [];
+      let stopDuring = false;
+      gov.setReleaser(
+         async ({ unload }) => {
+            if (stopDuring) gov.stop();
+            answers.push(unload());
+         },
+         () => now,
+      );
       gov.tick();
       await gov.whenReleased();
-      // Back-pressure stays cleared for shutdown.
+      now += SUSTAINED_PRESSURE_MS;
+      gov.tick(); // sustained: this pass would unload
+      await gov.whenReleased();
+      now += RELEASE_INTERVAL_MS;
+      stopDuring = true; // shutdown lands during the next pass
+      gov.tick();
+      await gov.whenReleased();
+      expect(answers).toEqual([false, true, false]);
+      // No sample after the stop: back-pressure stays cleared for shutdown.
       expect(gov.isBackpressured()).toBe(false);
    });
 

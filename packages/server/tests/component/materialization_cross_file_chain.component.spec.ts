@@ -32,7 +32,6 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -222,11 +221,13 @@ describe("a #(materialize) chain across files", () => {
       givens?: Record<string, unknown>,
    ) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await (await heldModel(pkg, model))!.runQuery(
-         unrecordedAudit(),
-         { query, ...(givens ? { givens } : {}) } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel(model)!
+         .runQuery(
+            unrecordedAudit(),
+            { query, ...(givens ? { givens } : {}) } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: plain(result.compactResult as Record<string, unknown>[]),
          servedBy: result.path?.servedBy?.kind ?? "live",

@@ -19,7 +19,6 @@ import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const MODEL = `##! experimental.givens
 given: GROUPS :: string[]
@@ -179,10 +178,9 @@ async function requestAnswer(request: {
    queryName?: string;
    givens: Record<string, GivenValue>;
 }): Promise<string> {
-   const model = (await heldModel(
-      await env.getPackage(parsePackageName("p")),
+   const model = (await env.getPackage(parsePackageName("p"))).getModel(
       "index.malloy",
-   ))!;
+   )!;
    try {
       const { compactResult, serializedResult, path } = await model.runQuery(
          unrecordedAudit(),

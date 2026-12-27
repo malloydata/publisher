@@ -146,7 +146,6 @@ import {
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
 import { packageOwner, stampSecondsNow } from "./table_mark_sql";
-import { plannedModelDefOf, sourceDefOf } from "../../model/ir/compiled_model";
 import { atTableSite, type TableSiteContext } from "./table_site";
 import {
    LockOrderError,
@@ -472,7 +471,6 @@ function recordSeams(
       | "resumed"
       | "recordResumeMove"
       | "buildRefusal"
-      | "buildRefusalNow"
    >,
 ): Pick<
    InstructedRun,
@@ -481,13 +479,9 @@ function recordSeams(
    | "resumed"
    | "recordResumeMove"
    | "buildRefusal"
-   | "buildRefusalNow"
 > {
    return {
       ...(options.buildRefusal ? { buildRefusal: options.buildRefusal } : {}),
-      ...(options.buildRefusalNow
-         ? { buildRefusalNow: options.buildRefusalNow }
-         : {}),
       ...(options.targets ? { targets: options.targets } : {}),
       ...(options.committedBuild
          ? { committedBuild: options.committedBuild }
@@ -710,7 +704,6 @@ export class InstructedBuild {
          failures: {},
          resolvedInstructions: new Set(),
          failedBySourceID: new Map(),
-         inputRefusals: new Map(),
          upstreamsBySourceID: edgesBySourceID(builds),
          failedReasons: [],
          refusals: [],
@@ -738,7 +731,6 @@ export class InstructedBuild {
          options.otherBuilders?.({
             entries: () => walkVisibleEntries(run, instructed),
             readFrom: () => run.readFrom,
-            inputRefusals: () => unbuiltInputRefusals(run),
          }) ?? [];
       // One walk of every table, whatever its mechanism (run_walk.ts): a
       // cancel stops it before its next node, of any kind.
@@ -1100,27 +1092,12 @@ export class InstructedBuild {
          recordGatedSourceFailure(run, persistSource, gated, err, undefined);
          return;
       }
-      // Asked again before its table replaces the served one, of what the
-      // build compiles: an input that only a stored table it reads was built
-      // from does not stop it.
-      const compiledSource = overStored ?? overBase ?? persistSource;
-      const root = sourceDefOf(compiledSource);
-      const modelDef = plannedModelDefOf(compiledSource);
-      const assertInputsHold = async () => {
-         const refused = await run.buildRefusalNow?.(
-            persistSource.name,
-            root,
-            modelDef,
-         );
-         if (refused) throw refused;
-      };
       const built = await this.buildGatedSource(
          run,
-         compiledSource,
+         overStored ?? overBase ?? persistSource,
          graphConnectionName,
          connection,
          gated,
-         assertInputsHold,
          overStored !== undefined,
       );
       if (!built) return;
@@ -1347,7 +1324,6 @@ export class InstructedBuild {
       graphConnectionName: string,
       connection: MalloyConnection,
       { instruction, orchestrated, sourceEntityId, target }: GatedSource,
-      assertInputsHold: () => Promise<void>,
       /** `persistSource` is a view or query compiled over its upstreams' tables. */
       overStoredUpstreams = false,
    ): Promise<ManifestEntry | undefined> {
@@ -1475,7 +1451,6 @@ export class InstructedBuild {
             ...(overStoredUpstreams ? { overStoredUpstreams } : {}),
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
-            assertInputsHold,
             ...(checkpoint ? { checkpoint } : {}),
             stampAs: {
                owner: packageOwnerOf(run),
@@ -1817,14 +1792,6 @@ function settleRefusals(run: InstructedRun): {
    run.pendingRefusals = [];
    return { refusalsInFailures, refusedSources };
 }
-
-/** The tables that an input stopped, less those that a source with the same address built. */
-const unbuiltInputRefusals = (run: InstructedRun): Map<string, Error> =>
-   new Map(
-      [...run.inputRefusals].filter(
-         ([address]) => !run.builtAddresses.has(address),
-      ),
-   );
 
 /**
  * The entries a builder of another mechanism reads during the walk

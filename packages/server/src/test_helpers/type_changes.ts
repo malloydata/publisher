@@ -4,7 +4,6 @@
 // Runs a column's change of type through a capture, two checks and the judge,
 // for type_changes*.spec.ts.
 
-import { modelColumns } from "./model_columns";
 import { type Connection, Runtime } from "@malloydata/malloy";
 import { expect } from "bun:test";
 import { describeOutputTypes } from "../service/extracts/describe_extract";
@@ -61,7 +60,7 @@ export class Change {
          )
          .getModel();
       const { inputs, missing } = await capture.finish(
-         await modelColumns([model._modelDef]),
+         [model._modelDef],
          nativeTypes(lookup, describeOutputTypes),
       );
       expect(missing).toEqual([]);
@@ -135,9 +134,7 @@ export class Change {
          out[key] =
             verdict.state === "broken"
                ? "refused"
-               : verdict.widened.length > 0 ||
-                   verdict.narrowed ||
-                   verdict.remapped
+               : verdict.widened.length > 0 || verdict.narrowed
                  ? "warns"
                  : "silent";
       });

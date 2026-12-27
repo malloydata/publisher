@@ -313,7 +313,7 @@ is […]. The package was not loaded. Fix: delete "explores" and add an index.ma
   hidden model gets (plain where the model is gated, explained where it is not). The warning names the broken files and how many working models they
   took down. Narrow by design: a compile error at first load fails the package (it appears in
   `loadErrors`), and a failed reload keeps the last good model serving and is reported with
-  `stale: true`, so a served surface is never emptied by one. The rule
+  `stale: true`, so the surface empties only on the materialization and manifest rebind paths. It
   stays fail-closed on purpose: falling back to listing everything would expose exactly what the
   author curated away.
 

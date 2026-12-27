@@ -252,6 +252,17 @@ export function fileTextDigests(
 }
 
 /**
+ * The {@link urlKey} of every file a compiled model read: its own file and
+ * each file it imports, transitively (`modelDef.dependencies`).
+ */
+export function modelReadKeys(
+   modelUrl: string,
+   dependencies: unknown,
+): string[] {
+   return [modelUrl, ...importReadOrder(dependencies)].map(urlKey);
+}
+
+/**
  * A model's data styles as a Runtime of its own accumulated them from every
  * file it read: its own file first, then its imports in the order Malloy
  * read them, later files winning.

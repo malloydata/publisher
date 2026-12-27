@@ -21,7 +21,7 @@ import "../connections/connection";
 import { closeMalloyConfig } from "./duckdb_hard_close";
 import { openDuckDBInstances } from "./duckdb_instance_sharing";
 import type { EnvironmentStore } from "../server_root/environment_store";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import { Package } from "../package/package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { duckDBInstanceUse } from "./duckdb_hard_close";
@@ -259,7 +259,7 @@ describe("package sandbox opens", () => {
       }
    });
 
-   it("opens the sandbox of a package whose models read no duckdb when its data files are first listed", async () => {
+   it("opens the sandbox of a package whose models read no duckdb through its data-file probe", async () => {
       const dir = packageDir({
          "notes.malloy": "// nothing to read\n",
          "orders.csv": "id,total\n1,10\n",
@@ -271,11 +271,6 @@ describe("package sandbox opens", () => {
          connections: new Map(),
       });
       try {
-         expect(await allOpens()).toBe(0);
-         expect((await pkg.listDatabases()).map(({ path }) => path)).toEqual([
-            "orders.csv",
-         ]);
-         await pkg.listDatabases();
          expect(await opens("read_databases")).toBe(1);
          expect(await allOpens()).toBe(1);
       } finally {
@@ -413,7 +408,7 @@ describe("package sandbox opens", () => {
       let upkeep: boolean | undefined;
       const fetchValues = indexValueFetcherFor({
          querySlots: new QuerySlots(),
-         setupWording: undefined,
+         queryModelResolver: undefined,
       });
       await fetchValues({
          environmentStore: {

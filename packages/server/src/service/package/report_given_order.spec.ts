@@ -12,7 +12,7 @@
 import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 setDefaultTimeout(30_000);

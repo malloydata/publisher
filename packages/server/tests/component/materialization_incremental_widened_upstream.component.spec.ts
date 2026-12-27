@@ -44,7 +44,6 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
@@ -143,8 +142,8 @@ source: live_events is ev -> { select: id, loaded_at, amt }
             servedFrom: string | null;
          }> {
             const pkg = await env!.getPackage(parsePackageName(PKG), false);
-            const ask = async (source: string) =>
-               (await heldModel(pkg, "m.malloy"))!.runQuery(
+            const ask = (source: string) =>
+               pkg.getModel("m.malloy")!.runQuery(
                   unrecordedAudit(),
                   {
                      query:

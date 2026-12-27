@@ -50,6 +50,7 @@ describe("a versioned dry run", () => {
             await fs.writeFile(path.join(staging, "d.csv"), csv);
          },
          {
+            readVersion: true,
             describe: (pkg) =>
                Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
                   (s) => s.sourceEntityId,

@@ -35,20 +35,15 @@ to read a stored table gives another.
 
 **There are three exceptions, each counted in a metric:**
 
-1. **A published version that a start could not finish** compiles after ready. A version that has no contract is captured
-   before ready, and this is the one case in which a start reads an author's database for a published version. The start
-   waits a limited time: `packageLoad.timeoutMs` for each version, and 15 seconds, once, for each connection to answer. One
-   that opens and then answers no read while a version is captured counts as away for the rest of that start; while it
-   answers others, a slow read keeps only its own version waiting. A
-   version that is not done by then is captured after ready, and so is one whose contract file from 0.30.x lacks an input
-   that the compile asks for. The outcome is kept, so a later start captures again only what a database did not answer.
-   While one of its tables cannot be read, a version still has no contract, but it compiles
-   again only if a schema it reads has changed ([the capture list](#the-capture-list)).
+1. **A published version that has no contract yet** compiles once after ready. Its compile must read a database, and a
+   start reads no author's database for a published version. This does not apply when the contract file that 0.30.x wrote
+   for the version holds every input the compile asks for: that version compiles before ready, from the file. While one of
+   its tables cannot be read, a version still has no contract, but it compiles again only if a schema it reads has
+   changed ([the capture list](#the-capture-list)).
 2. **A save that is missing or damaged** is made again when a query needs it. Saves may be deleted at any time, so this
    cannot be ruled out.
 3. **A build run, and a request for a build plan,** compile the generated models of the stored tables on the worker, each
-   time ([part 8](#the-build-plan)). This is planned for 0.32.0. In 0.31.0 a build run still compiles its plan on the main
-   thread, as in 0.30.0.
+   time ([part 8](#the-build-plan)). Until row S4e of the release plan lands, this works as in 0.30.0.
 
 There is no other. Nothing is retried by a compile after ready, no kind of package has a path of its own, and no setting
 turns saving off.
@@ -144,20 +139,12 @@ those that follow from its files and inputs alone.
 
 A version without a contract has no inputs hash. Without help it would compile again after each restart. So each capture
 that ends without a contract writes down what the compile **asked for**, answered or not: for a table, its connection and
-path; for an author's SQL, its connection, name and exact text.
+path; for an author's SQL, its connection, name and exact text. The list holds no schema, so it is not a contract. It is
+valid only for the same content.
 
-Beside the list the capture keeps **the part**: the contract of what it did read, with the files that it is whole for, the
-inputs hash of its version file, and what is missing. The part is not a contract of the version, and no answer shows it as
-one. A start serves the version from it, before the server is ready: the files that the part is whole for answer from
-their saves and stored tables, the others are refused, and no database is asked. After an upgrade the files compile over
-the part. A part is replaced by one that answers for at least the same files, so a warehouse that is away takes nothing
-away.
-
-After such a start the version is captured again at its first query or its next reload, or at once where a connection that
-it lacked is configured now. A version that has no part is captured by the start itself, before the server is ready, or
-once it is ready when that took too long. A capture reads each input
-again, except one that the version's 0.30.x contract file holds. The inputs hash is worked out from each entry and its
-schema, or from the fixed words "no schema". If a version file has that key, it is used and nothing compiles.
+At the version's first load after a start, only the schemas on the list are read. One that the version's 0.30.x contract
+file holds comes from that file. The inputs hash is worked out from each entry and its schema, or from the fixed words "no
+schema". If a version file has that key, it is used and nothing compiles.
 
 - **An entry that got no schema by the deadline counts as "no schema",** whatever the reason: the table is gone, a right
   was refused, or the database timed out. The reason goes into the answer and `/status`, not into the key.
@@ -200,21 +187,17 @@ JSON text of one file is still parsed in one go, so a much larger file holds the
 measured: how other requests fare between the steps, and two loads at once.
 
 **Missing inputs are read in one loop.** The maker answers what the inputs lack, the caller reads it, and the maker runs
-again, with at most 20 rounds of reading. A parse tells the tables, and the SQL texts that are written out in
-full, so a file that reads only those compiles once. A file with a source or a query inside an SQL text (`%{ }`) compiles
-first. It and its imports compile again in each round that finds a new SQL text.
+again, with at most 20 rounds of reading. A file that reads tables alone compiles once. Files that read SQL,
+and their imports, compile again in each round that finds a new SQL text in the version.
 
 **Memory is filled from the store only.** The maker writes a save, and the cache reads it. If a save cannot be written, its
 model is not served: the version reports `loaded: false` with the reason.
 
 **A guard keeps it so.** A lint rule allows two places to build a Malloy runtime: the maker, and the query compiler, which
-compiles a caller's own query text over saved models and can read no database. In 0.31.0 the rule also names two that serve
-nothing: the compile of a build run's plan on the main thread, which 0.32.0 is to delete, and the job that loads a whole
-package, which 0.31.1 is to delete ([part 11](#11-how-it-is-built)). A test makes Malloy's translator throw for any text but
-a caller's query, then starts, lists, queries and binds the test packages, all but one that does not compile. It lets
-through only what its preload `no_translation.ts` names. As the server starts, that is one made-up query that warms the translator, and the texts of notebooks and reports,
-which are parsed and not compiled. While it serves, it is queries over a saved model and never a model file: whether a
-row-level gate's condition compiles, whether a notebook's cell may run, and the values of an indexed field.
+compiles a caller's own query text over saved models and can read no database. Until row S4e of the release plan lands, the
+rule also names one call that serves nothing: the compile of a build run's plan on the main thread. S4e deletes that call and
+its place in the rule. A test makes Malloy's translator throw for any text but a caller's query, then starts, lists, queries
+and binds every test package.
 
 ## 5. What is stored where
 
@@ -258,10 +241,8 @@ that was never captured sends none.
    tried again at the next start. A job that runs out of time (`packageLoad.jobTimeoutMs`) fails. It is never finished on the
    main thread, and a result cut short is never saved.
 4. **Bind.** Read each manifest, all within 30 seconds. Work out the keys of the forms and small models, and make those that
-   have no save. If a manifest's location does not answer, use the binding row; with no row, bind nothing. A location that
-   answers but holds no manifest binds nothing, and the row is not used: the log says that the host has to put it right. In
-   each of these cases the manifest is read again soon, then less often, down to every minute. A version with no manifest
-   takes its tables from this server's own run records.
+   have no save. If a manifest cannot be read, use the binding row, and read the manifest again every minute. With neither,
+   bind nothing. A version with no manifest takes its tables from this server's own run records.
 5. **Remove** the files in `.compiled/` that no version file, binding row or record lists. This never runs beside a maker job.
    It waits until the server has tried to capture every version that lacks a contract, so that such a version keeps its saves.
 6. **Warm the process up.** Translate one tiny query over a made-up table, on the thread that answers queries. This loads
@@ -285,14 +266,11 @@ DuckDB, and on an empty disk.
 
 1. **Find the version's record.** It is always there.
 2. **Take its binding as it is now.** The query keeps it to its end.
-3. **Get the entry** of the model file, from memory or from disk. The entries of the files it imports are read too when a
-   check of the query may ask for them: the model holds an access rule, a `#(filter)` or a source with a `where:`, or
-   reads a stored table. The save says so, and one that does not say it reads them all.
+3. **Get the entries** of the model file and of the files it imports, from memory or from disk.
 4. **If there is a form for this file,** compile the query's text against it. That shows every source the query reaches. The
    form answers only if each of them passes. A source read from a stored table needs that table bound, fresh and present, on
    a connection that still points where the table was built. A source that the form reads live must be one that may answer
-   live. The form's gates must equal those of the file's own model. A stored table that was never built is not in the
-   version's form: its source is read live there, and the sources beside it read their own tables.
+   live. The form's gates must equal those of the file's own model.
 5. **Otherwise the file's own model answers, for the whole query.** The same check runs over every source the query reaches.
    An extract has no part in this choice: both models read it from its own copy, and its binding refuses the query when
    that copy cannot be read. If a source may not answer live, the query is refused:
@@ -397,9 +375,6 @@ that were not tried because another table answered.
 
 ### The build plan
 
-**A build run that compiles nothing on the main thread is planned for 0.32.0,** so that 0.31.0 can keep its date. The next
-paragraph and the list describe it. In 0.31.0 a build run works as in 0.30.0: it compiles its plan on the main thread.
-
 A build plan comes from the version file and the settings of that moment, as a bind's does. So a build run and a load have
 one plan by construction, and neither a run nor a request for the plan compiles anything on the main thread.
 
@@ -412,6 +387,8 @@ one plan by construction, and neither a run nor a request for the plan compiles 
   table replaces the old one stop the run. It does not make another plan.
 - **If the worker cannot make its part,** the run fails and says so. It can be tried again when the cause is a timeout or a
   worker that died. The last good tables stay. There is no second path on the main thread.
+
+This is row S4e of the [release plan](../plans/0.31.0-plan.md). Until it lands, a run works as in 0.30.0.
 
 **Serving reads no plan.** 0.30.0 keeps one for each loaded version, and compiles it again after an edit of a connection
 it uses. In 0.31.0, the maker makes the plan once, together with a version's saves, and writes the facts that serving
@@ -460,11 +437,8 @@ digest of the bound manifest changes only after the binding row is written.
 
 ## 11. How it is built
 
-**It is built new,** not grown out of the 0.30.0 load path. What is kept from that path is named, with the reason.
-
-**0.31.0 ends with more code than 0.30.0.** The job that loads a whole package stays, about 5,500 code lines. It serves no
-model. `compile_model` at `file` and `package` scope and `--check` still use it for their checks. They move to the maker in
-0.31.1, which then deletes the job. That a release holds no more code than 0.30.0 is a condition of 0.31.1.
+**It is built new,** not grown out of the 0.30.0 load path. What is kept from that path is named, with the reason, and the
+release is meant to end with less code than it began with.
 
 **Hashes have one place.** Every key is made in `packages/server/src/service/address/` from the primitives of
 [hashing](hashing.md). A new kind of key is added there, with its tag, its parts, a line on that page, and a test that changes
@@ -478,13 +452,13 @@ each part. The store, the maker and the cache call no hash function themselves, 
 4. the maker, with the guard, and the facts of stored tables;
 5. the cache, the records and steps 1 to 3 of a query;
 6. stored tables: forms, rollups, the binding row, the new code;
-7. the switch of start, publish, bind, query and watch mode to the new path, together with the removal of what then has no caller;
+7. the switch of start, publish, bind, query and watch mode to the new path, together with the removal of the old one;
 8. the load test on the result, and the cache's default.
 
-No release serves models by two paths.
+No release ships two paths.
 
-**Not in 0.31.0:** a build run that compiles nothing on the main thread ([part 8](#the-build-plan)), sharing the common
-parts of two saves, a saved build plan, a formula for the number of workers, a second form for a file, and saved models for combinations of rollups.
+**Not in 0.31.0:** sharing the common parts of two saves, a saved build plan, a formula for the number of workers, a second
+form for a file, and saved models for combinations of rollups.
 
 ## 12. The tests
 
@@ -576,14 +550,14 @@ inputs hash beside the contract, and the facts about the author's SQL in the ver
 
 Each key is `digest([tag, ...parts])`.
 
-| Tag                                                                                   | Parts                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `publisher-compiled-model/1`, for a file, with a notebook's cells or a report's tiles | path; hash of the text; keys of the direct imports, those of a notebook's cells too; fixed name, dialect and schema of each table that the text names; dialect and schema of every SQL input of the version, with the text as the schema has it; connection names; hashes of the style files; whether queries are limited; compiler output digest |
-| `publisher-compiled-model/1`, for a text that Publisher writes                        | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; compiler output digest                                                                                         |
-| `publisher-compiled-version/1`                                                        | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                                                 |
-| `publisher-compile-inputs/1`                                                          | every schema the version's compiles were given                                                                                                                                                                                                                                                                                                    |
-| `publisher-served-revision/1`                                                         | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                                                            |
-| `publisher-build-place/1`                                                             | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                                                     |
+| Tag                                                                                   | Parts                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publisher-compiled-model/1`, for a file, with a notebook's cells or a report's tiles | path; hash of the text; keys of the direct imports, those of a notebook's cells too; fixed name, dialect and schema of each table that the text names; text, dialect and schema of every SQL input of the version; connection names; hashes of the style files; whether queries are limited; compiler output digest |
+| `publisher-compiled-model/1`, for a text that Publisher writes                        | its kind; the key of the file's own model; each stored table, with every field of the binding except a named list (table name, run, times, freshness, the identity of its connections); the block of joins it is made for, if any; compiler output digest                                                           |
+| `publisher-compiled-version/1`                                                        | content hash; inputs hash; compiler output digest                                                                                                                                                                                                                                                                   |
+| `publisher-compile-inputs/1`                                                          | every schema the version's compiles were given                                                                                                                                                                                                                                                                      |
+| `publisher-served-revision/1`                                                         | version key; manifest digest, or a hash of the binding                                                                                                                                                                                                                                                              |
+| `publisher-build-place/1`                                                             | the files path and the store of the files (S3 endpoint or Azure account) that a build wrote to; no credential                                                                                                                                                                                                       |
 
 - **A new field of a binding or of a compile request counts** until somebody lists it as "not in the key". A test fails until
   it is sorted.

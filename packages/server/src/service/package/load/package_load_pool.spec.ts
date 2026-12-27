@@ -2688,6 +2688,54 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       await until(() => pool.size === 1);
       expect(await load("d")).toStartWith("thread-");
    });
+
+   const pass = async () => {
+      const { MalloyConfig } = await import("@malloydata/malloy");
+      return pool.compileServedCopy({
+         packagePath: "/nowhere",
+         environmentName: "env",
+         malloyConfig: new MalloyConfig({ connections: {} }),
+         defaultConnectionName: "duckdb",
+         modelPath: "m.malloy",
+         files: new Map(),
+      });
+   };
+
+   for (const first of ["the stop", "the cancelled load"] as const) {
+      it(`starts one again for served copies when the last worker went with a cancelled load, ${first} first`, async () => {
+         open(2);
+         await Promise.all([load("a"), load("b")]);
+         const cancel = new AbortController();
+         const loading = load("c", cancel.signal).catch(
+            (e: Error) => e.message,
+         );
+         await until(() => workers().some((w) => w.inFlight.size === 1));
+         let stopping: Promise<number> | undefined;
+         if (first === "the stop") stopping = pool.stopIdleWorkers();
+         cancel.abort(new Error("gone"));
+         stopping ??= pool.stopIdleWorkers();
+         expect(await stopping).toBe(1);
+         expect(await loading).toBe("gone");
+         await until(() => pool.size === 0);
+         expect(await pass()).toBeUndefined();
+         expect(pool.size).toBe(1);
+      });
+   }
+
+   it("starts one again after a served copy found none, for the passes after it", async () => {
+      open(1);
+      // Before any load there was no worker, and a pass makes none.
+      expect(await pass()).toBeUndefined();
+      expect(pool.size).toBe(0);
+      await load();
+      await pool.stopIdleWorkers();
+      expect(await pass()).toBeUndefined();
+      expect(await pass()).toBeUndefined();
+      expect(pool.size).toBe(1);
+      // It has no job, and is left to start.
+      expect(await pool.stopIdleWorkers()).toBe(0);
+      await until(() => workers()[0]?.isReady === true);
+   });
 });
 
 describe("PackageLoadPool (protocol checks)", () => {
@@ -2830,6 +2878,7 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          table: string,
          jobs: Map<string, unknown>,
       ) => { schema?: unknown; error?: string },
+      kind: "load" | "served-copy" = "load",
    ) {
       const pool = Object.create(PackageLoadPool.prototype) as {
          jobs: Map<string, unknown>;
@@ -2857,9 +2906,10 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          pw: { id: number };
          connections: unknown;
          refusal?: unknown;
+         busyConnections?: Map<string, string>;
       } = {
          jobId: "job",
-         kind: "load",
+         kind,
          pw: { id: 0 },
          connections: { lookupConnection: async () => connection },
       };
@@ -2952,6 +3002,22 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          "t1",
          "t2",
          "t3",
+      ]);
+   });
+
+   it("stops a served copy's pass at its connection's first busy table, without marking it", async () => {
+      const { reply, reads, job } = await ask(
+         () => ({ error: BUSY }),
+         "served-copy",
+      );
+      expect(reads).toEqual([["t0"]]);
+      expect(job.refusal).toBeUndefined();
+      expect(job.busyConnections?.get("pg")).toBe(BUSY);
+      expect(Object.values(reply.errors ?? {})).toEqual([
+         BUSY,
+         BUSY,
+         BUSY,
+         BUSY,
       ]);
    });
 });

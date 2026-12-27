@@ -138,8 +138,8 @@ describe("a boot after an interrupted install rollback", () => {
       ).toBe("previous");
    });
 
-   it("puts the previous tree back after a crash before the install committed", async () => {
-      // The disk as a crash once the candidate has loaded leaves it, copied
+   it("puts the previous tree back after a crash during the install's bind, before it committed", async () => {
+      // The disk as a crash during the candidate's bind leaves it, copied
       // at that moment; the next boot is the sweep over that copy.
       const crashed = path.join(path.dirname(envPath), "crashed");
       const env = await Environment.create("testEnv", envPath, []);
@@ -150,18 +150,18 @@ describe("a boot after an interrupted install rollback", () => {
             }),
          );
          const internals = Environment.prototype as unknown as {
-            commitOrRelease: (...args: unknown[]) => Promise<unknown>;
+            prepareServeBindings: (...args: unknown[]) => Promise<unknown>;
          };
-         const commit = internals.commitOrRelease;
+         const bind = internals.prepareServeBindings;
          const snapshot = spyOn(
             internals,
-            "commitOrRelease",
+            "prepareServeBindings",
          ).mockImplementation(async function (
             this: unknown,
             ...args: unknown[]
          ) {
             await fs.cp(envPath, crashed, { recursive: true });
-            return commit.apply(this, args);
+            return bind.apply(this, args);
          });
          try {
             await env.installPackage("pkg", async (stagingPath) =>

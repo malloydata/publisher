@@ -27,10 +27,9 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 /**
  * BigQuery with fixture schemas: `k` STRING and `n` INT64 for any SQL. Its
@@ -180,7 +179,7 @@ async function bindWithoutNativeSchema(
          "CREATE OR REPLACE TABLE scratch.by_k_table AS SELECT 'a' AS k, CAST(1 AS BIGINT) AS total",
       );
    }
-   await bindTables(pkg, {
+   await pkg.reloadAllModels({
       [source.sourceEntityId]: {
          tableName: "scratch.by_k_table",
          connectionName: source.connectionName,
@@ -192,7 +191,7 @@ async function bindWithoutNativeSchema(
             : {}),
       },
    } as never);
-   const model_ = await heldModel(pkg, "m.malloy");
+   const model_ = pkg.getModel("m.malloy");
    await model_?.prepareServedCopy();
    const result = await model_!.runQuery(
       unrecordedAudit(),

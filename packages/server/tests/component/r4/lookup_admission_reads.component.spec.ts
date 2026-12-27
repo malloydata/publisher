@@ -5,8 +5,8 @@
  * A query makes no catalog read and compiles nothing beyond its own to judge
  * a stored answer's string comparisons: what the source compares under was
  * read at the bind, and what the stored table holds was recorded by its
- * build. It walks the IR of its own source, once where the stored table
- * answers and twice where the query runs live. It answers every caller as live does:
+ * build. Nor does it walk the IR for what the served copy's compile and the
+ * bind record per source. It answers every caller as live does:
  * a gate over a byte-exact string column is served from the stored table,
  * one over a NOCASE column answers live.
  */
@@ -113,9 +113,11 @@ describe("admission over a stored table", () => {
       expect(spy.seen()).toBeGreaterThan(0);
       expect(spy.decisions()).toBeGreaterThan(0);
       expect(spy.calls).toEqual([]);
-      // Once for a query that the stored table answers, twice for a live one.
+      // Nor walks the IR for what the served copy's compile and the bind
+      // record per source: its declines, the gates' and the row scope's
+      // reads.
       expect(await metrics.collectCounter("publisher_query_walks_total")).toBe(
-         (1 + 2) * CALLERS.length,
+         0,
       );
    });
 });

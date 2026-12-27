@@ -6,14 +6,15 @@
  * with a model-level `## artifact` note), driven through `Package.create` on
  * the package-load worker pool, the way a real load and reload run.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PackageLoadPool } from "../../src/service/package/load/package_load_pool";
 import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ModelPolicy } from "../../src/service/package/model";
 import { modelFromFile } from "../../src/test_helpers/model_from_file";
-import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import type { Package } from "../../src/service/package/package";
 import { attachedCells } from "../../src/test_helpers/attached_cells";
 import {
@@ -390,10 +391,16 @@ describe("served notebooks (worker path)", () => {
          expect(gridReports(pkg).map((d) => d.path)).toEqual([
             "dashboards/x.malloy",
          ]);
+         // A bind keeps the dashboard the load served; the load refuses the
+         // broken text.
          write(
             "dashboards/x.malloy",
             `##|"\n## artifact kinds\n|##\nsource: oops is\n`,
          );
+         expect(await pkg.reloadAllModels({})).toBe(false);
+         expect(gridReports(pkg).map((d) => d.path)).toEqual([
+            "dashboards/x.malloy",
+         ]);
          await expectRefused(reload(cfg), /x\.malloy/);
       });
    });
@@ -530,20 +537,56 @@ describe("served notebooks (worker path)", () => {
       });
    });
 
-   it("lists a notebook whose table a reload finds dropped, and says why it does not answer", async () => {
+   it("keeps listing a notebook whose table a recompile finds dropped, from its last good model", async () => {
       manifest();
       write("notebooks/t.csv", "id\n1\n");
       write(
          "notebooks/nb.malloy",
          `## artifact { layout="linear" tiles=[] }\nsource: nb is duckdb.table('notebooks/t.csv')\n`,
       );
-      await withPackage(async (_pkg, cfg) => {
+      await withPackage(async (pkg) => {
+         const before = pkg.getModel("notebooks/nb.malloy");
          fs.rmSync(path.join(tempDir, "notebooks/t.csv"));
-         const listed = linearReports(await reload(cfg));
-         expect(listed.map(({ path }) => path)).toEqual([
-            "notebooks/nb.malloy",
-         ]);
-         expect(listed[0].error).toContain("could not be read");
+         // This process still holds the table's schema, so the recompile's
+         // failure is the pool's outcome, as a worker that rereads it gives.
+         const original = PackageLoadPool.prototype.loadPackage;
+         const loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockImplementation(async function (this: PackageLoadPool, request) {
+            const outcome = await original.call(this, request);
+            return {
+               ...outcome,
+               models: outcome.models.map((m) =>
+                  m.modelPath === "notebooks/nb.malloy"
+                     ? {
+                          ...m,
+                          compilationError: {
+                             name: "Error",
+                             message: "Not found: Table notebooks/t.csv",
+                          },
+                       }
+                     : m,
+               ),
+            };
+         });
+         try {
+            expect(await pkg.reloadAllModels({})).toBe(true);
+         } finally {
+            loads.mockRestore();
+         }
+         expect(pkg.getModel("notebooks/nb.malloy")).toBe(before);
+         const listed = linearReports(pkg);
+         expect(listed.map((n) => n.path)).toEqual(["notebooks/nb.malloy"]);
+         expect(listed[0].error).toBeFalsy();
+         expect(pkg.getReportLayout("notebooks/nb.malloy")).toBe("linear");
+         expect(
+            (pkg.getPackageMetadata().warnings ?? []).some(
+               (w) =>
+                  w.code === "model-recompile-failed" &&
+                  w.model === "notebooks/nb.malloy",
+            ),
+         ).toBe(true);
       });
    });
 

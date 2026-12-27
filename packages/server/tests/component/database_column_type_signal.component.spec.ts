@@ -17,9 +17,9 @@ import * as os from "os";
 import * as path from "path";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
+import type { ObservedColumns } from "../../src/service/materialization/domain/types";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { bindTables } from "../../src/test_helpers/spec_environment";
 
 /** The DuckDB type a build stores a declared Malloy type as. */
 const STORED: Record<string, string> = {
@@ -110,7 +110,11 @@ describe("a database table whose column type moved outside a build", () => {
          observed.set(source.sourceEntityId, { columns: now });
       }
       expect(Object.keys(moved)).toHaveLength(3);
-      await bindTables(pkg, entries as never, { predicted: observed as never });
+      await pkg.materialization().bindCompiled({
+         database: entries as never,
+         databaseAsGiven: true,
+         observed,
+      });
 
       const verdicts = pkg
          .materialization()
@@ -119,7 +123,7 @@ describe("a database table whose column type moved outside a build", () => {
       expect(verdicts.length).toBeGreaterThanOrEqual(3);
       for (const v of verdicts) {
          expect(v.incompatibility?.code).toBe("column_retyped");
-         expect(v.table?.physicalTableName).toMatch(/^"t_/);
+         expect(v.table?.physicalTableName).toMatch(/^t_/);
       }
       const warnings = (pkg.getPackageMetadata().warnings ?? []).filter(
          (w) => w.code === "materialization-table-incompatible",
@@ -128,5 +132,81 @@ describe("a database table whose column type moved outside a build", () => {
          warnings.length,
       );
       expect(warnings.length).toBeGreaterThanOrEqual(3);
+   });
+});
+
+describe("a database table read again after a transient failure", () => {
+   it("stays unread, never incompatible, until the retry reads it and binds it", async () => {
+      const envPath = path.join(rootDir, "env");
+      writePackageFiles(
+         path.join(envPath, "pkg"),
+         { "model.malloy": DATABASE_MODEL },
+         { manifest: { name: "pkg", description: "fixture" } },
+      );
+      const env = await Environment.create("testEnv", envPath, [] as never);
+      await env.addPackage("pkg");
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+
+      // One table drifted, one unread by a transient failure, one as built.
+      const entries: Record<string, Record<string, unknown>> = {};
+      const asBuilt = new Map<string, { name: string; type: string }[]>();
+      const observed = new Map<string, ObservedColumns>();
+      const idOf: Record<string, string> = {};
+      for (const source of Object.values(pkg.getBuildPlan()?.sources ?? {})) {
+         const id = source.sourceEntityId;
+         if (entries[id]) continue;
+         idOf[source.name] = id;
+         const schema = (source.columns ?? []).map((c) => ({
+            name: c.name as string,
+            type: STORED[c.type as string] ?? "VARCHAR",
+         }));
+         entries[id] = {
+            sourceEntityId: id,
+            sourceName: source.name,
+            tableName: `t_${id.slice(0, 12)}`,
+            contract: contractFor(schema),
+            connectionName: "duckdb",
+            schema,
+         };
+         asBuilt.set(id, schema);
+         if (source.name === "orders") {
+            observed.set(id, {
+               columns: schema.map((c, i) =>
+                  i === 0 ? { ...c, type: "VARCHAR" } : c,
+               ),
+            });
+         } else if (source.name === "daily") {
+            observed.set(id, { unread: "timed_out" });
+         } else {
+            observed.set(id, { columns: schema });
+         }
+      }
+      const mz = pkg.materialization();
+      // The retry's read succeeds, and finds the table as built.
+      mz.binding.readDatabaseColumns = async (retried) =>
+         new Map(
+            Object.keys(retried).map((id) => [
+               id,
+               { columns: asBuilt.get(id) ?? [] },
+            ]),
+         );
+      await mz.bindCompiled({
+         database: entries as never,
+         databaseAsGiven: true,
+         observed,
+      });
+      const reasonOf = (name: string) =>
+         mz.serveVerdicts().find((v) => v.sourceName === name)?.reason;
+      expect(mz.binding.hasUnreadDatabaseTables()).toBe(true);
+      // A transient read failure is the worker's, never the table's.
+      expect(reasonOf("daily")).not.toBe("incompatible");
+      expect(reasonOf("orders")).toBe("incompatible");
+      const deadline = Date.now() + 10_000;
+      while (mz.binding.hasUnreadDatabaseTables() && Date.now() < deadline) {
+         await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(mz.binding.hasUnreadDatabaseTables()).toBe(false);
+      expect(reasonOf("daily")).not.toBe("incompatible");
+      expect(idOf.daily).toBeDefined();
    });
 });

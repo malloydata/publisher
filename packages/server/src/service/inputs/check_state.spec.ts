@@ -3,8 +3,19 @@
 
 import { describe, expect, it } from "bun:test";
 import type { LoadFinding } from "./binding_check";
-import { decodeCheckState, encodeCheckState } from "./check_state";
-import { type InputCheckState, type InputVerdict } from "./verdict";
+import {
+   contractIdentity,
+   decodeCheckState,
+   encodeCheckState,
+   ownVerdictOf,
+} from "./check_state";
+import type { VersionContract } from "./contract";
+import {
+   coverVerdict,
+   markRecorded,
+   type InputCheckState,
+   type InputVerdict,
+} from "./verdict";
 
 const finding: LoadFinding = {
    id: "0123456789abcdef",
@@ -65,5 +76,60 @@ describe("a version's last check, as the store keeps it", () => {
       ]) {
          expect(decodeCheckState(text)).toBeUndefined();
       }
+   });
+
+   it("holds no refusal a host's record set, and keeps this server's own beneath one", () => {
+      const hosts = markRecorded({
+         ...refused,
+         findings: [{ ...finding, id: "host" }],
+      });
+      expect(ownVerdictOf(coverVerdict(hosts, undefined))).toMatchObject({
+         verdict: "bound",
+         findings: [],
+      });
+      expect(ownVerdictOf(coverVerdict(hosts, refused))).toEqual(refused);
+   });
+});
+
+describe("the contract a check was made against", () => {
+   const contract: VersionContract = {
+      formatVersion: 1,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      inputs: [
+         {
+            connectionName: "duckdb",
+            handle: "t",
+            kind: "table",
+            origin: "inferred",
+            columns: [{ name: "id", type: "number" }],
+         },
+      ],
+   };
+
+   it("is the same one once a load adds the native types a capture lacked", () => {
+      const completed: VersionContract = {
+         ...contract,
+         capturedAt: "2026-02-01T00:00:00.000Z",
+         inputs: [
+            {
+               ...contract.inputs[0],
+               columns: [{ name: "id", type: "number", nativeType: "BIGINT" }],
+            },
+         ],
+      };
+      expect(contractIdentity(completed)).toBe(contractIdentity(contract));
+   });
+
+   it("is another one when a column's type differs", () => {
+      const other: VersionContract = {
+         ...contract,
+         inputs: [
+            {
+               ...contract.inputs[0],
+               columns: [{ name: "id", type: "string" }],
+            },
+         ],
+      };
+      expect(contractIdentity(other)).not.toBe(contractIdentity(contract));
    });
 });

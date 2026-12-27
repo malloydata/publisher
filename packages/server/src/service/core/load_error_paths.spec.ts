@@ -13,7 +13,6 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../../test_helpers/started_store";
 import type { Environment } from "../environment/environment";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`
@@ -250,7 +249,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
-      const before = (await heldModel(pkg, "model.malloy"))!.getModelDef();
+      const before = pkg.getModel("model.malloy");
       fs.writeFileSync(
          path.join(env.packageRoot("broken"), "model.malloy"),
          BROKEN,
@@ -263,10 +262,9 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       const stale = env.getStaleCompileErrors().get("broken")?.message ?? "";
       expect(stale).toContain("model.malloy");
       expectNoServerPaths(stale);
-      const after = await env.getPackage(parsePackageName("broken"), false);
-      expect((await heldModel(after, "model.malloy"))!.getModelDef()).toEqual(
-         before,
-      );
+      // A bind does not install the refused save either.
+      expect(await pkg.reloadAllModels({})).toBe(false);
+      expect(pkg.getModel("model.malloy")).toBe(before);
    });
 
    for (const mode of ["versioned", "watched"] as const) {
@@ -316,7 +314,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
          env.dryRunInstall(
             "other",
             (staging) => fs.promises.cp(from, staging, { recursive: true }),
-            { describe: () => undefined },
+            { readVersion: false, describe: () => undefined },
          ),
       );
       expect(message).toContain("model.malloy");
@@ -342,7 +340,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
             duringDownload = backgroundWorkInFlight();
             await fs.promises.cp(from, staging, { recursive: true });
          },
-         { describe: () => backgroundWorkInFlight() },
+         { readVersion: false, describe: () => backgroundWorkInFlight() },
       );
       expect(duringDownload).toBeGreaterThan(before);
       expect(duringLoad).toBeGreaterThan(before);
@@ -374,7 +372,7 @@ source: b is raw -> { select: x }
          return env.dryRunInstall(
             "twonamed",
             (staging) => fs.promises.cp(dir, staging, { recursive: true }),
-            { describe: () => "admitted" },
+            { readVersion: true, describe: () => "admitted" },
          );
       };
       expect(await dryRun("version")).toBe("admitted");

@@ -146,17 +146,22 @@ describe("a whole package's delete", () => {
       expect(retriesOf(environment).get(key)).toBeUndefined();
    });
 
-   it("forgets a version's bind attempts with it", async () => {
+   it("forgets a version's bind attempts and carried re-check backoff with it", async () => {
       const environment = await boot();
       await publish(environment, "1.0.0");
       const slotOf = () => peekVersionSlot(environment, "sales", "1.0.0");
-      slotOf()!.bindAttempts.set(
+      // What a failed bind and a timed re-check leave on the version.
+      const slot = slotOf()!;
+      slot.bindAttempts.set(
          JSON.stringify(["bind", "sales", "1.0.0"]),
          "s3://m.json",
       );
+      slot.inputs.refusedCarried = 3;
 
       await environment.deletePackage("sales");
 
-      expect(slotOf()?.bindAttempts.size ?? 0).toBe(0);
+      const after = slotOf();
+      expect(after?.bindAttempts.size ?? 0).toBe(0);
+      expect(after?.inputs.refusedCarried).toBeUndefined();
    });
 });

@@ -187,10 +187,6 @@ describe("live reload of what a package's workflows serve", () => {
                extractHashedFiles: () => ["data/orders.csv"],
                extractReadsFile: (relative: string) =>
                   /^data\/orders.*\.csv$/.test(relative),
-               dataNames: [
-                  "data/read.xlsx",
-                  "SELECT * FROM 'data/part-*.parquet'",
-               ].flatMap((text) => [text, ...text.split("'")]),
             },
          ],
          getPackage: async (name: string, reload: boolean) => {
@@ -364,18 +360,6 @@ describe("live reload of what a package's workflows serve", () => {
       // A model save always recompiles, so its announcement closes the window in which `other` would have shown up.
       const sentinel = await sentinelSaved(save);
       expectSaves({ reloaded, announced }, [hashed, added, sentinel]);
-   }, 10_000);
-
-   it("recompiles the package for a data file that its load read, by name or by pattern", async () => {
-      const { reloaded, announced, save } = await watchPackage();
-      const data = path.join(envDir, "pkg", "data");
-      const named = path.join(data, "read.xlsx");
-      const matched = path.join(data, "part-7.parquet");
-      fs.writeFileSync(path.join(data, "other.parquet"), "x");
-      await save(named, "x");
-      await save(matched, "x");
-      const sentinel = await sentinelSaved(save);
-      expectSaves({ reloaded, announced }, [named, matched, sentinel]);
    }, 10_000);
 
    it("names each change by its path in the package, which the live-reload event carries", async () => {

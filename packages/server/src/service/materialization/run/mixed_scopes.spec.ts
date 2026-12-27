@@ -24,7 +24,6 @@ import {
    type RunCollaboratorOverrides,
 } from "./materialization_service";
 import { splitManifestEntries } from "../run/manifest_loader";
-import { heldModel } from "../../../test_helpers/spec_environment";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { runStoreBindingResolverFor } from "./run_history";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
@@ -224,10 +223,9 @@ async function answersOf(versionId: string): Promise<number[]> {
    });
    const answers: number[] = [];
    for (const query of QUERIES) {
-      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query },
-      );
+      const result = await pkg
+         .getModel("model.malloy")!
+         .runQuery(unrecordedAudit(), { query });
       const rows = (
          result as unknown as { compactResult?: { answer: number }[] }
       ).compactResult;
@@ -722,13 +720,12 @@ source: live is base -> { group_by: one, two, three; aggregate: total is n.sum()
          versionId: VersionRef.parse(version),
       });
       try {
-         const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-            unrecordedAudit(),
-            {
+         const result = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
                query: `run: ${source} -> { select: *; order_by: one, two, three }`,
                givens: { GROUPS: groups },
-            },
-         );
+            });
          const rows = (
             result as unknown as {
                compactResult: Record<string, string | number>[];

@@ -197,7 +197,7 @@ export interface FreshnessAwareManifestEntry {
    /**
     * The connection the physical table lives on, carried from the run
     * manifest so the bind step can quote `tableName` for that connection's
-    * dialect (see bindDatabaseEntries). Absent on entries whose
+    * dialect (see Package.quoteBoundTableNames). Absent on entries whose
     * producer didn't record it; those bind verbatim.
     */
    connectionName?: string;

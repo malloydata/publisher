@@ -24,7 +24,7 @@
  */
 
 import { contractFor } from "../../src/test_helpers/contract_fixture";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
@@ -33,7 +33,8 @@ import {
    type Outcome,
 } from "../../src/test_helpers/conformance/package_runner";
 import type { components } from "../../src/api";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
+import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/core/event_loop_yield";
+import { scopeFactsOf } from "../../src/service/materialization/serve/scope_facts";
 
 type ServeVerdict = components["schemas"]["ServeVerdict"];
 type PackageWarning = components["schemas"]["PackageWarning"];
@@ -346,15 +347,17 @@ describe("a package that serves every table, then one gone stale", () => {
       );
       if (!entry) throw new Error("acc_db is not planned");
       const tableName = s.fixture?.tables[entry.sourceEntityId];
-      await bindTables(pkg, {
-         [entry.sourceEntityId]: {
-            tableName,
-            connectionName: "duckdb",
-            contract: contractFor(),
-            dataAsOf: "2020-01-01T00:00:00Z",
-         },
-      } as never);
-      await (await heldModel(pkg, "m.malloy"))?.prepareServedCopy();
+      await pkg.materialization().bindCompiled({
+         database: {
+            [entry.sourceEntityId]: {
+               tableName,
+               connectionName: "duckdb",
+               contract: contractFor(),
+               dataAsOf: "2020-01-01T00:00:00Z",
+            },
+         } as never,
+      });
+      await pkg.getModel("m.malloy")?.prepareServedCopy();
       const v = verdict(s.fixture, "acc_db");
       expect(v).toMatchObject({ verdict: "live", reason: "stale" });
       expect(v.notServedIn).toBeUndefined();
@@ -386,13 +389,13 @@ const AFTER_BIND_TABLES = ["acc_db", "acc_grouped", "carriers_m"];
 describe("verdicts read the moment a bind's commit returns", () => {
    const s = scenario({ "m.malloy": AFTER_BIND }, AFTER_BIND_QUERIES);
 
-   async function bound() {
+   function bound() {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
       const database = mz.boundTables().boundDatabaseEntries();
       if (!database) throw new Error("no database tables bound");
-      const model = await heldModel(pkg, "m.malloy");
+      const model = pkg.getModel("m.malloy");
       if (!model) throw new Error("no model");
       // acc_db's table alone, and the others: two binds that add up to all.
       const accDb = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
@@ -405,7 +408,8 @@ describe("verdicts read the moment a bind's commit returns", () => {
 
    /** Unbind every table and let the copy compile over none. */
    async function unbindAll() {
-      await bindTables(s.fixture!.pkg, {});
+      const { mz } = bound();
+      await mz.bindCompiled({ database: {} });
    }
 
    /** Each table's verdict, `verdict[:reason]`. */
@@ -442,11 +446,11 @@ describe("verdicts read the moment a bind's commit returns", () => {
    });
 
    it("a bind's commit compiles the served copy before the swap: correct the moment it returns", async () => {
-      const { database, model } = await bound();
+      const { mz, database, model } = bound();
       await unbindAll();
       // The models read the tables from before the bind until every copy
       // compiled over the new ones, so the verdicts are final when it returns.
-      await bindTables(s.fixture!.pkg, database as never);
+      await mz.bindCompiled({ database: database as never });
       expect(model.servedCopySourceIDs()).not.toBe("uncompiled");
       expect(shapes()).toEqual(SERVING);
       for (const v of verdictsOf(s.fixture)) {
@@ -455,25 +459,85 @@ describe("verdicts read the moment a bind's commit returns", () => {
       await expectServedEqualLive();
    });
 
-   it("a rebind that adds a table: correct the moment it returns", async () => {
-      const { database, first } = await bound();
+   it("a publish while a bind's commit records leaves the commit's scope facts", async () => {
+      const { mz, database, first, model } = bound();
       await unbindAll();
-      await bindTables(s.fixture!.pkg, first as never);
+      await mz.bindCompiled({ database: first as never });
+      // A publish that fires while the commit records (a plan refresh, a
+      // table-read retry): its copy is prepared over the snapshot the
+      // models read until the swap, the one from before the bind. Its
+      // scope facts must not land over the commit's. Its string-capability
+      // read answers at once here, so it reads that snapshot while the
+      // commit is still recording, as a quick catalog read does.
+      const refresh = spyOn(
+         model,
+         "refreshStringCapabilities",
+      ).mockResolvedValue(undefined);
+      const record = model.recordScopeFactsOver.bind(model);
+      // Every recording, the commit's and the publish's: the publish's is
+      // awaited by nothing, so the check waits for both to land.
+      const recordings: Promise<void>[] = [];
+      let published = false;
+      const spy = spyOn(model, "recordScopeFactsOver").mockImplementation(
+         async (snapshot) => {
+            if (!published) {
+               published = true;
+               (
+                  mz as unknown as {
+                     binding: { publish(models?: "installed"): void };
+                  }
+               ).binding.publish("installed");
+            }
+            const recording = record(snapshot);
+            recordings.push(recording);
+            return recording;
+         },
+      );
+      const previous = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         await mz.bindCompiled({ database: database as never });
+         await (mz as unknown as { binding: { commitChain: Promise<void> } })
+            .binding.commitChain;
+         const deadline = Date.now() + 60_000;
+         while (recordings.length < 2 && Date.now() < deadline) {
+            await Bun.sleep(10);
+         }
+         await Promise.all(recordings);
+      } finally {
+         setEventLoopYieldBudgetMsForTesting(previous);
+         spy.mockRestore();
+         refresh.mockRestore();
+      }
+      expect(published).toBe(true);
+      expect(recordings).toHaveLength(2);
+      const serving = (
+         model as unknown as { servingSnapshot(): object }
+      ).servingSnapshot();
+      expect(
+         scopeFactsOf(model.versionFacts(), serving as never),
+      ).toBeDefined();
+      await expectServedEqualLive();
+   });
+
+   it("a rebind that adds a table: correct the moment it returns", async () => {
+      const { mz, database, first } = bound();
+      await unbindAll();
+      await mz.bindCompiled({ database: first as never });
       expect(shapes()).toMatchObject({
          acc_db: "serves",
          acc_grouped: "awaiting_build",
       });
-      await bindTables(s.fixture!.pkg, database as never);
+      await mz.bindCompiled({ database: database as never });
       expect(shapes()).toEqual(SERVING);
       await expectServedEqualLive();
    });
 
    it("two binds back to back: the later bind's verdicts once both return", async () => {
-      const { database, first } = await bound();
+      const { mz, database, first } = bound();
       await unbindAll();
       // Neither awaited before the other starts: the commits run in order.
-      const earlier = bindTables(s.fixture!.pkg, first as never);
-      const later = bindTables(s.fixture!.pkg, database as never);
+      const earlier = mz.bindCompiled({ database: first as never });
+      const later = mz.bindCompiled({ database: database as never });
       await Promise.all([earlier, later]);
       expect(shapes()).toEqual(SERVING);
       await expectServedEqualLive();
@@ -495,10 +559,10 @@ describe("a package's warnings read the moment a bind's commit returns", () => {
       ]);
       // Unbind the tables the copy declined: what a bind response reads at
       // once is the package's warnings.
-      await bindTables(s.fixture!.pkg, {});
+      await mz.bindCompiled({ database: {} });
       expect(declined()).toEqual([]);
       // Bound again: the new copy's own, at once.
-      await bindTables(s.fixture!.pkg, database as never);
+      await mz.bindCompiled({ database: database as never });
       expect(declined()).toMatchObject([
          { model: "m.malloy", reason: "sql_embed_bare" },
       ]);
@@ -514,8 +578,8 @@ describe("a rebind whose served copy leaves a source as written", () => {
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
       const database = mz.boundTables().boundDatabaseEntries() ?? {};
-      await bindTables(s.fixture!.pkg, {});
-      await bindTables(s.fixture!.pkg, database as never);
+      await mz.bindCompiled({ database: {} });
+      await mz.bindCompiled({ database: database as never });
       expect(verdict(s.fixture, "d_stored")).toMatchObject({
          verdict: "live",
          reason: "served_copy",
@@ -532,19 +596,26 @@ describe("a rebind whose served copy leaves a source as written", () => {
    });
 });
 
-describe("a freshness window that lapses", () => {
+describe("a freshness window that lapses is a commit: the served copy compiles at the edge", () => {
    const s = scenario({ "m.malloy": SERVED }, SERVED_QUERIES);
 
-   async function parts() {
+   function parts() {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
+      const model = pkg.getModel("m.malloy");
+      if (!model) throw new Error("no model");
       const entry = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (e) => e.name === "acc_db",
       );
       if (!entry) throw new Error("acc_db is not planned");
       const database = mz.boundTables().boundDatabaseEntries() ?? {};
-      return { entry, database };
+      // The model's served copy, whose compile a spec may watch or fail.
+      const copy = (model as unknown as { servedCopy: object }).servedCopy as {
+         compileOver(...args: unknown[]): Promise<unknown>;
+         isCurrent(): boolean;
+      };
+      return { pkg, mz, model, entry, database, copy };
    }
 
    /** acc_db's declared window, in seconds (`SERVED`), and its bound. */
@@ -574,16 +645,24 @@ describe("a freshness window that lapses", () => {
       } as never;
    }
 
-   it("answers live past the bound of one table, and the others as before, with no bind", async () => {
-      const { entry, database } = await parts();
-      await bindTables(
-         s.fixture!.pkg,
-         lapsing(database, entry.sourceEntityId, "bound", 2_000),
-      );
+   it("compiles the copy over the tables read after the edge, with no query, read or bind", async () => {
+      const { mz, entry, database, copy } = parts();
+      await mz.bindCompiled({
+         database: lapsing(database, entry.sourceEntityId, "bound", 2_000),
+      });
       expect(verdict(s.fixture, "acc_db").verdict).toBe("serves");
-      // Nothing reads the package across the edge, its bound (twice the
-      // declared window), 2s from the bind.
-      await new Promise((r) => setTimeout(r, 2_600));
+      expect(copy.isCurrent()).toBe(true);
+      const compiles = spyOn(copy, "compileOver");
+      try {
+         // Nothing reads the package across the edge, its bound (twice the
+         // declared window), 2s from the bind: the commit armed at it is
+         // what compiles the copy over the tables read after it.
+         await new Promise((r) => setTimeout(r, 2_600));
+         expect(compiles).toHaveBeenCalledTimes(1);
+         expect(copy.isCurrent()).toBe(true);
+      } finally {
+         compiles.mockRestore();
+      }
       expect(verdict(s.fixture, "acc_db")).toMatchObject({
          verdict: "live",
          reason: "stale",
@@ -594,22 +673,83 @@ describe("a freshness window that lapses", () => {
          expect(answer(o).rows).toBe(answer(s.live[name]).rows);
       }
       // Rebound fresh for the next case.
-      await bindTables(s.fixture!.pkg, database as never);
+      await mz.bindCompiled({ database: database as never });
    }, 30_000);
 
-   it("serves the table past its window and within its bound", async () => {
-      const { entry, database } = await parts();
+   it("arms nothing at the window: past it and within its bound the table serves stale, so the edge is the bound", async () => {
+      const { mz, entry, database, copy } = parts();
       // Its window's edge 1s after `at`: checked 2.5s after `at`, whatever
       // the bind took, past the window and an hour inside the bound.
       const at = new Date();
-      await bindTables(
-         s.fixture!.pkg,
-         lapsing(database, entry.sourceEntityId, "window", 1_000, at),
-      );
-      await new Promise((r) =>
-         setTimeout(r, Math.max(0, at.getTime() + 2_500 - Date.now())),
-      );
+      await mz.bindCompiled({
+         database: lapsing(database, entry.sourceEntityId, "window", 1_000, at),
+      });
+      const compiles = spyOn(copy, "compileOver");
+      try {
+         await new Promise((r) =>
+            setTimeout(r, Math.max(0, at.getTime() + 2_500 - Date.now())),
+         );
+         expect(compiles).toHaveBeenCalledTimes(0);
+      } finally {
+         compiles.mockRestore();
+      }
       expect(verdict(s.fixture, "acc_db").verdict).toBe("serves");
-      await bindTables(s.fixture!.pkg, database as never);
+      await mz.bindCompiled({ database: database as never });
+   }, 30_000);
+
+   it("reading the verdicts never compiles", async () => {
+      const { mz, database, copy } = parts();
+      await mz.bindCompiled({ database: {} });
+      await mz.bindCompiled({ database: database as never });
+      const compiles = spyOn(copy, "compileOver");
+      try {
+         for (let i = 0; i < 25; i++) verdictsOf(s.fixture);
+         expect(compiles).toHaveBeenCalledTimes(0);
+      } finally {
+         compiles.mockRestore();
+      }
+   }, 30_000);
+
+   it("a compile that throws is compile_failed the moment the commit returns, answers live, and serves again on a later query with no bind", async () => {
+      const { mz, model, database, copy } = parts();
+      await mz.bindCompiled({ database: {} });
+      const thrown = spyOn(copy, "compileOver").mockImplementation(() =>
+         Promise.reject(new Error("an escaped failure")),
+      );
+      try {
+         await mz.bindCompiled({ database: database as never });
+         expect(model.servedCopyProblems().map((p) => p.reason)).toEqual([
+            "compile_failed",
+         ]);
+         for (const name of ["acc_db", "acc_grouped"]) {
+            expect(verdict(s.fixture, name)).toMatchObject({
+               verdict: "live",
+               reason: "served_copy",
+               notServedIn: [
+                  { model: "m.malloy", reasons: ["compile_failed"] },
+               ],
+            });
+         }
+         for (const [name, q] of Object.entries(SERVED_QUERIES)) {
+            const o = await s.fixture?.run(q.model, q.query);
+            expect([name, answer(o).servedBy]).toEqual([name, "live"]);
+            expect(answer(o).rows).toBe(answer(s.live[name]).rows);
+         }
+      } finally {
+         thrown.mockRestore();
+      }
+      // The failure was transient: the next query compiles again, with no
+      // bind, and serves; the verdict follows.
+      for (const [name, q] of Object.entries(SERVED_QUERIES)) {
+         const o = await s.fixture?.run(q.model, q.query);
+         expect([name, answer(o).servedBy]).toEqual([name, "materialized"]);
+         expect(answer(o).rows).toBe(answer(s.live[name]).rows);
+      }
+      expect(model.servedCopyProblems()).toEqual([]);
+      for (const name of ["acc_db", "acc_grouped"]) {
+         const v = verdict(s.fixture, name);
+         expect(v.verdict).toBe("serves");
+         expect(v.notServedIn).toBeUndefined();
+      }
    }, 30_000);
 });

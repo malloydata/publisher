@@ -21,7 +21,6 @@ import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { internalErrorToHttpError } from "../../src/errors";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const INDEX = `##! experimental { persistence givens }
 given: GROUPS :: string[]
@@ -105,7 +104,7 @@ async function answer(
    name: string,
    givens: Record<string, GivenValue>,
 ): Promise<Answer> {
-   const model = (await heldModel(fixture!.pkg, "index.malloy"))!;
+   const model = fixture!.pkg.getModel("index.malloy")!;
    try {
       const result = await model.runQuery(
          unrecordedAudit(),

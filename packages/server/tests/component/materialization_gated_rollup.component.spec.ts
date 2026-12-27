@@ -43,7 +43,6 @@ import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -161,7 +160,7 @@ describe("a gated base's rollup, built and served", () => {
    ): Promise<Answer> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       try {
-         const result = await (await heldModel(pkg, modelOf(query)))!.runQuery(
+         const result = await pkg.getModel(modelOf(query))!.runQuery(
             unrecordedAudit(),
             {
                query: textOf(query),
@@ -393,6 +392,12 @@ source: x_r2 is redef extend {
                );
                expect(fromRollup, caller).toContain(
                   `${caller}|run: by_region -> { aggregate: total }`,
+               );
+               // A lock stacked on an extension of the rollup's base is
+               // decided on the live entry point; the rows come from the
+               // rollup, never a denial where live answers.
+               expect(fromRollup, caller).toContain(
+                  `${caller}|${byCategory("lock_ext")}`,
                );
             }
             for (const denied of ["missing given|", "the lock refuses|"]) {

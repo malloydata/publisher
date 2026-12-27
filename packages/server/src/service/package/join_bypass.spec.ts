@@ -25,7 +25,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
 import { lockTermsOf, missingLockTerm } from "./join_bypass";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const PEOPLE = `duckdb.sql("select * from (values (1,'org-a','999'),(2,'org-b','888')) as t(id, org, ssn)")`;

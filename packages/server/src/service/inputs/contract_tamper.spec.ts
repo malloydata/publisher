@@ -10,7 +10,7 @@ import { MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
@@ -50,8 +50,7 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
       packagePath: temp.dir,
       connections: new MalloyConfig({ connections: {} }),
       versionId: "1.0.0",
-      contract: inputs?.contract,
-      ...(inputs?.check === "later" && { isUnchecked: true }),
+      ...(inputs ? { inputs } : {}),
    });
    loaded.push(pkg);
    return pkg;
@@ -262,7 +261,7 @@ describe("a load answering from a stored contract", () => {
                   (i) => (i.schema.connection = "other"),
                ),
             }),
-         ).rejects.toThrow(ContractUnreadableError);
+         ).rejects.toThrow(/names another connection; it is refused/);
       } finally {
          setInputCheckModeForTests(undefined);
       }
@@ -409,7 +408,7 @@ describe("a stored schema carrying anything but columns", () => {
             setInputCheckModeForTests(mode);
             try {
                await expect(load({ contract: bad() })).rejects.toThrow(
-                  ContractUnreadableError,
+                  /it is refused/,
                );
             } finally {
                setInputCheckModeForTests(undefined);

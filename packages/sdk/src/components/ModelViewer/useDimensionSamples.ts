@@ -14,7 +14,6 @@ import {
    runReading,
    type RunContext,
 } from "./useRunQuery";
-import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 export const SAMPLE_LIMIT = 12;
 /** A host's values move slowly; read them again after a while. */
@@ -184,7 +183,7 @@ export function useDimensionSamples({
       ],
       enabled: !!fieldName && !!fetchSamples,
       staleTime: SAMPLES_STALE_MS,
-      ...RETRY_WHILE_STARTING,
+      retry: false,
       refetchOnWindowFocus: false,
       queryFn: async ({ signal }): Promise<SampleValuesPage> => {
          try {

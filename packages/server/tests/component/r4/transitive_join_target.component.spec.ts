@@ -27,7 +27,6 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ACTIVITY = "id,user_id,kind\n1,1,a\n2,1,b\n3,2,a\n";
 const USERS = "id,name\n1,x\n2,y\n";
@@ -150,7 +149,7 @@ for (const shape of SHAPES) {
          }
       }
 
-      it("warns no file that the join crosses connections", async () => {
+      it("warns no file that the join crosses connections", () => {
          const warnings = (
             (fixture?.pkg.getPackageMetadata().warnings ?? []) as readonly {
                code?: string;
@@ -160,7 +159,7 @@ for (const shape of SHAPES) {
          for (const model of VIA) {
             expect([
                model,
-               (await heldModel(fixture?.pkg, model))?.servedCopyProblems(),
+               fixture?.pkg.getModel(model)?.servedCopyProblems(),
             ]).toEqual([model, []]);
          }
       });

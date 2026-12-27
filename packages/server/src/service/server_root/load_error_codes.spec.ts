@@ -52,7 +52,6 @@ describe("a load failure's code", () => {
             ]),
          // A second part, joined after the coded line: a manifest bind the
          // retries gave up on.
-         getUnreadTables: () => [],
          getExhaustedTransientFailures: () => [
             {
                work: "bind",
@@ -94,7 +93,6 @@ describe("a load failure's code", () => {
          getFailedPackages: () => new Map<string, string>(),
          getFailedExtractFindings: () => new Map(),
          getStaleCompileErrors: () => new Map(),
-         getUnreadTables: () => [],
          getExhaustedTransientFailures: () => [
             {
                work: "rebind",

@@ -31,7 +31,6 @@ import {
 } from "../test_helpers/temp_storage";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { loadFindingsAnswer, PackageController } from "./package.controller";
-import { heldModel } from "../test_helpers/spec_environment";
 
 const ENV_NAME = "testEnv";
 const ENV_ID = "env-1";
@@ -136,16 +135,16 @@ describe("a placement of a version with a model file that does not compile", () 
       expect(findings.map((f) => f.code)).toEqual(["load-model-refused"]);
       expect(findings[0].severity).toBe("error");
 
-      const ok = await (await heldModel(pkg, "good.malloy"))!.runQuery(
-         unrecordedAudit(),
-         {
+      const ok = await pkg
+         .getModel("good.malloy")!
+         .runQuery(unrecordedAudit(), {
             query: "run: ok -> { select: a }",
             filterParams: {},
             responseShape: "compact",
-         },
-      );
+         });
       expect(ok.compactResult).toEqual([{ a: 1 }]);
-      const error = await (await heldModel(pkg, "broken.malloy"))!
+      const error = await pkg
+         .getModel("broken.malloy")!
          .runQuery(unrecordedAudit(), {
             query: "run: bad -> { select: a }",
             filterParams: {},

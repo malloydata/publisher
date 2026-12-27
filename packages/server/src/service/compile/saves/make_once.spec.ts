@@ -39,16 +39,22 @@ describe("one compile for each key", () => {
    it("makes a save that is missing, and gives what the store then holds", async () => {
       expect((await once.read(KEY, maker(KEY))).value).toEqual({ made: 1 });
       expect((await once.read(KEY, maker(KEY))).value).toEqual({ made: 1 });
+      await once.ensure(KEY, maker(KEY));
       expect(made).toEqual([{ key: KEY, why: "missing" }]);
    });
 
    it("has everyone else wait for the one compile", async () => {
       const gate = Promise.withResolvers<void>();
-      const asked = Array.from({ length: 5 }, () =>
-         once.read(KEY, maker(KEY, gate.promise)),
-      );
+      const asked = [
+         ...Array.from({ length: 5 }, () =>
+            once.read(KEY, maker(KEY, gate.promise)),
+         ),
+         ...Array.from({ length: 5 }, () =>
+            once.ensure(KEY, maker(KEY, gate.promise)),
+         ),
+      ];
       // Another key does not wait for it.
-      await once.read(OTHER, maker(OTHER));
+      await once.ensure(OTHER, maker(OTHER));
       gate.resolve();
       await Promise.all(asked);
       expect(made.filter(({ key }) => key === KEY)).toHaveLength(1);
@@ -56,13 +62,10 @@ describe("one compile for each key", () => {
    });
 
    it("does not make what was made between a caller's look and its turn", async () => {
-      const looked = spyOn(store, "get").mockResolvedValueOnce({
-         found: false,
-         reason: "missing",
-      });
+      const looked = spyOn(store, "has").mockResolvedValueOnce(false);
       await store.put(KEY, "there");
-      await once.read(KEY, maker(KEY));
-      expect(looked).toHaveBeenCalledTimes(3);
+      await once.ensure(KEY, maker(KEY));
+      expect(looked).toHaveBeenCalledTimes(1);
       expect(made).toEqual([]);
    });
 
@@ -92,10 +95,10 @@ describe("one compile for each key", () => {
       };
       const both = Promise.allSettled([
          once.read(KEY, fails),
-         once.read(KEY, fails),
+         once.ensure(KEY, fails),
       ]);
       // Both have looked and wait by the time another key's save is made.
-      await once.read(OTHER, maker(OTHER));
+      await once.ensure(OTHER, maker(OTHER));
       made = made.filter(({ key }) => key === KEY);
       gate.resolve();
       const asked = await both;
@@ -104,7 +107,7 @@ describe("one compile for each key", () => {
          "rejected",
       ]);
       expect(made).toHaveLength(1);
-      await once.read(KEY, maker(KEY));
+      await once.ensure(KEY, maker(KEY));
       expect(made).toHaveLength(2);
    });
 
@@ -127,6 +130,9 @@ describe("one compile for each key", () => {
          });
       expect((await once.read(KEY, maker(KEY))).value).toBe("sound");
       expect(reads).toHaveBeenCalledTimes(3);
+      const looks = spyOn(store, "has").mockRejectedValueOnce(failure);
+      await once.ensure(KEY, maker(KEY));
+      expect(looks).toHaveBeenCalledTimes(2);
       expect(made).toEqual([]);
    });
 
@@ -136,7 +142,14 @@ describe("one compile for each key", () => {
          reason: "unreadable",
          error: failure,
       });
-      await expect(once.read(KEY, maker(KEY))).rejects.toBe(failure);
+      spyOn(store, "has").mockRejectedValue(failure);
+      const asked = await Promise.allSettled([
+         once.read(KEY, maker(KEY)),
+         once.ensure(KEY, maker(KEY)),
+      ]);
+      for (const result of asked) {
+         expect(result).toEqual({ status: "rejected", reason: failure });
+      }
       expect(made).toEqual([]);
    });
 });

@@ -30,7 +30,11 @@ import type {
    ModelDef,
    PreparedQuery,
 } from "@malloydata/malloy";
-import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
+import type {
+   IndexedDimension,
+   RecordedBuildIds,
+} from "../materialization/domain/index_upstreams";
+import type { ModelCompileResult } from "./internal_types";
 
 /** How deep {@link persistConnections} walks a model's IR. */
 const MAX_DEPTH = 200;
@@ -124,4 +128,33 @@ export function recordBuildIds(
       return { unknown: "threw" };
    }
    return { buildIds: [...asked].sort() };
+}
+
+/**
+ * Every fingerprinted `#(index)` dimension in `results`, named as
+ * `…/entities` names its field (`source`, `name`), with what its fingerprint
+ * compile recorded.
+ */
+export function indexedDimensionsOf(
+   results: readonly ModelCompileResult[],
+): IndexedDimension[] {
+   const dimensions: IndexedDimension[] = [];
+   for (const result of results) {
+      if (result.compileStatus !== "SUCCESS") continue;
+      for (const entity of result.entities) {
+         const fingerprint = entity.dim_index_fingerprint;
+         if (!fingerprint) continue;
+         dimensions.push({
+            modelPath: result.modelFilePath,
+            sourceName: entity.source ?? "",
+            fieldName: entity.name,
+            sqlHash: fingerprint.sql_fingerprint,
+            requiredFilterDimensions: fingerprint.required_filter_dimensions,
+            ...(fingerprint.recorded_build_ids && {
+               recorded: fingerprint.recorded_build_ids,
+            }),
+         });
+      }
+   }
+   return dimensions;
 }

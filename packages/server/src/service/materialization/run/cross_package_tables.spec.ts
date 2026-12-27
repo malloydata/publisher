@@ -22,7 +22,6 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * Two packages of one environment, on one shared warehouse connection, each
@@ -172,12 +171,11 @@ describe("two packages on one warehouse connection", () => {
    /** What `source` answers in `packageName`. */
    async function who(packageName: string, source: string): Promise<string> {
       const pkg = await env.getPackage(parsePackageName(packageName), false);
-      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-         unrecordedAudit(),
-         {
+      const result = await pkg
+         .getModel("model.malloy")!
+         .runQuery(unrecordedAudit(), {
             query: `run: ${source} -> { select: who }`,
-         },
-      );
+         });
       const rows = (result as unknown as { compactResult: { who: string }[] })
          .compactResult;
       return rows[0].who;

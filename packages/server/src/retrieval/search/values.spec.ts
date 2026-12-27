@@ -539,26 +539,17 @@ describe("the lookup query over a real model (gates are the query path's)", () =
    });
 });
 
-describe("the words of a lookup that cannot be set up", () => {
-   it("are the ones installed, not the cause's", async () => {
+describe("the model resolver a lookup reads through", () => {
+   it("throws the installed resolver's worded refusal, not its cause", async () => {
       const registry = new RetrievalRegistry({
-         setupWording: {
-            modelNotFound: () => {
-               throw new Error("unused");
-            },
-            setupError: (cause) => ({
-               message: `worded by the adapter: ${(cause as Error).message}`,
-               suggestions: [],
-            }),
-         },
+         queryModelResolver: async () => ({
+            error: { message: "worded by the adapter", suggestions: [] },
+            cause: new Error("raw cause"),
+         }),
       });
       await expect(
          valueFetcherFor(registry)({
-            environmentStore: {
-               getEnvironment: async () => {
-                  throw new Error("no such place");
-               },
-            } as unknown as PackageLookup,
+            environmentStore: {} as PackageLookup,
             environmentName: "env",
             packageName: "pkg",
             modelPath: "m.malloy",
@@ -567,6 +558,6 @@ describe("the words of a lookup that cannot be set up", () => {
             limit: 5,
             timeoutMs: 1000,
          }),
-      ).rejects.toThrow("worded by the adapter: no such place");
+      ).rejects.toThrow("worded by the adapter");
    });
 });

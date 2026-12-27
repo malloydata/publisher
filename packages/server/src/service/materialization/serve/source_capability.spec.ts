@@ -21,9 +21,10 @@ import {
    CapabilityReadRound,
    fieldKey,
    irSql,
+   MAX_JOIN_DEPTH,
    readStringCapabilities,
+   stringLeaves,
 } from "./source_capability";
-import { MAX_JOIN_DEPTH, stringLeaves } from "../reads/string_leaves";
 import { sessionTotals } from "../../../test_helpers/session_totals";
 
 /** A model over `connection`, and what reading its capabilities needs. */

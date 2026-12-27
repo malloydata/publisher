@@ -27,32 +27,18 @@ export function recordSourceRefused(queryClass: string | undefined): void {
 
 const checkDuration = lazyHistogram(
    "publisher_input_check_duration_seconds",
-   "How long a check of one connection's inputs took, from its start until " +
-      "what it read was recorded. Label: trigger, always 'recheck': what a " +
-      "publish reads to capture its inputs is no check of its own.",
+   "How long a binding check took, from its first read to its findings. Label: " +
+      "trigger ('load': one a load waits for, a publish's; 'recheck': any " +
+      "other, the background check after a load included).",
    { unit: "s" },
 );
 
-/** Record how long one check took. */
-export function recordInputCheckDuration(seconds: number): void {
-   checkDuration().record(seconds, { trigger: "recheck" });
-}
-
-const checkWait = lazyHistogram(
-   "publisher_input_check_wait_seconds",
-   "Each wait of a query of a published version for its inputs' check before " +
-      "it ran, while it held its query slot: about 0 where no check had to come " +
-      "first, 5 seconds at most. Label: outcome ('permitted', 'refused', " +
-      "'pending': answered 503, or 'left': its caller went away or its time was up).",
-   { unit: "s" },
-);
-
-/** Record how long a query waited for its permit to run, and what came of it. */
-export function recordInputCheckWait(
-   outcome: "permitted" | "refused" | "pending" | "left",
+/** Record one binding check's duration. */
+export function recordInputCheckDuration(
+   trigger: "load" | "recheck",
    seconds: number,
 ): void {
-   checkWait().record(seconds, { outcome });
+   checkDuration().record(seconds, { trigger });
 }
 
 const checkIncomplete = lazyCounter(

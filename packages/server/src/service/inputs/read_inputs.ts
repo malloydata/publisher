@@ -22,7 +22,6 @@
  * second read, a few seconds later, says so too (connection_checks.ts).
  */
 
-import { trackBackgroundWork } from "../core/background_work";
 import type { Connection } from "@malloydata/malloy";
 import { databaseBusyMarker } from "../../errors";
 import { redactSecrets } from "../../redaction";
@@ -36,16 +35,7 @@ import {
 } from "../materialization/domain/upstream_schemas";
 import { readUpstreamSchemas } from "../materialization";
 import { isTableHandle } from "../duckdb/duckdb_file_names";
-import {
-   catalogConnection,
-   connectionTypeOf,
-   managedSchemasOf,
-} from "../connections/connection_type";
-import { managedCatalogRefusal } from "../connections/managed_catalog_scope";
-import {
-   publishedSqlAsRead,
-   sqlAsModelWrites,
-} from "../extracts/extract_binding";
+import { connectionTypeOf } from "../connections/connection_type";
 import { inMetadataLane } from "../sessions/scope";
 import { within } from "../core/deadline";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -89,8 +79,6 @@ type Described = OutputTypes & { dialect?: string };
 const isBehindProxy = (connection: Connection): boolean =>
    connectionTypeOf(connection) === "publisher";
 
-const SELECT_ALL = "SELECT * FROM ";
-
 /** How long Malloy's read of one table's schema may take. */
 const SCHEMA_READ_MS = 15_000;
 /** How many of them run at once. */
@@ -98,28 +86,9 @@ const SCHEMA_READS = 4;
 
 /** The types that `connection`'s databases give; it never throws for one input. */
 export function nativeTypes(
-   connectionNamed: (name: string) => Promise<Connection>,
+   connection: (name: string) => Promise<Connection>,
    describe: DescribeOutput,
-   /** Whether what is asked is in a contract, and so what a publish admitted. */
-   isOfContract = false,
 ): InputReader {
-   const connection = (name: string) =>
-      catalogConnection(connectionNamed(name));
-   /** `sql` with the names that `opened` itself has for what it reads. */
-   const asRead = async (opened: Connection, sql: string): Promise<string> => {
-      if (!managedSchemasOf(opened)) return sql;
-      const moved = await (isOfContract
-         ? publishedSqlAsRead(sql, opened.name)
-         : sqlAsModelWrites(
-              sql,
-              await connectionNamed(opened.name),
-              opened.name,
-           ));
-      // SQL that cannot be read fails where it is sent.
-      return "sql" in moved ? moved.sql : sql;
-   };
-   const pathAsRead = async (opened: Connection, path: string) =>
-      (await asRead(opened, SELECT_ALL + path)).slice(SELECT_ALL.length);
    const output = async (name: string, sql: string): Promise<Described> => {
       let opened: Connection;
       try {
@@ -128,15 +97,8 @@ export function nativeTypes(
          return { failed: messageOf(error), unopened: true };
       }
       try {
-         const text = await asRead(opened, sql);
-         // A describe is not held to them by the connection, as a schema read is.
-         const schemas = managedSchemasOf(opened);
-         const refused =
-            schemas &&
-            (await managedCatalogRefusal(text, opened.name, schemas));
-         if (refused) return { failed: refused };
          return {
-            ...(await describe(opened, text)),
+            ...(await describe(opened, sql)),
             dialect: opened.dialectName,
          };
       } catch (error) {
@@ -157,7 +119,10 @@ export function nativeTypes(
       if (!wildcard && dialect !== "duckdb") {
          return undefined;
       }
-      const read = await output(table.connectionName, SELECT_ALL + table.table);
+      const read = await output(
+         table.connectionName,
+         `SELECT * FROM ${table.table}`,
+      );
       if ("failed" in read) {
          return {
             unread: read.unopened
@@ -209,16 +174,13 @@ export function nativeTypes(
                );
             }
             if (kind === "table") {
-               const tables = { table: await pathAsRead(opened, asked) };
+               const tables = { table: asked };
                const { schemas, errors } = await (reads
                   ? reads.tables(tables)
                   : fresh!.uncachedSchemaRead(tables));
                return { schema: schemas.table, error: errors.table };
             }
-            const sentence = {
-               connection: connectionName,
-               selectStr: await asRead(opened, asked),
-            };
+            const sentence = { connection: connectionName, selectStr: asked };
             const { structDef, error } = await (reads
                ? reads.sql(sentence)
                : fresh!.uncachedSqlRead(sentence));
@@ -226,7 +188,7 @@ export function nativeTypes(
          };
          try {
             const { schema, error } = await within(
-               inMetadataLane("upstream", () => trackBackgroundWork(read)),
+               inMetadataLane("upstream", read),
                SCHEMA_READ_MS,
                () => {
                   throw new Error("Its schema was not read in time.");
@@ -257,7 +219,6 @@ export function nativeTypes(
             })),
             connection,
             foldUnquoted: true,
-            onlyReadable: true,
          });
          for (const [key, table] of read) {
             out[key] =
@@ -511,8 +472,7 @@ function outputReading(read: Described, input: InputName): Reading | Unlisted {
       : { unlisted: "refused", detail: read.failed };
 }
 
-/** Whether the database had no room, or was not reached, so that a later read may be answered. */
-export const isForNow = (why: string): boolean =>
+const isForNow = (why: string): boolean =>
    databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
 
 function failedReading(why: string, kind: InputName["kind"]): Reading {
@@ -538,7 +498,7 @@ export function typesBefore031(
       tables: (tables) =>
          readUpstreamSchemas({
             tables,
-            connection: (name) => catalogConnection(connection(name)),
+            connection,
             refresh: true,
             // What is read now or nothing, and no plan learns of it.
             keepLastOnFailure: false,

@@ -38,12 +38,10 @@ export interface DigestPeers {
     * read: a read later may clear it, so a refusal for it is retryable.
     */
    unread?(connectionName: string): boolean;
-   /** The digest that `connectionName` shares with another. Undefined: none, or it was not read. */
-   shared?(connectionName: string): string | undefined;
 }
 
 /** Every connection a peer of every other: what is not known. */
-const ALL_PEERS: DigestPeers = {
+export const ALL_PEERS: DigestPeers = {
    has: () => true,
    unread: () => true,
 };
@@ -97,10 +95,8 @@ export async function digestPeersOf(
          }
       }),
    );
-   const shared = new Map(
-      [...byDigest].flatMap(([digest, names]) =>
-         names.length > 1 ? names.map((n) => [n, digest] as const) : [],
-      ),
+   const shared = new Set(
+      [...byDigest.values()].filter((n) => n.length > 1).flat(),
    );
    // An unread digest may equal one of its own family's, or any
    // fingerprint (a fingerprint is any string, read from config, never
@@ -119,7 +115,6 @@ export async function digestPeersOf(
       peers: {
          has: (n) => shared.has(n) || suspect.has(n),
          unread: (n) => suspect.has(n) && !shared.has(n),
-         shared: (n) => shared.get(n),
       },
       complete,
    };
@@ -194,8 +189,8 @@ export async function digestSharedConnections(
 
 /**
  * `config`'s digest-sharing connections as last read: every connection until
- * they are read, or for a config never recorded, so a bind that comes first
- * declines what it cannot tell apart. {@link digestSharedConnections} reads them.
+ * they are read, or for a config never recorded. A bind awaits
+ * {@link digestSharedConnections} first, so it reads the answer.
  */
 export function digestSharedConnectionsOf(
    config: MalloyConfig | undefined,

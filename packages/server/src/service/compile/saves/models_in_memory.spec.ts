@@ -118,10 +118,10 @@ describe("the saved models in memory", () => {
       );
    });
 
-   it("tells the version also when another caller began", async () => {
+   it("tells the version also when whoever makes saves ahead of queries began", async () => {
       const gate = Promise.withResolvers<void>();
       const began = Promise.withResolvers<void>();
-      const ahead = models.makes.read(KEY, async () => {
+      const ahead = models.makes.ensure(KEY, async () => {
          began.resolve();
          await gate.promise;
          throw new Error("full");

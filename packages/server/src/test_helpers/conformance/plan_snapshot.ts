@@ -32,8 +32,6 @@ import {
 import { deriveSelfInstructions } from "../../service/materialization/run/run_instructions";
 import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
-import type { Package } from "../../service/package/package";
-import { heldModel } from "../spec_environment";
 
 /**
  * The settings profile a plan-diff passes to both sides. Only a base
@@ -340,7 +338,7 @@ async function planStaged(args: {
       );
       const owners = await tableOwnersOf(pkg, norm);
       if (owners) snapshot.tableOwners = owners;
-      snapshot.unboundParameters = await unboundParametersOf(pkg, norm);
+      snapshot.unboundParameters = unboundParametersOf(pkg, norm);
       const wire = pkg.getBuildPlan({ mechanism: "stored" });
       if (!wire) {
          snapshot.planUnavailable = true;
@@ -503,7 +501,14 @@ function autoRunTableNames(
  * still runs this file.
  */
 async function tableOwnersOf(
-   pkg: Package,
+   pkg: {
+      getModelPaths(): string[];
+      getModel(
+         modelPath: string,
+      ):
+         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
+         | undefined;
+   },
    norm: (text: string) => string,
 ): Promise<Record<string, string> | undefined> {
    let ownerOf: ((def: never, contents: never) => string) | undefined;
@@ -517,8 +522,7 @@ async function tableOwnersOf(
    if (ownerOf === undefined) return undefined;
    const out: Record<string, string> = {};
    for (const modelPath of pkg.getModelPaths()) {
-      const contents =
-         (await heldModel(pkg, modelPath))?.getModelDef()?.contents ?? {};
+      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
       for (const def of Object.values(contents)) {
          const id = (def as { sourceID?: unknown; type?: unknown }).sourceID;
          if (
@@ -541,14 +545,20 @@ async function tableOwnersOf(
  * Each source the package's models declare with an unbound parameter (see
  * `unboundParameters`): a declared parameter whose value is unset.
  */
-async function unboundParametersOf(
-   pkg: Package,
+function unboundParametersOf(
+   pkg: {
+      getModelPaths(): string[];
+      getModel(
+         modelPath: string,
+      ):
+         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
+         | undefined;
+   },
    norm: (text: string) => string,
-): Promise<Record<string, string[]>> {
+): Record<string, string[]> {
    const out: Record<string, string[]> = {};
    for (const modelPath of pkg.getModelPaths()) {
-      const contents =
-         (await heldModel(pkg, modelPath))?.getModelDef()?.contents ?? {};
+      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
       for (const def of Object.values(contents)) {
          const id = (def as { sourceID?: unknown }).sourceID;
          if (typeof id !== "string") continue;

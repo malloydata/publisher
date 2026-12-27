@@ -17,7 +17,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { logger } from "../logger";
-import { settings, Settings } from "../settings";
+import { Settings } from "../settings";
 import type { EnvironmentStore } from "../service/server_root/environment_store";
 
 /** What a one-shot mode supplies to {@link withTemporaryLoad}. */
@@ -189,7 +189,6 @@ export async function withTemporaryLoad<T>(
    body: (store: EnvironmentStore) => Promise<T>,
 ): Promise<T> {
    let root: string | undefined;
-   let stop = () => {};
    // Guarded before the root exists, so no signal finds it unguarded.
    const unguard = guardTempRoot(() => root, mode);
    try {
@@ -203,23 +202,10 @@ export async function withTemporaryLoad<T>(
       const { EnvironmentStore } = await import(
          "../service/server_root/environment_store"
       );
-      const { getPackageLoadPool, getPackageLoadWorkerCount } = await import(
-         "../service/package/load/package_load_pool"
-      );
-      const { holdVersions } = await import("../service/start/server_versions");
       prepareBoot();
       assertDuckDBResourceConfig();
-      const store = new EnvironmentStore(root);
-      store.reportsOnce = true;
-      // As the server: each package goes through what a publish of it does.
-      stop = holdVersions(store, {
-         pool: getPackageLoadPool(),
-         workers: getPackageLoadWorkerCount(),
-         timeoutMs: settings.get("packageLoad.timeoutMs"),
-      }).stop;
-      return await body(store);
+      return await body(new EnvironmentStore(root));
    } finally {
-      stop();
       try {
          const { getPackageLoadPool } = await import(
             "../service/package/load/package_load_pool"

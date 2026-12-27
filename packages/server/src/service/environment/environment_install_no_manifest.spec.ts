@@ -70,6 +70,7 @@ describe("a package with no publisher.json", () => {
       const dryRun = (downloader: (staging: string) => Promise<void>) =>
          env
             .dryRunInstall("other", downloader, {
+               readVersion: false,
                describe: () => undefined,
             })
             .catch((e: unknown) => e as Error);
@@ -82,9 +83,7 @@ describe("a package with no publisher.json", () => {
       const noManifest = await dryRun(async (staging) => {
          await fs.mkdir(staging, { recursive: true });
       });
-      expect(
-         internalErrorToHttpError(noManifest as Error, { log: false }).status,
-      ).toBe(400);
+      expect(noManifest).toBeInstanceOf(BadRequestError);
    });
 
    it("keeps its old 404 when a resident package's own manifest is gone", async () => {

@@ -8,38 +8,38 @@
  * gate applies to it: `Package.listDatabases` withholds the count whenever
  * any model of the package carries a gate, or cannot say whether it does.
  * Imported only by `package.ts`; `governance/sql_generation_sites.spec.ts`
- * pins both. DuckDB is asked directly: nothing is compiled for a listing.
+ * pins both, and that this is the only other module that runs a compiled
+ * query beside the three SQL modules.
  */
 
-import type { Connection } from "@malloydata/malloy";
-import {
-   readTableSchemas,
-   type TableSchemaReader,
-} from "../inputs/schema_reader";
+import type { Runtime } from "@malloydata/malloy";
 
 /**
  * A package data file's facts, for its listing (`Package.getDatabaseInfo`):
- * its columns, as Malloy reads them, and how many rows it holds. `tablePath` is
- * the file's path as a quoted SQL literal. `signal` stops the count (a package
- * load's, cancelled or past its deadline).
+ * its columns and how many rows it holds. The file is read as a raw DuckDB
+ * table, not through any model, so no gate applies (as a raw SQL route's
+ * read); the text is built here, so nothing but a count of a raw table runs.
+ * `tableString` is the table path, already a quoted Malloy string literal.
+ * `signal` stops the count (a package load's, cancelled or past its deadline).
  */
 export async function rawTableFacts(
-   connection: TableSchemaReader & Pick<Connection, "runSQL">,
-   tablePath: string,
+   runtime: Pick<Runtime, "loadModel">,
+   tableString: string,
    signal?: AbortSignal,
-): Promise<{
-   fields: readonly { name: string; type: string }[];
-   rowCount: number;
-}> {
-   const { schemas, errors } = await readTableSchemas(
-      connection,
-      { file: tablePath },
-      {},
+): Promise<{ fields: readonly unknown[]; rowCount: number }> {
+   // malloy-text: a raw table read, with the path as a Malloy string literal
+   const model = runtime.loadModel(
+      `source: temp is duckdb.table(${tableString})`,
    );
-   if (!schemas.file) throw new Error(errors.file);
-   const { rows } = await connection.runSQL(
-      `SELECT COUNT(*) AS row_count FROM ${tablePath}`,
-      signal ? { abortSignal: signal } : {},
-   );
-   return { fields: schemas.file.fields, rowCount: Number(rows[0].row_count) };
+   // MALLOY-GAP: a raw table's columns, read off the compiled model's IR, as
+   // the package listing always has; Model exposes no source's fields.
+   const modelDef = await model.getModel();
+   const fields = (
+      modelDef._modelDef.contents["temp"] as { fields: readonly unknown[] }
+   ).fields;
+   const result = await model
+      .loadQuery("run: temp->{aggregate: row_count is count()}")
+      .run(signal ? { abortSignal: signal } : {});
+   const rowCount = result.data.value[0].row_count?.valueOf() as number;
+   return { fields, rowCount };
 }

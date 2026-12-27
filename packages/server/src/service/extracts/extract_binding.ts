@@ -119,7 +119,6 @@ import * as nodePath from "path";
 import { pathToFileURL } from "url";
 import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { errorCodeOf } from "../../error_code";
-import { callerVisibleText } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
 import { logger } from "../../logger";
 import {
@@ -132,7 +131,6 @@ import {
 import type { components } from "../../api";
 import {
    BadRequestError,
-   errorKind,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
@@ -156,7 +154,7 @@ import {
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connections/connection_type";
-import { duckDBKillerOf, withheldFatalMessage } from "../../duckdb_fatal";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import {
    type BoundReads,
@@ -166,7 +164,6 @@ import {
    managedCatalogMessage,
    managedTablePathRefusal,
    moveTableReferences,
-   ANY_CATALOG,
    renameCatalog,
    type TableMove,
 } from "../connections/managed_catalog_scope";
@@ -224,7 +221,10 @@ import {
 } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractColumnShapes } from "../model/ir/extract_query_shape";
-import type { GeneratedDescription } from "./storage_rewrite";
+import {
+   type GeneratedDescription,
+   type StorageRewriteContext,
+} from "./storage_rewrite";
 import { sourceRootOf, type SourceRoot } from "../model/ir/source_root";
 import { identifier, noteSource } from "../core/malloy_text";
 import {
@@ -238,10 +238,9 @@ import {
    loadOutcome,
    originStateVerdict,
 } from "./extract_origin_state";
-export { areOfConnections } from "./extract_origin_state";
 import type { ExtractFindingCode } from "./extract_findings";
 import type { ViewTarget } from "./extract_reroot_query";
-import { atAddresses, type ExtractQueryTarget } from "./extract_query_checks";
+import type { ExtractQueryTarget } from "./extract_query_checks";
 import {
    extractQueryShape,
    type ExtractQueryShape,
@@ -251,7 +250,6 @@ import { scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
 import { settings } from "../../settings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { ownRefusal } from "../core/own_refusal";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
    DescribeDeadline,
@@ -260,7 +258,7 @@ import {
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
 import { argumentReadsOf, viewReadsOf } from "../model/ir/extract_view_reads";
-import { ColumnReads, inputKey } from "../model/ir/column_reads";
+import { ColumnReads } from "../model/ir/column_reads";
 import { sourceColumnReads } from "../address/source_column_reads";
 import { tableColumnsOf } from "../inputs/untyped_reads";
 import {
@@ -283,10 +281,7 @@ import {
    type ExtractDeclaration,
    type ExtractFinding,
    type ExtractScan,
-   type StorageScanContext,
    type TextEdit,
-   type ReRootedView,
-   viewsReRooted,
 } from "./extract_scan";
 import {
    attachesToOf,
@@ -493,20 +488,6 @@ interface ExtractRefusal {
    fix?: components["schemas"]["ExtractFix"][];
 }
 
-/** How the bound copies of one extract are judged by their columns. */
-interface CopyCheck {
-   /** What a copy with the columns of `schema` is found to be, when it is not as the version expects. */
-   judge(schema: TableSourceDef): ExtractRefusal | undefined;
-   /** Whether one found so refuses each reader, or is only reported. */
-   refuses: boolean;
-}
-
-/** Where the rows of one generation are read: increments share a table, each at its own snapshot. */
-type CopyRead = Pick<ServedGeneration, "table" | "snapshot">;
-
-const copyKey = ({ table, snapshot }: CopyRead): string =>
-   `${table}:${snapshot}`;
-
 /** Whether `d` builds in increments bounded by a string column. */
 function hasStringWatermark(
    d: ExtractDeclaration,
@@ -518,37 +499,11 @@ function hasStringWatermark(
    );
 }
 
-/** Why nothing in the managed database `name` can answer, as a query's caller is told. */
-function unreadableCatalog(name: string): string {
-   return `the catalog of the managed database '${name}' could not be read`;
-}
-
-/**
- * `error`, of opening the managed database `name` or of reading its catalog
- * for a query, as the query answers it: an error with an answer of its own (a
- * connection that is being replaced, say) keeps it, and any other is a 503 to
- * retry. A lookup attaches a catalog that is not attached yet, so a database
- * that is down fails the lookup too. The log has the error's own text.
- */
-function asUnreadableCatalog(error: unknown, name: string): unknown {
-   if (errorKind(error) !== "unknown" || duckDBKillerOf(error)) return error;
-   return new ExtractCatalogUnreadableError(
-      `This cannot be read now: ${unreadableCatalog(name)}. Retry shortly`,
-      { cause: error },
-   );
-}
-
 /** What describing each of a package's extracts at its origin found ({@link ExtractBinder.describeOrigins}). */
 export interface OriginCheck {
    /** By address; empty for one whose describe found nothing. */
    findings: ReadonlyMap<string, readonly ExtractRefusal[]>;
 }
-
-/** The dialects whose describe can start a warehouse that is stopped. */
-const DESCRIBE_STARTS_WAREHOUSE: ReadonlySet<string> = new Set([
-   "snowflake",
-   "databricks",
-]);
 
 /** Whether `findings` say only that the origin was not read: that describe did not finish. */
 function originUnread(findings: readonly ExtractRefusal[]): boolean {
@@ -1307,8 +1262,6 @@ export class ExtractBoundConnection implements Connection {
           * the build plan refused, whatever generation is bound.
           */
          upstreamRefusal: (address: string) => ExtractRefusal | undefined;
-         /** See {@link ExtractBinder.setCopyChecks}. */
-         copyCheck?: (declared: string) => CopyCheck | undefined;
          /** What the last check found of the origin of the extract at an address; undefined before one. */
          originFindings?: (
             address: string,
@@ -1601,13 +1554,6 @@ export class ExtractBoundConnection implements Connection {
                      : "the destination's catalog could not be read",
             };
          }
-         if (state?.state === "refused") {
-            return {
-               ...common,
-               state: "refused" as const,
-               ...reported(state.refusal),
-            };
-         }
          if (!state || state.state !== "bound") {
             const problem =
                state?.state === "awaiting_build" && state.problem
@@ -1624,7 +1570,6 @@ export class ExtractBoundConnection implements Connection {
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
          const facts = extractFreshnessFacts(declaration, served.dataAsOf);
-         const report = outlasted ?? this.copiesReported.get(target.address);
          const expired = state.expired === true;
          const bound = freshnessBoundSeconds(facts);
          // A time past the last a `Date` holds has no ISO form: left
@@ -1637,7 +1582,7 @@ export class ExtractBoundConnection implements Connection {
          return {
             ...common,
             state: expired ? ("expired" as const) : ("bound" as const),
-            ...(report ? reported(report) : {}),
+            ...(outlasted ? reported(outlasted) : {}),
             physicalTableName: served.table,
             destination: d!.name,
             generation: served.generation,
@@ -1692,7 +1637,6 @@ export class ExtractBoundConnection implements Connection {
          schemas: this.readable(),
          extractSchema: destination.schema.toLowerCase(),
          extracts,
-         targets: new Set(this.args.targets.keys()),
       };
    }
 
@@ -1716,27 +1660,6 @@ export class ExtractBoundConnection implements Connection {
       return (await this.args.env
          .destinationConfig()
          .connections.lookupConnection(destination.name)) as Connection;
-   }
-
-   /**
-    * {@link destinationConnection} for a query, which is told to retry when
-    * it fails. A schema read keeps the lookup's own error, which its compile
-    * reports.
-    */
-   private async destinationToRead(): Promise<Connection> {
-      return this.destinationConnection().catch((error: unknown) => {
-         throw this.unreadable(error);
-      });
-   }
-
-   /** {@link asUnreadableCatalog} for the destination, logged. */
-   private unreadable(error: unknown): unknown {
-      const answered = asUnreadableCatalog(
-         error,
-         this.args.destination?.name ?? this.args.name,
-      );
-      if (answered !== error) this.unreadableProblem(error);
-      return answered;
    }
 
    async fetchSchemaForTables(
@@ -1815,18 +1738,16 @@ export class ExtractBoundConnection implements Connection {
       const destination = await this.destinationConnection();
       for (const [key, path] of Object.entries(pending)) {
          if (this.namesExtractSchema(path.split("."))) {
-            errors[key] = ownRefusal(
-               extractReadOutOfScopeMessage(
-                  "A .table() source",
-                  this.args.name,
-                  `'${path}'`,
-               ),
+            errors[key] = extractReadOutOfScopeMessage(
+               "A .table() source",
+               this.args.name,
+               `'${path}'`,
             );
             continue;
          }
          const moved = this.moved(path);
          if (typeof moved !== "string") {
-            errors[key] = ownRefusal(moved.error);
+            errors[key] = moved.error;
             continue;
          }
          const refusal = await managedTablePathRefusal(
@@ -1835,12 +1756,10 @@ export class ExtractBoundConnection implements Connection {
             this.readable(),
          );
          if (refusal) {
-            errors[key] = ownRefusal(
-               managedCatalogMessage(
-                  "A .table() source",
-                  this.args.name,
-                  refusal,
-               ),
+            errors[key] = managedCatalogMessage(
+               "A .table() source",
+               this.args.name,
+               refusal,
             );
             continue;
          }
@@ -1962,191 +1881,48 @@ export class ExtractBoundConnection implements Connection {
       if (state?.state === "catalog_unreadable")
          return { error: state.problem };
       if (state?.state !== "bound") return undefined;
-      const read = await this.copySchema(
-         state.served,
-         d,
+      const name = `${this.args.name}:${path}`;
+      const built = await readTablesOn(
          destination,
+         { [name]: `${d.name}.${d.schema}.${state.served.table}` },
          options,
          fresh,
-      );
-      return "schema" in read
+      ).catch((error: unknown) => ({
+         schemas: {} as Record<string, unknown>,
+         errors: { [name]: errMessage(error) } as Record<string, string>,
+      }));
+      const schema = built.schemas[name] as TableSourceDef | undefined;
+      return schema
          ? {
               schema: {
-                 // The connection keeps its own, and a compile writes to what it is given.
-                 ...structuredClone(read.schema),
-                 name: `${this.args.name}:${path}`,
+                 ...schema,
+                 name,
                  connection: this.args.name,
                  tablePath: target.qualified,
               },
            }
-         : read;
+         : { error: built.errors[name] ?? `no schema for ${path}` };
    }
 
-   /** The columns of one generation as its readers get them: at its snapshot, whatever its table became since. */
-   private async copySchema(
-      { table, snapshot }: CopyRead,
-      { name, schema }: ExtractDestination,
-      destination: Connection,
-      options: FetchSchemaOptions,
-      fresh: boolean,
-   ): Promise<{ schema: TableSourceDef } | { error: string }> {
-      const path = [name, schema, table]
-         .map((part) => quoteIdentifier(part, "duckdb"))
-         .join(".");
-      const { structDef, error } = (await readSqlOn(
-         destination,
-         {
-            connection: name,
-            selectStr: `SELECT * FROM ${path} AT (VERSION => ${snapshot})`,
-         } as SQLSchemaRequest,
-         options,
-         fresh,
-      ).catch((failed: unknown) => ({
-         structDef: undefined,
-         error: errMessage(failed),
-      }))) as { structDef?: SQLSourceDef; error?: string };
-      if (!structDef) return { error: error ?? `no schema for ${table}` };
-      return {
-         schema: {
-            type: "table",
-            name: table,
-            dialect: structDef.dialect,
-            connection: name,
-            tablePath: `${name}.${schema}.${table}`,
-            fields: structDef.fields,
-         },
-      };
-   }
-
-   /** What the check of each generation's columns found, by {@link copyKey}: they never change. */
-   private readonly copiesChecked = new Map<
-      string,
-      Promise<{ found?: ExtractRefusal } | { error: string }>
-   >();
-
-   /** What `judge` finds of `copy`, read once. */
-   private checkedCopy(
-      copy: CopyRead,
-      judge: CopyCheck["judge"],
-      d: ExtractDestination,
-      destination: Connection,
-   ) {
-      const key = copyKey(copy);
-      const known = this.copiesChecked.get(key);
-      if (known) return known;
-      const checked = this.copySchema(copy, d, destination, {}, true).then(
-         (read) => {
-            if (!("error" in read)) return { found: judge(read.schema) };
-            // The next reader asks again.
-            this.copiesChecked.delete(key);
-            return { error: redactSecrets(this.asWritten(read.error)) };
-         },
-      );
-      this.copiesChecked.set(key, checked);
-      return checked;
-   }
-
-   /** The copies that differ and are only reported, by address. */
-   private readonly copiesReported = new Map<string, ExtractRefusal>();
-
-   /** `state` of `target`, once the copy that it names was checked. */
-   private async afterCopyCheck(
-      target: BoundTarget,
-      state: TargetState,
-      destination: Connection,
-   ): Promise<TargetState> {
-      const d = this.args.destination;
-      const check = this.args.copyCheck?.(target.declared);
-      if (state.state !== "bound" || !d || !check) return state;
-      const copy = await this.checkedCopy(
-         state.served,
-         check.judge,
-         d,
-         destination,
-      );
-      this.copiesReported.delete(target.address);
-      if ("found" in copy && copy.found) {
-         if (check.refuses) return { state: "refused", refusal: copy.found };
-         this.copiesReported.set(target.address, copy.found);
-      }
-      if (!("error" in copy) || !check.refuses) return state;
-      this.logProblem(target, copy.error);
-      return { state: "catalog_unreadable", problem: copy.error };
-   }
-
-   /** See {@link ExtractBinder.refusalToBuildFrom}. */
-   async refusalToBuildFrom(
-      declared: string,
-      read: CopyRead,
-   ): Promise<SourceRefusedError | undefined> {
-      const target = this.targetDeclared(declared);
-      const d = this.args.destination;
-      const check = target && this.args.copyCheck?.(target.declared);
-      if (!target || !d || !check?.refuses) return undefined;
-      const connection = await this.destinationToRead();
-      const copy = await this.checkedCopy(read, check.judge, d, connection);
-      if ("error" in copy) {
-         this.logProblem(target, copy.error);
-         throw new ExtractCatalogUnreadableError(
-            `${target.declared} cannot be read now: ${unreadableCatalog(d.name)}. Retry shortly`,
-         );
-      }
-      return copy.found && this.refusedBy(target, copy.found);
-   }
-
-   /** See {@link ExtractBinder.servedCopyRefusal}. */
-   async servedCopyRefusal(
-      declared: string,
-   ): Promise<SourceRefusedError | undefined> {
-      const target = this.targetDeclared(declared);
-      const d = this.args.destination;
-      const check = target && this.args.copyCheck?.(target.declared);
-      if (!target || !d || !check?.refuses) return undefined;
-      const named = this.args
-         .manifestEntries()
-         .find((e) => e.extract?.target?.toLowerCase() === declared);
-      const table = named?.physicalTableName;
-      const snapshot = named?.extract?.snapshot;
-      const known =
-         table !== undefined && snapshot !== undefined
-            ? this.copiesChecked.get(copyKey({ table, snapshot }))
-            : undefined;
-      const found = known && (await known);
-      // Most queries end here, with no read of the catalog.
-      if (found && "found" in found && !found.found) return undefined;
-      const destination = await this.destinationToRead();
-      const state = (await this.resolvedStates([target], destination)).get(
-         target.address,
-      );
-      if (state?.state !== "bound") return undefined;
-      const copy = await this.checkedCopy(
-         state.served,
-         check.judge,
-         d,
-         destination,
-      );
-      return "found" in copy && copy.found
-         ? this.refusedBy(target, copy.found)
-         : undefined;
-   }
-
-   private targetDeclared(declared: string): BoundTarget | undefined {
-      return [...this.args.targets.values()].find(
-         (each) => each.declared.toLowerCase() === declared.toLowerCase(),
-      );
-   }
-
-   private refusedBy(
-      target: BoundTarget,
-      { code, message, fixedBy }: ExtractRefusal,
-   ): SourceRefusedError {
-      return this.unavailable(
-         "EXTRACT_REFUSED",
+   /**
+    * What the generation bound for the target `path` names holds now, read
+    * past every schema cache, for the binding check; undefined when none is
+    * bound, so the extract awaits its build. Throws when it cannot be read.
+    */
+   async boundGenerationSchema(
+      path: string,
+   ): Promise<TableSourceDef | undefined> {
+      const target = this.targetOf(path);
+      if (!target || !this.args.destination) return undefined;
+      const read = await this.generationSchema(
          target,
-         `${code}: ${message}`,
-         { findingCode: code },
-         fixedBy,
+         path,
+         await this.destinationConnection(),
+         {},
+         true,
       );
+      if (read && "error" in read) throw new Error(this.asWritten(read.error));
+      return read?.schema;
    }
 
    /**
@@ -2292,8 +2068,7 @@ export class ExtractBoundConnection implements Connection {
             dialect: def.dialect,
             connection: this.args.name,
             tablePath: target.qualified,
-            // As in `generationSchema`.
-            fields: structuredClone(def.fields),
+            fields: def.fields,
          } as TableSourceDef,
       };
    }
@@ -2375,12 +2150,11 @@ export class ExtractBoundConnection implements Connection {
          >;
       }
       const moved = await this.moveSql(sqlRef.selectStr);
-      if ("refused" in moved) return { error: ownRefusal(moved.refused) };
+      if ("refused" in moved) return { error: moved.refused };
       const destination = await this.destinationConnection();
       try {
          await this.admit(moved.sql, destination);
       } catch (error) {
-         if (error instanceof BadRequestError) ownRefusal(error);
          return {
             error: this.asWritten(
                error instanceof Error ? error.message : String(error),
@@ -2413,7 +2187,9 @@ export class ExtractBoundConnection implements Connection {
     * it compiled it, at that name. A declared target, or anything else, is
     * refused.
     */
-   moveSql(sql: string): Promise<{ sql: string } | { refused: string }> {
+   private moveSql(
+      sql: string,
+   ): Promise<{ sql: string } | { refused: string }> {
       const d = this.args.destination!;
       const what = "A .sql() source";
       return moveTableReferences(sql, (parts): TableMove => {
@@ -2450,16 +2226,6 @@ export class ExtractBoundConnection implements Connection {
       });
    }
 
-   /** `sql` of a saved model, with the address of each target it names in place of the name. */
-   private async withAddresses(sql: string): Promise<string> {
-      // SQL that cannot be read is refused below, for that reason.
-      const named = await atAddresses(
-         sql,
-         (table) => this.args.targets.get(table)?.qualified,
-      );
-      return named ?? sql;
-   }
-
    /**
     * `sql` as it may run here: each address it names renamed to the
     * generation bound for it now, and refused unless every extract it names
@@ -2471,7 +2237,6 @@ export class ExtractBoundConnection implements Connection {
       sql: string,
       destination: Connection,
    ): Promise<{ sql: string; admission: Admission }> {
-      sql = await this.withAddresses(sql);
       const named = [...this.args.targets.values()].filter((t) =>
          sql.toLowerCase().includes(t.address),
       );
@@ -2502,11 +2267,17 @@ export class ExtractBoundConnection implements Connection {
       for (const target of named) {
          const state = states.get(target.address)!;
          if (state.state === "refused") {
-            throw this.refusedBy(target, state.refusal);
+            throw this.unavailable(
+               "EXTRACT_REFUSED",
+               target,
+               `${state.refusal.code}: ${state.refusal.message}`,
+               { findingCode: state.refusal.code },
+               state.refusal.fixedBy,
+            );
          }
          if (state.state === "catalog_unreadable") {
             throw new ExtractCatalogUnreadableError(
-               `${target.declared} cannot be read now: ${unreadableCatalog(this.args.destination!.name)}. Retry shortly`,
+               `${target.declared} cannot be read now: ${state.problem}. Retry shortly`,
             );
          }
          if (state.state === "awaiting_build") {
@@ -2606,34 +2377,15 @@ export class ExtractBoundConnection implements Connection {
       return { sql: renamed, admission: { snapshot, reads: read.reads } };
    }
 
-   /** What each of `targets` may be read as now, its copy checked. */
+   /**
+    * What each of `targets` may be read as now: the binding store's
+    * resolution of each (`resolveExtracts`), over the manifest entries the
+    * query pinned, read against the destination's catalog.
+    */
    private async targetStates(
       targets: readonly BoundTarget[],
       destination: Connection,
       /** The instant a bound generation's expiry is judged at: the pin's. */
-      expiresAt?: number,
-   ): Promise<Map<string, TargetState>> {
-      const states = await this.resolvedStates(targets, destination, expiresAt);
-      await Promise.all(
-         targets.map(async (target) => {
-            const state = states.get(target.address)!;
-            states.set(
-               target.address,
-               await this.afterCopyCheck(target, state, destination),
-            );
-         }),
-      );
-      return states;
-   }
-
-   /**
-    * The binding store's resolution of each of `targets` (`resolveExtracts`),
-    * over the manifest entries the query pinned, read against the
-    * destination's catalog.
-    */
-   private async resolvedStates(
-      targets: readonly BoundTarget[],
-      destination: Connection,
       expiresAt?: number,
    ): Promise<Map<string, TargetState>> {
       const d = this.args.destination;
@@ -2670,8 +2422,29 @@ export class ExtractBoundConnection implements Connection {
             outlasts: (finding, generationBound) =>
                originStateVerdict(finding, generationBound).state === "bound",
             readCatalog: (wanted) => this.generationFacts(wanted, destination),
-            unreadable: (error, handles) =>
-               this.unreadableProblem(error, handles),
+            unreadable: (error, handles) => {
+               // A DuckDB INTERNAL or FATAL error's text can quote a value
+               // or a server path: fixed words in its place.
+               const text =
+                  withheldFatalMessage(error) ??
+                  redactSecrets(this.asWritten(errMessage(error)));
+               const problem = `the destination's catalog could not be read: ${text}`;
+               // Once per failure, not per statement: logged again only
+               // after a read succeeds, or with another error.
+               if (this.catalogUnreadableLogged !== problem) {
+                  this.catalogUnreadableLogged = problem;
+                  logger.warn(
+                     "Extract binding could not read its destination's catalog",
+                     {
+                        destination: d?.name,
+                        code: errorCodeOf(error),
+                        error: text,
+                        targets: handles,
+                     },
+                  );
+               }
+               return problem;
+            },
             readable: () => {
                this.catalogUnreadableLogged = undefined;
             },
@@ -2684,33 +2457,6 @@ export class ExtractBoundConnection implements Connection {
                ),
          },
       );
-   }
-
-   /**
-    * What `/status` says of a catalog that `error` left unread, also logged:
-    * once per failure, not per statement, and again only after a read
-    * succeeds, or with another error.
-    */
-   private unreadableProblem(error: unknown, targets?: number): string {
-      // A DuckDB INTERNAL or FATAL error's text can quote a value
-      // or a server path: fixed words in its place.
-      const text =
-         withheldFatalMessage(error) ??
-         redactSecrets(this.asWritten(errMessage(error)));
-      const problem = `the destination's catalog could not be read: ${text}`;
-      if (this.catalogUnreadableLogged !== problem) {
-         this.catalogUnreadableLogged = problem;
-         logger.warn(
-            "Extract binding could not read its destination's catalog",
-            {
-               destination: this.args.destination?.name,
-               code: errorCodeOf(error),
-               error: text,
-               ...(targets !== undefined ? { targets } : {}),
-            },
-         );
-      }
-      return problem;
    }
 
    /**
@@ -2786,9 +2532,7 @@ export class ExtractBoundConnection implements Connection {
          await this.internalSQL(
             destination,
             `SELECT id FROM ${quoteIdentifier(d.name, "duckdb")}.current_snapshot()`,
-         ).catch((error: unknown) => {
-            throw this.unreadable(error);
-         })
+         )
       ).rows as { id?: unknown }[];
       return String(rows[0]?.id);
    }
@@ -3045,7 +2789,7 @@ export class ExtractBoundConnection implements Connection {
       options?: RunSQLOptions,
    ): Promise<MalloyQueryData> {
       if (!this.args.destination) return this.args.managed.runSQL(sql, options);
-      const destination = await this.destinationToRead();
+      const destination = await this.destinationConnection();
       const admitted = await this.admit(sql, destination);
       const result = await destination
          .runSQL(admitted.sql, options)
@@ -3081,7 +2825,7 @@ export class ExtractBoundConnection implements Connection {
          }
          return;
       }
-      const destination = await this.destinationToRead();
+      const destination = await this.destinationConnection();
       const admitted = await this.admit(sql, destination);
       if (!destination.canStream()) {
          const result = await destination
@@ -3106,7 +2850,7 @@ export class ExtractBoundConnection implements Connection {
       if (!this.args.destination) {
          return this.args.managed.estimateQueryCost(sql);
       }
-      const destination = await this.destinationToRead();
+      const destination = await this.destinationConnection();
       const admitted = await this.admit(sql, destination);
       return destination
          .estimateQueryCost(admitted.sql)
@@ -3415,19 +3159,6 @@ export function sqlAsModelWrites(
 }
 
 /**
- * `sql`, a text of a version's contract, as managed connection `connectionName`
- * reads it. The storage destination may have had another name when the version was
- * published, and a publish admits no other catalog, so a table in any catalog is one
- * of the connection's own.
- */
-export function publishedSqlAsRead(
-   sql: string,
-   connectionName: string,
-): Promise<{ sql: string } | { refused: string }> {
-   return renameCatalog(sql, ANY_CATALOG, connectionName);
-}
-
-/**
  * How `connection` moves an ordinary table to its storage destination, when
  * it is a package's extract-bound connection with one
  * ({@link ExtractBoundConnection.moves}).
@@ -3437,21 +3168,6 @@ export function destinationMoveOf(
 ): DestinationMove | undefined {
    return connection instanceof ExtractBoundConnection
       ? connection.moves
-      : undefined;
-}
-
-/**
- * The text that `connection` gives back for a `.sql()` source written as `sql`;
- * undefined when it moves none, and within it for a text that it refuses.
- */
-export function movedTextOf(
-   connection: unknown,
-   sql: string,
-): Promise<string | undefined> | undefined {
-   return connection instanceof ExtractBoundConnection && connection.moves
-      ? connection
-           .moveSql(sql)
-           .then((moved) => ("sql" in moved ? moved.sql : undefined))
       : undefined;
 }
 
@@ -3649,6 +3365,8 @@ export class ExtractBinder {
     * ({@link holdOriginFindings}).
     */
    private describesOnLoad: boolean;
+   /** Whether a check has described the served extracts. */
+   private originsChecked = false;
 
    /**
     * Describe each extract at its origin now (docs/extracts.md,
@@ -3657,13 +3375,8 @@ export class ExtractBinder {
     * Rejects once `limitMs` pass, so a catalog or an origin that accepts
     * and never answers holds up no caller: `packageLoad.jobTimeoutMs`, or
     * the describes' own timeouts together when they are longer.
-    * With `startsNoWarehouse`, an extract whose origin's describe could start
-    * one is left out, so it keeps what is held of it.
     */
-   async describeOrigins(
-      limitMs?: number,
-      { startsNoWarehouse = false } = {},
-   ): Promise<OriginCheck | undefined> {
+   async describeOrigins(limitMs?: number): Promise<OriginCheck | undefined> {
       const scan = await this.current();
       const extracts = scan.declarations.length;
       if (extracts === 0) return undefined;
@@ -3676,58 +3389,28 @@ export class ExtractBinder {
          );
       const { findings, memo } = await new DescribeDeadline(limit).bound(
          "the package's extracts",
-         inOneOperation(() => this.describeScan(scan, startsNoWarehouse)),
+         inOneOperation(() => this.describeScan(scan)),
       );
       // A compile check describes again only what its text changes. Kept
       // here, so a describe that ends past its limit replaces no newer one's.
-      this.loadDescribes = startsNoWarehouse
-         ? new Map([...this.loadDescribes, ...memo])
-         : memo;
+      this.loadDescribes = memo;
       return { findings };
-   }
-
-   /** Whether describing `d` can start a warehouse. */
-   private async mayStartWarehouse(d: ExtractDeclaration): Promise<boolean> {
-      const dialects = await Promise.all(
-         d.readsConnections.map((name) =>
-            this.base(name).then(
-               ({ dialectName }) => dialectName,
-               () => undefined,
-            ),
-         ),
-      );
-      return dialects.some(
-         (dialect) =>
-            dialect !== undefined && DESCRIBE_STARTS_WAREHOUSE.has(dialect),
-      );
    }
 
    private async describeScan(
       scan: ExtractScan,
-      startsNoWarehouse: boolean,
    ): Promise<OriginCheck & Pick<Describes, "memo">> {
       const describes: Describes = {
          whatIf: false,
          memo: new Map(),
          opened: new Map(),
       };
-      const left = new Set<ExtractDeclaration>();
-      if (startsNoWarehouse) {
-         for (const d of scan.declarations) {
-            if (await this.mayStartWarehouse(d)) left.add(d);
-         }
-      }
-      const found = await this.describeHandWritten(
-         scan,
-         describes,
-         scan.declarations.filter((d) => !left.has(d)),
-      );
+      const found = await this.describeHandWritten(scan, describes);
       const findings = new Map<string, readonly ExtractRefusal[]>();
       const yielder = createEventLoopYielder();
       for (const bound of (await this.boundConnections(scan)).values()) {
          for (const { declaration, address } of bound.addressed) {
             await yielder.maybeYield();
-            if (left.has(declaration)) continue;
             const described = found.get(declaration)?.originFindings ?? [];
             const encoding =
                described.length === 0
@@ -3795,6 +3478,7 @@ export class ExtractBinder {
     */
    holdOriginFindings(check: OriginCheck): void {
       this.describesOnLoad = false;
+      this.originsChecked = true;
       this.originsNotRead.clear();
       for (const [address, findings] of check.findings) {
          if (originUnread(findings)) {
@@ -3826,17 +3510,40 @@ export class ExtractBinder {
       );
    }
 
-   /** Whether the package declares extracts, or its declarations cannot be read now. */
-   async declaresExtracts(): Promise<boolean> {
-      return this.current().then(
-         ({ declarations }) => declarations.length > 0,
-         () => true,
-      );
+   /** Whether the package declares extracts no check has described. */
+   originsUnchecked(): boolean {
+      return !this.originsChecked && !!this.adopted?.declarations.length;
    }
 
    /** Whether the last check left an origin unread. */
    originsUnread(): boolean {
       return this.originsNotRead.size > 0;
+   }
+
+   /** Whether the served scan could not read a source's shape, which only another load reads. */
+   shapesUndecided(): boolean {
+      return this.adopted?.declarations.some((d) => d.shapeUndecided) === true;
+   }
+
+   /** The connections a check of the served extracts reads. */
+   originConnections(): ReadonlySet<string> {
+      return new Set(
+         (this.adopted?.declarations ?? []).flatMap((d) => [
+            d.connection,
+            ...d.readsConnections,
+         ]),
+      );
+   }
+
+   /** What the bound generation of the target `path` names on `name` holds: see {@link ExtractBoundConnection.boundGenerationSchema}. */
+   async boundGenerationSchema(
+      name: string,
+      path: string,
+   ): Promise<TableSourceDef | undefined> {
+      const bound = await this.lookup(name);
+      return bound instanceof ExtractBoundConnection
+         ? bound.boundGenerationSchema(path)
+         : undefined;
    }
 
    /** The package's bound extract entries, once it sets them. */
@@ -4080,17 +3787,6 @@ export class ExtractBinder {
          [...(byName?.values() ?? [])].flatMap(({ bound }) =>
             bound instanceof ExtractBoundConnection ? [...bound.addresses] : [],
          ),
-      );
-   }
-
-   /** Whether a read of `path` on `connection` is of one of this package's extracts, at its address. */
-   answersAt(connection: string, path: string): boolean {
-      const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
-      return [...(byName?.values() ?? [])].some(
-         ({ bound }) =>
-            bound instanceof ExtractBoundConnection &&
-            bound.name === connection &&
-            [...bound.qualifiedAddresses.values()].includes(path.toLowerCase()),
       );
    }
 
@@ -4377,12 +4073,8 @@ export class ExtractBinder {
       const scan = this.scopedScan();
       if (!scan) return [];
       const shapes = this.shapes.get(scan);
-      const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
       return scan.declarations.map((d) => {
          const shape = shapes?.get(d);
-         const address = extractAddressesOf(
-            byName?.get(d.connection)?.bound,
-         )?.get(d.target.toLowerCase());
          return {
             declaredBy: {
                target: `${d.connection}.${d.target}`,
@@ -4392,7 +4084,6 @@ export class ExtractBinder {
             table: d.target.toLowerCase(),
             kind: d.targetKind,
             ...(shape ? { shape } : {}),
-            ...(address !== undefined && { address }),
             ...(this.liveCalls.has(d)
                ? { liveCall: this.liveCalls.get(d) }
                : {}),
@@ -4590,11 +4281,6 @@ export class ExtractBinder {
       return texts;
    }
 
-   /** The generated queries that those texts name, with the views they stand for. */
-   async viewsReRooted(): Promise<ReRootedView[]> {
-      return viewsReRooted(await this.current());
-   }
-
    /** Each scan's {@link rerootedTexts}, read once per scan. */
    private readonly rerootedTextsOf = new WeakMap<
       ExtractScan,
@@ -4618,57 +4304,6 @@ export class ExtractBinder {
       read: (address: string) => ExtractRefusal | undefined,
    ): void {
       this.upstreamRefusals = read;
-   }
-
-   private copyChecks: (declared: string) => CopyCheck | undefined = () =>
-      undefined;
-
-   /** How the copies of the extract declared as `<connection>.<name>` are judged once one is bound. */
-   setCopyChecks(read: (declared: string) => CopyCheck | undefined): void {
-      this.copyChecks = read;
-   }
-
-   /** Why no other extract is built from the copy `read` of the one declared as `<connection>.<name>`. */
-   async refusalToBuildFrom(
-      declared: string,
-      read: CopyRead,
-   ): Promise<SourceRefusedError | undefined> {
-      const bound = await this.boundToRead(declared);
-      return bound instanceof ExtractBoundConnection
-         ? bound.refusalToBuildFrom(declared, read)
-         : undefined;
-   }
-
-   /**
-    * Why the copy that now answers for the extract declared as
-    * `<connection>.<name>` may not: its columns differ. Undefined where none
-    * answers or it cannot be read, which only a query that uses it is told.
-    */
-   async servedCopyRefusal(
-      declared: string,
-   ): Promise<SourceRefusedError | undefined> {
-      const bound = await this.boundToRead(declared);
-      return bound instanceof ExtractBoundConnection
-         ? bound.servedCopyRefusal(declared)
-         : undefined;
-   }
-
-   /** The bound connection of the extract declared as `<connection>.<name>`, for a query or a build. */
-   private boundToRead(declared: string): Promise<Connection | undefined> {
-      const name = declared.split(".")[0];
-      return this.lookup(name).catch((error: unknown) => {
-         const answered = asUnreadableCatalog(error, name);
-         if (answered !== error) {
-            logger.warn("An extract's managed database could not be opened", {
-               connectionName: name,
-               code: errorCodeOf(error),
-               error:
-                  withheldFatalMessage(error) ??
-                  redactSecrets(errMessage(error)),
-            });
-         }
-         throw answered;
-      });
    }
 
    /** Bind `config`'s lookups through this binder. */
@@ -4726,7 +4361,6 @@ export class ExtractBinder {
                     modelPath: d.modelPath,
                     line: d.at.line,
                     message: `#(extract) on ${d.queryName}: ${INTO_INVALID}`,
-                    into: intoOf(d),
                  }
                : {
                     code: "extract-destination-unconfigured",
@@ -4854,7 +4488,7 @@ export class ExtractBinder {
     * only a managed connection of the destination's name is chosen; with
     * none, the candidates are named and the load fails.
     */
-   private storageRewriteContext(): StorageScanContext {
+   private storageRewriteContext(): StorageRewriteContext {
       const destinations = this.env.destinations();
       const managed = (this.env.connections?.() ?? [])
          .filter((c) => c.managed === true && c.type === "ducklake" && c.name)
@@ -4895,7 +4529,7 @@ export class ExtractBinder {
          },
          // Each file compiled as written, over the package's own connections,
          // with a check of the event loop's budget before each.
-         sourceRoots: async (files, read, written) => {
+         sourceRoots: async (files, read) => {
             const runtime = new Runtime({
                urlReader: {
                   readURL: async (url: URL) => {
@@ -4910,7 +4544,7 @@ export class ExtractBinder {
                   lookupConnection: async (name) => {
                      try {
                         return readsRecorded(
-                           await this.answeredAsWritten(name, written),
+                           await this.answeredBase(name),
                            name ?? "",
                            reads,
                         );
@@ -5001,7 +4635,6 @@ export class ExtractBinder {
    private async describeHandWritten(
       scan: ExtractScan,
       describes: Describes,
-      declarations: readonly ExtractDeclaration[] = scan.declarations,
    ): Promise<
       Map<
          ExtractDeclaration,
@@ -5011,7 +4644,7 @@ export class ExtractBinder {
       const into = new Set(scan.declarations.map((d) => d.connection));
       const described: Awaited<ReturnType<typeof this.describeHandWritten>> =
          new Map();
-      const handWritten = declarations.filter((d) => !d.shapeUndecided);
+      const handWritten = scan.declarations.filter((d) => !d.shapeUndecided);
       const results = await this.describeEach(
          handWritten,
          scan,
@@ -5774,7 +5407,6 @@ export class ExtractBinder {
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
          upstreamRefusal: (address) => this.upstreamRefusals(address),
-         copyCheck: (declared) => this.copyChecks(declared),
          originFindings: (address) => this.originFindings.get(address),
       });
       byKey.set(key, bound);
@@ -5908,35 +5540,13 @@ export class ExtractBinder {
       };
    }
 
-   /**
-    * Connection `name` for a compile of the package's files as they are
-    * written. A capture and a contract have a managed database's own tables
-    * under the names that the bound connection gives them, so it is asked.
-    */
-   private async answeredAsWritten(
-      name: string | undefined,
-      scan: ExtractScan,
-   ): Promise<Connection> {
-      const { capture, answered } = this.env;
-      const has = capture ?? { answered };
-      if (has.answered && name !== undefined && name !== "duckdb") {
-         const bound = await this.lookup(name, scan);
-         if (bound) return has.answered(bound);
-      }
-      return this.answeredBase(name);
-   }
-
    /** Connection `name`, unbound, for a compile of the package's own text. */
    private async answeredBase(name?: string): Promise<Connection> {
       const connection = await this.base(name);
       const { capture, answered } = this.env;
-      if (!capture) return answered?.(connection) ?? connection;
-      // No extract reads a managed database's own tables (`unchainedRead`). The
-      // rest of the file may, and its save has them from the bound connection,
-      // under other names.
-      return managedSchemasOf(connection)
-         ? connection
-         : capture.answered(connection);
+      return capture
+         ? capture.answered(connection)
+         : (answered?.(connection) ?? connection);
    }
 
    /**
@@ -5968,9 +5578,6 @@ export class ExtractBinder {
          return inOneOperation(() => this.planExtracts());
       }
       const scan = await this.current();
-      // What each copy holds, which a query's checks ask for. A version compiled
-      // before has made its texts, so nothing else reads it.
-      await this.rerootedTexts().catch(() => undefined);
       const bound = await this.boundConnections(scan);
       const all: {
          target: BoundTarget;
@@ -6098,7 +5705,6 @@ export class ExtractBinder {
                ? { queryExpression: queryExpressionOf(d) }
                : {}),
             ...(compiled ? await this.viewReadsOf(d, scan) : {}),
-            ...(compiled ? await this.inputsOf(d, scan) : {}),
             ...(compiled?.view ? argumentReadsIn(d, compiled.view) : {}),
             ...(argumentsUnread ? { argumentsUnread } : {}),
             ...(d.incrementalBuild
@@ -6192,29 +5798,6 @@ export class ExtractBinder {
                const modelPath = fileOf.get(r.source);
                return modelPath === undefined ? [] : [{ ...r, modelPath }];
             }),
-         };
-      } catch {
-         return {};
-      }
-   }
-
-   /** The inputs an extract's own query reaches; absent when its model cannot be read here, so a build counts them as unchecked. */
-   private async inputsOf(
-      d: ExtractDeclaration,
-      scan: ExtractScan,
-   ): Promise<Pick<PlannedExtract, "inputs">> {
-      try {
-         const model = await this.ownTextModel(d, scan).getModel();
-         const reads = new ColumnReads();
-         reads.addSource(modelDefOfModel(model), d.compileQueryName);
-         return {
-            inputs: [
-               ...new Set(
-                  [...reads.inputs.values()].map((read) =>
-                     inputKey(read.connectionName, read.handle),
-                  ),
-               ),
-            ],
          };
       } catch {
          return {};
@@ -6355,7 +5938,7 @@ export class ExtractBinder {
     * fields' notes. Its notes are those a copy's output may carry
     * ({@link carriedNote}), each as Malloy source ({@link noteSource}); its drill
     * metadata is Malloy's ({@link liveCallOf}).
-    * Undefined, with a warning in the log, when it does not compile here.
+    * Undefined when it does not compile here.
     */
    private async outputsAsWritten(
       d: ExtractDeclaration,
@@ -6390,7 +5973,7 @@ export class ExtractBinder {
                },
             },
             connections: {
-               lookupConnection: (name) => this.answeredAsWritten(name, scan),
+               lookupConnection: (name) => this.answeredBase(name),
             },
             // The scan's files cannot change under it, so an import
             // translated for one declaring file serves every other. Malloy's
@@ -6423,18 +6006,7 @@ export class ExtractBinder {
             ),
             ...(call ? { call } : {}),
          };
-      } catch (error) {
-         // Not a refusal: the copy answers the same rows, without these notes.
-         logger.warn(
-            "An extract's query did not compile as written, so its copy has no labels or docs",
-            {
-               environmentName: this.env.environmentName,
-               packageName: this.pkg.packageName,
-               modelPath: d.modelPath,
-               target: `${d.connection}.${d.target}`,
-               reason: callerVisibleText(errMessage(error), root),
-            },
-         );
+      } catch {
          return undefined;
       }
    }

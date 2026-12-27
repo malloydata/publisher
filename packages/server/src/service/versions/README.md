@@ -101,14 +101,15 @@ version, started from `locks.detach` under a deadline of their own, so a
 caller's cancel never stops another's wait and the load holds none of its
 first caller's locks (§2.3 rule 3). A generation per key, bumped by every
 evict, lets a load tell it was overtaken. A copy stays until archive, delete,
-or a failed rebind evicts it; being
-superseded as `latest` does not. `replaceIfGeneration` swaps a reload's copy beside the
+a failed rebind or the memory governor (`leastRecentlyUsed`) evicts it; being
+superseded as `latest` does not. `detach` keeps an evicted copy alive for a
+build that holds it; `replaceIfGeneration` swaps a reload's copy beside the
 served one.
 
 **Phase.** The cache moves the version slot's `VersionPhase` (`registered` /
 `loading` / `serving`) through `VersionSlot.apply`, whose `LEGAL_FROM` table
 names the legal moves, and keeps the not-loaded cause `/status` reports
-(`load_failed`). `isVersionFault`
+(`load_failed`, `memory_unloaded`, `bind_failed`). `isVersionFault`
 ([`load_fault.ts`](./load_fault.ts)) decides which failures say something
 about the version (a refusal, a compile error) and which may pass on their
 own (a 503, a transient database error, a timeout), and are not reported.
@@ -122,7 +123,7 @@ One per environment. `resolve` maps a request's `versionId` (absent, `""` and
 refuses a watch-mounted package, places the folder, commits the row, and promotes `latest`
 (`promoteOnPublish`). `setLatest`, `setArchived`, `deleteVersion`,
 `setManifest` (a host's manifest bind, with its binding record and contract
-location) are the other writes. Reads are answered from
+location) and `reloadBeside` are the other writes. Reads are answered from
 `records`, a per-package memo of the registry that every write forgets. A
 missing folder is restored lazily from the version's source location
 (`restoreIfMissing`). `rebindRow` keeps the object when the environment's row
@@ -138,8 +139,9 @@ awaited and it holds no state, so it is not yet one object for the version's
 whole life as §1.2 plans. Long work runs outside the locks where it can
 (§2.3 rule 3): a lazy restore fetches with no lock and takes
 `versionSlotFiles` only to place (`restoreIfMissing`), and a manifest bind
-fetches the manifest ahead of `versionSlot`. The bind itself runs under it and
-compiles no model that is saved (`bindPrepared`).
+prefetches and, where it may, loads ahead of `versionSlot`
+(`loadBeforeBind`), re-checking the version's write count under the lock; a
+bind naming a binding record or a contract location still loads under it.
 
 **Persistence.** Version rows through `storage/` (`DatabaseInterface`); the
 version folders and placement markers on disk.

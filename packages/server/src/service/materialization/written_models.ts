@@ -81,24 +81,6 @@ export function writtenModelsOf(
    });
 }
 
-/**
- * `written` without each model that was compiled on a passed key check of a table at
- * `addresses`: it counts through that table's inlined join.
- */
-export const withoutThoseOnKeysOf = (
-   written: readonly WrittenModel[],
-   addresses: ReadonlySet<string>,
-): WrittenModel[] =>
-   written.filter(
-      (model) =>
-         model.kind !== "form" ||
-         !model.bindings.some(
-            ({ virtualHandle, primaryKeys = {} }) =>
-               addresses.has(virtualHandle) &&
-               Object.values(primaryKeys).includes(true),
-         ),
-   );
-
 type Base = Pick<WrittenModel, "modelPath" | "baseKey">;
 
 function formsOf(

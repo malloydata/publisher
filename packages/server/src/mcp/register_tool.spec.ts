@@ -35,7 +35,6 @@ import {
    storedArguments,
 } from "./register_tool";
 import type { ToolResult } from "./tool_response";
-import { markStarting, startEnded } from "../starting";
 import { mcpServicesFor } from "../test_helpers/mcp_services";
 
 /** A real server over the in-memory transport, its store answering `getStatus`. */
@@ -283,35 +282,6 @@ describe("MCP tool telemetry", () => {
             ).toEqual([{ tool: "get_status", outcome }]);
          },
       );
-   });
-});
-
-describe("while the server starts", () => {
-   afterEach(startEnded);
-
-   it("a tool that reads an environment asks for a retry, and get_status answers", async () => {
-      markStarting();
-      const client = await connectedClient(async () => ({
-         environments: [],
-         operationalState: "initializing",
-         startup: { versions: 9, done: 4 },
-      }));
-      const call = async (name: string) => {
-         const { isError, content } = await client.callTool({
-            name,
-            arguments: {},
-         });
-         return [isError ?? false, JSON.stringify(content)] as const;
-      };
-      const [refused, why] = await call("list_packages");
-      expect(refused).toBe(true);
-      expect(why).toContain("SERVER_STARTING");
-      const [failed, status] = await call("get_status");
-      expect(failed).toBe(false);
-      expect(status.replaceAll("\\", "")).toMatch(
-         /"startup":\s*\{(n|\s)*"versions":\s*9/,
-      );
-      await client.close();
    });
 });
 

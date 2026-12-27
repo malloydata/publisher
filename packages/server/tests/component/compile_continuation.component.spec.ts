@@ -36,7 +36,6 @@ import { CompileRefusedError } from "../../src/errors";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 /** The tracked example packages, not the gitignored `publisher_data/` copy. */
 const EXAMPLES = path.resolve(import.meta.dir, "../../../../examples");
@@ -208,7 +207,7 @@ describe("append scope on a shipped package still serves ordinary work", () => {
     */
    it("runs that query against the package's real data", async () => {
       const pkg = await env.getPackage(parsePackageName("storefront"), false);
-      const model = await await heldModel(pkg, "storefront.malloy");
+      const model = await pkg.getModel("storefront.malloy");
       expect(model).toBeDefined();
       const result = await model!.runQuery(
          unrecordedAudit(),

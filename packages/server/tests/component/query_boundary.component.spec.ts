@@ -37,7 +37,7 @@ import {
    QueryCompileError,
 } from "../../src/errors";
 import type { Model } from "../../src/service/package/model";
-import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import type { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,

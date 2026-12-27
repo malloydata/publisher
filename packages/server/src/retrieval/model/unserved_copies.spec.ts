@@ -7,7 +7,7 @@ import {
    type FcjFixture,
 } from "../../test_helpers/fcj_fixture";
 import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
-import { buildCatalog, withCatalogInput, type Catalog } from "./catalog";
+import { buildCatalog, catalogInputOf, type Catalog } from "./catalog";
 import { catalogReportLine } from "../index/catalog_store";
 
 /**
@@ -99,9 +99,10 @@ const catalogAt = async (cap: number) => {
    if (!catalogs.has(cap)) {
       catalogs.set(
          cap,
-         await withCatalogInput(f.pkgIndex, (input) =>
-            buildCatalog({ ...input, unservedCopies: cap }),
-         ),
+         buildCatalog({
+            ...(await catalogInputOf(f.pkgIndex)),
+            unservedCopies: cap,
+         }),
       );
    }
    return catalogs.get(cap)!;

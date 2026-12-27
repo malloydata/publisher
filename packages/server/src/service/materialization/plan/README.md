@@ -42,8 +42,9 @@ files.
 `plan/` has no public files of its own. The rest of the server enters
 materialization through [`../index.ts`](../index.ts) and `../domain/` (lint
 rule R10 in `packages/server/eslint.config.mjs`). `index.ts` re-exports
-`resolveIndexFreshness` (`freshness_checks.ts`), `withheldKeysOf`
-(`addressing.ts`) and `withNameProblems` (`load_gate_text.ts`).
+`resolveIndexFreshness` (`freshness_checks.ts`), `withheldKeysOf` and
+`withoutWithheldKeys` (`addressing.ts`), and `withNameProblems`
+(`load_gate_text.ts`).
 
 Inside materialization:
 
@@ -165,7 +166,6 @@ One row per file, grouped by what it serves.
 | `build_plan.ts`                        | package plan      | Collects `TablePlan`s model by model, finishes the package, derives the wire and package plans                                          |
 | `build_plan_compile.ts`                | package plan      | The plan compiled on the main thread against live connections, for a run or an unfinished load                                          |
 | `stored_tables.ts`                     | package plan      | A version's plan over connections that are only a name and a dialect, for the version's own file                                        |
-| `string_reads.ts`                      | package plan      | What a database is asked about to learn how a source that reaches a stored table compares its strings, for the version's own file       |
 | `refusing_declarations.ts`             | package plan      | The sources declared never to be answered live, for a version whose stored tables cannot be planned                                     |
 | `plan_at_settings.ts`                  | package plan      | The plan of a version's stored tables under the connections of this moment, from its file and with no compile                           |
 | `container_warnings.ts`                | package plan      | Which schemas and datasets a version's tables need, and a warning for each that is not there                                            |

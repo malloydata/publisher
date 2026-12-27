@@ -44,7 +44,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -316,11 +315,13 @@ interface Answer {
 async function ask(f: Fixture, name: string): Promise<Answer> {
    const { query, givens } = QUERIES[name];
    try {
-      const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query, ...(givens ? { givens } : {}) } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await f.pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query, ...(givens ? { givens } : {}) } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       const report = result.path as
          | { servedBy?: { kind?: string; tier?: string } }
          | undefined;
@@ -416,8 +417,7 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
             await warehouse.runSQL(tier.alter(table, "big", bigTo));
          }
       }
-      await bindTables(
-         f.pkg,
+      await f.pkg.reloadAllModels(
          f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
    }, 300_000);

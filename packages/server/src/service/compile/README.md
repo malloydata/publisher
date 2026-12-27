@@ -8,8 +8,8 @@ MCP `compile_model` tool. It handles the three scopes (`append`, `file`,
 `package`), `## artifact` documents submitted at `append`, the request's
 `files` overlay, and the bounds and refusals placed on caller text.
 
-Apart from that, [`saves/`](./saves/README.md) keeps compiled models on disk,
-and the server answers the versions it holds from them.
+Apart from that, [`saves/`](./saves/README.md) keeps compiled models on disk.
+Nothing uses it yet.
 
 It does not load or serve packages (`service/package/`), decide authorization
 (`service/governance/`), or run queries (`service/query/`). It calls those.
@@ -21,10 +21,8 @@ The user-facing description of the scopes is in
 
 ## Interface
 
-**Public files:** `compile_source.ts`, `saves/copy_reports.ts`, `saves/kept_versions.ts`,
-`saves/make_once.ts`, `saves/models_in_memory.ts`, `saves/save_store.ts`, `saves/version_capture.ts`, `saves/version_file.ts`, `saves/version_maker.ts`,
-`saves/version_reads.ts`, `saves/version_record.ts`, `saves/version_to_list.ts`,
-`saves/version_to_serve.ts` and `saves/whole_saves.ts`.
+**Public files:** `compile_source.ts`, `saves/models_in_memory.ts`,
+`saves/version_capture.ts`, `saves/version_file.ts` and `saves/whole_saves.ts`.
 
 - [`compile_source.ts`](./compile_source.ts): `compileSource(host, …)`,
   `CompileSourceHost`, `CompileSourceResult`, `CompileScope` /

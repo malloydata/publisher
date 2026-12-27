@@ -7,8 +7,7 @@
   "rateLimit": 0,
   "refuseOnDrift": true,
   "inputs": {
-    "policy": "standalone",
-    "checkIntervalSeconds": 900
+    "recheckSweepSeconds": 0
   },
   "strictPublish": true,
   "contractLargeColumns": 5000,

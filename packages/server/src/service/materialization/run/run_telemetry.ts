@@ -27,7 +27,7 @@ import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import type { StoredTableFacts } from "../domain/extract_generation";
 import { entryGeneration } from "../domain/generation";
-import type { EligibilityRefusals, PackagePlan } from "../domain/package_plan";
+import type { EligibilityRefusals } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
    type BuildKind,
@@ -38,8 +38,6 @@ import {
    type MaterializationOutcome,
    recordBuildDuration,
    recordBuildOutcome,
-   recordBuildPlanComputeDuration,
-   recordBuildPlanComputeFailed,
    recordBuildReadBytes,
    recordConnectionDigestSkipped,
    recordDropTables as recordDropTablesMetric,
@@ -616,46 +614,6 @@ export function recordOmissions(
       ...(plan?.omittedSources ?? []),
       ...(plan?.omittedFiles ?? []),
    ]);
-}
-
-/**
- * Report the plan of stored tables that a worker made with a version's saves:
- * its findings, how long it took, and whether it failed.
- */
-export function reportPlanMade(
-   {
-      diagnostics,
-      planMs,
-      storedTables,
-   }: {
-      diagnostics: readonly PlanDiagnostic[];
-      planMs?: number;
-      storedTables?: { facts?: object };
-   },
-   packageName: string,
-): void {
-   reportPlanDiagnostics(diagnostics, packageName);
-   if (planMs === undefined) return;
-   recordBuildPlanComputeDuration(planMs, "worker");
-   if (storedTables?.facts && "failed" in storedTables.facts) {
-      recordBuildPlanComputeFailed();
-   }
-}
-
-/**
- * Count what the plan that a load adopts does not build: the declarations it
- * refuses, what it left out, and each connection in `unresolved`, whose digest
- * it lacks.
- */
-export function reportAdoptedPlan(
-   plan: Pick<PackagePlan, "eligibilityRefused" | "plan"> | null,
-   unresolved: readonly string[],
-): void {
-   if (plan) {
-      recordEligibilityRefusals(plan.eligibilityRefused);
-      recordOmissions(plan.plan);
-   }
-   for (const _name of unresolved) recordConnectionDigestSkipped();
 }
 
 /**

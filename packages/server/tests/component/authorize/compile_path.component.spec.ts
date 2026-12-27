@@ -17,7 +17,6 @@ import { Environment } from "../../../src/service/environment/environment";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { governorOf } from "../../../src/test_helpers/governor";
 import { parsePackageName } from "../../../src/service/core/identity";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 /** The rows of a query result, whatever wrapper the result carries them in. */
 function rowsOf(result: unknown): unknown[] {
@@ -241,7 +240,7 @@ describe("compile-path authorize gate (compileSource)", () => {
          // `assertAuthorizedForRunnable` is under test.
          const backstopOnly = async () => {
             const pkg = await env.getPackage(parsePackageName("pkg"));
-            const model = await heldModel(pkg, "model.malloy");
+            const { model } = pkg.getCompileAuthorizationModel("model.malloy");
             spyOn(model!, "assertAuthorizedForText").mockResolvedValue(
                undefined,
             );
@@ -267,7 +266,7 @@ describe("compile-path authorize gate (compileSource)", () => {
 
          it("keeps a walk entry that has no on-disk twin (fails closed)", async () => {
             const pkg = await env.getPackage(parsePackageName("pkg"));
-            const model = await heldModel(pkg, "model.malloy");
+            const { model } = pkg.getCompileAuthorizationModel("model.malloy");
             const internals = governorOf(model!) as unknown as {
                entryPointGatesBySource: Map<
                   string,
@@ -316,10 +315,9 @@ describe("compile-path authorize gate (compileSource)", () => {
          text: string,
          givens: Record<string, GivenValue>,
       ) => {
-         const model = await heldModel(
-            await env.getPackage(parsePackageName("pkg")),
-            "model.malloy",
-         );
+         const { model } = (
+            await env.getPackage(parsePackageName("pkg"))
+         ).getCompileAuthorizationModel("model.malloy");
          const { compactResult, result } = await model!.runQuery(
             unrecordedAudit(),
             { query: text, givens, responseShape: "full" },
@@ -402,10 +400,9 @@ describe("compile-path authorize gate (compileSource)", () => {
 
       describe("fails closed", () => {
          const modelInternals = async () => {
-            const model = await heldModel(
-               await env.getPackage(parsePackageName("pkg")),
-               "model.malloy",
-            );
+            const { model } = (
+               await env.getPackage(parsePackageName("pkg"))
+            ).getCompileAuthorizationModel("model.malloy");
             return governorOf(model!) as unknown as {
                queries: { name: string; sourceName?: string }[];
                entryPointGatesBySource: Map<
@@ -897,10 +894,9 @@ source: i2_gate is q_gate -> { group_by: carrier_code; aggregate: n is count() }
       text: string,
       givens?: Record<string, GivenValue>,
    ) => {
-      const model = await heldModel(
-         await env.getPackage(parsePackageName("pkg")),
-         file,
-      );
+      const { model } = (
+         await env.getPackage(parsePackageName("pkg"))
+      ).getCompileAuthorizationModel(file);
       const { compactResult } = await model!.runQuery(unrecordedAudit(), {
          query: text,
          ...(givens ? { givens } : {}),
@@ -1138,10 +1134,9 @@ describe("caller-annotation guard on markdown prose (compileSource)", () => {
 
    it("still filters a derived row-gated source whose caller text wraps #(access_filter) true in prose", async () => {
       await install(MODEL);
-      const model = await heldModel(
-         await env.getPackage(parsePackageName("pkg"), false),
-         "model.malloy",
-      );
+      const model = (
+         await env.getPackage(parsePackageName("pkg"), false)
+      ).getModel("model.malloy");
       const DERIVED =
          "source: mine is row_gated extend {}\nrun: mine -> { select: org_id }";
       /** The rows the query returns, or the error it was refused with. */
@@ -1230,7 +1225,7 @@ export { customers }`,
    it("the QUERY path still denies the same hidden targets (exemption is compile-only)", async () => {
       const pkg = await env.getPackage(parsePackageName("pkg"));
       await expect(
-         (await heldModel(pkg, "index.malloy"))!.runQuery(unrecordedAudit(), {
+         pkg.getModel("index.malloy")!.runQuery(unrecordedAudit(), {
             query: "run: helper -> { aggregate: hc }",
          }),
       ).rejects.toBeInstanceOf(NotQueryableError);

@@ -14,13 +14,12 @@
  *   show. Sentences, not a number: two branches that both count up would merge
  *   without a conflict, and one value would stand for two outputs.
  *
- * Three more are in the key of a version alone, whose file holds its listing and the
- * plan of its stored tables, so that a change of these compiles no model again:
+ * Two more are in the key of a version alone, whose file holds the plan of its
+ * stored tables, so that a change of the plan compiles no model again:
  *
  * - `storedTables`: what is planned of a few fixed packages;
- * - `listings`: what is listed of a few fixed packages;
- * - `planChanges`: one sentence for each change of what a file of a version holds
- *   that the two do not show.
+ * - `planChanges`: one sentence for each change of the plan, or of what a file of
+ *   a version holds beside it, that `storedTables` does not show.
  *
  * And two are in the key of a model alone that Publisher writes over stored tables
  * (`materialization/written_models.ts`), so that a change of what it writes compiles
@@ -29,40 +28,28 @@
  * - `written`: what is saved of those models of a few fixed packages;
  * - `writtenChanges`: one sentence for each change that `written` does not show.
  *
- * `compiler_output.spec.ts`, `compile/saves/stored_tables.spec.ts`,
- * `compile/saves/written_saves.spec.ts` and `package/version_listing.spec.ts` fail while
- * the file is out of date, and show what to write. A release that goes back to an older compiler finds its old saves.
+ * `compiler_output.spec.ts`, `compile/saves/stored_tables.spec.ts` and
+ * `compile/saves/written_saves.spec.ts` fail while the file is out of date, and show what
+ * to write. A release that goes back to an older compiler finds its old saves.
  */
 
-import * as path from "path";
 import stated from "./compiler_output.json";
 import { digest } from "./digest";
 
-const {
-   storedTables,
-   listings,
-   planChanges,
-   written,
-   writtenChanges,
-   ...compiled
-} = stated;
+const { storedTables, planChanges, written, writtenChanges, ...compiled } =
+   stated;
 
-/**
- * In the key of each model. A saved model names its files by URLs that hold a drive
- * on Windows (core/compile_root.ts), so a server root that Windows and another
- * system use in turn holds saves of its own for each.
- */
+/** In the key of each model. */
 export const COMPILER_OUTPUT = digest([
    "publisher-compiler-output/1",
    compiled,
-   ...(path.sep === "\\" ? ["windows"] : []),
 ]);
 
 /** In the key of each version. */
 export const VERSION_OUTPUT = digest([
    "publisher-version-output/1",
    COMPILER_OUTPUT,
-   { storedTables, listings, planChanges },
+   { storedTables, planChanges },
 ]);
 
 /** In the key of each model that Publisher writes over stored tables. */

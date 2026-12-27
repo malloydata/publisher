@@ -38,7 +38,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -188,7 +187,7 @@ function packageOf(model: string) {
       return (await warehouse.runSQL(text)).rows as Record<string, unknown>[];
    };
    const live = async (): Promise<unknown> => {
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+      const result = await pkg.getModel("m.malloy")!.runQuery(
          unrecordedAudit(),
          {
             query: "run: raw -> { join_one: raw2 on raw2.id = id; group_by: id, c, e2 is raw2.e; order_by: id }",

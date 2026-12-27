@@ -33,7 +33,7 @@ import {
 import { getPackageIndex } from "../retrieval/model/package_entities";
 import {
    buildCatalog,
-   withCatalogInput,
+   catalogInputOf,
    type Catalog,
 } from "../retrieval/model/catalog";
 import { compileModelFiles, storeServing } from "./get_context_join_fixture";
@@ -342,6 +342,6 @@ export async function compileFcjFixture(
       FCJ_ENVIRONMENT,
       FCJ_PACKAGE,
    );
-   const catalog = await withCatalogInput(pkgIndex, buildCatalog);
+   const catalog = buildCatalog(await catalogInputOf(pkgIndex));
    return { pkg, pkgIndex, catalog };
 }

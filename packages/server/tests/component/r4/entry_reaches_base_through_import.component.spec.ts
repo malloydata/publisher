@@ -27,7 +27,6 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
-import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ACTIVITY = "id,user_email,kind\n1,a@x,a\n2,a@x,b\n3,b@x,a\n4,c@x,a\n";
 const USERS =
@@ -203,7 +202,7 @@ for (const shape of SHAPES) {
          });
       }
 
-      it("warns no source unreachable, and index.malloy's copy leaves nothing as written", async () => {
+      it("warns no source unreachable, and index.malloy's copy leaves nothing as written", () => {
          const codes = (
             (fixture?.pkg.getPackageMetadata().warnings ?? []) as readonly {
                code?: string;
@@ -216,9 +215,7 @@ for (const shape of SHAPES) {
          );
          expect(codes).toEqual([]);
          expect(
-            (
-               await heldModel(fixture?.pkg, "index.malloy")
-            )?.servedCopyProblems(),
+            fixture?.pkg.getModel("index.malloy")?.servedCopyProblems(),
          ).toEqual([]);
       });
    });

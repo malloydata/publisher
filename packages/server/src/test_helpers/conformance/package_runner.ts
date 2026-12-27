@@ -87,7 +87,6 @@ import {
    STRICT_ORIGIN_SETUP_SQL,
    STRICT_RECORD,
 } from "./strict_origin";
-import { bindTables, heldModel } from "../spec_environment";
 
 /** Strict-origin mode's origin connection, an environment DuckDB. */
 const STRICT_ORIGIN_NAME = "strict";
@@ -557,7 +556,7 @@ export async function loadFixture(
       return outcome;
    };
    const runOne: LoadedFixture["run"] = async (modelPath, query, givens) => {
-      const model = await heldModel(pkg, modelPath);
+      const model = pkg.getModel(modelPath);
       if (!model) return { error: `${modelPath} did not load` };
       try {
          const result = await model.runQuery(
@@ -598,7 +597,7 @@ export async function loadFixture(
          // warnings and its first answer are not a race.
          const settle = async () => {
             for (const modelPath of pkg.getModelPaths()) {
-               await (await heldModel(pkg, modelPath))?.prepareServedCopy();
+               await pkg.getModel(modelPath)?.prepareServedCopy();
             }
          };
          await settle();
@@ -667,8 +666,17 @@ export async function loadFixture(
             stored: {},
             async rebind(_options: { observe?: boolean } = {}) {
                // Empty first, so the package derives every binding afresh.
-               await bindTables(pkg, {});
-               await bindTables(pkg, database as never);
+               const mz = pkg.materialization();
+               await mz.bindCompiled({ database: {} });
+               // As the server rebinds (environment.ts): with the column
+               // reads it binds with, each table held to its contract, and
+               // the served copy compiled in the bind's commit.
+               await mz.bindCompiled({
+                  database: database as never,
+                  observed: await mz.binding.readDatabaseColumns(
+                     database as never,
+                  ),
+               });
                await settle();
             },
             warnings: warningsOf(),
@@ -1082,7 +1090,16 @@ async function buildAll(
          ),
       );
    stamp(database);
-   await bindTables(pkg, database as never);
+   // As the server binds (environment.ts): with the column reads it binds
+   // with, so a stored column the database holds as another type (F-13: a
+   // HUGEINT DuckLake keeps as a DOUBLE) is guarded here as it is there, and
+   // each bind's commit compiling the served copy and reading what read
+   // admission looks up before the next bind starts.
+   const mz = pkg.materialization();
+   await mz.bindCompiled({
+      database: database as never,
+      observed: await mz.binding.readDatabaseColumns(database as never),
+   });
    return { built, buildErrors, database };
 }
 

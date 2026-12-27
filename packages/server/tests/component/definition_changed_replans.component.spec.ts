@@ -4,7 +4,7 @@
 /**
  * A run that finds a source compiling to another address than the one it
  * was dispatched for (`definition_changed`: an upstream column was retyped
- * since the plan was derived) loads the package again
+ * since the plan was derived) re-derives the package's served build plan
  * before it settles. The next read of the plan names the address the source
  * compiles to now, and a run dispatched at it builds. Re-derivations are one
  * at a time per package, with one follow-up for a report that joined and was
@@ -39,10 +39,10 @@ import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import { failedWorkerPlan } from "../../src/test_helpers/materialization_test_fixtures";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -73,8 +73,6 @@ type RunManifest = {
 interface Fixture {
    env: Environment;
    pkg: Package;
-   /** The package that serves now. */
-   now(): Promise<Package>;
    warehouse: Connection;
    /** The address the plan named at load for `source` (c_mat by default). */
    loaded: string;
@@ -158,13 +156,11 @@ async function fixture(
    } else {
       await env.addPackage(PKG);
    }
-   const pkgNow = () =>
-      env.getPackage(
-         parsePackageName(PKG),
-         false,
-         versioned ? { versionId: VersionRef.parse(VERSION) } : {},
-      );
-   const pkg = await pkgNow();
+   const pkg = await env.getPackage(
+      parsePackageName(PKG),
+      false,
+      versioned ? { versionId: VersionRef.parse(VERSION) } : {},
+   );
    const service: MaterializationService = serviceOverEnvironment(
       () => repo,
       () => env,
@@ -215,16 +211,14 @@ async function fixture(
    return {
       env,
       pkg,
-      now: pkgNow,
       warehouse,
       loaded: entryOf("c_mat")[1].sourceEntityId,
       loadedOf: (name) => entryOf(name)[1].sourceEntityId,
       async plannedAddress(name = "c_mat") {
          // What `GET …/build-plan` reads.
-         const now = await pkgNow();
-         await now.whenBuildPlanCurrent();
-         expect(now.isBuildPlanUnavailable()).toBe(false);
-         return Object.values(now.getBuildPlan().sources).find(
+         await pkg.whenBuildPlanCurrent();
+         expect(pkg.isBuildPlanUnavailable()).toBe(false);
+         return Object.values(pkg.getBuildPlan().sources).find(
             (s) => s.name === name,
          )!.sourceEntityId;
       },
@@ -255,14 +249,13 @@ async function fixture(
       modelText: () =>
          fs.readFileSync(path.join(pkg.getPackagePath(), "m.malloy"), "utf8"),
       async query(malloy) {
-         const result = await (await heldModel(
-            await pkgNow(),
-            "m.malloy",
-         ))!.runQuery(
-            unrecordedAudit(),
-            { query: malloy } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+         const result = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: malloy } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
          return result.servedFrom ?? undefined;
       },
       async close() {
@@ -282,27 +275,25 @@ function failureCodes(
    );
 }
 
-/** Counts how often `env` loads its package again, with `around` run about each. */
+/** Count `pkg`'s plan re-derivations, running `around` each one's inside. */
 function countRefreshes(
-   env: Environment,
+   pkg: Package,
    around: (
-      refresh: () => Promise<Package>,
+      refresh: () => Promise<boolean>,
       call: number,
-   ) => Promise<Package> = (refresh) => refresh(),
+   ) => Promise<boolean> = (refresh) => refresh(),
 ): { count: () => number; restore: () => void } {
-   const loads = env as unknown as {
-      loadAgainForRun?: (from: Package) => Promise<Package>;
-   };
-   const original = loads.loadAgainForRun!.bind(env);
+   const original = pkg.refreshBuildPlan;
+   const bound = original.bind(pkg);
    let calls = 0;
-   loads.loadAgainForRun = (from) => {
+   pkg.refreshBuildPlan = (options) => {
       calls++;
-      return around(() => original(from), calls);
+      return around(() => bound(options), calls);
    };
    return {
       count: () => calls,
       restore: () => {
-         delete loads.loadAgainForRun;
+         pkg.refreshBuildPlan = original;
       },
    };
 }
@@ -367,7 +358,7 @@ describe("re-derivations after a moved address, one at a time per package", () =
 
    beforeAll(async () => {
       f = await fixture();
-      refreshes = countRefreshes(f.env);
+      refreshes = countRefreshes(f.pkg);
       await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
    }, 300_000);
 
@@ -387,9 +378,7 @@ describe("re-derivations after a moved address, one at a time per package", () =
    });
 
    it("re-derives nothing for a later report of an address the plan no longer names", async () => {
-      expect(
-         await (await f.now()).replanWhereDefinitionChanged([f.loaded]),
-      ).toBe(false);
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
       expect(refreshes.count()).toBe(1);
       // Nor can a host dispatch it any more: the plan refuses it up front.
       await expect(f.run(f.loaded, "c_mat_t3")).rejects.toThrow(
@@ -410,7 +399,7 @@ describe("a report that joins a re-derivation and is missed by it", () => {
          seed: [table("t", "INTEGER"), table("u", "INTEGER")],
       });
       // u changes after the first re-derivation has read the warehouse.
-      refreshes = countRefreshes(f.env, async (refresh, call) => {
+      refreshes = countRefreshes(f.pkg, async (refresh, call) => {
          const derived = await refresh();
          if (call === 1) {
             await f.warehouse.runSQL(
@@ -456,7 +445,7 @@ describe("a failed re-derivation after a moved address", () => {
       warn = spyOn(logger, "warn");
       f = await fixture();
       // The upstream cannot be read by the time the plan is derived again.
-      refreshes = countRefreshes(f.env, async (refresh) => {
+      refreshes = countRefreshes(f.pkg, async (refresh) => {
          await f.warehouse.runSQL("DROP TABLE IF EXISTS t");
          return refresh();
       });
@@ -486,6 +475,7 @@ describe("a failed re-derivation after a moved address", () => {
 
    it("says why in the log", () => {
       const messages = warn.mock.calls.map(([message]) => String(message));
+      expect(messages).toContain("Failed to compute build plan");
       expect(
          messages.some((m) =>
             m.startsWith(
@@ -523,26 +513,48 @@ describe("a failed re-derivation after a moved address", () => {
       await f.warehouse.runSQL(table("t", "DOUBLE"));
       clock += DEFINITION_REPLAN_BACKOFF_MS;
       expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(true);
-      expect((await f.now()).getPackageMetadata().warnings ?? []).toEqual([]);
+      expect(rederiveFailed()).toEqual([]);
       expect(await f.plannedAddress()).not.toBe(f.loaded);
    });
 });
 
 describe("a re-derivation that fails on a DuckDB FATAL error", () => {
    let f: Fixture;
+   let restorePlan: () => void;
 
    beforeAll(async () => {
       f = await fixture();
       // The plan compute fails as a DuckDB instance that kept running past a
       // FATAL error leaves it: DuckDB's text, quoting a path and a value.
-      f.pkg.loadAgainForRun = async () => {
-         throw new Error(
-            "FATAL Error: failed to read '/srv/private/t.parquet' at value 'hunter2'",
+      const plan = (
+         f.pkg as unknown as {
+            mz: {
+               plan: {
+                  refresh: (
+                     derive: () => Promise<unknown>,
+                     options?: object,
+                  ) => Promise<boolean>;
+               };
+            };
+         }
+      ).mz.plan;
+      const original = plan.refresh;
+      plan.refresh = (_derive, options) =>
+         original.call(
+            plan,
+            async () =>
+               failedWorkerPlan(
+                  "FATAL Error: failed to read '/srv/private/t.parquet' at value 'hunter2'",
+               ),
+            options,
          );
+      restorePlan = () => {
+         plan.refresh = original;
       };
    }, 300_000);
 
    afterAll(async () => {
+      restorePlan?.();
       await f?.close();
    });
 

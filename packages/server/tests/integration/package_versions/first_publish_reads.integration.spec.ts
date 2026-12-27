@@ -114,9 +114,9 @@ function holdNextCompile(fail = false) {
    let reached!: () => void;
    const gate = new Promise<void>((r) => (release = r));
    const atGate = new Promise<void>((r) => (reached = r));
-   const create = Package.ofVersion.bind(Package);
-   const spy = spyOn(Package, "ofVersion").mockImplementationOnce(
-      async (...args: Parameters<typeof Package.ofVersion>) => {
+   const create = Package.create.bind(Package);
+   const spy = spyOn(Package, "create").mockImplementationOnce(
+      async (...args: Parameters<typeof Package.create>) => {
          reached();
          await gate;
          if (fail) throw new Error("compile failed");

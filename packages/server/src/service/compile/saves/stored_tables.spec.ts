@@ -244,6 +244,7 @@ async function versionFileOf(
    const written = await writeVersionFile(versions, {
       ...saves,
       contentHash: "content",
+      warnings: [],
    });
    const file = await versions.get(written!.key);
    if (!file.found) throw new Error(file.reason);
@@ -829,46 +830,6 @@ it("the release's own part in a version's key says what is planned", async () =>
 }, 60_000);
 
 describe("the facts of a version's stored tables", () => {
-   it("say once of each source that reaches one how to learn of its strings", async () => {
-      const models = {
-         "base.malloy": `source: orders is wh.table('s.orders')
-source: other is wh.table('s.other')
-source: over is orders extend {
-  dimension: loud is upper(category)
-  #(rollup) grain=["category"]
-  measure: n is count()
-}
-source: on_over is over extend { dimension: louder is upper(category) }`,
-         "m.malloy": `import "base.malloy"
-#(materialize) name="s.stored"
-source: stored is orders -> { group_by: category }
-source: on_stored is stored extend { dimension: again is category }`,
-         "n.malloy": `import "m.malloy"`,
-      };
-      const { tables } = await versionFileOf(
-         await open(models, { dialect: "postgres" }),
-      );
-      expect(
-         tables.strings.map(({ sourceID, reached }) => [
-            nameOf(sourceID),
-            // Without the hash of a rollup's name.
-            reached.map((id) => nameOf(id).split("__")[0]),
-         ]),
-      ).toEqual([
-         ["on_over", ["over"]],
-         ["on_stored", ["stored"]],
-         ["over", ["over"]],
-         ["stored", ["stored"]],
-      ]);
-      const none = {
-         "base.malloy": models["base.malloy"].replace(/^ *#.*\n/m, ""),
-      };
-      const empty = await versionFileOf(
-         await open(none, { dialect: "postgres" }),
-      );
-      expect(empty.tables.strings).toEqual([]);
-   });
-
    it("walk the models for what access reads only where a table is planned", async () => {
       const walks = spyOn(accessClosure, "collectAccessReads");
       try {
@@ -994,8 +955,8 @@ export { other }
          ]),
       );
       expect(reached).toEqual({
-         "base.malloy": ["hidden", "renamed", "sold"],
-         "index.malloy": ["hidden", "other", "sold"],
+         "base.malloy": ["hidden", "sold"],
+         "index.malloy": ["hidden", "sold"],
       });
    });
 
@@ -1070,7 +1031,7 @@ ${declared}query: asked is orders -> { group_by: id }
 source: rows is duckdb.table('t') -> { group_by: id }
 `,
          });
-         await opened.duckdb.runSQL(`CREATE OR REPLACE TABLE t (id ${type})`);
+         await opened.duckdb.runSQL(`CREATE TABLE t (id ${type})`);
          const { tables, inputsHash } = await versionFileOf(opened, {
             withTypes,
          });

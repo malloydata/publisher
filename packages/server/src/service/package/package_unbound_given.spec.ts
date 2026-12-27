@@ -34,7 +34,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
 import { modelFromFile } from "../../test_helpers/model_from_file";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "./load_package";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 const ROWS = `duckdb.sql("select * from (values (1,1),(2,2),(3,2),(4,1)) as t(id, org_id)")`;

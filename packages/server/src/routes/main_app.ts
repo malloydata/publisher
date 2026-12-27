@@ -43,7 +43,6 @@ import {
 import { unhandledErrorMiddleware } from "./json_route";
 import { buildRoleGuard } from "./role_guard";
 import { registerSpaFallback } from "./spa";
-import { startingGuard } from "./starting_guard";
 
 export const API_PREFIX = "/api/v0";
 
@@ -129,7 +128,6 @@ export function createMainApp(options: MainAppOptions): express.Express {
    // Mounted before every route; probes and /metrics are exempt inside it.
    app.use(rateLimitMiddleware(options.rateLimitPerMinute ?? 0));
 
-   app.use("/environments", startingGuard);
    // Before the SPA catch-all and the dev-server proxy.
    registerDataAppStaticRoutes(
       app,
@@ -180,7 +178,6 @@ export function createMainApp(options: MainAppOptions): express.Express {
 
    // After the health endpoints and /metrics, before every other route.
    app.use(drainingGuard);
-   app.use(startingGuard);
 
    // After CORS, the body parser and the draining guard, so cross-origin SDK
    // consumers and authenticated requests both work.

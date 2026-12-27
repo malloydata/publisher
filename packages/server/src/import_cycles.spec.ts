@@ -224,7 +224,7 @@ describe("import cycles", () => {
             (e) =>
                e.type &&
                e.from === "service/package/package_load_gates.ts" &&
-               e.to === "service/package/classification_report.ts",
+               e.to === "service/package/load/package_load_pool.ts",
          ),
       ).toBe(true);
    });

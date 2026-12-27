@@ -28,7 +28,6 @@ Nothing outside `materialization/` imports this directory (rule R10). Inside:
 | `stored_upstream.ts`  | `IdMembership` (a type)                                                                                                                     | `serve/scope_facts.ts`                                                                                                                                                   |
 | `read_walk.ts`        | `bareFieldPath`                                                                                                                             | `plan/materialize_plan.ts`                                                                                                                                               |
 | `string_uses.ts`      | none; internal to the two walks                                                                                                             | `read_walk.ts`, `gate_reads.ts`                                                                                                                                          |
-| `string_leaves.ts`    | `stringLeaves`, `StringLeaf`                                                                                                                | `plan/string_reads.ts`, `serve/source_capability.ts`                                                                                                                     |
 
 ## Domain model
 

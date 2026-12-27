@@ -22,7 +22,7 @@ import * as path from "path";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 

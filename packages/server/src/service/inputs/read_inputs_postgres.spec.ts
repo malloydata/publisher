@@ -10,9 +10,8 @@
 //
 // Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres whose login may
 // create databases and roles.
-import { modelColumns } from "../../test_helpers/model_columns";
 import { Runtime } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "pg";
 import { SourceRefusedError } from "../../errors";
 import {
@@ -25,7 +24,7 @@ import {
 } from "../connections/connection";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { unrecordedAudit } from "../governance/access_record";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import type { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
 import { Capture } from "./capture";
@@ -110,10 +109,7 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
          .loadModel(`source: t is pg.table('${table}')`)
          .getModel()
          .catch(() => undefined);
-      return captured.finish(
-         await modelColumns(model ? [model._modelDef] : []),
-         types,
-      );
+      return captured.finish(model ? [model._modelDef] : [], types);
    }
 
    /** How `input` stands after a check now, as the first under its login. */
@@ -130,7 +126,7 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
       const now = { identity: "a", dialect: "postgres", readerVersion: 1 };
       return judge(input, seen, now);
    }
-   const BY_MALLOY = { state: "bound", widened: [], unread: true };
+   const BY_MALLOY = { state: "bound", widened: [] };
    let byMalloy: InputContract;
 
    it("captures and checks the table by Malloy's types", async () => {
@@ -301,69 +297,6 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
    });
 });
 
-describe.skipIf(!PG_URL)("a login that may not read all of a table", () => {
-   const name = `partly_granted_${process.pid}`;
-   let server: Client;
-   let admin: Client;
-   let login: EnvironmentPooledPostgresConnection;
-
-   beforeAll(async () => {
-      server = new Client({ connectionString: PG_URL });
-      await server.connect();
-      await server.query(`CREATE DATABASE ${name}`);
-      await server.query(`CREATE ROLE ${name} LOGIN PASSWORD '${name}'`);
-      const url = new URL(PG_URL!);
-      url.pathname = `/${name}`;
-      admin = new Client({ connectionString: url.href });
-      await admin.connect();
-      await admin.query(`
-         CREATE TABLE orders (id INTEGER, paid NUMERIC(9,2));
-         CREATE VIEW seen AS SELECT * FROM orders;
-         GRANT SELECT (id) ON orders TO ${name};
-         GRANT SELECT ON seen TO ${name};
-         CREATE TABLE hidden (id INTEGER);`);
-      login = new EnvironmentPooledPostgresConnection({
-         name: "pg",
-         host: url.hostname,
-         port: Number(url.port || 5432),
-         databaseName: name,
-         username: name,
-         password: name,
-      });
-   });
-   afterAll(async () => {
-      await login?.close();
-      await admin?.end();
-      await server?.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-      await server?.query(`DROP ROLE IF EXISTS ${name}`);
-      await server?.end();
-   });
-
-   it("reads the columns that it may query, in one statement", async () => {
-      const statements = spyOn(login, "runSQL");
-      const read = await nativeTypes(
-         async () => login,
-         describeOutputTypes,
-      ).tables(
-         ["orders", "seen", "hidden"].map((table) => ({
-            connectionName: "pg",
-            table: `public.${table}`,
-         })),
-      );
-      expect(statements).toHaveBeenCalledTimes(1);
-      statements.mockRestore();
-      const columns = (table: string) => {
-         const one = Object.entries(read).find(([key]) => key.includes(table));
-         return one && "columns" in one[1]
-            ? one[1].columns.map((c) => c.name)
-            : (one?.[1] as { unread: string }).unread;
-      };
-      expect(columns("orders")).toEqual(["id"]);
-      expect(columns("seen")).toEqual(["id", "paid"]);
-      expect(columns("hidden")).toBe("not_found");
-   });
-});
-
 // Postgres calls every expression without `AS` `?column?`.
 describe.skipIf(!PG_URL)("two output columns of one name", () => {
    const a = `same_name_a_${process.pid}`;
@@ -410,12 +343,7 @@ describe.skipIf(!PG_URL)("two output columns of one name", () => {
          );
       const { _modelDef } = await over(captured.source.connections).getModel();
       const model = over({ lookupConnection: async () => pg });
-      const found = await captured.finish(
-         await modelColumns([_modelDef]),
-         types,
-         [],
-         needsTypes,
-      );
+      const found = await captured.finish([_modelDef], types, [], needsTypes);
       const run = async (field: string) =>
          (await model.loadQuery(`run: q -> { select: ${field} }`).run()).data
             .value as unknown;
@@ -519,8 +447,7 @@ describe.skipIf(!PG_URL)("two output columns of one name", () => {
             packagePath: temp.dir,
             connections: malloyConfig,
             versionId: "1.0.0",
-            contract: inputs?.contract,
-            ...(inputs?.check === "later" && { isUnchecked: true }),
+            ...(inputs ? { inputs } : {}),
          });
          loaded.push(pkg);
          return pkg;
@@ -547,9 +474,7 @@ describe.skipIf(!PG_URL)("two output columns of one name", () => {
             expect(error).toBeInstanceOf(SourceRefusedError);
             const { finding } = error as SourceRefusedError;
             expect(finding.code).toBe("load-type-field-missing");
-            expect(finding.why).toContain(
-               "gave several columns this name, and gives fewer now",
-            );
+            expect(finding.why).toContain("absent from the table");
          }
          expect(pkg.getInputFindings().map((f) => f.why)).toContainEqual(
             expect.stringContaining("`AS <name>` in the SQL text"),

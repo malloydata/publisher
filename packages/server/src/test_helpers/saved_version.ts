@@ -30,24 +30,19 @@ import { planAtSettings } from "../service/materialization/plan/plan_at_settings
 import type { StoredTables } from "../service/materialization/plan/stored_tables";
 import { VersionMaker } from "../service/compile/saves/version_maker";
 import { VersionRecord } from "../service/compile/saves/version_record";
-import { copyReportsIn } from "../service/compile/saves/copy_reports";
 import { SaveStore } from "../service/compile/saves/save_store";
 import type { WrittenJob } from "../service/compile/saves/written_saves";
 import {
    type BindFrom,
    bindVersion,
    type BoundVersion,
-   columnsForBind,
+   warehouseColumns,
    type WrittenModel,
    writtenModelsOf,
 } from "../service/materialization";
 import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
 import { readUpstreamSchemas } from "../service/materialization/run/upstream_schema_read";
 import type { contractKeyName } from "../service/materialization/domain/column_contract";
-import {
-   askStrings,
-   stringQuestions,
-} from "../service/materialization/serve/string_answers";
 import { refreshStringCapabilities } from "../service/materialization/serve/source_capability";
 import type { WrittenSaves } from "../service/materialization/domain/binding";
 import { originOf } from "../service/materialization/domain/table_plans";
@@ -79,14 +74,12 @@ async function readInput(
 ): Promise<GivenInput> {
    if (input.kind === "connection") throw new Error("the dialects are given");
    if (input.kind === "table") {
-      // Malloy names the schema by this key.
-      const key = `${input.connection}:${input.name}`;
       const { schemas, errors } = await database.fetchSchemaForTables(
-         { [key]: input.name },
+         { table: input.name },
          {},
       );
-      if (!schemas[key]) throw new Error(errors[key]);
-      const given = { ...input, schema: structuredClone(schemas[key]) };
+      if (!schemas.table) throw new Error(errors.table);
+      const given = { ...input, schema: structuredClone(schemas.table) };
       // A DuckDB table is stored without the types that its catalog names.
       if (database.dialectName === "duckdb") return given;
       const table = { connectionName: input.connection, table: input.name };
@@ -161,9 +154,9 @@ export async function makeVersion(
    const written = await writeVersionFile(versions, {
       ...saves,
       contentHash: "content",
+      warnings: [],
    });
-   if (!written) throw new Error(JSON.stringify(saves.made));
-   const file = await versions.get(written.key);
+   const file = await versions.get(written!.key);
    if (!file.found) throw new Error(file.reason);
    const { version } = file;
    const storedTables = version.storedTables;
@@ -257,9 +250,10 @@ async function bindTables(
            },
       digestShared: NO_PEERS,
       readColumns: async (some, sources) => {
-         const read = await columnsForBind([some, sources], {
+         const read = await warehouseColumns({
+            plan: { buildPlan: { sources } as never },
             connection: async () => database,
-         });
+         }).readDatabase(some, "bind");
          for (const [name, held] of Object.entries(asDouble)) {
             const of = read.get(addresses[name]);
             if (!of || !("columns" in of)) continue;
@@ -274,8 +268,6 @@ async function bindTables(
 }
 
 export interface ServedVersion {
-   /** It is bound; its models are in `directory`. */
-   record: VersionRecord;
    bound: BoundVersion;
    written: WrittenModel[];
    /** Those of `written` that a job made: none when all were saved. */
@@ -301,7 +293,6 @@ export async function servedVersion(
    const names: Record<string, string> = {};
    for (const [name, sql] of Object.entries(tables)) {
       names[name] = `${name}_${as.build ?? "build_1"}`;
-      await database.runSQL(`DROP TABLE IF EXISTS ${names[name]}`);
       await database.runSQL(`CREATE TABLE ${names[name]} AS ${sql}`);
    }
    const bound = await bindTables(made, names, as);
@@ -330,26 +321,15 @@ export async function servedVersion(
    );
    if (unsaved.length > 0) throw new Error(JSON.stringify(unsaved));
 
-   const questions = stringQuestions(
-      storedTables.strings ?? [],
-      bound.boundSources,
-      () => "identity",
-   );
-   const store = new SaveStore(directory);
-   const record = new VersionRecord();
+   const record = new VersionRecord<never>();
    record.compile({ key: "key", version });
    record.bind({
       tables: bound.snapshot.entries,
       written,
-      reports: await copyReportsIn(store, written),
-      bound,
-      strings: {
-         questions,
-         answers: await askStrings(questions, database, {
-            signal: AbortSignal.timeout(60_000),
-         }),
-      },
+      identities: new Map(),
+      answers: new Map(),
    });
+   const store = new SaveStore(directory);
    const models = record.current.writtenSaves(async (key) => {
       const read = await store.get(key);
       return read.found ? (read.value as object) : undefined;
@@ -384,7 +364,6 @@ export async function servedVersion(
    }
    const lost = new Set<string>();
    return {
-      record,
       bound,
       written,
       jobs,

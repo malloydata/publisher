@@ -19,7 +19,7 @@ import {
    DEFAULT_FCJ_SETTINGS,
    DEFAULT_PACKAGE_RETRIEVAL,
 } from "../../service/package/package_retrieval_settings";
-import { buildCatalog, withCatalogInput } from "./catalog";
+import { buildCatalog, catalogInputOf } from "./catalog";
 import { registerGetContextTool } from "../../mcp/tools/get_context_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import {
@@ -755,9 +755,10 @@ source: orders is duckdb.sql("""select 7 as customer_id""") extend {
          DEFAULT_PACKAGE_RETRIEVAL,
          ["m.malloy"],
       );
-      const catalog = await withCatalogInput(f.pkgIndex, (input) =>
-         buildCatalog({ ...input, unservedCopies: 3 }),
-      );
+      const catalog = buildCatalog({
+         ...(await catalogInputOf(f.pkgIndex)),
+         unservedCopies: 3,
+      });
       const node = (name: string) =>
          catalog.nodes.get(`dimension:orders@m.malloy:${name}`);
       expect(node("customer.profile")?.dataType).toBe("record");

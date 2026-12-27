@@ -18,7 +18,7 @@ const HEADER = "##! experimental { persistence }";
 export const COVERAGE_SHAPES: Shape[] = [
    {
       name: "rollup read through named views and extensions",
-      about: "A #(rollup) rollup answering a named view, a view refined from it, and not an extension of its base, which reads the base's table. Join-to-rollup is r4/rollup_coverage, whose build checks the parent key the leg needs",
+      about: "A #(rollup) rollup answering a named view, a view refined from it, and an extension of its base that adds a dimension over the grain. Join-to-rollup is r4/rollup_coverage, whose build checks the parent key the leg needs",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -51,13 +51,13 @@ source: orders_ext is orders extend {
          {
             name: "an extension, by a grain dimension",
             malloy: "run: orders_ext -> { group_by: region; aggregate: total }",
-            expect: "live",
+            expect: "rollup",
          },
          {
             name: "an extension, by its own dimension over the grain",
             malloy:
                "run: orders_ext -> { group_by: zone; aggregate: total, n }",
-            expect: "live",
+            expect: "rollup",
          },
       ],
    },

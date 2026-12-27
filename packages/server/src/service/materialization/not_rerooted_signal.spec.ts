@@ -9,7 +9,9 @@
  *
  * No author's model produces it, so the served copy's answer is stubbed to
  * re-root nothing while naming no problem, on a real package bound to real
- * tables.
+ * tables. And a bind's commit, which compiles the copies over the new tables
+ * before it swaps them in, never reads as one: mid-commit the verdicts judge
+ * the tables queries read, by the copies compiled over them.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
@@ -23,13 +25,12 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import { bindTables } from "../../test_helpers/spec_environment";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
+import { Model } from "../package/model";
 import type { Package } from "../package/package";
 import type { FreshnessManifest } from "./domain/types";
-import type { VersionTables } from "./serve_verdicts";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -98,8 +99,9 @@ describe("not_rerooted, a defect signal", () => {
                names.some((n) => e.tableName === `${n}_t`),
             ),
          );
-      await bindTables(pkg, entries("summary"));
-      pkg = env.peekPackage("pkg")!;
+      await pkg
+         .materialization()
+         .bindCompiled({ database: entries("summary") });
       harness = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       warn = sinon.stub(logger, "warn");
@@ -130,23 +132,10 @@ describe("not_rerooted, a defect signal", () => {
 
    it("names the reason, counts it and warns once per compile, however often the verdicts are read", async () => {
       // The copy compiled, re-rooted nothing, and named no problem.
-      const { host } = (
-         pkg.materialization() as unknown as {
-            verdicts: { host: { versionTables(): VersionTables } };
-         }
-      ).verdicts;
-      const tables = host.versionTables();
       stubs.push(
-         spyOn(host, "versionTables").mockReturnValue({
-            ...tables,
-            copies: tables.copies.map((copy) => ({
-               ...copy,
-               report: {
-                  ...copy.report!,
-                  rerooted: new Set<string>(),
-               } as never,
-            })),
-         }),
+         spyOn(Model.prototype, "servedCopySourceIDs").mockReturnValue(
+            new Set<string>(),
+         ),
       );
       for (let i = 0; i < 3; i++) {
          const verdict = verdictOf("summary");
@@ -167,5 +156,36 @@ describe("not_rerooted, a defect signal", () => {
       expect(await harness.collectCounter(COUNTER, { tier: "database" })).toBe(
          1,
       );
+   });
+
+   it("never reads a bind's commit as one: the new table awaits its copy's compile", async () => {
+      // Hold every model's compile over the new tables until released.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let compiling!: () => void;
+      const started = new Promise<void>((resolve) => (compiling = resolve));
+      const original = Model.prototype.prepareServedCopyOver;
+      stubs.push(
+         spyOn(Model.prototype, "prepareServedCopyOver").mockImplementation(
+            async function (this: Model, snapshot) {
+               compiling();
+               await held;
+               return original.call(this, snapshot);
+            },
+         ),
+      );
+      const commit = pkg
+         .materialization()
+         .bindCompiled({ database: entries("summary", "other") });
+      await started;
+      // Mid-commit: the bound state has moved, the copies have not.
+      expect(verdictOf("summary").verdict).toBe("serves");
+      expect(verdictOf("other").verdict).toBe("awaiting_build");
+      expect(verdictOf("other").notServedIn).toBeUndefined();
+      release();
+      await commit;
+      expect(verdictOf("other").verdict).toBe("serves");
+      expect(signals()).toHaveLength(0);
+      expect(await harness.collectCounter(COUNTER)).toBe(0);
    });
 });

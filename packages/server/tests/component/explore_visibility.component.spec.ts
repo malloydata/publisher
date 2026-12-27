@@ -26,22 +26,13 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError, NotQueryableError } from "../../src/errors";
-import {
-   packageFromFolder,
-   servedFromFolder,
-} from "../../src/test_helpers/package_from_folder";
+import { packageFromFolder } from "../../src/service/package/load_package";
 import type { Package } from "../../src/service/package/package";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,
 } from "../../src/test_helpers/temp_package";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-
-/** What the package warns of a listed model that exports nothing. */
-const emptyDiscoveryWarnings = (pkg: Package) =>
-   (pkg.getPackageMetadata().warnings ?? []).filter(({ message }) =>
-      message?.includes(" exports nothing, so nothing "),
-   );
 
 describe("Explore Visibility via worker pool", () => {
    let tempDir: string;
@@ -463,7 +454,7 @@ run: base_source -> v`,
          expect((api.sources ?? []).map((s) => s.name).sort()).toEqual([
             "base_source",
          ]);
-         expect(emptyDiscoveryWarnings(pkg)).toEqual([]);
+         expect(pkg.emptyDiscoveryWarnings()).toEqual([]);
 
          fs.renameSync(
             path.join(tempDir, "consumer.malloy"),
@@ -879,7 +870,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
       }
    });
 
-   it("never serves an index.malloy edit that breaks the surface: the reload and the load refuse the edit, and the surface stays", async () => {
+   it("never serves an index.malloy edit that breaks the surface: a bind keeps the surface, and the load refuses the edit", async () => {
       writeManifest({});
       fs.writeFileSync(
          path.join(tempDir, "orders.malloy"),
@@ -892,7 +883,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
 
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         const { pkg, reload } = await servedFromFolder({
+         const pkg = await packageFromFolder({
             environmentName: "env",
             packageName: "pkg",
             packagePath: tempDir,
@@ -905,7 +896,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
             path.join(tempDir, "index.malloy"),
             `import "orders.malloy"\nexport { ordrs }`,
          );
-         await expectRefused(reload(), /ordrs/);
+         expect(await pkg.reloadAllModels({})).toBe(false);
          expect(pkg.brokenSurfaceWarnings()).toEqual([]);
          expect(await listedModelPaths(pkg)).toEqual(listed);
          await expectRefused(
@@ -941,7 +932,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
             packagePath: tempDir,
             connections: malloyConfig,
          });
-         const warnings = emptyDiscoveryWarnings(pkg);
+         const warnings = pkg.emptyDiscoveryWarnings();
          expect(warnings.length).toBe(1);
          expect(warnings[0].message).toBe(
             `index.malloy exports nothing, so nothing in this package can be ` +
@@ -1005,7 +996,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
                packagePath: tempDir,
                connections: malloyConfig,
             });
-            const warnings = emptyDiscoveryWarnings(pkg);
+            const warnings = pkg.emptyDiscoveryWarnings();
             expect(warnings.length).toBe(1);
             expect(warnings[0].model).toBe("consumer.malloy");
             // One of several possible listed files, so it takes only itself off
@@ -1034,7 +1025,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
                packagePath: tempDir,
                connections: malloyConfig,
             });
-            expect(emptyDiscoveryWarnings(exported)).toEqual([]);
+            expect(exported.emptyDiscoveryWarnings()).toEqual([]);
 
             fs.writeFileSync(
                path.join(tempDir, "consumer.malloy"),
@@ -1047,7 +1038,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
                packagePath: tempDir,
                connections: malloyConfig,
             });
-            expect(emptyDiscoveryWarnings(unlisted)).toEqual([]);
+            expect(unlisted.emptyDiscoveryWarnings()).toEqual([]);
          } finally {
             await duckdb.close();
          }

@@ -143,24 +143,24 @@ function wordingFor(
          return {
             message:
                "A declared input type holds a column the binding check cannot declare.",
-            why: "The version's contract is refused, so the version is not loaded. Remove the column from the declared type, or cast it to a type a `type:` can declare (string, number, boolean, date, timestamp), and publish again.",
+            why: "The version's contract is refused, so the version runs with no input checks: it compiles against its tables as they are, and nothing is refused for drift. Remove the column from the declared type, or cast it to a type a `type:` can declare (string, number, boolean, date, timestamp), and publish again.",
          };
       case "load-contract-unreadable":
          return {
             message: "The version's input contract could not be read.",
-            why: "A later release wrote the contract, in a format that this release does not read. Until it is replaced, the version is held to what its tables hold when it is loaded, and the contract stays as it is. Send the version's contract in a format that this release reads, or serve the version on the release that wrote it.",
+            why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
          };
       case "load-contract-absent":
          return {
             message:
-               "The version has no whole input contract yet. What reads a table or an SQL text whose columns could not be read does not answer; where only the database's column types could not be read, it does.",
-            why: "A table or an SQL text that the version reads could not be read in full when its contract was recorded; GET …/contract lists them. They are read again when a query names the version, when the package is reloaded, and when its inputs are checked. A host may also send a whole contract as contractLocation.",
+               "The version is a host's and has no contract from its host, so its inputs are not checked.",
+            why: "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation.",
          };
       case "load-binding-record-passed-over":
          return {
             message:
-               "A binding record sent with the version was passed over: its host named no input contract.",
-            why: "The version was placed or bound with a binding record but its host has named no contractLocation. The record names handles of a contract that only its host has, so nothing it says was applied. Send, beside the record, a contractLocation holding a contract this release reads (GET …/contract answers one).",
+               "A binding record sent with the version was passed over: the version has no input contract.",
+            why: "The version was placed or bound with a binding record but no contract this release can read: its host named no contractLocation, or the contract there is in a later format than this release reads. The record names handles the version does not hold, so nothing it says was applied. The version compiles against its tables as they are, unchecked. Send, beside the record, a contractLocation holding a contract this release reads (run the capture load for one when none was named).",
          };
       case "load-model-refused":
          return {
@@ -188,10 +188,15 @@ function wordingFor(
             message: `${s.its("stored table")} was taken out of serving.`,
             why: "Its freshness.fallback is refuse, so it never answers live, and its table no longer holds what its contract records (a column or the table changed since its build), or could not be read, so no stored table of it serves. It answers again once a build lands and passes its check, or a read finds it unchanged.",
          };
+      case "load-table-key-conflict":
+         return {
+            message: `Two manifest entries claim the compiler key of ${s.its("stored table")}.`,
+            why: "Two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so the key names neither, and a query that reads it is refused rather than read one source's table for the other. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key.",
+         };
       case "load-table-entry-missing":
          return {
             message: `The manifest bound to the version binds no table for ${s.its("stored table")}.`,
-            why: "The host's bound manifest has no entry for a table the version's build plan holds, so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. It clears once a bound manifest holds an entry for it that this server binds. If a release before 0.31.0 built the table, and the version was placed here without its manifest, the table is under an address that this server does not look for. Then publish the version again and build it. Or remove the version from this server, and publish it again as an accepted version (strict=false) with the location of its manifest, as a host does when it places one. The host-only manifestEntry names the source and its address.",
+            why: "The host's bound manifest has no entry for a table the version's build plan holds, so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. It clears once a bound manifest holds an entry for it that this server binds. The host-only manifestEntry names the source and its address.",
          };
       case "load-table-entry-declined":
          return {

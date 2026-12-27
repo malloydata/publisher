@@ -27,7 +27,12 @@
  * Pure: the caller passes the facts and the upstreams found moved.
  */
 
-import { extractHandle, storedHandle, type Handle } from "./binding";
+import {
+   extractHandle,
+   storedHandle,
+   underCompilerKeys,
+   type Handle,
+} from "./binding";
 import { freshnessOf } from "./freshness";
 import { entryDestination } from "./physical_table";
 import {
@@ -102,48 +107,85 @@ interface CompilerFiling {
  * compiler: it would substitute one connection's table for the other's.
  *
  * Sources of one SQL on one connection share one compiler key (two texts,
- * or a `name=` placing them apart), and the compiler does not say which of
- * them it looks up. `reached`, the stored sources the rendered source reads
- * (by sourceID), decides: the key holds the table of the one it reaches. Where
- * it reaches several, or none is known to be reached, and their tables are
- * not one table, the key is left out, so no source is read from another's
- * table. `twins: "any"` files one of their tables there instead: only for a
- * render that asks whether anything else is missing, and is never run.
+ * or a `name=` placing them apart). `reached`, the persisted sources the
+ * rendered source can read (by sourceID, through every upstream the render
+ * may inline), decides which of them may fill it: a key a reached source
+ * maps to holds only a reached source's own entry, or none, never an
+ * unreached sibling's. Two reached sources of one key compute the same rows,
+ * though each table was built at its own time, so the one read may be of the
+ * other's age (D37);
+ * the first by sourceID with an entry fills it, whatever order the walk
+ * reached them in, so the build reads one table for both,
+ * deterministically, and its `builtFrom` names that one. `prefer` (the
+ * addresses the build's own manifest holds) puts those first, so a render
+ * over a fuller manifest picks the table the build reads, never an
+ * excluded sibling's. Absent, the first source with an entry fills it.
  */
 export function fileForCompiler<M extends BuildManifest>(
    given: M,
    filing: CompilerFiling,
-   reached: ReadonlySet<string> = new Set(),
-   twins?: "any",
+   reached?: ReadonlySet<string>,
+   prefer?: ReadonlySet<string>,
 ): M {
-   const { addressBySourceId, compilerKeyBySourceId, withheldKeys } = filing;
-   const kept = Object.entries(given.entries).filter(
-      ([address]) => !withheldKeys?.has(address),
+   const withheld = filing.withheldKeys ?? new Set<string>();
+   const kept =
+      withheld.size > 0 &&
+      Object.keys(given.entries).some((k) => withheld.has(k))
+         ? Object.fromEntries(
+              Object.entries(given.entries).filter(([k]) => !withheld.has(k)),
+           )
+         : given.entries;
+   const full = kept === given.entries ? given : { ...given, entries: kept };
+   const entries = { ...full.entries };
+   let changed = false;
+   // A reached source's key holds a reached source's own table, or nothing:
+   // a sibling's entry under it (filed below, or a sibling whose address IS
+   // the key) is never read in its place. Every reached source with an entry
+   // fills its key first; only a key none of them filled is cleared.
+   const claimed = new Set<string>();
+   if (reached !== undefined) {
+      const filled = new Set<string>();
+      const preferred = (id: string) => {
+         const address = filing.addressBySourceId[id];
+         return prefer && address !== undefined && prefer.has(address) ? 0 : 1;
+      };
+      const ordered = [...reached].sort(
+         (a, b) => preferred(a) - preferred(b) || (a < b ? -1 : a > b ? 1 : 0),
+      );
+      for (const sourceID of ordered) {
+         const key = filing.compilerKeyBySourceId[sourceID];
+         const address = filing.addressBySourceId[sourceID];
+         if (key === undefined || address === undefined) continue;
+         claimed.add(key);
+         if (!(address in full.entries) || filled.has(key)) continue;
+         filled.add(key);
+         if (key !== address) {
+            entries[key] = full.entries[address];
+            changed = true;
+         }
+      }
+      for (const key of claimed) {
+         if (!filled.has(key) && key in entries) {
+            delete entries[key];
+            changed = true;
+         }
+      }
+   }
+   const keyed = changed ? { ...full, entries } : full;
+   // Every other key: the first source with an entry fills it, as every
+   // manifest handed to Malloy is filed (underCompilerKeys).
+   return underCompilerKeys(
+      keyed,
+      Object.entries(filing.addressBySourceId).flatMap(
+         ([sourceID, address]) => {
+            const key = filing.compilerKeyBySourceId[sourceID];
+            return address === undefined || key === undefined
+               ? []
+               : [[address, key] as const];
+         },
+      ),
+      claimed,
    );
-   const entries = Object.fromEntries(kept);
-   let changed = kept.length !== Object.keys(given.entries).length;
-   const sharing = new Map<string, { all: string[]; reached: string[] }>();
-   for (const [sourceID, address] of Object.entries(addressBySourceId)) {
-      const key = compilerKeyBySourceId[sourceID];
-      if (address === undefined || key === undefined) continue;
-      if (withheldKeys?.has(key)) continue;
-      const of = sharing.get(key) ?? { all: [], reached: [] };
-      of.all.push(address);
-      if (reached.has(sourceID)) of.reached.push(address);
-      sharing.set(key, of);
-   }
-   const byAddress = { ...entries };
-   for (const [key, of] of sharing) {
-      const read = of.reached.length > 0 ? of.reached : of.all;
-      const tables = [...new Set(read)].map((address) => byAddress[address]);
-      const one = tables.every((t) => t?.tableName === tables[0]?.tableName);
-      const table = one || twins === "any" ? tables.find(Boolean) : undefined;
-      if (table === entries[key]) continue;
-      changed = true;
-      if (table) entries[key] = table;
-      else delete entries[key];
-   }
-   return changed ? { ...given, entries } : given;
 }
 
 /** One upstream handle's resolution at a build's pin. */
@@ -402,8 +444,6 @@ export function unusableEntryDetail(
 export interface ResolvedAs {
    bind?: Iterable<string>;
    unbind?: Iterable<string>;
-   /** See {@link fileForCompiler}. */
-   twins?: "any";
 }
 
 /** The run's manifest, quoted for the build's dialect. */
@@ -446,7 +486,9 @@ export interface BuildPin {
    /**
     * The manifest the compiler renders the build over: {@link manifestOf},
     * filed under the compiler's keys ({@link fileForCompiler}) by the
-    * filing the pin was given, for the sources in `reached`.
+    * filing the pin was given, with `reached` claiming the keys its
+    * sources map to. A render with `as` files a key siblings share from
+    * the entry the pin itself binds, so it reads the table the build reads.
     */
    compilerManifest<M extends Quoted>(
       quoted: M,
@@ -572,7 +614,16 @@ export function pinBuild(
       bound,
       upstreams,
       manifestOf,
+      // A counterfactual render (`as`) prefers, for a key siblings share,
+      // the table the build itself reads: the pin's own bound entries.
       compilerManifest: (quoted, reached, as) =>
-         fileForCompiler(manifestOf(quoted, as), filing, reached, as?.twins),
+         fileForCompiler(
+            manifestOf(quoted, as),
+            filing,
+            reached,
+            as === undefined
+               ? undefined
+               : new Set(Object.keys(manifestOf(quoted).entries)),
+         ),
    };
 }

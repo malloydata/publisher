@@ -165,11 +165,11 @@ describe("report discovery telemetry", () => {
    });
 
    it("logs a reload as its own discovery", async () => {
-      await install();
-      await env.getPackage(parsePackageName(PACKAGE), true);
+      const pkg = await install();
+      await pkg.reloadAllModels({});
       expect(
          callsOf(info, "Report discovery").map((meta) => meta.during),
-      ).toEqual(["load", "load"]);
+      ).toEqual(["load", "reload"]);
    });
 
    it("counts what a load discovered, and times it", async () => {
@@ -211,7 +211,7 @@ describe("report discovery telemetry", () => {
    });
 
    it("counts each deprecated feature the package uses, once per load", async () => {
-      await install();
+      const pkg = await install();
       const used = (feature: string) =>
          harness.collectCounter("publisher_deprecated_usage_total", {
             feature,
@@ -221,7 +221,7 @@ describe("report discovery telemetry", () => {
       expect(await used("explores")).toBe(1);
       expect(await used("queryable_sources")).toBe(1);
 
-      await env.getPackage(parsePackageName(PACKAGE), true);
+      await pkg.reloadAllModels({});
       expect(await used("explores")).toBe(2);
       expect(await used("malloynb")).toBe(2);
    });

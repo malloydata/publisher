@@ -91,9 +91,9 @@ are written once and named by their hash.
 no schema methods, and can only be made with a permit. So no compile can run a query, and no query can go out without
 the judge.
 
-**Only two places build a Malloy runtime,** and a lint rule holds that, with two named exceptions in 0.31.0: the plan of
-a build run, until 0.32.0, and the old job that loads a whole package, which only checks use, until 0.31.1. The maker
-compiles model files. The query compiler compiles a caller's own query text over the saved models; its `SchemaSource` is the contract, so it reads no database either.
+**Only two places build a Malloy runtime,** and a lint rule holds that, with one named exception until row S4e of the release
+plan lands: the plan of a build run. The maker compiles model files. The query compiler compiles a caller's own query text
+over the saved models; its `SchemaSource` is the contract, so it reads no database either.
 
 ## 4. The contract
 
@@ -183,16 +183,10 @@ inputs of a new version are bound at once on the server that captured them.
 - **A try never takes anything away.** No schema and no saved model of an earlier try is deleted because a table could
   not be read this time.
 - **What starts another try:** a reload, a placement or a bind, `POST …/checks`, and the first query after a wait that
-  doubles from one minute to one day. For a database that did not answer, that wait is 5 minutes at most, and the server
-  tries by itself for 5 minutes after its start, first after 2 seconds, then after up to 60.
+  doubles from one minute to one day. No timer starts one.
 
-**The start of a server reads no author's database for a published version that has a contract.** One that has none is
-captured before the server is ready, as after an upgrade from a release that kept none, so that it answers from the first
-request on. The next start reads nothing for it, unless its database did not answer. A start waits for a version no longer than `packageLoad.timeoutMs`, and
-for a connection that does not answer only once, for 15 seconds, or for the time of one capture's reads if it opened and
-then answered no read of a version. A version that is not done by then is named in
-`loadErrors` and tried again once the server is ready. A package under development has no contract and must compile before
-the server is ready, so its schemas are read at each start.
+**The start of a server reads no author's database for a published version.** A package under development is the
+exception. It has no contract and must compile before the server is ready, so its schemas are read at the start.
 
 ### Contracts from 0.30.x
 
@@ -453,7 +447,7 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 9. the measurement of each database;
 10. checks around builds;
 11. what a host needs;
-12. a warning at a publish when an input column's type differs from the version before it. Moved to 0.32.0, to hold the date.
+12. a warning at a publish when an input column's type differs from the version before it.
 
 Items 3, 5 and 9 can be built side by side after 2, and items 7 and 8 after 5. Item 6 also needs the maker of the storage
 design. Hashes are made only in `packages/server/src/service/address/`, by the rules of [hashing](hashing.md).

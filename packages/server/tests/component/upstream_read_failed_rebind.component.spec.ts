@@ -12,7 +12,10 @@
  * its freshness bound keeps serving whatever its upstream did, changed or
  * unread: nothing is withdrawn to live. So:
  * - `side`, `gone` and `kept` keep answering from their tables;
- * - no serve verdict reads `upstream_unread` or `upstream_altered`.
+ * - no serve verdict reads `upstream_unread` or `upstream_altered`;
+ * - the `model-recompile-failed` warning names the file and its sources,
+ *   and the compile error;
+ * - a plan derivation takes nothing out of serving.
  *
  * DuckDB, in process: the read's failure is injected on the warehouse
  * connection's `DESCRIBE` of `up_side` alone.
@@ -27,7 +30,10 @@ import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { type Package } from "../../src/service/package/package";
+import {
+   MODEL_RECOMPILE_FAILED,
+   type Package,
+} from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -39,7 +45,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -89,11 +94,13 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
 
    const ask = async (query: string): Promise<Answer> => {
       try {
-         const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+         const result = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
          return {
             rows: result.compactResult,
             kind: result.path?.servedBy?.kind,
@@ -108,6 +115,11 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
          .materialization()
          .serveVerdicts()
          .find((v) => "sourceName" in v && v.sourceName === name);
+
+   const recompileWarning = () =>
+      (pkg.getPackageMetadata().warnings ?? []).find(
+         (w) => w.code === MODEL_RECOMPILE_FAILED,
+      );
 
    const build = async (): Promise<Materialization> => {
       const created = await service.createMaterialization(ENV, PKG, {});
@@ -210,8 +222,7 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
       await warehouse.runSQL("INSERT INTO up_side VALUES ('e'), ('g')");
       (warehouse as unknown as { schemaCache: object }).schemaCache = {};
       fault.on = true;
-      await bindTables(
-         pkg,
+      await pkg.reloadAllModels(
          pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       pkg = await env.getPackage(parsePackageName(PKG), false);
@@ -236,10 +247,8 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
       expect(before.side).toMatchObject({ kind: "materialized" });
    });
 
-   it("keeps the file's last good model", async () => {
-      expect(
-         (await heldModel(pkg, "m.malloy"))!.getCompilationError(),
-      ).toBeUndefined();
+   it("keeps the file's last good model", () => {
+      expect(pkg.getModel("m.malloy")!.getCompilationError()).toBeUndefined();
    });
 
    it("answers side from its last build, within its bound, though its upstream read fails", () => {
@@ -252,11 +261,13 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
    });
 
    it("names no upstream_unread or stale skip for side", async () => {
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query: Q("side") } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query: Q("side") } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       const considered = result.path?.considered ?? [];
       expect(considered.map((c) => c.code)).not.toContain("upstream_unread");
       expect(considered.map((c) => c.reason)).not.toContain("STALE");
@@ -275,5 +286,22 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
          kind: "materialized",
       });
       expect(after.gone).toMatchObject({ kind: "materialized" });
+   });
+
+   it("warns model-recompile-failed, naming the file's sources and its compile error", () => {
+      const message = recompileWarning()?.message ?? "";
+      expect(message).toContain("its sources (gone, kept, side, side_live)");
+      expect(message).toContain("up_gone");
+      expect(message).not.toContain("could not be read");
+      expect(message).not.toContain("answer live");
+   });
+
+   it("takes nothing out of serving across a plan derivation", async () => {
+      expect(verdictOf("kept")).toMatchObject({ verdict: "serves" });
+      expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
+      expect(await ask(Q("kept"))).toMatchObject({ kind: "materialized" });
+      pkg.markBuildPlanStale();
+      await pkg.refreshBuildPlan();
+      expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
    });
 });

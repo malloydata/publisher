@@ -79,10 +79,10 @@ describe("Package.status: serving and loading", () => {
    } {
       const entered = deferred();
       const gate = deferred();
-      const original = Package.ofVersion.bind(Package);
+      const original = Package.create.bind(Package);
       sinon
-         .stub(Package, "ofVersion")
-         .callsFake(async (...args: Parameters<typeof Package.ofVersion>) => {
+         .stub(Package, "create")
+         .callsFake(async (...args: Parameters<typeof Package.create>) => {
             entered.resolve();
             await gate.promise;
             return original(...args);
@@ -762,20 +762,22 @@ describe("Package.status: serving and loading", () => {
       expect(after.location).toBe("gs://bucket/pkg___1.0.1.zip");
    });
 
-   it("clearing a manifest that was never bound leaves the package serving as it did", async () => {
-      // A client that serializes unset fields sends a null manifestLocation.
+   it("clearing a manifest that was never bound does not recompile the package", async () => {
+      // A null manifestLocation from a client that serializes unset fields
+      // has nothing to revert on a package serving live; recompiling every
+      // model to get back to where it already is costs a full load.
       const env = await Environment.create("testEnv", envPath, []);
       const fixture = path.join(rootDir, "fixture");
       await writePackageDir(fixture);
       await env.installPackage("pkg", (stagingPath) =>
          copyDir(fixture, stagingPath),
       );
-      const before = env.peekPackage("pkg")!;
+      const resident = env.peekPackage("pkg");
+      expect(resident).toBeDefined();
+      const reload = sinon.spy(resident!, "reloadAllModels");
+
       await env.updatePackage("pkg", { name: "pkg", manifestLocation: null });
-      const after = env.peekPackage("pkg")!;
-      expect(after.getModelPaths()).toEqual(before.getModelPaths());
-      expect(after.getEntities()).toEqual(before.getEntities());
-      expect(after.getOperationalFields().boundManifestUri).toBeNull();
+      expect(reload.called).toBe(false);
    });
 
    it("applies a metadata PATCH that arrives during a first install once the install lands", async () => {

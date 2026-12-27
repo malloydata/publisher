@@ -45,7 +45,6 @@ import { serviceOverEnvironment } from "../../src/test_helpers/materialization_s
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import * as addressing from "../../src/service/materialization/plan/addressing";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -118,11 +117,13 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
    const live = new Map<string, string>();
 
    const ask = async (query: string) => {
-      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
       return {
          rows: JSON.stringify(result.compactResult),
          kind:

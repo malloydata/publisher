@@ -47,7 +47,6 @@ import { serviceOverEnvironment } from "../../src/test_helpers/materialization_s
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -371,7 +370,7 @@ class Fixture {
    async totals(
       source: string,
    ): Promise<{ n: number; total: number; kind?: string }> {
-      const result = await (await heldModel(this.pkg, "m.malloy"))!.runQuery(
+      const result = await this.pkg.getModel("m.malloy")!.runQuery(
          unrecordedAudit(),
          {
             query: `run: ${source} -> { aggregate: n is count(), total is amt.sum() }`,
@@ -451,8 +450,7 @@ for (const tier of databaseTiers) {
          const beforeThird = f.seeds.length;
          third = await f.build({});
          seedsInThird.push(...f.seeds.slice(beforeThird));
-         await bindTables(
-            f.pkg,
+         await f.pkg.reloadAllModels(
             f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          judgedAfterThird = f.pkg

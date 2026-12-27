@@ -6,7 +6,6 @@ import { contractRowGuard } from "../../service/address/contract_row_guard";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type {
    KeptVersionContract,
-   NamedVersionContract,
    StoredVersionContract,
    StoredVersionInputChecks,
    WholeVersionContract,
@@ -60,7 +59,7 @@ type VersionKey = readonly [
  * The version's row, for the content its row in `versions` has, when a server
  * with migration 41 wrote it last. Null: what that migration added does not count.
  */
-export async function guardedRow(
+async function guardedRow(
    db: CatalogQueries,
    key: VersionKey,
 ): Promise<WholeRow | null> {
@@ -93,25 +92,8 @@ function wholeOf(row: WholeRow | null): KeptVersionContract | null {
    };
 }
 
-/** See `getContractMark`. */
-async function markOf(db: CatalogQueries, key: VersionKey): Promise<string> {
-   const row = await db.get<WholeRow>(
-      `SELECT * FROM version_contracts WHERE ${KEY}`,
-      [...key],
-   );
-   if (!row) return "none";
-   const counts = row.written_for === guardOf(row);
-   return JSON.stringify([
-      guardOf(row),
-      counts && [row.contract_hash, row.contract_named, row.inputs_hash],
-   ]);
-}
-
 /** Records that this release wrote the row as it is now: what it added goes on counting. */
-export async function guardRow(
-   tx: CatalogQueries,
-   key: VersionKey,
-): Promise<void> {
+async function guardRow(tx: CatalogQueries, key: VersionKey): Promise<void> {
    const row = await tx.get<Row>(
       `SELECT content_hash, contract, contract_location FROM version_contracts WHERE ${KEY}`,
       [...key],
@@ -136,9 +118,7 @@ export async function keepWholeContract(
    key: VersionKey,
    contentHash: string,
    { text, inputsHash, capturedAt, requests }: WholeVersionContract,
-   over?: string,
 ): Promise<KeptVersionContract | null> {
-   if (over !== undefined && over !== (await markOf(tx, key))) return null;
    const kept = await wholeContract(tx, key);
    if (kept) return kept;
    const version = await tx.get(
@@ -196,16 +176,9 @@ export async function putCaptureRequests(
    key: VersionKey,
    contentHash: string,
    requests: string,
-   over?: string,
-): Promise<boolean> {
-   if (over !== undefined && over !== (await markOf(tx, key))) return false;
+): Promise<void> {
    const row = await guardedRow(tx, key);
-   if (wholeOf(row)) return false;
-   const version = await tx.get(
-      `SELECT version_id FROM versions WHERE ${KEY} AND content_hash = ?`,
-      [...key, contentHash],
-   );
-   if (!version) return false;
+   if (wholeOf(row)) return;
    // Else the other added columns may be of before a stay on 0.30.x.
    const isNamed = row?.contract_named === true;
    await tx.run(
@@ -236,60 +209,6 @@ export async function putCaptureRequests(
       ],
    );
    await guardRow(tx, key);
-   return true;
-}
-
-/**
- * Record the contract file that the version's host named (`nameVersionContract`).
- * Call in a transaction.
- */
-export async function nameContract(
-   tx: CatalogQueries,
-   key: VersionKey,
-   contentHash: string,
-   { file, hash, location, inputsHash }: NamedVersionContract,
-): Promise<boolean> {
-   const version = await tx.get(
-      `SELECT version_id FROM versions WHERE ${KEY} AND content_hash = ?`,
-      [...key, contentHash],
-   );
-   if (!version) return false;
-   const guarded = await guardedRow(tx, key);
-   const kept = wholeOf(guarded);
-   // The time of a capture is known here only for this server's own.
-   const capturedAt = kept?.hash === hash ? kept.capturedAt : null;
-   await tx.run(
-      `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, contract_file, contract_hash, contract_named, inputs_hash, capture_requests, captured_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, true, CAST(? AS VARCHAR), CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
-    ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
-       -- A capture of other content is none of this version's.
-       contract = CASE
-          WHEN version_contracts.content_hash = excluded.content_hash
-          THEN version_contracts.contract
-       END,
-       content_hash = excluded.content_hash,
-       contract_location = excluded.contract_location,
-       contract_file = excluded.contract_file,
-       contract_hash = excluded.contract_hash,
-       contract_named = true,
-       inputs_hash = excluded.inputs_hash,
-       capture_requests = excluded.capture_requests,
-       captured_at = excluded.captured_at,
-       updated_at = excluded.updated_at`,
-      [
-         ...key,
-         contentHash,
-         location,
-         file,
-         hash,
-         inputsHash,
-         guarded?.capture_requests ?? null,
-         capturedAt?.toISOString() ?? null,
-         new Date().toISOString(),
-      ],
-   );
-   await guardRow(tx, key);
-   return true;
 }
 
 /**
@@ -325,15 +244,10 @@ export class VersionContractRepository {
       key: VersionKey,
       contentHash: string,
       contract: WholeVersionContract,
-      over?: string,
    ): Promise<KeptVersionContract | null> {
       return this.db.transaction((tx) =>
-         keepWholeContract(tx, key, contentHash, contract, over),
+         keepWholeContract(tx, key, contentHash, contract),
       );
-   }
-
-   getMark(...key: VersionKey): Promise<string> {
-      return markOf(this.db, key);
    }
 
    async getRequests(...key: VersionKey): Promise<string | null> {
@@ -344,20 +258,9 @@ export class VersionContractRepository {
       key: VersionKey,
       contentHash: string,
       requests: string,
-      over?: string,
-   ): Promise<boolean> {
+   ): Promise<void> {
       return this.db.transaction((tx) =>
-         putCaptureRequests(tx, key, contentHash, requests, over),
-      );
-   }
-
-   name(
-      key: VersionKey,
-      contentHash: string,
-      named: NamedVersionContract,
-   ): Promise<boolean> {
-      return this.db.transaction((tx) =>
-         nameContract(tx, key, contentHash, named),
+         putCaptureRequests(tx, key, contentHash, requests),
       );
    }
 

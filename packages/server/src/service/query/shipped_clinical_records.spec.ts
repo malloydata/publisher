@@ -29,7 +29,7 @@ import {
    BadRequestError,
    NotQueryableError,
 } from "../../errors";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import type { Package } from "../package/package";
 import { QueryPrivileges } from "./model_query_request";
 

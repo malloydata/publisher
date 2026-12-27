@@ -32,7 +32,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -91,11 +90,13 @@ async function build(): Promise<Materialization> {
 async function ask(
    text: string,
 ): Promise<{ rows: unknown; kind?: string; servedFrom?: string }> {
-   const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-      unrecordedAudit(),
-      { query: text } as never,
-      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-   );
+   const result = await pkg
+      .getModel("m.malloy")!
+      .runQuery(
+         unrecordedAudit(),
+         { query: text } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
    const report = result.path as
       | { servedBy?: { kind?: string }; servedFrom?: string }
       | undefined;

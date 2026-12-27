@@ -25,9 +25,7 @@ import {
    declaresExtract,
    extractTextDigest,
    hasSyntaxError,
-   type ReRootedView,
    unboundExtractMessage,
-   withViewsNamed,
 } from "../../extracts/extract_scan";
 import { dataStylesForFile } from "../../model/data_styles";
 import { notebookTexts } from "./model_keys";
@@ -65,18 +63,13 @@ function namesFile(url: URL): boolean {
 export interface BoundExtracts {
    bound: { modelPath: string; sha256: string }[];
    rewrites: { modelPath: string; source: string }[];
-   /** The queries that only those texts have, which no message may name. */
-   views?: ReRootedView[];
 }
 
 export class PackageFiles {
    private readonly bound: ReadonlyMap<string, string>;
    private readonly rewrites: ReadonlyMap<string, string>;
-   private readonly views: readonly ReRootedView[];
    private readonly edited: ReadonlyMap<string, string>;
    private readonly files = new Map<string, Promise<PackageFile | undefined>>();
-   /** The URLs that were read and lead out of the package. */
-   private readonly outside = new Set<string>();
 
    /**
     * `folder`: the package's own, on disk.
@@ -104,12 +97,7 @@ export class PackageFiles {
       this.rewrites = new Map(
          extracts.rewrites.map(({ modelPath, source }) => [modelPath, source]),
       );
-      this.views = extracts.views ?? [];
    }
-
-   /** `text`, a message about a file, as the author of the files would name what it names. */
-   readonly asWritten = (text: string): string =>
-      withViewsNamed(this.views, text);
 
    readonly urlOf = compileURL;
 
@@ -123,11 +111,6 @@ export class PackageFiles {
 
    readonly textOf = async (path: string): Promise<string | undefined> =>
       (await this.file(path))?.text;
-
-   /** Whether there is no text at `path` because it leads out of the package. */
-   readonly leadsOut = async (path: string): Promise<boolean> =>
-      (await this.textOf(path)) === undefined &&
-      this.outside.has(this.urlOf(path).href);
 
    readonly stylesOf = async (
       path: string,
@@ -150,9 +133,9 @@ export class PackageFiles {
    async checkRewrites(): Promise<void> {
       for (const path of this.rewrites.keys()) {
          if (!(await this.file(path))?.rewritten) {
-            throw new ModelCompilationError({
-               message: `${path} changed while the package was loaded. Load it again.`,
-            });
+            throw new Error(
+               `The text written for ${path} replaces no file that the scan read.`,
+            );
          }
       }
    }
@@ -271,9 +254,6 @@ export class PackageFiles {
       try {
          return await readPackageURL(this.folder, url);
       } catch (error) {
-         if (error instanceof ImportOutsidePackageError) {
-            this.outside.add(url.href);
-         }
          const { code } = error as NodeJS.ErrnoException;
          const none =
             error instanceof ImportOutsidePackageError ||

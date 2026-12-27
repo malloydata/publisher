@@ -22,7 +22,6 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * One source's VALID annotation Publisher cannot build refuses that source
@@ -117,10 +116,9 @@ describe("a run beside a source refused alone", () => {
 
    async function rows(query: string): Promise<unknown[]> {
       const pkg = await env.getPackage(parsePackageName("pa"), false);
-      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-         unrecordedAudit(),
-         { query },
-      );
+      const result = await pkg
+         .getModel("model.malloy")!
+         .runQuery(unrecordedAudit(), { query });
       return (result as unknown as { compactResult: unknown[] }).compactResult;
    }
 

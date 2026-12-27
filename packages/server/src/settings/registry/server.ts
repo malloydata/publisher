@@ -71,23 +71,18 @@ export const server = [
       default: true,
       description:
          "Refuse the sources of a published version whose inputs fail their binding check.",
-      notes: "A published version compiles against its stored input contract and holds each table it reads to it in a check that queries and builds of it start (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off reports drift (`/status` `inputFindings`) and refuses only a source with an access rule. A package still compiles from its input contract, so until a new version is published or the setting is turned on, a source over a column whose type changed answers with the old type, and a gate that compares that column uses the old type.",
+      notes: "A published version compiles against its stored input contract and holds each table it reads to it in a check that runs after each load, on a reload and after a connection edit (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off reports drift (`/status` `inputFindings`) and refuses nothing. A package still compiles from its input contract, so until a new version is published or the setting is turned on, a source over a column whose type changed answers with the old type, and a gate that compares that column uses the old type.",
    }),
    setting({
-      key: "inputs.policy",
-      type: oneOf(["standalone", "host", "require"]),
-      default: "standalone",
+      key: "inputs.recheckSweepSeconds",
+      // At most 1,700,000 s (about 19.7 days): with the fifth's spread the
+      // delay stays under the 2^31 - 1 ms a timer can wait.
+      type: integer({ min: 0, max: 1_700_000 }),
+      default: 0,
+      defaultText: "`0` (off)",
       description:
-         "Who names a version's input contract, and what a break or a missing contract refuses: standalone, host or require.",
-      notes: "`standalone`: the server judges each version by the contract it has, and an input that breaks it refuses the sources that read it. `host`, for a server behind a host that names each version's contract (docs/inputs.md): a break refuses only where the host has named the contract; one that this server captured itself is a candidate, and a break against it is only reported. `require`: as `host` where the host has named the contract, and a query, report tile or value search on a version of the host's without one answers 424 `CONTRACT_REQUIRED`; a version that no host owns needs this server's own whole capture. Under every value, a source with an access rule is refused on a break, also with `refuseOnDrift` off. An older release ignores the variable, and does not start with the flag or the file key.",
-   }),
-   setting({
-      key: "inputs.checkIntervalSeconds",
-      type: integer({ min: 0 }),
-      default: 900,
-      description:
-         "How old the last check of an input may be, in seconds, before a query starts another; 0 is off.",
-      notes: "Publisher checks the tables that a published version reads while they are used, and on no timer. A query on a table that was last checked longer ago than this starts a check beside itself; one on a table last checked over an hour ago waits for the check first, for at most 5 seconds. Where reading a schema keeps a warehouse running (Databricks, MotherDuck), a connection that nothing but checks uses is checked at most once an hour. Age starts no check on a kind of database where the cost of one has not been measured; there a check runs after a load or an edit of the connection. `0` turns off the checks that age starts: one still runs before a build and on `POST …/checks`. The origins of a version's extracts are described again beside a query by the same interval (docs/extracts.md). Must be a non-negative integer, or startup fails.",
+         "Re-check every loaded version's inputs on this interval, in seconds; 0 is off.",
+      notes: "Opt-in: re-check every loaded published version's inputs on Publisher's own timer, every this many seconds, by the same path as a `mode: refused` re-check (docs/inputs.md, §4, \"When it runs\"), so drift no query hit, such as a retyped column, is found and refused, and a version heals once its inputs pass. Each delay is spread by a fifth either way; an environment runs at most two timed re-checks at once, this sweep's and the refused-table timer's together, and the sweep takes at most one of them, so a refused version's re-check is never held back by it. A version not loaded is not re-checked, and its timer stops when it unloads or the server closes. A version holding a refusal a missing table or a dropped or retyped column made keeps the refused-table timer's shorter backoff instead. Each re-check costs a schema read per table the version reads, uncached; on Snowflake a `DESCRIBE` can resume a suspended warehouse. `0`, the default, is off: only versions holding a refusal are re-checked on the timer. At most `1700000` (about 19.7 days), which keeps the spread delay within what a timer can wait. Must be an integer from 0 to 1700000, or startup fails.",
    }),
    setting({
       key: "strictPublish",
@@ -110,8 +105,8 @@ export const server = [
       type: list({
          ordered: false,
          item: {
-            // A gs:// or s3:// bucket, an Azure account's container, or any
-            // other https:// host, with a `/` after it (the whole bucket is `gs://bucket/`,
+            // A gs:// or s3:// bucket, or an Azure account's container (either
+            // form), with a `/` after it (the whole bucket is `gs://bucket/`,
             // written so) and a key of non-empty segments, an absolute path
             // other than `/`, or a Windows drive path other than the drive
             // alone (`C:\contracts`, either separator); no `..` or `.`
@@ -119,15 +114,15 @@ export const server = [
             // character, and a backslash only in a drive path.
             pattern:
                // eslint-disable-next-line no-control-regex
-               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*|https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]|https:\/\/(?![^/]*\.blob\.core\.windows\.net\/)[a-z0-9][a-z0-9.-]*)\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
+               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*|https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9])\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
             expected:
-               "gs://bucket/prefix, s3://bucket/prefix, Azure Blob Storage (https://<account>.blob.core.windows.net/<container>/prefix), https://host/prefix or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
+               "gs://bucket/prefix, s3://bucket/prefix, Azure Blob Storage (https://<account>.blob.core.windows.net/<container>/prefix) or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
          },
       }),
       default: [],
       description:
          "Where a version's `contractLocation` may be, besides the environment's package storage.",
-      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix`, an Azure Blob Storage `https://<account>.blob.core.windows.net/<container>/prefix`, an `https://host/prefix`, or an absolute local path. A signed link is read only under an `https://` root, and only when the request names a `contractHash` with it. An `https://` root of another host than Azure Blob Storage is new in 0.31.0: an older release does not start with it. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix`, an Azure Blob Storage `https://<account>.blob.core.windows.net/<container>/prefix`, or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
    }),
    setting({
       key: "frameAncestors",

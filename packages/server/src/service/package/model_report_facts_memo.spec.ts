@@ -11,7 +11,6 @@ import { Model } from "./model";
 import type { Package } from "./package";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parsePackageName } from "../core/identity";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 /**
  * `Model.carriesReportTag` is asked on every query (to filter render logs),
@@ -66,7 +65,7 @@ import "m.malloy"
             ["board.malloy", true],
             ["m.malloy", false],
          ] as const) {
-            const model = (await heldModel(pkg, modelPath))!;
+            const model = pkg.getModel(modelPath)!;
             const fresh = model as unknown as Derivers;
             // The memoized answers equal a derivation from scratch.
             expect(model.carriesReportTag()).toBe(carries);
@@ -111,7 +110,7 @@ import "m.malloy"
          const tag = spyOn(proto, "deriveCarriesReportTag");
          try {
             const pkg = await loadPackage();
-            const model = (await heldModel(pkg, "board.malloy"))!;
+            const model = pkg.getModel("board.malloy")!;
             const factsBefore = facts.mock.calls.length;
             const tagBefore = tag.mock.calls.length;
             for (let i = 0; i < 10; i++) model.carriesReportTag();

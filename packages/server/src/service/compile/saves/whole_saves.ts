@@ -8,6 +8,7 @@
  * main thread reads the databases, and writes the version's own file at the end.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import {
    compiledVersionKey,
    compileInputsHash,
@@ -37,7 +38,7 @@ import {
    type StoredTablesJob,
 } from "./stored_tables_job";
 import { SaveStore } from "./save_store";
-import type { SavedFailure, SavedModel } from "./saved_model";
+import type { SavedModel } from "./saved_model";
 import type { VersionFile, VersionFiles } from "./version_file";
 import {
    makeWrittenSaves,
@@ -75,8 +76,6 @@ export type WholeSaves = {
    askedTables: AskedTable[];
    /** What their plan reports. The caller logs it. */
    diagnostics: PlanDiagnostic[];
-   /** How long that plan took. Absent: none was made. */
-   planMs?: number;
 } & ReadInputs;
 
 /**
@@ -102,7 +101,6 @@ export async function makeWholeSaves(
             storedTables: facts,
             askedTables,
             diagnostics,
-            planMs,
          } = answer;
          return {
             made,
@@ -111,12 +109,11 @@ export async function makeWholeSaves(
             ...(job.storedTables && {
                storedTables: {
                   facts,
-                  from: hashedOf(job.storedTables, inputs, askedTables),
+                  from: hashedOf(job.storedTables, inputs),
                },
             }),
             askedTables,
             diagnostics,
-            ...(planMs !== undefined && { planMs }),
             inputs,
             connections,
          };
@@ -186,16 +183,14 @@ export async function runSavesJob(
          `A job that makes saves has no valid ${wrong.join(", ")}.`,
       );
    }
-   const readInputs: Read<ReadInputs> = async (missing) => {
+   if (written) return await makeWrittenSaves(message as WrittenJob);
+   return await makeWholeSaves(job as SavesJob, async (missing) => {
       const found = await read(missing);
       if (!holdsInputs(found)) {
          throw new Error("The read of a job's inputs gave no valid answer.");
       }
       return found;
-   };
-   return written
-      ? await makeWrittenSaves(message as WrittenJob, readInputs)
-      : await makeWholeSaves(job as SavesJob, readInputs);
+   });
 }
 
 /** What the answer of a job on the worker says. Throws for one of another shape. */
@@ -209,11 +204,7 @@ export function savesAnswerOf(message: unknown): WholeSaves {
          "connectionName",
          "table",
       ]) ||
-      !each((message as Partial<WholeSaves>).diagnostics, [
-         "code",
-         "message",
-      ]) ||
-      !holdsPlanned((message as Partial<WholeSaves>).storedTables?.facts)
+      !each((message as Partial<WholeSaves>).diagnostics, ["code", "message"])
    ) {
       throw new Error("The job that makes saves gave no valid answer.");
    }
@@ -228,30 +219,26 @@ export function writtenAnswerOf(message: unknown): WrittenSave[] {
    return message as WrittenSave[];
 }
 
-/** What the save of each file of `made` holds, one in memory at a time. Undefined: it has none. */
-export async function* savedFiles(
+/** The compiled models of `made`, a notebook's one for each cell, with one save in memory at a time. */
+export async function* savedModels(
    directory: string,
    made: readonly MadeSave[],
-): AsyncGenerator<{ path: string; save?: SavedModel | SavedFailure }> {
+): AsyncGenerator<{ path: string; model: ModelDef }> {
    const store = new SaveStore(directory);
    for (const { path, key, state } of made) {
-      if (state === "refused" || state === "unsaved" || key === null) {
-         yield { path };
-         continue;
-      }
+      if (state !== "saved" || key === null) continue;
       const read = await store.get(key);
       if (!read.found) {
          throw new Error(`The save of ${path} could not be read back.`, {
             cause: read,
          });
       }
-      yield { path, save: read.value as SavedModel | SavedFailure };
+      const { model, cells = [] } = read.value as SavedModel;
+      yield { path, model };
+      for (const cell of cells) {
+         if (cell.type === "code") yield { path, model: cell.model };
+      }
    }
-}
-
-function holdsPlanned(facts: PlannedTables | undefined): boolean {
-   if (facts === undefined || "failed" in facts) return true;
-   return each(facts.strings, ["sourceID", "connection", "dialect"]);
 }
 
 function holdsInputs(message: unknown): message is ReadInputs {
@@ -261,12 +248,10 @@ function holdsInputs(message: unknown): message is ReadInputs {
 
 function holdsExtracts(extracts: unknown): boolean {
    if (extracts === undefined) return true;
-   const { bound, rewrites, views } = (extracts ??
-      {}) as Partial<BoundExtracts>;
+   const { bound, rewrites } = (extracts ?? {}) as Partial<BoundExtracts>;
    return (
       each(bound, ["modelPath", "sha256"]) &&
-      each(rewrites, ["modelPath", "source"]) &&
-      (views === undefined || each(views, ["generated", "view"]))
+      each(rewrites, ["modelPath", "source"])
    );
 }
 
@@ -330,9 +315,9 @@ export async function writeVersionFile(
       connections,
       dialects,
       storedTables,
-      listing,
+      warnings,
    }: Omit<WholeSaves, "askedTables" | "diagnostics"> &
-      Pick<VersionFile, "contentHash" | "listing">,
+      Pick<VersionFile, "contentHash" | "warnings">,
 ): Promise<{ key: string; inputsHash: string } | undefined> {
    if (made.some(({ save }) => save)) {
       throw new Error(
@@ -347,7 +332,7 @@ export async function writeVersionFile(
       return (await known).reads;
    };
    const files: VersionFile["files"] = [];
-   for (const { path, key, unconfigured: _, reads: __, ...outcome } of made) {
+   for (const { path, key, ...outcome } of made) {
       if (key === null || outcome.state === "unsaved") return undefined;
       if (outcome.state !== "saved") {
          files.push({ path, key, ...outcome });
@@ -374,7 +359,7 @@ export async function writeVersionFile(
       contentHash,
       compilerOutput,
       files,
-      ...(listing && { listing }),
+      warnings,
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
    });
    return { key, inputsHash };

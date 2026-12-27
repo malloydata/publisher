@@ -15,20 +15,10 @@ import {
    type WrittenModel,
 } from "../../materialization/written_compile";
 import { importReadOrder } from "../../model/import_order";
-import {
-   GivenSchemas,
-   type GivenConnection,
-   type GivenInput,
-} from "./given_schemas";
+import { GivenSchemas } from "./given_schemas";
 import type { SavesJob } from "./make_saves";
-import {
-   InputsNotWholeError,
-   type MissingInput,
-   ModelKeys,
-   type ParsedTexts,
-} from "./model_keys";
+import { ModelKeys } from "./model_keys";
 import { PackageFiles } from "./package_files";
-import { isSaved, reportKeyOf } from "./copy_reports";
 import type { SavedFailure, SavedModel } from "./saved_model";
 import { SaveStore } from "./save_store";
 
@@ -44,38 +34,10 @@ export type WrittenSave = { key: string } & (
    | { state: "unsaved"; reason: string }
 );
 
-/**
- * `read` answers what the job's inputs lack of those that the files' saves were made
- * from. Rejects when it does, or when it leaves one out.
- */
 export async function makeWrittenSaves(
    job: WrittenJob,
-   read: (missing: MissingInput[]) => Promise<{
-      inputs: GivenInput[];
-      connections: GivenConnection[];
-   }>,
 ): Promise<WrittenSave[]> {
-   const parsed: ParsedTexts = new Map();
-   let maker = new WrittenMaker(job, parsed);
-   let asked = "";
-   for (;;) {
-      const missing = await maker.lacks();
-      if (missing.length === 0) break;
-      const before = asked;
-      asked = JSON.stringify(missing);
-      if (asked === before) throw new InputsNotWholeError(missing);
-      const { inputs, connections } = await read(missing);
-      const names = new Set(connections.map(({ name }) => name));
-      job = {
-         ...job,
-         inputs: [...job.inputs, ...inputs],
-         connections: [
-            ...job.connections.filter(({ name }) => !names.has(name)),
-            ...connections,
-         ],
-      };
-      maker = new WrittenMaker(job, parsed);
-   }
+   const maker = new WrittenMaker(job);
    const made: WrittenSave[] = [];
    for (const written of job.written) {
       const { key } = written;
@@ -97,60 +59,32 @@ class WrittenMaker {
    /** By path. Absent in it: the file has no model. */
    private readonly models = new Map<string, ModelDef | undefined>();
    private readonly folder: string;
-   private readonly written: readonly WrittenModel[];
 
-   constructor(
-      {
-         folder,
-         directory,
-         inputs,
-         connections,
-         queriesLimited,
-         extracts,
-         written,
-      }: WrittenJob,
-      parsed: ParsedTexts,
-   ) {
+   constructor({
+      folder,
+      directory,
+      inputs,
+      connections,
+      queriesLimited,
+      extracts,
+   }: WrittenJob) {
       this.folder = folder;
-      this.written = written;
       this.store = new SaveStore(directory);
       this.files = new PackageFiles(folder, extracts);
       this.given = new GivenSchemas(inputs, connections);
-      this.keys = new ModelKeys(
-         {
-            ...this.files,
-            inputs: this.given.inputs,
-            dialects: this.given.dialects,
-            connections: connections.map(({ name }) => name),
-            queriesLimited,
-            compilerOutput: COMPILER_OUTPUT,
-         },
-         parsed,
-      );
-   }
-
-   /** What the inputs lack of what the files to write from name. */
-   async lacks(): Promise<MissingInput[]> {
-      const missing = new Map<string, MissingInput>();
-      for (const path of new Set(
-         this.written.map(({ modelPath }) => modelPath),
-      )) {
-         try {
-            await this.keys.ofFile(path);
-         } catch (error) {
-            // Another error is told of when the model is written.
-            if (!(error instanceof InputsNotWholeError)) continue;
-            for (const input of error.missing) {
-               missing.set(JSON.stringify(input), input);
-            }
-         }
-      }
-      return [...missing.values()];
+      this.keys = new ModelKeys({
+         ...this.files,
+         inputs: this.given.inputs,
+         dialects: this.given.dialects,
+         connections: connections.map(({ name }) => name),
+         queriesLimited,
+         compilerOutput: COMPILER_OUTPUT,
+      });
    }
 
    async make(written: WrittenModel): Promise<void> {
       const { key, modelPath, baseKey } = written;
-      if (await isSaved(this.store, written)) return;
+      if (await this.store.has(key)) return;
       const paths = await this.keys.reachedBy(modelPath);
       if ((await this.keys.ofFile(modelPath)) !== baseKey) {
          throw new Error(`${modelPath} is not the file its save was made of.`);
@@ -167,7 +101,7 @@ class WrittenMaker {
          const text = await this.files.textAtURL(url);
          if (text !== undefined) texts.set(url, text);
       }
-      const { save, report } = await this.given.over(
+      const save = await this.given.over(
          (connections) =>
             compileWritten(written, {
                folder: this.folder,
@@ -180,8 +114,6 @@ class WrittenMaker {
             }),
          await this.keys.dialectsHeldBy(modelPath),
       );
-      const reportKey = reportKeyOf(written);
-      if (reportKey) await this.store.put(reportKey, report);
       await this.store.put(key, save);
    }
 

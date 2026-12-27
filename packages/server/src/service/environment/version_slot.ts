@@ -23,10 +23,15 @@ export type Life = "creating" | "live" | "deleting" | "dead";
 
 /**
  * Why a version this cache does not hold is not loaded, when something other
- * than "never asked for" explains it: its last load failed. Held until the version next loads (or is put), so `/status` can
+ * than "never asked for" explains it: its last load failed, or it was taken
+ * out of the cache under memory pressure, or because a rebind of its binding
+ * failed. Held until the version next loads (or is put), so `/status` can
  * tell a version that will load on demand from one that cannot.
  */
-export type NotLoadedCause = { kind: "load_failed"; error: unknown };
+export type NotLoadedCause =
+   | { kind: "load_failed"; error: unknown }
+   | { kind: "memory_unloaded" }
+   | { kind: "bind_failed"; error: unknown };
 
 /**
  * Where a version is in its loading (docs/design/server-domain.md §1.5): the
@@ -65,15 +70,25 @@ type VersionPhaseEvent =
    /** The load that started under `generation` failed for the version. */
    | { type: "loadFaulted"; generation: number; error: unknown }
    /**
+    * A load made beside the one in flight under `generation` (off the
+    * cache) failed for the version: the cause the load in flight reports
+    * while it runs, and leaves if it ends without speaking.
+    */
+   | { type: "loadFaultedBeside"; generation: number; error: unknown }
+   /**
     * The load that started under `generation` ended without speaking for
     * the version: an evict overtook it, or its failure was not the
     * version's.
     */
    | { type: "loadAborted"; generation: number }
    /** The copy served left the cache, released. */
-   | { type: "evicted" }
+   | { type: "evicted"; cause?: NotLoadedCause }
+   /** The copy served left the cache, kept by a build that holds it. */
+   | { type: "detached"; cause?: NotLoadedCause }
    /** Another copy took the served one's place (a load beside it). */
    | { type: "replaced" }
+   /** Why it is not loaded, put back after a change was rolled back. */
+   | { type: "restoreNotLoaded"; prior: NotLoadedCause | null }
    /** The version's row went: nothing explains it any more. */
    | { type: "forgetNotLoaded" };
 
@@ -99,11 +114,14 @@ export type VersionCleanupEvent =
    /**
     * The version was deleted, alone (onVersionDeleted) or with its package
     * (deletePackage): everything it held goes, timers included: its owner,
-    * its binding record and verdicts, its bind attempts, and its transient retries.
+    * its binding record and verdicts, the query re-check's cooldown and
+    * backoff, the timed re-check and its carried attempt, its bind attempts
+    * and its transient retries.
     */
    | { type: "delete" }
    /**
-    * The environment closed: every retry stopped, its timers cleared.
+    * The environment closed: every retry and timed re-check stopped, its
+    * timers cleared, and the carried attempt dropped.
     */
    | { type: "closed" };
 
@@ -131,9 +149,12 @@ export const LEGAL_FROM: Readonly<
    // placed; the load's copy then replaces it, SD-RS-D17).
    placed: ["registered", "loading", "serving"],
    loadFaulted: ["loading", "serving"],
+   loadFaultedBeside: ["loading"],
    loadAborted: ["loading", "registered", "serving"],
    evicted: ["serving", "loading", "registered"],
+   detached: ["serving", "loading", "registered"],
    replaced: ["serving", "registered", "loading"],
+   restoreNotLoaded: ["registered", "loading", "serving"],
    forgetNotLoaded: ["registered", "loading", "serving"],
 };
 
@@ -160,6 +181,10 @@ interface VersionSlotInputs<C extends object = object> {
       contentHash: string | undefined;
       verdicts: Map<string, InputVerdict>;
    };
+   /** The query-started re-check's cooldown: when it last ran, and its backoff. */
+   queryRecheck?: { at?: number; interval?: number };
+   /** The attempt of a timed re-check under way, carried to the copy it loads. */
+   refusedCarried?: number;
    /** A re-check under way. */
    recheck?: {
       /** The one running now. */
@@ -168,8 +193,24 @@ interface VersionSlotInputs<C extends object = object> {
       next?: Promise<C>;
       /** Whether `next` was asked for by runs alone, which load nothing. */
       nextForRun?: { only: boolean };
+      /** The running one is a background check or a run's, which never loads the version. */
+      background?: true;
+      /** Something asked for a check since the running one read. */
+      again?: true;
       /** The verdicts of the copy it replaces, kept by the load. */
       previous?: { verdicts: ReadonlyMap<string, InputVerdict> | undefined };
+      /** A query's warehouse rejection started it. */
+      byQuery?: boolean;
+   };
+   /**
+    * The timed re-check of a copy holding a refusal a missing table made,
+    * or, with `sweep`, the opt-in sweep's re-check of a copy holding none.
+    */
+   refusedRecheck?: {
+      copy: WeakRef<C>;
+      attempt: number;
+      timer: ReturnType<typeof setTimeout>;
+      sweep?: boolean;
    };
 }
 
@@ -208,6 +249,12 @@ export class VersionSlot<C extends object = object> {
       waiters: Array<() => void>;
    } = { inFlight: 0, waiters: [] };
    readonly copies: {
+      /**
+       * The copy a load compiled and accepted, until a later load replaces
+       * it; held weakly, so an evicted copy is not kept. Not necessarily
+       * the one served.
+       */
+      accepted?: WeakRef<C>;
       /** Copies taken out of service while a build of the version ran. */
       retired: C[];
    } = { retired: [] };
@@ -269,7 +316,10 @@ export class VersionSlot<C extends object = object> {
          i.lastVerdicts !== undefined ||
          i.unsavedCheck !== undefined ||
          i.hostRefusals !== undefined ||
-         i.recheck !== undefined
+         i.queryRecheck !== undefined ||
+         i.refusedCarried !== undefined ||
+         i.recheck !== undefined ||
+         i.refusedRecheck !== undefined
       );
    }
 
@@ -298,6 +348,7 @@ export class VersionSlot<C extends object = object> {
             return;
          case "packageRetired":
             this.discardRecord();
+            this.clearQueryRecheckAt();
             return;
          case "hostMarkCleared":
             this.owner = STANDALONE;
@@ -310,6 +361,8 @@ export class VersionSlot<C extends object = object> {
             this.owner = STANDALONE;
             this.ownerUnrecorded = false;
             this.discardRecord();
+            this.inputs.queryRecheck = undefined;
+            this.inputs.refusedCarried = undefined;
             this.forgetTimers();
             this.bindAttempts.clear();
             if (this.inputs.recheck) this.inputs.recheck.previous = undefined;
@@ -317,6 +370,7 @@ export class VersionSlot<C extends object = object> {
          case "closed":
             this.forgetTimers();
             this.bindAttempts.clear();
+            this.inputs.refusedCarried = undefined;
             return;
          default:
             this.movePhase(event);
@@ -324,14 +378,17 @@ export class VersionSlot<C extends object = object> {
    }
 
    /**
-    * Stop every timer this slot owns (the transient retries'), and drop the
-    * records they belong to.
+    * Stop every timer this slot owns (the transient retries', the timed
+    * re-check's), and drop the records they belong to.
     */
    private forgetTimers(): void {
       for (const entry of this.retries.values()) {
          if (entry.timer) clearTimeout(entry.timer);
       }
       this.retries.clear();
+      const refused = this.inputs.refusedRecheck;
+      if (refused) clearTimeout(refused.timer);
+      this.inputs.refusedRecheck = undefined;
    }
 
    private discardRecord(): void {
@@ -342,6 +399,14 @@ export class VersionSlot<C extends object = object> {
       i.hostRefusals = undefined;
       i.lastVerdicts = undefined;
       i.unsavedCheck = undefined;
+      this.copies.accepted = undefined;
+   }
+
+   private clearQueryRecheckAt(): void {
+      const recheck = this.inputs.queryRecheck;
+      if (!recheck) return;
+      recheck.at = undefined;
+      if (recheck.interval === undefined) this.inputs.queryRecheck = undefined;
    }
 
    private movePhase(event: VersionPhaseEvent): void {
@@ -404,15 +469,37 @@ function nextPhase(
             ? { kind: "serving", stale: cause }
             : { kind: "registered", cause };
       }
+      case "loadFaultedBeside":
+         return from.kind === "loading" && from.generation === event.generation
+            ? {
+                 ...from,
+                 prior: { kind: "load_failed", error: event.error },
+              }
+            : undefined;
       case "loadAborted":
          return from.kind === "loading" && from.generation === event.generation
             ? { kind: "registered", cause: from.prior }
             : undefined;
       case "evicted":
+      case "detached":
          // Only a copy held leaves; a load in flight is overtaken, and says
          // so itself (loadAborted), with the cause it had.
          if (from.kind !== "serving") return undefined;
-         return { kind: "registered", cause: from.stale };
+         return { kind: "registered", cause: event.cause ?? from.stale };
+      case "restoreNotLoaded": {
+         if (from.kind === "serving") return withCause(from, null);
+         const now = causeOf(from);
+         // An unload since (memory pressure, a failed rebind) is kept: it
+         // happened beside the change, and says why itself.
+         if (
+            now !== null &&
+            now !== event.prior &&
+            now.kind !== "load_failed"
+         ) {
+            return undefined;
+         }
+         return withCause(from, event.prior);
+      }
       case "forgetNotLoaded":
          return withCause(from, null);
    }

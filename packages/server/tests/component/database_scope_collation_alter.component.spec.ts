@@ -37,7 +37,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -184,11 +183,13 @@ async function ask(
    kind?: string;
    considered?: unknown;
 }> {
-   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
-      unrecordedAudit(),
-      { query, ...(givens ? { givens } : {}) } as never,
-      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-   );
+   const result = await f.pkg
+      .getModel("m.malloy")!
+      .runQuery(
+         unrecordedAudit(),
+         { query, ...(givens ? { givens } : {}) } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
    return {
       rows: result.compactResult as Record<string, unknown>[],
       kind: result.path?.servedBy?.kind,
@@ -318,8 +319,7 @@ for (const tier of tiers) {
             }
          }
          // The bind every run, manifest and restart takes.
-         await bindTables(
-            f.pkg,
+         await f.pkg.reloadAllModels(
             f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 300_000);
@@ -490,8 +490,7 @@ source: comp_x is compose(cm_a, cm_b) extend { where: category = 'books' }
          await warehouse.runSQL(
             `ALTER TABLE dbs_cmb ALTER COLUMN category TYPE text COLLATE dbs_ci`,
          );
-         await bindTables(
-            f.pkg,
+         await f.pkg.reloadAllModels(
             f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const after = await ask(f, COMPOSITE);

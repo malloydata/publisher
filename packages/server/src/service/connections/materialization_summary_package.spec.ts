@@ -23,16 +23,6 @@ import {
 } from "../../test_helpers/temp_package";
 import path from "path";
 import { OUTSIDE_PACKAGE } from "../../package_relative_text";
-import {
-   boundOverPlan,
-   versionBoundAs,
-} from "../../test_helpers/bound_over_plan";
-import { makePlanOutcome } from "../../test_helpers/materialization_test_fixtures";
-import { boundTo } from "../../test_helpers/spec_environment";
-import {
-   PackageMaterialization,
-   type PackageMaterializationOwner,
-} from "../materialization/package_materialization";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { recordConnectionsAsForTests } from "./connection_type";
 import { installSettings } from "../../test_helpers/settings_env";
@@ -243,20 +233,22 @@ source: daily is ${ROWS} -> { group_by: id; aggregate: total is amount.sum() }
 source: orders is ${ROWS} -> { select: * }
 `,
       });
+      const mz = loaded.pkg.materialization();
       const address = Object.values(
          loaded.pkg.getBuildPlan()?.sources ?? {},
       ).find((source) => source.name === "orders")?.sourceEntityId;
       // A manifest entry carries its dataAsOf only: 90 minutes old.
-      const bound = await boundTo(loaded.pkg, {
-         [address!]: {
-            tableName: "orders_t",
-            connectionName: "duckdb",
-            contract: contractFor(),
-            dataAsOf: new Date(Date.now() - 90 * 60_000).toISOString(),
+      await mz.bindCompiled({
+         database: {
+            [address!]: {
+               tableName: "orders_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+               dataAsOf: new Date(Date.now() - 90 * 60_000).toISOString(),
+            },
          },
       });
-      const orders = bound
-         .materialization()
+      const orders = mz
          .materializationSummary()
          ?.items.find((i) => i.name === "orders");
       expect(orders?.freshnessState).toBe("stale");
@@ -456,65 +448,28 @@ source: internal_orders is ${ROWS} -> { select: id }
       expect(digest?.hiddenNotServed).toBe(1);
    });
 
-   it("keeps a recorded failure when this server's own tables are bound again, since the table is older", async () => {
+   it("forgets a recorded failure once a host's manifest binds a table at its address", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const mz = loaded.pkg.materialization();
       const address = Object.values(
          loaded.pkg.getBuildPlan()?.sources ?? {},
       ).find((source) => source.name === "staging")?.sourceEntityId;
-      const table = (dataAsOf: string) => ({
-         [address!]: {
-            tableName: "staging_t",
-            connectionName: "duckdb",
-            contract: contractFor(),
-            dataAsOf,
+      loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
+      await mz.bindCompiled({
+         database: {
+            [address!]: {
+               tableName: "staging_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+            },
          },
       });
-      const first = await boundTo(
-         loaded.pkg,
-         table("2026-11-01T00:00:00.000Z"),
-      );
-      first.noteRunOutcome([], { [address!]: { reason: "boom" } });
-      const stateOf = (pkg: typeof first) =>
-         pkg
-            .materialization()
-            .materializationSummary()
-            ?.items.find((i) => i.name === "staging")?.state;
-      expect(stateOf(first)).toBe("failed");
-      const again = await boundTo(first, table("2026-11-02T00:00:00.000Z"));
-      expect(stateOf(again)).toBe("failed");
-   });
-
-   it("forgets a recorded failure once a host's manifest binds a table at its address", () => {
-      const plan = makePlanOutcome({
-         databaseSourceEligibility: {
-            eligibleEntityIds: new Set(["build-orders"]),
-            refused: {},
-         },
-      });
-      const materialization = new PackageMaterialization({
-         models: () => new Map(),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-      } as unknown as PackageMaterializationOwner);
-      materialization.noteRunOutcome([], {
-         "build-orders": { reason: "boom" },
-      });
-      const failures = () => Object.keys(materialization["buildFailures"]);
-      expect(failures()).toEqual(["build-orders"]);
-      materialization.adopt(
-         versionBoundAs(
-            boundOverPlan(plan, {
-               tables: {
-                  "build-orders": {
-                     tableName: "orders_t",
-                     connectionName: "duckdb",
-                     contract: contractFor(),
-                  },
-               } as never,
-            }),
-         ),
-      );
-      expect(failures()).toEqual([]);
+      const staging = () =>
+         mz.materializationSummary()?.items.find((i) => i.name === "staging");
+      // Bound by this server's own run, the failure stands (an older table).
+      expect(staging()?.state).toBe("failed");
+      mz.markManifestBound("gs://bucket/manifest.json");
+      expect(staging()).toMatchObject({ state: "bound", serves: "serves" });
    });
 
    it("reports a source whose last build failed, until a build of it lands", async () => {

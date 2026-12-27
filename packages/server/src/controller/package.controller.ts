@@ -7,10 +7,9 @@ import {
    strictPublishDefault,
 } from "../service/inputs/binding_check";
 import {
-   type NamedContract,
-   requestNamedContract,
-} from "../service/inputs/named_contract";
-import type { ReloadInputs } from "../service/environment/environment";
+   contractLoadInputs,
+   requestContractLocation,
+} from "../service/inputs/contract_location";
 import {
    type BindingRecord,
    parseBindingRecord,
@@ -95,7 +94,7 @@ type ApiClassificationSummary = components["schemas"]["ClassificationSummary"];
 
 /**
  * A reload's result: the package response, the serving state it moved to
- * (its `servedRevision` and `sourceContentSha` among them), and which
+ * (its new `servedRevision` and `sourceContentSha` among them), and which
  * path ran.
  */
 type ReloadedPackage = {
@@ -288,17 +287,17 @@ export class PackageController {
        * version's host keeps its contract, and `strict`, the host's one-time
        * capture load of a version with no contract.
        */
-      inputs: ReloadInputs = {},
+      inputs: { strict?: boolean; contractLocation?: string } = {},
    ): Promise<ApiPackage> {
       let metadata: ApiPackage;
       let loaded: Package | undefined;
       let captured: ReturnType<Package["inputsAnswer"]> = {};
-      if (!reload && (inputs.strict || inputs.contract)) {
+      if (!reload && (inputs.strict || inputs.contractLocation)) {
          throw new BadRequestError(
             "`strict` and `contractLocation` take effect only on a reload: add `reload=true`.",
          );
       }
-      if (reload && (inputs.strict || inputs.contract)) {
+      if (reload && (inputs.strict || inputs.contractLocation)) {
          const recorded = await this.reloadInputs(
             environmentName,
             packageName,
@@ -429,7 +428,7 @@ export class PackageController {
       environmentName: string,
       packageName: string,
       versionId: VersionRef,
-      inputs: ReloadInputs,
+      inputs: { strict?: boolean; contractLocation?: string },
    ): Promise<{
       answer: ReturnType<Package["inputsAnswer"]>;
       versionId: string;
@@ -516,11 +515,9 @@ export class PackageController {
          packageName,
          versionId,
       );
-      return pkg.entitiesAtAddresses(
-         includeHiddenFilesAndSources
-            ? (pkg.getEntities() ?? [])
-            : pkg.getSurfaceEntities(),
-      );
+      return includeHiddenFilesAndSources
+         ? [...(pkg.getEntities() ?? [])]
+         : pkg.getSurfaceEntities();
    }
 
    /**
@@ -540,12 +537,21 @@ export class PackageController {
       );
       // A connection edit re-derives the plan; never hand out the old one.
       await pkg.whenBuildPlanCurrent();
+      // Nor one that refuses a source for a container created since: a host
+      // instructs its builds from this plan, so it could never build it.
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      // Bounded: past BUILD_PLAN_REFRESH_WAIT_MS, a 503 with Retry-After,
+      // as for a connection edit's re-derivation.
+      await environment.replanIfContainersAppeared(pkg, { bounded: true });
       if (pkg.isBuildPlanUnavailable()) {
          throw new BuildPlanUnavailableError(
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change); the package's warnings say why. ` +
                (pkg.getVersionId?.() !== undefined
-                  ? "Fix the cause and publish a new version. "
-                  : "Fix the cause and reload the package. ") +
+                  ? "A connection edit that fixes the cause derives it again; for any other cause, publish a new version. "
+                  : "Reload the package to derive it again. ") +
                "Retrying the read does not.",
          );
       }
@@ -632,15 +638,27 @@ export class PackageController {
       // version is immutable, so it has nothing to reload: its inputs are
       // checked for drift (docs/inputs.md, §4), and it is answered as it is.
       const versions = environment.getVersionService();
-      const named = await versions?.resolve(packageName, versionId.requested());
-      if (named) {
-         // One held and not loaded is tried now, and the caller hears why it fails.
-         // Never its contract or its schemas: a new column needs a new version.
-         const checked = await waitUnlessAborted(
-            undefined,
-            environment.recheckVersion(packageName, named.versionId, "reload"),
-            () => undefined,
+      if (
+         versions &&
+         (await versions.resolve(packageName, versionId.requested()))
+      ) {
+         const version = await packageToAnswer(
+            environment,
+            parsePackageName(packageName),
+            {
+               versionId,
+            },
          );
+         // Never its contract or its schemas: a new column needs a new version.
+         const id = version.getVersionId();
+         const checked =
+            id === undefined
+               ? version
+               : await waitUnlessAborted(
+                    undefined,
+                    environment.recheckVersion(packageName, id, "reload"),
+                    () => undefined,
+                 );
          return {
             metadata: await environment.describePackage(checked),
             operational: checked.getOperationalFields(),
@@ -659,21 +677,23 @@ export class PackageController {
          // with its own deadline: it commits that load, never the reload's,
          // so the reload that follows stays under the request's deadline
          // and its disconnect. The request stops waiting if it is cancelled.
-         const cached = await waitUnlessAborted(
-            undefined,
-            outsideAnyLoad(() =>
-               withPackageLoadDeadline(
-                  packageName,
-                  () =>
-                     packageToAnswer(
-                        environment,
-                        parsePackageName(packageName),
-                     ),
-                  { startedAt: performance.now() },
+         const cached =
+            environment.peekPackage(packageName) ??
+            (await waitUnlessAborted(
+               undefined,
+               outsideAnyLoad(() =>
+                  withPackageLoadDeadline(
+                     packageName,
+                     () =>
+                        packageToAnswer(
+                           environment,
+                           parsePackageName(packageName),
+                        ),
+                     { startedAt: performance.now() },
+                  ),
                ),
-            ),
-            () => undefined,
-         );
+               () => undefined,
+            ));
          resident = cached.getPackageMetadata();
          // Read with the package, nothing awaited between: a delete from
          // here on, a package registered again under the name included,
@@ -765,14 +785,32 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      const { manifestLocation, contract, bindingRecord } =
+      const { manifestLocation, contractLocation, bindingRecord } =
          versionedPublishFields(body);
+      // A host's contract, loaded with as the publish would (docs/inputs.md,
+      // §2): a location with nothing usable there fails the dry run as it
+      // fails the publish, and one this release cannot decode, in part or
+      // whole, compiles that part live, with a warning.
+      // A host's placement naming its manifest and no contract captures
+      // none, as the publish does not (a worker never infers a host's
+      // contract).
       const placement = isPlacement({
          manifestLocation,
-         contractLocation: contract?.location,
+         contractLocation,
          bindingRecord,
       });
-      const accepted = loadsAccepted(strict, placement);
+      const contractInputs = contractLocation
+         ? contractLoadInputs(
+              await environment.readContractLocationFor(contractLocation),
+           )
+         : manifestLocation
+           ? { capture: false as const }
+           : undefined;
+      // An accepted version's load refuses a file that does not compile, as
+      // the publish's does (docs/inputs.md, §5).
+      const loadInputs = loadsAccepted(strict, placement)
+         ? { ...contractInputs, refuseFailedModels: true }
+         : contractInputs;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -814,7 +852,8 @@ export class PackageController {
                   return versionedPublishValidator(strict, placement)(loaded);
                },
                // A versioned publish refuses a tree with no valid version.
-               publish: { contract, accepted },
+               readVersion: true,
+               ...(loadInputs ? { inputs: loadInputs } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve: the
                   // verdicts, views checked, and the plan they come from.
@@ -1011,22 +1050,27 @@ export class PackageController {
       /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
       strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation, manifestPreread, contract, bindingRecord } =
-         versionedPublishFields(body);
+      const {
+         manifestLocation,
+         manifestPreread,
+         contractLocation,
+         bindingRecord,
+      } = versionedPublishFields(body);
       const placement = isPlacement({
          manifestLocation,
-         contractLocation: contract?.location,
+         contractLocation,
          bindingRecord,
       });
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
          manifestPreread,
-         ...(contract ? { contract } : {}),
+         ...(contractLocation ? { contractLocation } : {}),
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
          promotion: getVersionPromotionMode(),
          validate: versionedPublishValidator(strict, placement),
+         refreshSchemas: true,
          ...(loadsAccepted(strict, placement) ? { accepted: true } : {}),
       });
       return published.loaded;
@@ -1141,10 +1185,9 @@ export class PackageController {
       // records and the update below finds it; a name that is no package
       // answers 404 rather than being installed.
       await environment.awaitPackageLoads(packageName);
-      const target = await packageToAnswer(
-         environment,
-         parsePackageName(packageName),
-      );
+      const target =
+         environment.peekPackage(packageName) ??
+         (await packageToAnswer(environment, parsePackageName(packageName)));
       if (
          typeof body.location === "string" &&
          body.location !== "" &&
@@ -1345,7 +1388,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
    manifestPreread: ManifestPreread | undefined;
-   contract: NamedContract | undefined;
+   contractLocation: string | undefined;
    bindingRecord: BindingRecord | undefined;
 } {
    const fields = body as Record<string, unknown>;
@@ -1362,7 +1405,7 @@ function versionedPublishFields(body: ApiPackage): {
    return {
       manifestLocation: location,
       manifestPreread: preread,
-      contract: requestNamedContract(
+      contractLocation: requestContractLocation(
          fields.contractLocation,
          fields.contractHash,
       ),

@@ -7,7 +7,8 @@
  * re-root loses what the author's source has (inlined joins kept, a left-out
  * column's source left as written, pair tables dropped, the bind guard), and
  * the problems those leave. Driven by `ServedCopyServe.compile`
- * (served_copy_serve.ts).
+ * (served_copy_serve.ts); the load worker's side is
+ * service/package/load/served_copy_compile.ts.
  */
 
 import { proveReroot } from "../../governance/filter_binding_guard";

@@ -26,7 +26,7 @@ Compiling a file:
   `createModelMaterializer` build a Malloy `Runtime` for one file of a package
   (connections, build manifest, text overlay); `makeHydrationRuntime` rebuilds
   a materializer from an already compiled `ModelDef`. Used by
-  `package/model.ts`,
+  `package/model.ts`, `package/load/served_copy_compile.ts`,
   `governance/query_governor.ts` and `materialization/serve/`.
 - [`model_notebook_cell.ts`](./model_notebook_cell.ts): compiles a legacy
   `.malloynb`'s cells.
@@ -67,7 +67,7 @@ Keeping what versions share in memory, and what each adds:
   the one used longest ago leaves first, and one in use never leaves.
   `use(kept, run, signal)` reads each once for all who ask, and lets them go
   when `run` ends, a read fails or the caller leaves. `serverModelCache` makes the
-  server's one, under `packageLoad.modelCacheMaxBytes`.
+  server's one, under `packageLoad.modelCacheMaxBytes`. Nothing serves from it yet.
 - `model_maps_ratchet.spec.ts` lists every module-level weak map the server
   keeps by a model: such a map holds only what follows from the model.
 

@@ -22,7 +22,6 @@ import { unrecordedAudit } from "../governance/access_record";
 import { QueryPrivileges } from "./model_query_request";
 import { SourceRefusedError } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 let rootDir: string;
 let envPath: string;
@@ -580,12 +579,14 @@ describe('freshness.fallback="refuse" before its first build (inputs PR 2b, I8)'
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 source: plain is ${ROWS}
 `);
-      const run = async (query: string) =>
-         (await heldModel(pkg, "model.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const run = (query: string) =>
+         pkg
+            .getModel("model.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
       const refused = await run(
          "run: daily -> { group_by: category; aggregate: t is total.sum() }",
       ).then(
@@ -623,7 +624,8 @@ source: orders is ${ROWS} extend {
 query: q1 is orders -> { group_by: category; aggregate: total }
 `;
    const outcome = async (pkg: Package, query: string) =>
-      (await heldModel(pkg, "model.malloy"))!
+      pkg
+         .getModel("model.malloy")!
          .runQuery(
             unrecordedAudit(),
             { query } as never,

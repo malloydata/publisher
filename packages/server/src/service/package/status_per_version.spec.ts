@@ -1,22 +1,21 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
-import { internalErrorToHttpError } from "../../errors";
+import {
+   internalErrorToHttpError,
+   PackageAdmissionRefusedError,
+} from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { testFileURL } from "../../test_helpers/test_file_url";
 import { VersionController } from "../../controller/version.controller";
-import type {
-   Environment,
-   HeldVersion,
-   VersionHolder,
-} from "../environment/environment";
+import type { Environment } from "../environment/environment";
 import { EnvironmentStore } from "../server_root/environment_store";
 import {
    parseEnvironmentName,
@@ -144,16 +143,16 @@ async function entryOf(
    ) as Record<string, unknown> | undefined;
 }
 
-/** Hold every version that is about to serve until `release`. */
+/** Hold every `Package.create` open until `release`. */
 function holdCompile(): { entered: Promise<void>; release: () => void } {
    let entered!: () => void;
    const enteredP = new Promise<void>((r) => (entered = r));
    let release!: () => void;
    const gate = new Promise<void>((r) => (release = r));
-   const original = Package.ofVersion.bind(Package);
+   const original = Package.create.bind(Package);
    const stub = sinon
-      .stub(Package, "ofVersion")
-      .callsFake(async (...args: Parameters<typeof Package.ofVersion>) => {
+      .stub(Package, "create")
+      .callsFake(async (...args: Parameters<typeof Package.create>) => {
          entered();
          await gate;
          return original(...args);
@@ -176,58 +175,84 @@ describe("/status: why a version is not loaded", () => {
       const environment = await org();
       const versions = versionsOf(environment);
 
-      // Whether or not anything asked for it since the restart.
-      expect(await entryOf("1.0.0")).toMatchObject({ loaded: true });
+      // Held, never asked for since the restart.
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "not_requested",
+      });
 
-      // A server that holds the version says it of what it holds.
-      const held: HeldVersion = {
-         environmentName: "env",
-         row: await versions.getVersion("sales", "1.0.0"),
-         loadedAt: new Date(),
-         missing: [],
-         contract: async () => undefined,
-      };
-      let now = held;
-      environment.setVersionHolder({
-         versionsOf: () => [now],
-         versionOf: () => now,
-      } as unknown as VersionHolder);
-      const waits = await entryOf("1.0.0");
-      expect(waits).toMatchObject({
+      // Its load fails: a host must not read it as loadable.
+      const create = sinon
+         .stub(Package, "create")
+         .rejects(
+            new Error(
+               "model.malloy does not compile: postgres://app:hunter2@db/sales",
+            ),
+         );
+      await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow(
+         "does not compile",
+      );
+      create.restore();
+      const failed = await entryOf("1.0.0");
+      expect(failed).toMatchObject({
          loaded: false,
          notLoadedReason: "load_failed",
       });
-      expect(waits?.notLoadedMessage).toContain("GET …/contract lists it");
-      now = { ...held, record: {}, error: new Error("its index.malloy waits") };
-      const refused = await entryOf("1.0.0");
-      expect(refused).toMatchObject({ loaded: false });
-      expect(refused?.notLoadedMessage).toContain("its index.malloy waits");
-      now = { ...held, record: {} };
-      const answers = await entryOf("1.0.0");
-      expect(answers).toMatchObject({ loaded: true });
-      expect(answers).not.toHaveProperty("notLoadedReason");
-      expect(answers).not.toHaveProperty("notLoadedMessage");
-
+      expect(failed?.notLoadedMessage).toContain("does not compile");
       // Redacted, as every response's error text is.
-      now = {
-         ...held,
-         isUnbound: true,
-         error: new Error("not bound: postgres://app:hunter2@db/sales"),
-      };
-      const unbound = await entryOf("1.0.0");
-      expect(unbound).toMatchObject({
-         loaded: false,
-         notLoadedReason: "bind_failed",
-      });
-      expect(unbound?.notLoadedMessage).toContain("not bound");
-      expect(unbound?.notLoadedMessage).not.toContain("hunter2");
+      expect(failed?.notLoadedMessage).not.toContain("hunter2");
       // The status read says the same.
       expect(
          await environment.describeServingState(
             "sales",
             VersionRef.parse("1.0.0"),
          ),
-      ).toMatchObject({ loaded: false, notLoadedReason: "bind_failed" });
+      ).toMatchObject({ loaded: false, notLoadedReason: "load_failed" });
+
+      // A load that succeeds clears it.
+      await versions.getLoaded("sales", "1.0.0");
+      const loaded = await entryOf("1.0.0");
+      expect(loaded).toMatchObject({ loaded: true });
+      expect(loaded).not.toHaveProperty("notLoadedReason");
+      expect(loaded).not.toHaveProperty("notLoadedMessage");
+
+      // Memory pressure unloads it: loadable on demand.
+      environment.unloadVersionForMemory("sales", "1.0.0");
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "memory_unloaded",
+      });
+
+      // A load refused under back-pressure says nothing about the version.
+      const admit = sinon
+         .stub(
+            environment as unknown as {
+               assertCanAdmitNewPackage(...args: unknown[]): void;
+            },
+            "assertCanAdmitNewPackage",
+         )
+         .throws(new PackageAdmissionRefusedError("under memory pressure"));
+      await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow(
+         "memory pressure",
+      );
+      admit.restore();
+      expect(await entryOf("1.0.0")).toMatchObject({
+         notLoadedReason: "memory_unloaded",
+      });
+
+      // A failed rebind takes it out of service.
+      await versions.getLoaded("sales", "1.0.0");
+      expect(
+         await environment.rebindVersionFromStore("sales", "1.0.0", () =>
+            Promise.reject(new Error("store unreadable")),
+         ),
+      ).toBe(true);
+      const unbound = await entryOf("1.0.0");
+      expect(unbound).toMatchObject({
+         loaded: false,
+         notLoadedReason: "bind_failed",
+      });
+      expect(unbound?.notLoadedMessage).toContain("store unreadable");
 
       // Archived wins over anything the cache saw.
       await versions.setArchived("sales", "1.0.0", true);
@@ -272,7 +297,6 @@ describe("/status: loading is per version", () => {
       await publish(await org(), "2.0.0");
       await restart();
       const versions = versionsOf(await org());
-      versions.cache.evict("sales", "1.0.0");
       const compile = holdCompile();
       const loading = versions.getLoaded("sales", "1.0.0");
       await compile.entered;
@@ -369,7 +393,7 @@ describe("/status: loadErrors per version", () => {
       ]);
 
       // Its copy gone, the failure is still the version's.
-      unloadVersion(environment, "sales", "1.0.0");
+      environment.unloadVersionForMemory("sales", "1.0.0");
       const gone = await errorsOf();
       expect(gone).toHaveLength(1);
       expect(gone[0]).toMatchObject({ versionId: "1.0.0", transient: true });
@@ -386,24 +410,22 @@ describe("/status: where the version list may be incomplete", () => {
    it("says so while the boot read of the rows fails, and stops once one lands", async () => {
       await boot();
       await publish(await org(), "1.0.0");
+      // Latest, so loaded at boot; 1.0.0 is held and not loaded.
       await publish(await org(), "2.0.0");
       const listAll = sinon
          .stub(VersionServiceClass.prototype, "listAllVersions")
          .rejects(new Error("database busy"));
       await restart();
-      // What serves is listed; which version is the latest is not known.
-      expect(await entryOf("1.0.0")).toMatchObject({
-         loaded: true,
-         latestVersion: null,
-      });
+      // The held version is missing from the list: the host must read that
+      // as unknown.
+      expect(await entryOf("1.0.0")).toBeUndefined();
       expect((await store!.getStatus()).versionsUnread).toEqual([
          { environment: "org" },
       ]);
       listAll.restore();
       await (await org()).primeStatusVersions();
       expect(await entryOf("1.0.0")).toMatchObject({
-         loaded: true,
-         latestVersion: "2.0.0",
+         notLoadedReason: "not_requested",
       });
       expect((await store!.getStatus()).versionsUnread).toBeUndefined();
    });
@@ -440,6 +462,83 @@ describe("/status: where the version list may be incomplete", () => {
    });
 });
 
+describe("/status: a failure that may pass is not a failed version", () => {
+   it("records nothing for a load that timed out or a transient database error", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const versions = versionsOf(await org());
+      for (const error of [
+         new Error(
+            "Package-load worker timed out after 240000ms (package=sales)",
+         ),
+         Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), {
+            code: "ECONNREFUSED",
+         }),
+      ]) {
+         const create = sinon.stub(Package, "create").rejects(error);
+         await expect(versions.getLoaded("sales", "1.0.0")).rejects.toThrow();
+         create.restore();
+         expect(await entryOf("1.0.0")).toMatchObject({
+            loaded: false,
+            notLoadedReason: "not_requested",
+         });
+      }
+   });
+
+   it("does not report a rebind a transient error stopped as bind_failed", async () => {
+      const environment = await boot();
+      await publish(environment, "1.0.0");
+      await publish(environment, "2.0.0");
+      expect(
+         await environment.rebindVersionFromStore("sales", "1.0.0", () =>
+            Promise.reject(
+               Object.assign(new Error("connect ECONNREFUSED"), {
+                  code: "ECONNREFUSED",
+               }),
+            ),
+         ),
+      ).toBe(true);
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "not_requested",
+      });
+   });
+
+   it("puts back why a version is not loaded when a bind that loaded it against a proposed contract rolls back", async () => {
+      await boot();
+      await publish(await org(), "1.0.0");
+      await publish(await org(), "2.0.0");
+      await restart();
+      const versions = versionsOf(await org());
+      const host = (
+         versions as unknown as {
+            host: { recordContractLocation?: (...args: unknown[]) => unknown };
+         }
+      ).host;
+      sinon.stub(host, "recordContractLocation").resolves({
+         restore: async () => {},
+         sameContract: () => false,
+      });
+      sinon
+         .stub(Package, "create")
+         .rejects(new Error("compiled against the proposed contract"));
+      await expect(
+         versions.setManifest(
+            "sales",
+            "1.0.0",
+            null,
+            testFileURL("proposed", "contract.json"),
+         ),
+      ).rejects.toThrow();
+      expect(await entryOf("1.0.0")).toMatchObject({
+         loaded: false,
+         notLoadedReason: "not_requested",
+      });
+   });
+});
+
 describe("/status: a version's loadErrors entry ends only with a copy served", () => {
    const failRebind = (environment: Environment) =>
       (
@@ -464,7 +563,7 @@ describe("/status: a version's loadErrors entry ends only with a copy served", (
       await publish(environment, "2.0.0");
       setTransientRetryPolicyForTesting({ windowMs: 0 });
       failRebind(environment);
-      unloadVersion(environment, "sales", "1.0.0");
+      environment.unloadVersionForMemory("sales", "1.0.0");
       const versions = versionsOf(environment) as unknown as {
          loadFromRegistry(p: string, v: string): Promise<Package>;
       };
@@ -483,7 +582,7 @@ describe("/status: a version's loadErrors entry ends only with a copy served", (
       await publish(environment, "2.0.0");
       setTransientRetryPolicyForTesting({ windowMs: 0 });
       failRebind(environment);
-      unloadVersion(environment, "sales", "1.0.0");
+      environment.unloadVersionForMemory("sales", "1.0.0");
       expect(await errorsOf()).toHaveLength(1);
       // A build's rebind of its own version finds no copy to rebind.
       await (
@@ -540,7 +639,7 @@ describe("/status: contentHash says which content a version is", () => {
       await check({ loaded: true });
 
       await restart();
-      await check({ loaded: true });
+      await check({ loaded: false, notLoadedReason: "not_requested" });
 
       await versionsOf(await org()).setArchived("sales", "1.0.0", true);
       await check({ loaded: false, archived: true });
@@ -638,7 +737,6 @@ describe("/status: contentHash says which content a version is", () => {
       await restart();
       const environment = await org();
       const versions = versionsOf(environment);
-      versions.cache.evict("sales", "1.0.0");
       const compile = holdCompile();
       const loading = versions.getLoaded("sales", "1.0.0").then(
          () => "loaded",

@@ -3,7 +3,8 @@
 
 /**
  * A served copy compiles the package's files as the package does: a file
- * holding an extract note the load did not bind is refused, so the copy never answers its target live.
+ * holding an extract note the load did not bind is refused, on the load
+ * worker and inline, so the copy never answers its target live.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
@@ -17,11 +18,14 @@ import { snapshotsChangingTables } from "../../materialization/run/extract_catal
 import { servedCopyConfig } from "../../materialization/serve/served_copy_config";
 import { packageFiles } from "../../materialization/text/package_files";
 import { overlayKeyOfPath } from "../../core/overlay_key";
+import { PackageLoadPool } from "./package_load_pool";
+import { compileServedCopyOnWorker } from "./served_copy_compile";
 
 const REFUSED =
    "i.txt: [extract-invalid] declares an extract the package's load did not bind";
 
 describe("a served copy's pass over a file holding an unbound extract note", () => {
+   let pool: PackageLoadPool;
    let realDir: string;
    let linkDir: string;
    let duckdb: DuckDBConnection;
@@ -65,15 +69,42 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
          },
       ).register(packageConfig);
       copyConfig = servedCopyConfig(packageConfig);
+
+      // A worker ready and idle: a served copy is taken by no other.
+      pool = new PackageLoadPool(1);
+      await pool
+         .loadPackage({
+            packagePath: linkDir,
+            packageName: "p",
+            environmentName: "e",
+            malloyConfig: new MalloyConfig({ connections: {} }),
+            defaultConnectionName: "duckdb",
+         })
+         .catch(() => undefined);
    });
 
    afterAll(async () => {
+      await pool.shutdown();
       await duckdb.close();
       fs.rmSync(linkDir, { force: true });
       fs.rmSync(realDir, { recursive: true, force: true });
    });
 
-   it("is refused", async () => {
+   it("is refused on the load worker", async () => {
+      const failure = await compileServedCopyOnWorker(pool, {
+         packagePath: linkDir,
+         modelPath: "m.malloy",
+         config: copyConfig,
+         files,
+      }).then(
+         (compiled) => compiled,
+         (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain(REFUSED);
+   });
+
+   it("is refused inline", async () => {
       const failure = await packageFiles(linkDir, "m.malloy", copyConfig)
          .loadModel(files)
          .then((loaded) => loaded.materializer.getModel())
@@ -82,6 +113,8 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
             (error: unknown) => error,
          );
       expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toContain(REFUSED);
+      expect((failure as Error).message).toContain(
+         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
+      );
    });
 });

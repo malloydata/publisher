@@ -237,21 +237,20 @@ async function expectSnapshotEqualsFresh(
    }
 }
 
-/** Hold every package that is about to serve until `release`. */
+/** Hold every `Package.create` open until `release`. */
 function holdCompile(): { entered: Promise<void>; release: () => void } {
    let entered!: () => void;
    const enteredP = new Promise<void>((r) => (entered = r));
    let release!: () => void;
    const gate = new Promise<void>((r) => (release = r));
-   const ofVersion = Package.ofVersion.bind(Package);
-   const held = async () => {
-      entered();
-      await gate;
-   };
-   const stub = sinon.stub(Package, "ofVersion").callsFake(async (of) => {
-      await held();
-      return ofVersion(of);
-   });
+   const original = Package.create.bind(Package);
+   const stub = sinon
+      .stub(Package, "create")
+      .callsFake(async (...args: Parameters<typeof Package.create>) => {
+         entered();
+         await gate;
+         return original(...args);
+      });
    return {
       entered: enteredP,
       release: () => {

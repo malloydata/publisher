@@ -86,12 +86,6 @@ export interface DatabaseBuildRequest {
     */
    signal?: AbortSignal;
    /**
-    * Throws when the source may no longer read its inputs. Asked once the
-    * rebuild's SELECT has ended, before its table replaces the served one. A
-    * delta is not asked: it reads and writes the served table in one script.
-    */
-   assertInputsHold?: () => Promise<void>;
-   /**
     * The run's record of this table (target_checkpoints.ts): each phase is
     * written before the warehouse step it guards. Absent, nothing is
     * recorded.

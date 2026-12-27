@@ -7,11 +7,9 @@
  * publish captured, loads again from it, and builds its stored tables.
  */
 
-import { unloadVersion } from "./unload_version";
 import type { DuckDBConnection as WarehouseConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as path from "path";
-import type { components } from "../api";
 import { parsePackageName, VersionRef } from "../service/core/identity";
 import { Environment } from "../service/environment/environment";
 import type { VersionContract } from "../service/inputs/contract";
@@ -32,7 +30,7 @@ import { writePackageFiles } from "./temp_package";
 import { disposeTempStorage, openTempStorage } from "./temp_storage";
 
 /** The tables, as statements a DuckDB connection runs. */
-export const CONTRACT_TABLES: Record<string, string> = {
+const CONTRACT_TABLES: Record<string, string> = {
    orders: `CREATE OR REPLACE TABLE orders AS SELECT * FROM (VALUES
       (1, 'o1', 'east', 10, 1.5, DATE '2024-01-01', 1, ['a', 'b'], {'city': 'X', 'zip': '1'}, 's1', 'n1'),
       (2, 'o1', 'west', 20, 2.5, DATE '2024-01-02', 2, ['b'], {'city': 'Y', 'zip': '2'}, 's2', 'n2'),
@@ -50,20 +48,12 @@ const PKG = "pkg";
 const VERSION = "1.0.0";
 
 export interface ContractServer {
-   readonly environment: Environment;
-   /** The rows of its versions and their contracts. */
-   readonly store: VersionContractStore;
    /** The connection the package's tables are read on. */
    readonly warehouse: WarehouseConnection;
    /** The tables as they are seeded, whatever a test did to them. */
    seed(): Promise<void>;
-   /** Drop the schemas the connection keeps, so the next request reads the table. */
-   forgetSchemas(): void;
-   /** Publish `files` as the one version, or as `version`, and wait for its first check. */
-   publish(
-      files: Record<string, string>,
-      as?: { version?: string; scope?: "version" | "package" },
-   ): Promise<Package>;
+   /** Publish `files` as the one version, and wait for its first check. */
+   publish(files: Record<string, string>): Promise<Package>;
    /** The version's copy, loaded when none is. */
    loaded(): Promise<Package>;
    /** Unload the version's copy and load it again, from the contract it keeps. */
@@ -75,20 +65,12 @@ export interface ContractServer {
       scope?: "append" | "file" | "package",
       givens?: Parameters<Environment["compileSource"]>[4],
    ): ReturnType<Environment["compileSource"]>;
-   /**
-    * Build every stored table again, of the version, or of `packageName`, which has
-    * none: what the run built and what failed.
-    */
-   build(
-      packageName?: string,
-   ): Promise<{ status: string; built: string[]; failures: string[] }>;
+   /** Build every stored table again: what the run built and what failed. */
+   build(): Promise<{ status: string; built: string[]; failures: string[] }>;
    close(): Promise<void>;
 }
 
-export async function contractServer(
-   /** Beside `warehouse`. */
-   connections: readonly components["schemas"]["Connection"][] = [],
-): Promise<ContractServer> {
+export async function contractServer(): Promise<ContractServer> {
    const { restore } = installSettings({
       env: {
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
@@ -115,7 +97,6 @@ export async function contractServer(
          type: "duckdb",
          duckdbConnection: { setupSQL: "SELECT 1" },
       } as never,
-      ...connections,
    ]);
    // As the server does: a loaded version binds the tables its last build made.
    env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
@@ -135,26 +116,16 @@ export async function contractServer(
    const versionId = VersionRef.parse(VERSION);
 
    const server: ContractServer = {
-      environment: env,
-      store: repo as VersionContractStore,
       warehouse,
       async seed() {
          for (const sql of Object.values(CONTRACT_TABLES)) {
             await warehouse.runSQL(sql);
          }
-         server.forgetSchemas();
       },
-      forgetSchemas() {
-         (warehouse as unknown as { schemaCache: object }).schemaCache = {};
-      },
-      async publish(files, { version = VERSION, scope } = {}) {
+      async publish(files) {
          const dir = path.join(root, "source");
          writePackageFiles(dir, files, {
-            manifest: {
-               name: PKG,
-               version,
-               ...(scope && { materialization: { scope } }),
-            },
+            manifest: { name: PKG, version: VERSION },
          });
          await env.getVersionService()!.publish(
             PKG,
@@ -174,7 +145,7 @@ export async function contractServer(
       },
       async reload() {
          const before = await server.loaded();
-         unloadVersion(env, PKG, VERSION);
+         env.unloadVersionForMemory(PKG, VERSION);
          const after = await server.loaded();
          if (after === before) throw new Error("The version was not unloaded.");
          return after;
@@ -197,15 +168,11 @@ export async function contractServer(
             scope,
             versionId,
          ),
-      async build(packageName) {
-         const { id } = await service.createMaterialization(
-            ENV,
-            packageName ?? PKG,
-            {
-               ...(packageName === undefined && { versionId }),
-               forceRefresh: true,
-            } as never,
-         );
+      async build() {
+         const { id } = await service.createMaterialization(ENV, PKG, {
+            versionId,
+            forceRefresh: true,
+         } as never);
          let run: Awaited<ReturnType<typeof repo.getMaterializationById>> =
             null;
          await pollUntil(async () => {

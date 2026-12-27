@@ -70,7 +70,6 @@ import {
    type WalkNode,
 } from "./run_walk";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
-import { refusedInputFields } from "./build_failure_class";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
    ExtractBuildRefusedError,
@@ -166,28 +165,10 @@ export interface ExtractBuildContext {
     * asked once its build has read them. Absent: nothing is checked.
     */
    packageFilesChanged?(planned: PlannedExtract): Promise<string | undefined>;
-   /**
-    * Why `planned` is not built, as the run knows before its turn: an input
-    * refused before the run claimed a table, or one that stopped the build of
-    * a table it reads.
-    */
-   refusedBefore?(planned: PlannedExtract): Error | undefined;
-   /**
-    * Why `planned` may not read its inputs
-    * (`MaterializationPackage.extractBuildRefusal`), if it may not. Asked
-    * before its build, and in its transaction before it claims the generation.
-    */
+   /** Why `planned` may not read its inputs (`MaterializationPackage.extractBuildRefusal`), if it may not. */
    refusedInput?(
       planned: PlannedExtract,
-      compiled?: StoredRead["compiled"],
    ): Error | undefined | Promise<Error | undefined>;
-   /**
-    * Why nothing is built from the copy `upstream`, of an extract that one of
-    * the run reads (`MaterializationPackage.extractUpstreamRefusal`), if so.
-    */
-   refusedUpstream?(
-      upstream: Pick<EchoedGeneration, "target" | "table" | "snapshot">,
-   ): Promise<Error | undefined>;
    signal?: AbortSignal;
    now?: () => Date;
    /** Test seam for the passthrough (`buildGeneration`). */
@@ -221,13 +202,6 @@ export interface ExtractBuildContext {
 export interface StoredRead {
    /** Its query's SQL over the stored tables, on its origin connection. */
    sql: string;
-   /** That query and its model, compiled: what the build reads besides them. */
-   compiled?: {
-      query: unknown;
-      modelDef: unknown;
-      /** The handles that name a table of the run in it. */
-      tables?: ReadonlySet<string>;
-   };
    /** Each stored table that SQL reads, with the instant its rows are as of. */
    upstreams: {
       sourceEntityId: string;
@@ -263,8 +237,7 @@ export function extractBuilder(
    const entries: Record<string, ManifestEntry> = {};
    const failures: Record<string, SourceFailure> = {};
    const written = new Map<string, Written>();
-   /** Each target that failed, with the refusal of an input where one stopped it. */
-   const failed = new Map<string, Error | undefined>();
+   const failed = new Set<string>();
    const byPlanned = new Map(orders.map((o) => [o.planned, o]));
    const nodes: ExtractNode[] = extractsInBuildOrder([...byPlanned.keys()]).map(
       (planned) => ({
@@ -315,30 +288,14 @@ export function extractBuilder(
       let building = false;
       let checkpoint: TargetCheckpoint | undefined;
       try {
-         const blockedBy = planned.upstreams.filter((u) => failed.has(u));
-         const [blocked] = blockedBy;
+         const blocked = planned.upstreams.find((u) => failed.has(u));
          if (blocked) {
-            const refusals = blockedBy.map((u) => failed.get(u));
-            if (refusals[0] && refusals.every(Boolean)) throw refusals[0];
             throw new ExtractBuildRefusedError(
                `its upstream ${blocked} failed to build in this run`,
             );
          }
-         const refusedBefore = context.refusedBefore?.(planned);
-         if (refusedBefore) throw refusedBefore;
-         // Over stored tables, it reads their tables, never the origin's raw
-         // rows.
-         const stored = (planned.storedUpstreams ?? []).length
-            ? await storedReadOf(order, context)
-            : undefined;
-         const assertInputsHold = async () => {
-            const refused = await context.refusedInput?.(
-               planned,
-               stored?.compiled,
-            );
-            if (refused) throw refused;
-         };
-         await assertInputsHold();
+         const refused = await context.refusedInput?.(planned);
+         if (refused) throw refused;
          let outcome: ExtractBuildOutcome;
          building = true;
          checkpoint = context.targets?.of(extractTargetOf(order));
@@ -362,13 +319,7 @@ export function extractBuilder(
             }
          };
          const build = (o: ExtractBuildOrder) =>
-            withClaimCheck(
-               async () => {
-                  await checkFiles();
-                  await assertInputsHold();
-               },
-               () => buildOne(o, written, context, stored),
-            );
+            withClaimCheck(checkFiles, () => buildOne(o, written, context));
          try {
             outcome = await build(order);
          } catch (error) {
@@ -424,12 +375,7 @@ export function extractBuilder(
             dataAsOf: outcome.dataAsOf,
          });
       } catch (error) {
-         failed.set(
-            target,
-            refusedInputFields(error, planned.queryName)
-               ? (error as Error)
-               : undefined,
-         );
+         failed.add(target);
          await checkpoint?.failed();
          const failure = extractFailureOf(order, error);
          failures[planned.sourceEntityId] = failure;
@@ -534,7 +480,6 @@ async function buildOne(
    order: ExtractBuildOrder,
    written: ReadonlyMap<string, Written>,
    context: ExtractBuildContext,
-   stored: StoredRead | undefined,
 ): Promise<ExtractBuildOutcome> {
    const started = Date.now();
    const now = context.now ?? (() => new Date());
@@ -542,10 +487,10 @@ async function buildOne(
    const nonce = randomUUID();
    const chained = order.planned.upstreams.length > 0;
    const upstreams = chained ? upstreamsOf(order, written) : [];
-   for (const upstream of upstreams) {
-      const refused = await context.refusedUpstream?.(upstream);
-      if (refused) throw refused;
-   }
+   // Over stored tables, it reads their tables, never the origin's raw rows.
+   const stored = (order.planned.storedUpstreams ?? []).length
+      ? await storedReadOf(order, context)
+      : undefined;
    await refuseWrittenGeneration(order, site, context.signal);
    await ensureAddressHead(order, site, context.signal);
    const dataAsOf = extractDataAsOf(

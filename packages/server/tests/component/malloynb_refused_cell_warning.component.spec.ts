@@ -28,7 +28,6 @@ import {
    usePackageLoadPool,
    type LoadedTempPackage,
 } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const FIXTURE = path.resolve(__dirname, "../fixtures/malloynb-parity");
 const CODE = "malloynb-cell-refused";
@@ -163,10 +162,7 @@ describe("a .malloynb cell the query route refuses warns at load", () => {
       // to a reader without the right givens, which is the reader's, not the
       // author's, to fix.
       for (const { pkg } of [curated, open]) {
-         const model = (await heldModel(
-            pkg,
-            "notebooks/later_given.malloynb",
-         ))!;
+         const model = pkg.getModel("notebooks/later_given.malloynb")!;
          expect(await model.malloynbCellRefusals()).toEqual([]);
          expect(refusedCells(pkg, "later_given.malloynb")).toEqual([]);
       }
@@ -175,10 +171,9 @@ describe("a .malloynb cell the query route refuses warns at load", () => {
       }
       // The restricted notebook's remedies run: the source it declares over
       // the table or the sql_* dimension, and the published orders_sql.
-      const restricted = await (await heldModel(
-         open.pkg,
-         "notebooks/restricted.malloynb",
-      ))!.malloynbCellRefusals();
+      const restricted = await open.pkg
+         .getModel("notebooks/restricted.malloynb")!
+         .malloynbCellRefusals();
       expect(restricted.map(({ cell }) => cell)).toEqual([3, 4]);
    });
 
@@ -317,21 +312,21 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
 `;
 
    it("a throw in it keeps the drill, self-drill and given findings", async () => {
-      const files = {
+      const loaded = await loadTempPackage({
          "orders.malloy": ORDERS,
          "notebooks/n.malloynb":
             '>>>malloy\nimport "../orders.malloy"\n>>>malloy\nrun: orders -> { aggregate: order_count }',
-      };
+      });
       const original = Model.prototype.malloynbCellRefusals;
-      let loaded: Awaited<ReturnType<typeof loadTempPackage>> | undefined;
       try {
          const drill = (w: { message?: string }) =>
             (w.message ?? "").includes("names no destination");
-         const warnings = () => loaded!.pkg.getPackageMetadata().warnings ?? [];
+         const warnings = () => loaded.pkg.getPackageMetadata().warnings ?? [];
+         expect(warnings().filter(drill)).toHaveLength(1);
          Model.prototype.malloynbCellRefusals = async () => {
             throw new Error("cell check failed");
          };
-         loaded = await loadTempPackage(files);
+         await loaded.pkg.relintReports();
          expect(warnings().filter(drill)).toHaveLength(1);
          expect(
             warnings().filter((w) =>
@@ -349,7 +344,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          ]);
       } finally {
          Model.prototype.malloynbCellRefusals = original;
-         await loaded?.cleanup();
+         await loaded.cleanup();
       }
    });
 
@@ -360,7 +355,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
             '>>>malloy\nimport "../orders.malloy"\n>>>malloy\nrun: orders -> { aggregate: order_count }\n>>>malloy\nrun: orders -> { group_by: r }',
       });
       try {
-         const model = (await heldModel(loaded.pkg, "notebooks/n.malloynb"))!;
+         const model = loaded.pkg.getModel("notebooks/n.malloynb")!;
          const sharedQueryModel = async () =>
             (
                await (
@@ -373,6 +368,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
                   }
                ).modelMaterializer.getModel()
             ).getExistingQueryModel();
+         await loaded.pkg.relintReports();
          expect(await model.malloynbCellRefusals()).toEqual([]);
          expect(await sharedQueryModel()).toBeUndefined();
          await model.runQuery(unrecordedAudit(), {
@@ -398,6 +394,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          }
          files[`notebooks/n${n}.malloynb`] = cells.join("\n");
       }
+      const loaded = await loadTempPackage(files);
       const events: ("cell" | "turn")[] = [];
       const check = Model.prototype.consoleCellRefusal;
       const realSetImmediate = globalThis.setImmediate;
@@ -416,11 +413,12 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
             events.push("turn");
             return realSetImmediate(...args);
          }) as typeof setImmediate;
-         await (await loadTempPackage(files)).cleanup();
+         await loaded.pkg.relintReports();
       } finally {
          globalThis.setImmediate = realSetImmediate;
          Model.prototype.consoleCellRefusal = check;
          setEventLoopYieldBudgetMsForTesting(budget);
+         await loaded.cleanup();
       }
       expect(events.filter((e) => e === "cell")).toHaveLength(12);
       // Each cell's check starts right after a turn of the event loop.
@@ -483,13 +481,10 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
       }
       const harness = await startMetricsHarness();
       resetReportMetricsForTest();
-      const load = () =>
-         loadTempPackage({
-            "orders.malloy": `##! experimental.sql_functions\n${ORDERS}`,
-            "notebooks/many.malloynb": cells.join("\n"),
-         });
-      await (await load()).cleanup();
-      let loaded: Awaited<ReturnType<typeof load>> | undefined;
+      const loaded = await loadTempPackage({
+         "orders.malloy": `##! experimental.sql_functions\n${ORDERS}`,
+         "notebooks/many.malloynb": cells.join("\n"),
+      });
       const proto = Package.prototype as unknown as Record<string, unknown>;
       const curation = proto.curationWarnings;
       try {
@@ -499,11 +494,11 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
                severity: "warn",
             });
          expect(await counted()).toBe(12);
-         // The lint throws before the cell check; the next load counts its pass.
+         // The lint throws before the cell check; the reload counts its pass.
          proto.curationWarnings = () => {
             throw new Error("curation failed");
          };
-         loaded = await load();
+         await loaded.pkg.reloadAllModels({});
          expect(await counted()).toBe(12);
          const stopped = (loaded.pkg.getPackageMetadata().warnings ?? []).find(
             (w) => (w.message ?? "").startsWith("Report lint stopped early"),
@@ -511,7 +506,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          expect(stopped?.message).toContain(".malloynb cell");
       } finally {
          proto.curationWarnings = curation;
-         await loaded?.cleanup();
+         await loaded.cleanup();
          resetReportMetricsForTest();
          await harness.shutdown();
       }

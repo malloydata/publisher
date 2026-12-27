@@ -12,25 +12,14 @@
 
 import { compileURL } from "../../core/compile_root";
 import { servedRevisionKey } from "../../address/compiled_model_key";
-import type {
-   AskedStrings,
-   CopyReport,
-   WrittenModel,
-} from "../../materialization";
+import type { WrittenModel } from "../../materialization";
 import type { WrittenSaves } from "../../materialization/domain/binding";
-import { copyReportsOf } from "./copy_reports";
 import type { SavedFile } from "./models_in_memory";
 import type { VersionFile } from "./version_file";
 import {
    definitionIdentityAt,
    type SurfaceFile,
 } from "../../model/published_surface";
-import {
-   type BindReads,
-   type BoundVersion,
-   withoutPassedKeys,
-   withoutThoseOnKeysOf,
-} from "../../materialization";
 import { ModelFacts } from "../../model/version_facts";
 
 type ModelFile = VersionFile["files"][number];
@@ -42,24 +31,22 @@ interface CompiledVersion {
    /** `compiledVersionKey`. */
    key: string;
    version: VersionFile;
+   /** Why an input could not be read, asked for a file that is refused. */
+   whyUnread?(input: Input): string | undefined;
 }
 
-/** What is bound to a version. */
-interface VersionBinding {
+/** What is bound to a version. `A`: what a database answered about one model. */
+interface VersionBinding<A> {
    /** The stored tables, by `sourceEntityId`. */
    tables: Readonly<Record<string, object>>;
    /** The models that answer from them, all saved or found to give none. */
    written?: readonly WrittenModel[];
-   /** By the key of a form among `written`, what it says of its sources. */
-   reports?: ReadonlyMap<string, CopyReport>;
    /** Of the manifest they come from. Absent: they come from the server's own runs. */
    manifestDigest?: string;
-   /** How its sources compare strings, asked for these tables. */
-   strings?: AskedStrings;
-   /** What the bind gave, for the queries that read these tables. */
-   bound?: BoundVersion;
-   /** What the bind read, which a later one may go on from. */
-   reads?: BindReads;
+   /** The stored identity of each connection that `answers` was asked on. */
+   identities: ReadonlyMap<string, string>;
+   /** By the key of a model's save, then by connection. */
+   answers: ReadonlyMap<string, ReadonlyMap<string, A>>;
 }
 
 /** What there is of one model file. */
@@ -67,15 +54,19 @@ type FileState =
    | { state: "saved"; file: SavedFile }
    /** Its text is at fault. */
    | { state: "failed"; failed: Failed }
-   /** Inputs it reads could not be read. */
-   | { state: "refused"; inputs: readonly Input[] }
+   /** Inputs it reads could not be read. `why`: what the last try to read one said. */
+   | { state: "refused"; inputs: (Input & { why?: string })[] }
    /** Its save was gone and could not be made again. A restart or a reload tries anew. */
    | { state: "lost"; error: Error };
 
-const NOTHING_BOUND: VersionBinding = { tables: {} };
+const NOTHING_BOUND: VersionBinding<never> = {
+   tables: {},
+   identities: new Map(),
+   answers: new Map(),
+};
 
 /** A version as one query sees it. */
-class ServedVersion {
+class ServedVersion<A> {
    private readonly files: ReadonlyMap<string, ModelFile>;
    private readonly facts = new Map<string, ModelFacts>();
    /**
@@ -86,7 +77,7 @@ class ServedVersion {
 
    constructor(
       readonly compiled: CompiledVersion | undefined,
-      readonly binding: VersionBinding,
+      readonly binding: VersionBinding<A>,
       /** Why a save could not be made again, by key. A bind does not change it. */
       readonly lost: Map<string, Error>,
    ) {
@@ -114,7 +105,11 @@ class ServedVersion {
          return { state: "failed", failed: file.failed };
       }
       if (file.state === "refused") {
-         return { state: "refused", inputs: file.inputs };
+         const inputs = file.inputs.map((input) => {
+            const why = this.compiled?.whyUnread?.(input);
+            return { ...input, ...(why !== undefined && { why }) };
+         });
+         return { state: "refused", inputs };
       }
       const { key } = file;
       const error = this.lost.get(key);
@@ -133,13 +128,33 @@ class ServedVersion {
    writtenSaves(
       read: (key: string) => Promise<object | undefined>,
    ): WrittenSaves {
-      return writtenSavesOf(this.binding.written ?? [], read);
-   }
-
-   /** Each file that reads a bound table, with the report of its model over the tables. */
-   copyReports(): { modelPath: string; report?: CopyReport }[] {
-      const { written = [], reports } = this.binding;
-      return copyReportsOf(written, reports);
+      const { written = [] } = this.binding;
+      const saveOf = async (key: string | undefined) => {
+         if (key === undefined) return undefined;
+         const value = await read(key);
+         if (!value) throw new Error("A saved model is missing.");
+         return { key, value };
+      };
+      return {
+         form: (path, block) =>
+            saveOf(
+               written.find(
+                  (one) =>
+                     one.kind === "form" &&
+                     one.modelPath === path &&
+                     one.block === block,
+               )?.key,
+            ),
+         small: (path, sourceID) =>
+            saveOf(
+               written.find(
+                  (one) =>
+                     one.kind !== "form" &&
+                     one.modelPath === path &&
+                     one.table.sourceID === sourceID,
+               )?.key,
+            ),
+      };
    }
 
    /**
@@ -182,19 +197,47 @@ class ServedVersion {
       if (!facts) this.facts.set(key, (facts = new ModelFacts()));
       return facts;
    }
+
+   /**
+    * What `connection` answered about the model saved under `key`. Undefined
+    * when it was not asked, or was asked as another `identity` than it has now:
+    * then the answer is another database's, and it is to be asked again.
+    */
+   answer(key: string, connection: string, identity: string): A | undefined {
+      const { identities, answers } = this.binding;
+      return identities.get(connection) === identity
+         ? answers.get(key)?.get(connection)
+         : undefined;
+   }
+
+   /**
+    * `next`, with each answer that it lacks and this version has: a database
+    * that could not be asked is judged by its last answer. Not when its identity
+    * changed or is not known.
+    */
+   carriedInto(next: VersionBinding<A>): VersionBinding<A> {
+      const answers = new Map(next.answers);
+      for (const { key } of this.files.values()) {
+         const kept = new Map(answers.get(key));
+         for (const [connection, answer] of this.binding.answers.get(key) ??
+            []) {
+            const identity = next.identities.get(connection);
+            const same =
+               identity !== undefined &&
+               identity === this.binding.identities.get(connection);
+            if (same && !kept.has(connection)) kept.set(connection, answer);
+         }
+         if (kept.size > 0) answers.set(key, kept);
+      }
+      return { ...next, answers };
+   }
 }
 
-export class VersionRecord {
-   private now = new ServedVersion(undefined, NOTHING_BOUND, new Map());
-   private binds = { begun: 0, landed: 0, last: Promise.resolve() };
-   /** What {@link forgetPassedKeys} was given, with how many binds had begun. */
-   private forgotten: { begun: number; addresses: ReadonlySet<string> }[] = [];
-
-   /** Tells a query that runs whether {@link unbind} was called since it began. */
-   private taken = { isLost: false };
+export class VersionRecord<A> {
+   private now = new ServedVersion<A>(undefined, NOTHING_BOUND, new Map());
 
    /** The version as it is now. */
-   get current(): ServedVersion {
+   get current(): ServedVersion<A> {
       return this.now;
    }
 
@@ -203,148 +246,9 @@ export class VersionRecord {
       this.now = new ServedVersion(compiled, this.now.binding, new Map());
    }
 
-   /**
-    * Begins a bind, which then reads for a while. What this answers runs `write`,
-    * the bind's row and {@link bind}, unless a bind that began later has landed:
-    * then false. One at a time, or an older row could land on a newer one.
-    */
-   beginBind(): (write: () => Promise<void>) => Promise<boolean> {
-      const { binds } = this;
-      const began = ++binds.begun;
-      return (write) => {
-         const lands = binds.last.then(async () => {
-            if (binds.landed > began) return false;
-            await write();
-            // It may have read these before they were forgotten.
-            for (const { begun, addresses } of this.forgotten) {
-               if (began <= begun) this.withoutPassedKeys(addresses);
-            }
-            this.forgotten = this.forgotten.filter(
-               ({ begun }) => began < begun,
-            );
-            binds.landed = began;
-            return true;
-         });
-         binds.last = lands.then(
-            () => {},
-            () => {},
-         );
-         return lands;
-      };
-   }
-
-   /**
-    * No query reads a bound table from now on, nor an extract's copy: it may be another
-    * by now. What must not be answered live waits for the next bind, so which stored
-    * tables are bound stays known. A bind that began before this lands no more.
-    */
-   unbind(): void {
-      const lose = () => {
-         this.taken.isLost = true;
-         this.taken = { isLost: false };
-         const { bound, written, reports } = this.now.binding;
-         this.bind({
-            tables: {},
-            ...(bound && {
-               bound: {
-                  ...bound,
-                  extracts: {},
-                  snapshot: { ...bound.snapshot, lost: () => true },
-               },
-               written,
-               reports,
-            }),
-         });
-      };
-      lose();
-      void this.beginBind()(async () => lose());
-   }
-
-   /**
-    * The tables at `addresses` are about to be written: no query relies on a key check
-    * that passed over their rows of before, until a bind that begins after this.
-    */
-   forgetPassedKeys(addresses: ReadonlySet<string>): void {
-      const { begun, landed } = this.binds;
-      if (landed < begun) this.forgotten.push({ begun, addresses });
-      this.withoutPassedKeys(addresses);
-   }
-
-   /** Whether {@link forgetPassedKeys} would leave a file without its model over the tables. */
-   isCompiledOnKeysOf(addresses: ReadonlySet<string>): boolean {
-      const { written = [] } = this.now.binding;
-      return withoutThoseOnKeysOf(written, addresses).length < written.length;
-   }
-
-   private withoutPassedKeys(addresses: ReadonlySet<string>): void {
-      const { bound, written, ...binding } = this.now.binding;
-      if (!bound) return;
-      this.bind({
-         ...binding,
-         bound: withoutPassedKeys(bound, addresses),
-         // A run binds again first, without the checks, so there is seldom one.
-         ...(written && { written: withoutThoseOnKeysOf(written, addresses) }),
-      });
-   }
-
-   /**
-    * What was worked out about its models counts no more: some of it was asked of a
-    * database, and a connection may lead to another one now.
-    */
-   forgetFacts(): void {
-      const { compiled, binding, lost } = this.now;
-      this.now = new ServedVersion(compiled, binding, lost);
-   }
-
    /** Bind `next` in place of all that is bound. */
-   bind({ bound, ...next }: VersionBinding): void {
+   bind(next: VersionBinding<A>): void {
       const { compiled, lost } = this.now;
-      const { taken } = this;
-      const snapshot = bound && {
-         ...bound.snapshot,
-         lost: (address: string) =>
-            taken.isLost || bound.snapshot.lost?.(address) === true,
-      };
-      this.now = new ServedVersion(
-         compiled,
-         {
-            ...next,
-            ...(bound && { bound: { ...bound, snapshot: snapshot! } }),
-         },
-         lost,
-      );
+      this.now = new ServedVersion(compiled, this.now.carriedInto(next), lost);
    }
-}
-
-/** What answers from the tables of `written`, as `writtenSaves` gives it of those bound. */
-export function writtenSavesOf(
-   written: readonly WrittenModel[],
-   read: (key: string) => Promise<object | undefined>,
-): WrittenSaves {
-   const saveOf = async (key: string | undefined) => {
-      if (key === undefined) return undefined;
-      const value = await read(key);
-      if (!value) throw new Error("A saved model is missing.");
-      return { key, value };
-   };
-   return {
-      form: (path, block) =>
-         saveOf(
-            written.find(
-               (one) =>
-                  one.kind === "form" &&
-                  one.modelPath === path &&
-                  one.block === block,
-            )?.key,
-         ),
-      small: (path, sourceID) =>
-         saveOf(
-            written.find(
-               (one) =>
-                  one.kind !== "form" &&
-                  one.modelPath === path &&
-                  one.table.sourceID === sourceID,
-            )?.key,
-         ),
-   };
 }

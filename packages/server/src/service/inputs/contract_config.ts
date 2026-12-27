@@ -19,7 +19,6 @@ import { connectionTypeOf } from "../connections/connection_type";
 import {
    carryExtractBinder,
    destinationMoveOf,
-   movedTextOf,
    extractAddressesOf,
 } from "../extracts/extract_binding";
 import type { VersionContract } from "./contract";
@@ -56,15 +55,10 @@ export function contractAnswers(
       );
 }
 
-interface HeldByContract extends HeldSchemas {
-   /** The answer for a text that the contract holds in just these words. */
-   text(selectStr: string): ReturnType<ContractSchemas["answerSql"]>;
-}
-
 /** The schemas `contract` holds for a connection, as a `SchemaSource` takes them. */
 export function heldByContract(
    contract: VersionContract,
-): (connection: InfoConnection) => HeldByContract {
+): (connection: InfoConnection) => HeldSchemas {
    const schemas = new ContractSchemas(contract);
    return (connection) => {
       const on: ConnectionReads = {
@@ -73,10 +67,7 @@ export function heldByContract(
          movesTo: destinationMoveOf(connection),
          extractAddresses: extractAddressesOf(connection) ?? new Map(),
       };
-      const text = (selectStr: string) =>
-         schemas.answerSql(on.name, connection.dialectName, selectStr);
       return {
-         text,
          table: (path) => {
             const at = schemas.heldTable(on, path);
             return (
@@ -89,13 +80,8 @@ export function heldByContract(
                )
             );
          },
-         // By the text that the connection itself makes of it, never by likeness:
-         // the text held is what the model runs.
-         sql: (written) =>
-            text(written) ??
-            movedTextOf(connection, written)?.then((moved) =>
-               moved === undefined ? undefined : text(moved),
-            ),
+         sql: (selectStr) =>
+            schemas.answerSql(on.name, connection.dialectName, selectStr),
       };
    };
 }

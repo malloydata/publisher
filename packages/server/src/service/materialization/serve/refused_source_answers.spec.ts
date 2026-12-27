@@ -20,7 +20,7 @@ import {
    writePackageFiles,
 } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../governance/access_record";
-import { packageFromFolder } from "../../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../../package/load_package";
 import type { Package } from "../../package/package";
 import { heldRefused } from "../domain/never_live";
 
@@ -128,7 +128,7 @@ describe("what a query on a refused source gets", () => {
 source: s is lake.table('t') -> { group_by: k }
 `;
 
-   it("is the fallback's answer while the plan holds the table, in a published version and in a package with none", async () => {
+   it("is the fallback's answer while the plan holds the table, as a published version's does", async () => {
       const answers = async (fallback: string, versionId?: string) => {
          const pkg = await load(
             { "m.malloy": FLAGS + stored("no_such_schema.s", fallback) },
@@ -137,16 +137,15 @@ source: s is lake.table('t') -> { group_by: k }
          expect(refusals(pkg)).toEqual([
             ["container_not_found", fallback === "refuse"],
          ]);
-         expect(planned(pkg)).toEqual(["s"]);
+         expect(planned(pkg)).toEqual(versionId ? ["s"] : []);
          return answerOf(pkg, "m.malloy", "run: s -> { group_by: k }");
       };
-      for (const versionId of ["1.0.0", undefined]) {
-         expect(await answers("refuse", versionId)).toEqual([
-            "s",
-            "load-table-unbuilt",
-         ]);
-         expect(await answers("live", versionId)).toBe("live");
-      }
+      expect(await answers("refuse", "1.0.0")).toEqual([
+         "s",
+         "load-table-unbuilt",
+      ]);
+      expect(await answers("live", "1.0.0")).toBe("live");
+      expect(await answers("refuse")).toBe("live");
    });
 
    /** A rollup, a stored view and a stored query, none with an address: no query reads the join, whose table has none. */

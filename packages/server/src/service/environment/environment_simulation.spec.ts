@@ -68,6 +68,10 @@ function useEnvironment(
 /** The environment's private members these cases reach. */
 type Internals = {
    fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+   rebindServeBindingsFromLocalStore(pkg: Package): Promise<void>;
+   bindLocalStoreOrLive(pkg: Package, wasBound: boolean): Promise<boolean>;
+   settleSharedBindings(packageName: string, loaded: unknown): Promise<void>;
+   rebindVersionFromStore(...args: unknown[]): Promise<void>;
    statusEntry(
       packageName: string,
       loaded: Package | undefined,
@@ -121,6 +125,58 @@ describe("a package with a manifestLocation, simulation off", () => {
       expect(warnings.some((w) => w.code === "simulation-manifest-bound")).toBe(
          false,
       );
+   });
+});
+
+/** A resolver standing in for the run store, which records being read. */
+function storeResolver(env: Environment): sinon.SinonStub {
+   const resolver = sinon.stub().resolves({});
+   env.setRunStoreBindingResolver(resolver);
+   env.restoreUnversionedBindingsFromLocalStore(true);
+   return resolver;
+}
+
+/** A loaded version reading its package's shared runs. */
+const sharedVersion = {
+   getVersionId: () => "1.0.0",
+   getPackageMetadata: () => ({ scope: "package" }),
+   bindingFacts: { settled: false, storeUnread: false },
+};
+
+describe("run-store rebinds, simulation on", () => {
+   const ctx = useEnvironment(SIMULATE);
+
+   it("never read the store: at load, after a clear, after a run, and once a version loads", async () => {
+      const resolver = storeResolver(ctx.env);
+      const env = internals(ctx.env);
+      const rebindVersion = sinon.stub(env, "rebindVersionFromStore");
+      await env.rebindServeBindingsFromLocalStore(ctx.pkg);
+      expect(await env.bindLocalStoreOrLive(ctx.pkg, false)).toBe(false);
+      const read = sinon.stub().resolves({ database: {} });
+      await ctx.env.rebindPackageFromStore("pkg", read);
+      await env.settleSharedBindings("pkg", sharedVersion);
+      expect(resolver.called).toBe(false);
+      expect(read.called).toBe(false);
+      expect(rebindVersion.called).toBe(false);
+   });
+});
+
+describe("run-store rebinds, simulation off", () => {
+   const ctx = useEnvironment({});
+
+   it("read the store, as before", async () => {
+      const resolver = storeResolver(ctx.env);
+      const env = internals(ctx.env);
+      const rebindVersion = sinon.stub(env, "rebindVersionFromStore");
+      await env.rebindServeBindingsFromLocalStore(ctx.pkg);
+      expect(resolver.callCount).toBe(1);
+      await env.bindLocalStoreOrLive(ctx.pkg, false);
+      expect(resolver.callCount).toBe(2);
+      const read = sinon.stub().resolves({ database: {} });
+      await ctx.env.rebindPackageFromStore("pkg", read);
+      expect(read.called).toBe(true);
+      await env.settleSharedBindings("pkg", sharedVersion);
+      expect(rebindVersion.called).toBe(true);
    });
 });
 

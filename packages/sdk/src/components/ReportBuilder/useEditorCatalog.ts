@@ -8,7 +8,6 @@ import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import type { ListedReport } from "../Package/documentLocation";
 import { useServer } from "../ServerProvider";
 import { buildCatalog, type PackageCatalog } from "./catalog";
-import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 /**
  * The catalog a report's builder offers: every source the package publishes,
@@ -95,7 +94,7 @@ export function useEditorCatalog({
                   ["modelInfo", "sourceInfos"],
                )
             ).data,
-         ...RETRY_WHILE_STARTING,
+         retry: false,
       })),
    });
    // One model that fails to load (a reload racing this fetch, say) costs the

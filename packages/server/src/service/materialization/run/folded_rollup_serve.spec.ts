@@ -34,7 +34,6 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -164,12 +163,9 @@ describe("two tables of one build, placed apart", () => {
       query: string,
    ): Promise<{ rows: unknown; servedBy?: string }> {
       const pkg = await env.getPackage(parsePackageName("pa"), false);
-      const r = await (await heldModel(pkg, model))!.runQuery(
-         unrecordedAudit(),
-         {
-            query,
-         },
-      );
+      const r = await pkg.getModel(model)!.runQuery(unrecordedAudit(), {
+         query,
+      });
       return {
          rows: (r as unknown as { compactResult: unknown }).compactResult,
          servedBy: r.path?.servedBy?.kind,

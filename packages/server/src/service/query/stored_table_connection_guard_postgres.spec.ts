@@ -25,7 +25,6 @@ import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "../package/package";
-import { heldModel } from "../../test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const FINGERPRINT = "one-project-wide-fingerprint";
@@ -82,11 +81,13 @@ describe.skipIf(!POSTGRES_URL)(
          const query = joined
             ? `run: joined_${tenant} -> { group_by: tenant is s.tenant, n is s.n }`
             : `run: summary_${tenant} -> { group_by: tenant, n }`;
-         const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query },
-            QueryPrivileges.of({ bypassFilters: true }),
-         );
+         const res = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
          return {
             rows: res.compactResult as unknown as {
                tenant: string;
@@ -152,45 +153,24 @@ describe.skipIf(!POSTGRES_URL)(
          await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
       });
 
-      /** The host names `manifest`, as it is now. */
-      async function bound(): Promise<void> {
-         await env.updatePackage("pkg", {
-            name: "pkg",
-            manifestLocation: manifest,
-         });
-         pkg = env.peekPackage("pkg")!;
-      }
-
-      /** The addresses that the two tenants' summaries would have, were they planned. */
-      async function ownAddresses(): Promise<string[]> {
-         return Promise.all(
-            ["a", "b"].map(async (tenant) => {
-               const only = `only_${tenant}`;
-               writePackageFiles(
-                  path.join(rootDir, "env", only),
-                  {
-                     "m.malloy": MODEL.replace(
-                        new RegExp(
-                           `#\\(materialize\\)\nsource: summary_${tenant === "a" ? "b" : "a"} `,
-                        ),
-                        (found) => found.replace("#(materialize)\n", ""),
-                     ),
-                  },
-                  { manifest: { name: only } },
-               );
-               await env.addPackage(only);
-               const alone = await env.getPackage(
-                  parsePackageName(only),
-                  false,
-               );
-               return Object.values(alone.getBuildPlan()!.sources).find(
-                  (s) => s.name === `summary_${tenant}`,
-               )!.sourceEntityId;
-            }),
-         );
+      /**
+       * The one key both tenants' summaries compile to: Malloy files either
+       * one's table under it, so the plan withholds it from both.
+       */
+      function sharedKey(): string {
+         // The facade's plan, which its public view leaves out.
+         const facade = pkg.materialization() as unknown as {
+            plan: { withheldKeys: ReadonlySet<string> };
+         };
+         const withheld = [...facade.plan.withheldKeys];
+         expect(withheld.length).toBeGreaterThan(0);
+         // The summaries' SQL is identical, and none reads another: their one
+         // key is the only one.
+         return withheld[0];
       }
 
       it("withholds the address the two tenants' sources share: neither is planned, built or served", () => {
+         sharedKey();
          const plan = pkg.getBuildPlan();
          expect(
             (plan?.omittedSources ?? []).map((o) => o.sourceID.split("@")[0]),
@@ -204,32 +184,33 @@ describe.skipIf(!POSTGRES_URL)(
       for (const [i, builtOn] of TENANTS.entries())
          for (const named of [true, false])
             it(`answers each tenant from its own data with a manifest built on ${builtOn}${named ? "" : " that names no connection"}`, async () => {
-               const addresses = await ownAddresses();
+               const address = sharedKey();
                await fs.writeFile(
                   manifest,
                   JSON.stringify({
                      builtAt: new Date().toISOString(),
                      strict: false,
-                     entries: Object.fromEntries(
-                        addresses.map((address) => [
-                           address,
-                           withNativeSchema(
-                              {
-                                 sourceEntityId: address,
-                                 sourceName: `summary_${i === 0 ? "a" : "b"}`,
-                                 physicalTableName: `${builtOn}.summary_built`,
-                                 ...(named ? { connectionName: builtOn } : {}),
-                              },
-                              [
-                                 { name: "tenant", type: "text" },
-                                 { name: "n", type: "bigint" },
-                              ],
-                           ),
-                        ]),
-                     ),
+                     entries: {
+                        [address]: withNativeSchema(
+                           {
+                              sourceEntityId: address,
+                              sourceName: `summary_${i === 0 ? "a" : "b"}`,
+                              physicalTableName: `${builtOn}.summary_built`,
+                              ...(named ? { connectionName: builtOn } : {}),
+                           },
+                           [
+                              { name: "tenant", type: "text" },
+                              { name: "n", type: "bigint" },
+                           ],
+                        ),
+                     },
                   }),
                );
-               await bound();
+               await (
+                  env as unknown as {
+                     bindManifest(pkg: Package, uri: string): Promise<void>;
+                  }
+               ).bindManifest(pkg, manifest);
                for (const joined of [false, true]) {
                   const a = await answer("a", joined);
                   const b = await answer("b", joined);
@@ -275,16 +256,22 @@ describe.skipIf(!POSTGRES_URL)(
                   },
                }),
             );
-            await bound();
+            await (
+               env as unknown as {
+                  bindManifest(pkg: Package, uri: string): Promise<void>;
+               }
+            ).bindManifest(pkg, manifest);
             // What every compile and leg of the package is handed.
             const handed = Object.keys(
                pkg.materialization().binding.getBuildManifestEntries() ?? {},
             );
-            const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
-               unrecordedAudit(),
-               { query: "run: only_b -> { group_by: tenant, n }" },
-               QueryPrivileges.of({ bypassFilters: true }),
-            );
+            const res = await pkg
+               .getModel("m.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query: "run: only_b -> { group_by: tenant, n }" },
+                  QueryPrivileges.of({ bypassFilters: true }),
+               );
             // Never the other connection's rows.
             expect(res.compactResult as unknown).toEqual([
                { tenant: TENANTS[1], n: 3 },

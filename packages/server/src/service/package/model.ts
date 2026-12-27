@@ -3,7 +3,6 @@
 
 import { noteDeprecated } from "../../deprecations/deprecation_notes";
 import { compileFacts } from "../model/compile_facts";
-import type { DeclaredTexts } from "../model/declared_texts";
 import { surfaceOf, type SurfaceRule } from "../governance/surface_view";
 import type { InputVerdict } from "../inputs/refusal";
 import {
@@ -85,9 +84,13 @@ import {
    type Snapshot,
 } from "../materialization/domain/binding";
 import { servedCopyOutcomes } from "../materialization/domain/source_decline";
-import { deserializeError } from "./load/package_load_pool";
+import {
+   currentPackageLoadPool,
+   deserializeError,
+} from "./load/package_load_pool";
 import { contractConfig } from "../inputs/contract_config";
 import { READ_LIVE_UNRECORDED } from "../inputs/schema_source";
+import { compileServedCopyOnWorker } from "./load/served_copy_compile";
 import type { SerializedModel } from "./load/protocol";
 import { decodeSerializedModel } from "./load/protocol_decode";
 import { BuildManifest } from "../materialization/domain/types";
@@ -124,7 +127,7 @@ import {
    parseFilterNotes,
 } from "../governance/filter";
 import { gateGivenSource } from "../governance/given";
-import { placeholderGivens, GivenBinder } from "../governance/givens";
+import { GivenBinder } from "../governance/givens";
 import { assertResultTagCopies } from "../core/annotations/tag_copies";
 import { filterPublisherOwnedRenderLogs } from "../reports/report_manifest";
 import {
@@ -194,7 +197,6 @@ import {
    type RunnableNotebookCell,
 } from "../model/model_notebook_cell";
 import { quotedIdentifier } from "../core/malloy_text";
-import { SAVED_TARGETS, nameTargetsAsDeclared } from "../core/saved_target";
 import { runReadsPublished, scrubHiddenIds } from "../model/model_projection";
 import type { MaterializePlan } from "../materialization/domain/table_plans";
 import { RollupVariantServe } from "../materialization/serve/rollup_variants";
@@ -541,18 +543,11 @@ export class Model {
       this.inputRefusals = reader;
    }
 
-   private askPermit: ModelServingHost["askPermit"];
-   private onRejection: ModelServingHost["onWarehouseRejection"];
+   /** What a query the warehouse rejects calls, to check the version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
 
-   /** Calls `ask` before SQL of this model runs, or is shown. */
-   public setAskPermit(
-      ask: NonNullable<ModelServingHost["askPermit"]>,
-      onRejection: NonNullable<ModelServingHost["onWarehouseRejection"]>,
-   ): void {
-      this.askPermit = ask;
-      this.onRejection = onRejection;
-      // Its port names what it asks.
-      this.servingMemo = undefined;
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
    }
 
    /** Set what {@link recordScopeFactsOver} records through. */
@@ -634,7 +629,6 @@ export class Model {
     * on disk is newer than the served IR.
     */
    private compiledSourceText: string | undefined;
-   private declaredTexts: DeclaredTexts[] | undefined;
    /** The text the IR was built from, when a re-root made it differ from {@link compiledSourceText}. */
    private rerootedSourceText: string | undefined;
    /**
@@ -654,9 +648,6 @@ export class Model {
     * takes its entry with it.
     */
    private sharedQueryModels = new WeakMap<ModelMaterializer, Promise<void>>();
-   private shareQueryModelOf:
-      | ((materializer: ModelMaterializer) => Promise<void>)
-      | undefined;
    private compiledReportFacts:
       | Promise<ReportModelFacts | undefined>
       | undefined;
@@ -1214,8 +1205,6 @@ export class Model {
          // A package compile hydrates every model on every call, for a package
          // that already logged these warnings when it loaded.
          skipAuthorizeWarningLog?: boolean;
-         /** Has queries on this model's own materializer use a query model that others use too. */
-         shareQueryModel?: (materializer: ModelMaterializer) => Promise<void>;
       },
    ): Model {
       // Envelope check before the casts below; throws a
@@ -1302,8 +1291,6 @@ export class Model {
       // Paired with `modelDef` above: the coordinates in that IR index this
       // text and no other revision of the file.
       model.compiledSourceText = data.modelSourceText;
-      model.declaredTexts = data.declaredTexts;
-      model.shareQueryModelOf = options.shareQueryModel;
       model.rerootedSourceText = data.modelCompiledText;
       model.preparedRenderTagResults = data.renderTagResults as
          | { label: string; result?: Malloy.Result }[]
@@ -1339,13 +1326,6 @@ export class Model {
       if (!built) {
          built = (async () => {
             try {
-               if (
-                  this.shareQueryModelOf &&
-                  materializer === this.modelMaterializer
-               ) {
-                  await this.shareQueryModelOf(materializer);
-                  return;
-               }
                const base = await materializer.getModel();
                void base.queryModel;
             } catch (error) {
@@ -1580,14 +1560,6 @@ export class Model {
       return this.nearMissFindings;
    }
 
-   /** What this file imports itself. Each cell of a notebook has only its own. */
-   public importsNamed(): NonNullable<ModelDef["imports"]> {
-      return [
-         this.modelDef,
-         ...(this.runnableNotebookCells ?? []).map((cell) => cell.modelDef),
-      ].flatMap((def) => def?.imports ?? []);
-   }
-
    /** {@link authorSqlInventory}'s memo, or `SerializedModel.authorSql`: the worker's read of this IR. */
    private authorSql: AuthorSqlInventory | undefined;
 
@@ -1675,11 +1647,6 @@ export class Model {
     */
    public getIndexedSourceText(): string | undefined {
       return this.rerootedSourceText ?? this.compiledSourceText;
-   }
-
-   /** What a saved model keeps of the texts its sources are declared in. */
-   public getDeclaredTexts(): DeclaredTexts[] | undefined {
-      return this.declaredTexts;
    }
 
    /**
@@ -3415,6 +3382,14 @@ export class Model {
          facts: () => this.versionFacts(),
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
+         // Off this thread when a load worker is free; inline otherwise.
+         compileElsewhere: (args) => {
+            const contract = this.policy.inputContract?.();
+            return compileServedCopyOnWorker(currentPackageLoadPool(), {
+               ...args,
+               ...(contract ? { contract } : {}),
+            });
+         },
          contractConfig: (config) => {
             const contract = this.policy.inputContract?.();
             return (
@@ -3712,7 +3687,7 @@ export class Model {
 
    /**
     * {@link prepareServedCopy} over `snapshot`, the tables a bind is about
-    * to swap in: the copy is then
+    * to swap in (`PackageMaterialization.bindCompiled`): the copy is then
     * current the moment the swap makes `snapshot` the one this model reads.
     */
    public async prepareServedCopyOver(snapshot: Snapshot): Promise<void> {
@@ -3921,14 +3896,14 @@ export class Model {
 
    /**
     * The SQL serving runs for caller query text when a stored table answers
-    * it (ModelServing.routedSql, whose `sql` may be undefined), or undefined
-    * when it answers live: what `/compile`'s `includeSql` shows for text appended to this model. Not the
+    * it (ModelServing.routedSql), or undefined when it answers live: what
+    * `/compile`'s `includeSql` shows for text appended to this model. Not the
     * query boundary, which `/compile` does not apply; every gate applies.
     */
    public async routedSql(
       query: string,
       givens: QueryRequest["givens"],
-   ): Promise<{ sql: string | undefined } | undefined> {
+   ): Promise<string | undefined> {
       if (this.modelType !== "model" || this.isNotebook()) return undefined;
       return previewUnrecorded((audit) =>
          this.serving.routedSql(
@@ -4148,8 +4123,7 @@ export class Model {
          extractQueryTargets: () =>
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          inputVerdicts: () => this.inputRefusals?.(),
-         ...(this.askPermit ? { askPermit: this.askPermit } : {}),
-         onWarehouseRejection: (compiled) => this.onRejection?.(compiled),
+         onWarehouseRejection: () => this.inputRecheck?.(),
          sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          sourcesBuiltOn: (reads) =>
             this.servedCopy.sourcesBuiltOn(reads, this.modelDef),
@@ -4527,17 +4501,14 @@ export class Model {
 
    /**
     * `json` (a served modelDef) naming no physical extract table and no
-    * generated query: this package's extracts by their targets, however the
-    * compile or a save names them, any other
+    * generated query: this package's extracts by their targets, any other
     * package's by no name ({@link ExtractBinder.scrubbed}), each generated
     * query as the view it re-roots, and no generated definition of its own.
     */
    private withoutExtractInternals<T extends string | undefined>(json: T): T {
       if (
          json === undefined ||
-         (!json.includes("__x") &&
-            !json.includes(GENERATED_PREFIX) &&
-            !json.includes(SAVED_TARGETS))
+         (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
       ) {
          return json;
       }
@@ -4556,13 +4527,6 @@ export class Model {
          );
       }
       const binder = extractBinderOf(this.servedCopyContext?.[1]);
-      nameTargetsAsDeclared(
-         parsed,
-         (binder?.queryTargets() ?? []).map((target) => ({
-            ...target,
-            declared: target.declaredBy.target,
-         })),
-      );
       let out = JSON.stringify(parsed);
       for (const t of binder?.viewTargets() ?? []) {
          out = out.replaceAll(
@@ -4908,6 +4872,25 @@ export class Model {
          );
       }
    }
+}
+
+/**
+ * A value for each given with no default, for a compile that only asks
+ * whether a query compiles: `null`, or an empty filter for a `filter<T>`
+ * given, whose SQL needs a filter literal (as model_info.ts does for the same
+ * reason).
+ */
+function placeholderGivens(
+   givens:
+      | readonly { name?: string; type?: string; default?: unknown }[]
+      | undefined,
+): Record<string, GivenValue> {
+   const out: Record<string, GivenValue> = {};
+   for (const given of givens ?? []) {
+      if (!given.name || given.default !== undefined) continue;
+      out[given.name] = /^filter\b/i.test(given.type ?? "") ? "" : null;
+   }
+   return out;
 }
 
 /** The first sentence of a message, up to its first ". ". */

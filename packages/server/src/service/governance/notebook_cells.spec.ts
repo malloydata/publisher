@@ -26,7 +26,7 @@ import {
 } from "../../test_helpers/metrics_harness";
 import { type Model, ModelPolicy } from "../package/model";
 import { modelFromFile } from "../../test_helpers/model_from_file";
-import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../package/load_package";
 import type { Package } from "../package/package";
 import { attachedCells } from "../../test_helpers/attached_cells";
 

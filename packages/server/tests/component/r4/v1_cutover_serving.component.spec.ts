@@ -28,10 +28,6 @@ import {
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { renderFiles, SHAPES } from "./conformance/shapes";
-import {
-   bindTables,
-   heldModel,
-} from "../../../src/test_helpers/spec_environment";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- reads internals */
 /**
@@ -558,10 +554,12 @@ source: wide_tz is wide_raw -> { select: id, tz }
                   ).map((r) => ({ name: r.column_name, type: r.column_type })),
                };
             }
-            await bindTables(f.pkg, {});
-            await bindTables(f.pkg, entries as never);
+            await f.pkg.materialization().bindCompiled({ database: {} });
+            await f.pkg
+               .materialization()
+               .bindCompiled({ database: entries as never });
             for (const p of f.pkg.getModelPaths())
-               await (await heldModel(f.pkg, p))?.prepareServedCopy();
+               await f.pkg.getModel(p)?.prepareServedCopy();
             const served = await f.run("w.malloy", Q);
             if (!("answer" in live) || !("answer" in served))
                throw new Error("errored");
@@ -1189,10 +1187,12 @@ source: dropped is orders_raw -> {
                   ).map((r) => ({ name: r.column_name, type: r.column_type })),
                };
             }
-            await bindTables(f.pkg, {});
-            await bindTables(f.pkg, entries as never);
+            await f.pkg.materialization().bindCompiled({ database: {} });
+            await f.pkg
+               .materialization()
+               .bindCompiled({ database: entries as never });
             for (const p of f.pkg.getModelPaths())
-               await (await heldModel(f.pkg, p))?.prepareServedCopy();
+               await f.pkg.getModel(p)?.prepareServedCopy();
             const served = await f.run("d.malloy", Q);
             if ("error" in live || "error" in served)
                throw new Error("errored");

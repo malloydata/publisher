@@ -16,7 +16,6 @@ import {
    serviceOverEnvironment,
 } from "../../../test_helpers/materialization_service_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { heldModel } from "../../../test_helpers/spec_environment";
 import {
    usePackageLoadPool,
    writePackageFiles,
@@ -52,6 +51,13 @@ source: wider is by_k extend { dimension: up is upper(k) }
 #(access_filter) k = $K
 source: gated is by_k extend { measure: n is count() }
 `;
+
+/**
+ * The one function a fact may reach: the snapshot's check for a connection edit
+ * since it was made, which asks the package's own plan. It is the package that
+ * holds it, and it holds a count and no model.
+ */
+const OF_THE_PACKAGE = "scope/snapshot/unboundSince";
 
 const isObject = (value: unknown): value is object =>
    typeof value === "object" && value !== null;
@@ -120,7 +126,7 @@ describe("what a version keeps about a model", () => {
       );
       expect(run.status).toBe("MANIFEST_FILE_READY");
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      model = (await heldModel(pkg, "model.malloy"))!;
+      model = pkg.getModel("model.malloy")!;
       for (const query of [
          "run: wider -> { group_by: up }",
          "run: gated -> { aggregate: n }",
@@ -139,7 +145,7 @@ describe("what a version keeps about a model", () => {
       restoreSettings?.();
    });
 
-   it("holds no part of the model, and no function", async () => {
+   it("holds no part of the model, and no function but the package's own", async () => {
       const { values } = model.versionFacts() as unknown as {
          values: Map<{ name: string }, unknown>;
       };
@@ -150,7 +156,10 @@ describe("what a version keeps about a model", () => {
          if (!isObject(fact)) continue;
          for (const [held, way] of await reached(fact)) {
             if (ofTheModel.has(held)) wrong.push(`${name}${way}: of the model`);
-            if (typeof held === "function")
+            if (
+               typeof held === "function" &&
+               `${name}${way}` !== OF_THE_PACKAGE
+            )
                wrong.push(`${name}${way}: function`);
          }
       }
@@ -158,6 +167,8 @@ describe("what a version keeps about a model", () => {
       // All of them on DuckDB: only Postgres and BigQuery leave probes, which are texts.
       expect([...values.keys()].map(({ name }) => name).sort()).toEqual([
          "author's file texts",
+         "compiled texts",
+         "scope",
          "string capabilities",
       ]);
    });

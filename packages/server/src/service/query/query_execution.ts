@@ -94,8 +94,8 @@ type PrepareOptions = NonNullable<
 
 export interface PreparedRun {
    result: Result;
-   /** The SQL the run executed: governed, the caller's own. Undefined where it cannot be shown. */
-   sql: string | undefined;
+   /** The SQL the run executed: governed, the caller's own. */
+   sql: string;
    rowLimit: number;
    rowLimitSource: QueryRowLimitSource;
    queryMetadata: QueryMetadata | undefined;
@@ -116,12 +116,6 @@ export interface PreparedRun {
    storageRead?: Promise<StorageReadOutcome>;
 }
 
-/** SQL for a connection, as a person is shown it (`shownSQL`, extracts/extract_query_checks.ts). */
-type ShownSQL = (of: {
-   sql: string;
-   connectionName: string;
-}) => Promise<string | undefined>;
-
 /**
  * Prepare `runnable`, derive the row cap from the prepared shape, resolve the
  * metadata to tag the statement with (it needs the executing connection's
@@ -139,7 +133,6 @@ export async function prepareAndRun(
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       /** Emit a usage record when the executing connection is metered. */
       usage?: StatementUsageHook;
-      shown: ShownSQL;
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
@@ -157,13 +150,12 @@ export async function prepareAndRun(
 export async function preparedSQL(
    runnable: CallerRunnable,
    options: PrepareOptions,
-   shown: ShownSQL,
-): Promise<string | undefined> {
+): Promise<string> {
    const prepared = await callerMaterializer(runnable).getPreparedResult({
       ...options,
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    });
-   return shown(prepared);
+   return prepared.sql;
 }
 
 /**
@@ -172,14 +164,11 @@ export async function preparedSQL(
  * compile sees it): `/compile`'s `sql`, from the {@link CheckedRunnable} its
  * check-only governance returned. Never run.
  */
-export async function compiledSQL(
+export function compiledSQL(
    runnable: CheckedRunnable,
    options: PrepareOptions,
-   shown: ShownSQL,
-): Promise<string | undefined> {
-   const prepared =
-      await checkedMaterializer(runnable).getPreparedResult(options);
-   return shown(prepared);
+): Promise<string> {
+   return checkedMaterializer(runnable).getSQL(options);
 }
 
 /** {@link prepareAndRun}'s body, on the runnable behind the brand. */
@@ -193,7 +182,6 @@ async function prepareAndRunUntraced(
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       usage?: StatementUsageHook;
-      shown: ShownSQL;
    },
 ): Promise<PreparedRun> {
    // Never undefined: Malloy reads an undefined `buildManifest` as "use the
@@ -260,10 +248,9 @@ async function prepareAndRunUntraced(
          result = await execute();
       }
       const measured = timing;
-      const sql = await run.shown(result);
       return {
          result,
-         sql,
+         sql: result.sql,
          rowLimit,
          rowLimitSource,
          queryMetadata,
@@ -292,8 +279,6 @@ async function prepareAndRunUntraced(
 export function serializeWithinCaps(
    result: Result,
    caps: {
-      /** The result's SQL as a caller is shown it; undefined to leave it out. */
-      sql: string | undefined;
       maxRows: number;
       maxBytes: number;
       source: QueryCapSource;
@@ -309,7 +294,7 @@ export function serializeWithinCaps(
    assertWithinModelRowLimit(result.totalRows, caps.maxRows, caps.source);
    fillDeclaredRecordKeys(result);
    const timezones = caps.timezones && resultTimezones(result, caps.timezones);
-   const wrapped = { ...wrapResultShape(result), sql: caps.sql };
+   const wrapped = wrapResultShape(result);
    const serialized = stringifyQueryResponse(
       caps.compact ? result.data.value : wrapped,
       result.totalRows,

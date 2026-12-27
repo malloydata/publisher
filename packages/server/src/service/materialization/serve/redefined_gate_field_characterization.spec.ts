@@ -30,7 +30,7 @@ import {
 } from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { packageFromFolder } from "../../../test_helpers/package_from_folder";
+import { packageFromFolder } from "../../package/load_package";
 
 const DUMP = process.env.REDEFINED_GATE_FIELD_DUMP;
 

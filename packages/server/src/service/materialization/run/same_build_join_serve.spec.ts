@@ -36,7 +36,6 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -157,10 +156,9 @@ for (const [label, keys, apart] of [
          query: string,
       ): Promise<{ rows: unknown; servedBy?: string }> {
          const pkg = await env.getPackage(parsePackageName("pa"), false);
-         const r = await (await heldModel(pkg, "model.malloy"))!.runQuery(
-            unrecordedAudit(),
-            { query },
-         );
+         const r = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), { query });
          return {
             rows: (r as unknown as { compactResult: unknown }).compactResult,
             servedBy: r.path?.servedBy?.kind,

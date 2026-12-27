@@ -38,18 +38,13 @@ class QueryableModel {
    /** The model on `runtime`, whose connections and givens its queries use. */
    async over(runtime: HydrationRuntime): Promise<ModelMaterializer> {
       const materializer = runtime._loadModelFromModelDef(this.modelDef);
-      await this.share(materializer);
-      return materializer;
-   }
-
-   /** Has queries on `materializer`, which is of this model, use the one query model. */
-   async share(materializer: ModelMaterializer): Promise<void> {
       const model = await materializer.getModel();
       if (this.queryModel) shareQueryModel(model, this.queryModel);
       else {
          this.queryModel = model.queryModel;
          this.built();
       }
+      return materializer;
    }
 }
 

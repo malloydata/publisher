@@ -47,7 +47,6 @@ import { resetMaterializationTelemetryForTesting } from "../../src/materializati
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -160,11 +159,13 @@ async function ask(
    query: string,
    givens?: Record<string, unknown>,
 ): Promise<{ rows: unknown; kind?: string }> {
-   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
-      unrecordedAudit(),
-      { query, ...(givens ? { givens } : {}) } as never,
-      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-   );
+   const result = await f.pkg
+      .getModel("m.malloy")!
+      .runQuery(
+         unrecordedAudit(),
+         { query, ...(givens ? { givens } : {}) } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
    return {
       rows: JSON.stringify(result.compactResult),
       kind: result.path?.servedBy?.kind,
@@ -350,11 +351,14 @@ for (const tier of tiers) {
          expect(served.at(-1)?.kind).toBe("materialized");
       });
 
-      it("runs no SQL and compiles nothing to judge them", async () => {
+      it("runs no SQL, compiles nothing and walks nothing to judge them", async () => {
          // The spy saw the queries' own SQL, and admission decided.
          expect(io.seen).toBeGreaterThan(0);
          expect(io.decisions).toBeGreaterThan(0);
          expect(io.calls).toEqual([]);
+         expect(
+            await metrics.collectCounter("publisher_query_walks_total"),
+         ).toBe(0);
       });
    });
 }

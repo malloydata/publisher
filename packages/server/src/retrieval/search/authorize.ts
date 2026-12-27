@@ -19,7 +19,6 @@ import { sourceContextKey } from "../model/package_entities";
 import type { CatalogNode } from "../model/catalog";
 import type { FcjIndex } from "../index/index_build";
 import type { FcjState } from "../index/fcj_state";
-import { withModel } from "../../service/package/load_package";
 import { callerKeyOf, lockedSourcesFor } from "../index/values_index";
 import {
    searchAnswer,
@@ -180,13 +179,9 @@ export async function authorize(args: {
    const callerKey = callerKeyOf(
       index.catalog,
       request.givens,
-      await lockedSourcesFor(index.catalog, request.givens, (path) => ({
-         assertAuthorized: (source, givens) =>
-            withModel(pkg, path, (model) => {
-               if (!model) throw new Error(`There is no model of ${path}.`);
-               return model.assertAuthorized(source, givens);
-            }),
-      })),
+      await lockedSourcesFor(index.catalog, request.givens, (path) =>
+         pkg.getModel?.(path),
+      ),
    );
    const gated = gatedValueWarning(index, request, targets, allow);
    const instructions = retrieval?.prompts.judge?.text;
