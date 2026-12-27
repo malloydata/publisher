@@ -57,7 +57,17 @@
       "equalToLive": true,
       "malloy": "run: zoned -> { group_by: created_day; aggregate: total; order_by: created_day }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "zoned"
+          }
+        ],
         "notConsidered": [],
         "query": {
           "filteredBy": [],
@@ -119,7 +129,17 @@
       "equalToLive": true,
       "malloy": "run: zoned -> { group_by: region; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "zoned"
+          }
+        ],
         "notConsidered": [],
         "query": {
           "filteredBy": [],

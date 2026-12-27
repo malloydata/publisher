@@ -138,7 +138,17 @@
       "equalToLive": true,
       "malloy": "run: orders_day_filtered -> { group_by: d.day_orders; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "orders_day_filtered"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,

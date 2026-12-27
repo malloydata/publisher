@@ -96,6 +96,180 @@ function input(overrides: Partial<QueryPathInput>): QueryPathInput {
    };
 }
 
+describe("a table the plan refused to build before it had an address", () => {
+   const DETAIL = "This table is not built: the package's warnings say why.";
+   const at = (name: string) => `${name}@file:///m.malloy`;
+   const refused = {
+      outcome: "skipped" as const,
+      reason: "NOT_SERVED" as const,
+      code: "refused",
+      detail: DETAIL,
+   };
+   type Refusals = NonNullable<MaterializedTableCatalog["refused"]>;
+   const withRefusals = (
+      entries: [string, Omit<ReturnType<Refusals["get"]> & {}, "tier">][],
+      tables: PlannedTable[] = [],
+      bound: Record<string, string> = {},
+   ): MaterializedTableCatalog => ({
+      ...catalog(tables, bound),
+      refused: new Map(
+         entries.map(([id, t]) => [id, { tier: "database" as const, ...t }]),
+      ),
+   });
+
+   it("names a stored source with no tableId, and its name only when the caller may see it", () => {
+      const refusals = withRefusals([
+         [at("daily"), { name: "daily", origin: "materialize" }],
+      ]);
+      const report = buildQueryPathWithOrigins(input({ catalog: refusals }));
+      expect(report).toEqual({
+         query: shape,
+         servedBy: { kind: "live" },
+         considered: [
+            {
+               kind: "materialized",
+               origin: "materialize",
+               sourceName: "daily",
+               ...refused,
+            },
+         ],
+         notConsidered: [],
+         warnings: [],
+      });
+      const hidden = buildQueryPathWithOrigins(
+         input({ catalog: refusals, isVisibleSource: () => false }),
+      );
+      expect(hidden.considered).toEqual([
+         { kind: "materialized", origin: "materialize", ...refused },
+      ]);
+      expect(accessPathOf(report)?.considered).toEqual([
+         {
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            code: "refused",
+         },
+      ]);
+   });
+
+   it("is listed after the table of the source's base, which answered", () => {
+      const report = buildQueryPath(
+         input({
+            catalog: withRefusals(
+               [[at("daily"), { name: "daily", origin: "materialize" }]],
+               [planned("orders")],
+               { id_orders: "orders_built" },
+            ),
+            databaseRead: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy.tableId).toBe("id_orders");
+      expect(report.considered).toEqual([
+         { tableId: "id_orders", kind: "materialized", outcome: "used" },
+         { kind: "materialized", ...refused },
+      ]);
+   });
+
+   it("is not listed for a source off the chain, nor for an extract, nor beside its planned table", () => {
+      const report = buildQueryPath(
+         input({
+            catalog: {
+               ...catalog([planned("orders")]),
+               refused: new Map([
+                  [at("other"), { name: "other", tier: "database" }],
+                  [at("daily"), { name: "daily", tier: "extract" }],
+                  [at("orders"), { name: "orders", tier: "database" }],
+               ]),
+            },
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_orders",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_BUILT",
+         },
+      ]);
+   });
+
+   it("names a rollup by its base and grain, this model's own when several share the name", () => {
+      const companion = (file: string) =>
+         `r@file:///${file}.preaggregate.malloy`;
+      const rollup = {
+         rollupSourceName: "r",
+         baseSourceName: "orders",
+         baseSourceID: at("orders"),
+         grain: ["region"],
+      };
+      const considered = (files: string[]) =>
+         buildQueryPathWithOrigins(
+            input({
+               modelPath: "m.malloy",
+               rollups: [rollup],
+               catalog: withRefusals(
+                  files.map((modelPath) => [
+                     companion(modelPath),
+                     { name: "r", origin: "rollup", modelPath },
+                  ]),
+               ),
+            }),
+         ).considered;
+      const entry = {
+         kind: "rollup" as const,
+         origin: "rollup" as const,
+         sourceName: "orders",
+         grain: ["region"],
+         ...refused,
+      };
+      expect(considered(["a.malloy"])).toEqual([entry]);
+      expect(considered(["a.malloy", "m.malloy"])).toEqual([entry]);
+      expect(considered(["a.malloy", "b.malloy"])).toEqual([]);
+   });
+
+   it("lists a source once for its measures refused before a rollup was planned", () => {
+      const companion = "file:///m.malloy.preaggregate.malloy";
+      const report = buildQueryPathWithOrigins(
+         input({
+            catalog: withRefusals([
+               [
+                  `orders.n@${companion}`,
+                  { name: "orders.n", origin: "rollup" },
+               ],
+               [
+                  `orders.m@${companion}`,
+                  { name: "orders.m", origin: "rollup" },
+               ],
+               // Another source's, and a source of the same name elsewhere.
+               [`other.n@${companion}`, { name: "other.n", origin: "rollup" }],
+               [
+                  "daily.n@file:///z.malloy.preaggregate.malloy",
+                  { name: "daily.n", origin: "rollup" },
+               ],
+            ]),
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            kind: "rollup",
+            origin: "rollup",
+            sourceName: "orders",
+            ...refused,
+         },
+      ]);
+   });
+
+   it("names the persisted view or named query the query calls", () => {
+      const view = { built: false, stale: false, refused: true };
+      expect(buildQueryPath(input({ view })).considered).toEqual([
+         { kind: "view", ...refused },
+      ]);
+      expect(
+         buildQueryPath(input({ view: { ...view, kind: "query" } })).considered,
+      ).toEqual([{ kind: "query", ...refused }]);
+   });
+});
+
 describe("buildQueryPath", () => {
    it("answers live, considering nothing, for a source with no table", () => {
       expect(buildQueryPath(input({}))).toEqual({

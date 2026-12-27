@@ -250,7 +250,17 @@
       ],
       "malloy": "run: inherited -> { group_by: status; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "inherited"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,
@@ -328,7 +338,17 @@
       ],
       "malloy": "run: by_base_dimension -> { group_by: status; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "by_base_dimension"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,
@@ -406,7 +426,17 @@
       ],
       "malloy": "run: both -> { group_by: status; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "both"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,

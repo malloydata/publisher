@@ -366,7 +366,17 @@
       "equalToLive": true,
       "malloy": "run: zoned -> { group_by: m; aggregate: total }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "zoned"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,

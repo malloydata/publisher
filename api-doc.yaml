@@ -13225,10 +13225,15 @@ components:
     QueryPathCandidate:
       type: object
       description: A materialized table that could have answered the query.
-      required: [tableId, kind, outcome]
+      required: [kind, outcome]
       properties:
         tableId:
           type: string
+          description: >-
+            The table's content address. Absent when the table has none: the
+            package refused to build it before its address was computed. That
+            entry is `skipped`, with `reason` `NOT_SERVED` and `code`
+            `refused`.
         kind:
           $ref: "#/components/schemas/QueryPathTableKind"
         origin:

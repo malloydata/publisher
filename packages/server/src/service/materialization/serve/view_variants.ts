@@ -179,6 +179,8 @@ export interface ViewTable {
    built: boolean;
    /** Bound, but past its freshness window. */
    stale: boolean;
+   /** The plan refused to build it, and computed no address for it. */
+   refused?: true;
    dataAsOf?: string;
 }
 
@@ -501,7 +503,12 @@ export class PersistedViewServe extends PersistedResultLeg<
          return {
             ...withId,
             ...(tableId === undefined
-               ? { heldAs: unaddressedHandle(plan.buildSourceID) }
+               ? {
+                    heldAs: unaddressedHandle(plan.buildSourceID),
+                    ...(this.host.catalog()?.refused?.has(plan.buildSourceID)
+                       ? { refused: true as const }
+                       : {}),
+                 }
                : {}),
             built: false,
             stale: false,

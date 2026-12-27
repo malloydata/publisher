@@ -331,7 +331,8 @@ export function outcomeOf(error: unknown, status: number): AccessOutcome {
 
 /** A table the router considered for a query, as the access record keeps it. */
 interface AccessPathCandidate {
-   tableId: string;
+   /** Absent for a table the plan refused to build before it had an address. */
+   tableId?: string;
    kind: string;
    outcome: string;
    reason?: string;
@@ -455,7 +456,7 @@ export function accessPathOf(report: {
       stale?: boolean;
    };
    considered: readonly {
-      tableId: string;
+      tableId?: string;
       kind: string;
       outcome: string;
       reason?: string;
@@ -501,7 +502,7 @@ export function accessPathOf(report: {
          ...(report.servedBy.stale === true ? { stale: true as const } : {}),
       },
       considered: report.considered.map((c) => ({
-         tableId: c.tableId,
+         ...(c.tableId !== undefined ? { tableId: c.tableId } : {}),
          kind: c.kind,
          outcome: c.outcome,
          ...(c.reason !== undefined ? { reason: c.reason } : {}),

@@ -304,8 +304,13 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       // Shapes a regroup does not reproduce row for row (the view leg's
       // rule): refused at plan (a nest), or declined by the variant
       // (MISSING_FIELD): no dimension to regroup by.
-      ["a nested result (refused)", "m.malloy", "run: nested", undefined],
-      ["a select: nest (refused)", "m.malloy", "run: select_nest", undefined],
+      ["a nested result (refused)", "m.malloy", "run: nested", "NOT_SERVED"],
+      [
+         "a select: nest (refused)",
+         "m.malloy",
+         "run: select_nest",
+         "NOT_SERVED",
+      ],
       [
          "an aggregate-only query whose having: keeps nothing",
          "m.malloy",
@@ -317,7 +322,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a query over a gated source in another file (refused)",
          "other.malloy",
          "run: elsewhere_gated",
-         undefined,
+         "NOT_SERVED",
          { TENANT: "t1" },
       ],
    ];
@@ -677,13 +682,17 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             expect(rows).toEqual(before.rows);
             expect(result.path?.servedBy.kind).toBe("live");
             expect(result.servedFrom ?? null).toBeNull();
-            // Never planned, so the path report has no table to name;
+            // Never planned, so the path report names it without an address;
             // the route counter records the leg's CONTRACT skip (below).
-            expect(
-               result.path?.considered.find(
-                  (c) => (c.kind as string) === "query",
-               ),
-            ).toBeUndefined();
+            const considered = result.path?.considered.find(
+               (c) => (c.kind as string) === "query",
+            );
+            expect(considered).toMatchObject({
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+               code: "refused",
+            });
+            expect(considered).not.toHaveProperty("tableId");
          }
       } finally {
          inner();
