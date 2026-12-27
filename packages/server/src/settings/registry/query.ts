@@ -5,7 +5,6 @@ import {
    DEFAULT_MAX_CONCURRENT_QUERIES,
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
-   DEFAULT_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
@@ -220,9 +219,9 @@ export const query = [
    setting({
       key: "packageLoad.modelCacheMaxBytes",
       type: integer({ min: 0 }),
-      default: DEFAULT_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES,
-      description: "Memory for compiled models, in bytes.",
-      notes: 'How much memory the server keeps compiled models in, estimated from the size of their files on disk. Over it, the model used longest ago leaves memory, and the next query that needs it reads it from disk again, with no compile. A model that a query is using never leaves, so memory passes this while the models in use do not fit. Package versions with the same files share one model. What the server works out about a model and keeps beside it, such as the texts of its files, is not counted. `0` keeps nothing between queries. Compare `publisher_model_cache_bytes` with `publisher_model_cache_max_bytes`, and look at `publisher_model_cache_reads_total{from="disk"}`, to see whether it fits.',
-      defaultText: "`536870912` (512 MiB)",
+      description:
+         "Memory for compiled models, in bytes; unset, a quarter of the server's memory, at most 1 GiB.",
+      notes: 'How much memory the server keeps compiled models in, estimated from the size of their files on disk. **Unset derives it:** a quarter of the memory ceiling that `duckdb.memoryLimit` is derived from, and at most 1 GiB, so 512 MiB with 2 GiB of memory and 1 GiB from 4 GiB on. Over it, the model used longest ago leaves memory, and the next query that needs it reads it from disk again, with no compile. A model that a query is using never leaves, so memory passes this while the models in use do not fit. Package versions with the same files share one model. What the server works out about a model and keeps beside it, such as the texts of its files, is not counted. `0` keeps nothing between queries. Compare `publisher_model_cache_bytes` with `publisher_model_cache_max_bytes`, and look at `publisher_model_cache_reads_total{from="disk"}`, to see whether it fits.',
+      defaultText: "derived: a quarter of the memory ceiling, at most 1 GiB",
    }),
 ];

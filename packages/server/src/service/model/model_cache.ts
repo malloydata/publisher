@@ -14,12 +14,12 @@
  * ends, or when the server is short of memory ({@link ModelCache.dropIdle}).
  */
 
+import { getModelCacheMaxBytes } from "../../config";
 import { logger } from "../../logger";
 import {
    observeModelCache,
    recordModelCacheRead,
 } from "../../model_cache_metrics";
-import { settings } from "../../settings";
 
 /** Something the cache keeps: its key, and how to read it when it is not there. */
 export interface Kept<T> {
@@ -217,7 +217,7 @@ export class ModelCache {
 /** The server's one cache, under its setting, with its size in the metrics. */
 export function serverModelCache(): ModelCache {
    const cache = new ModelCache({
-      maxBytes: settings.get("packageLoad.modelCacheMaxBytes"),
+      maxBytes: getModelCacheMaxBytes(),
    });
    observeModelCache(() => cache.size);
    return cache;
