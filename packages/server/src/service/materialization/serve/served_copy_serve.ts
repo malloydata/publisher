@@ -117,7 +117,7 @@ import { type CopyReport, reportOf, rerootedIn } from "./copy_report";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
-import { offsetOf } from "../text/malloy_lexer";
+import { textOffset } from "../../core/text_span";
 import {
    confirmedAncestors,
    declaredStageBase,
@@ -268,9 +268,9 @@ function missingNamesRead(
    }[]) {
       if (p.code === undefined || !MISSING_FIELD_CODES.has(p.code)) continue;
       const start = p.at?.range?.start;
-      const offset = start ? offsetOf(queryString, start) : -1;
+      const offset = start && textOffset(queryString, start);
       const path =
-         offset < 0
+         offset === undefined
             ? undefined
             : /^[`A-Za-z0-9_.]+/.exec(queryString.slice(offset))?.[0];
       if (!path) {

@@ -13,6 +13,8 @@
  * reader's version knows of the model. Pure apart from that reader.
  */
 
+import { textAt, type TextRange } from "../../core/text_span";
+
 export interface DerivedSourceDef {
    type?: unknown;
    /** The sourceID of the source this one extends, when it extends one. */
@@ -133,42 +135,12 @@ export function authorModelLiftContext(
    const liftText = (location: SourceLocation): string | undefined => {
       if (!location?.url) return undefined;
       const text = fileText(location.url);
-      return text ? sliceSourceRange(text, location.range) : undefined;
+      return text ? textAt(text, location.range) : undefined;
    };
    return { contents, sourceNameById, liftText, fileText };
 }
 
-interface SourceRange {
-   start: { line: number; character: number };
-   end: { line: number; character: number };
-}
-
 interface SourceLocation {
    url: string;
-   range: SourceRange;
-}
-
-/**
- * Slice the text covered by a zero-based Malloy `location.range`. Undefined
- * when out of bounds (stale or mismatched source), so the caller skips the
- * refinement rather than emitting garbage.
- */
-export function sliceSourceRange(
-   text: string,
-   range: SourceRange,
-): string | undefined {
-   const lines = text.split("\n");
-   const { start, end } = range;
-   if (start.line < 0 || start.line > end.line || end.line >= lines.length) {
-      return undefined;
-   }
-   if (start.line === end.line) {
-      return lines[start.line].slice(start.character, end.character);
-   }
-   let out = lines[start.line].slice(start.character);
-   for (let i = start.line + 1; i < end.line; i++) {
-      out += "\n" + lines[i];
-   }
-   out += "\n" + lines[end.line].slice(0, end.character);
-   return out;
+   range: TextRange;
 }

@@ -9,6 +9,13 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
+import {
+   textAt,
+   textOffset,
+   type TextPosition,
+   type TextRange,
+   textSpan,
+} from "../core/text_span";
 
 /** Of one source, by its name in the model. */
 export interface DeclaredTexts {
@@ -19,13 +26,9 @@ export interface DeclaredTexts {
    ownNotes?: string[];
 }
 
-interface IrRange {
-   start: { line: number; character: number };
-   end: { line: number; character: number };
-}
 interface IrLocation {
    url?: string;
-   range?: IrRange;
+   range?: TextRange;
 }
 interface NoteWithLocation {
    text?: string;
@@ -58,7 +61,7 @@ export function declaredTextsOf(
          const { url, range } = field.location ?? {};
          // A physical column's location points at the source's table() expression.
          if (field.type !== "turtle" || !name || !url || !range) return [];
-         const code = sliceRange(textOf(url) ?? "", range);
+         const code = textAt(textOf(url) ?? "", range);
          return code ? [[name, code]] : [];
       });
       const ownNotes = ownNotesOf(def, contents, textOf);
@@ -77,32 +80,6 @@ export function activeName(v: {
    as?: string;
 }): string | undefined {
    return v.as ?? v.name;
-}
-
-/**
- * The text a `DocumentLocation` range covers, or undefined if the range does
- * not fit the file. Ranges are zero-based, end-exclusive on the character.
- */
-export function sliceRange(
-   text: string,
-   range: {
-      start: { line: number; character: number };
-      end: { line: number; character: number };
-   },
-): string | undefined {
-   const lines = text.split("\n");
-   const { start, end } = range;
-   if (start.line < 0 || end.line >= lines.length || end.line < start.line) {
-      return undefined;
-   }
-   if (start.line === end.line) {
-      return lines[start.line].slice(start.character, end.character);
-   }
-   return [
-      lines[start.line].slice(start.character),
-      ...lines.slice(start.line + 1, end.line),
-      lines[end.line].slice(0, end.character),
-   ].join("\n");
 }
 
 /**
@@ -133,10 +110,7 @@ function ownNotesOf(
       .filter(Boolean);
 }
 
-function positionAtOrBefore(
-   a: { line: number; character: number },
-   b: { line: number; character: number },
-): boolean {
+function positionAtOrBefore(a: TextPosition, b: TextPosition): boolean {
    return a.line < b.line || (a.line === b.line && a.character <= b.character);
 }
 
@@ -168,7 +142,7 @@ function isOwnNote(
    const between = others
       .map((other) => other.location)
       .filter(
-         (location): location is { url: string; range: IrRange } =>
+         (location): location is { url: string; range: TextRange } =>
             location !== undefined &&
             location.url === own.url &&
             location.range !== undefined &&
@@ -187,8 +161,13 @@ function isOwnNote(
    // gives its note to all three, though `b` sits between `a` and `c`.
    const starts = [...between.slice(1).map((range) => range.start), ownStart];
    return between.every((range, i) => {
-      const gap = sliceRange(text, { start: range.end, end: starts[i] });
-      return gap !== undefined && !startsAnotherStatement(gap);
+      const from = textSpan(text, range)?.end;
+      const to = textOffset(text, starts[i]);
+      return (
+         from !== undefined &&
+         to !== undefined &&
+         !startsAnotherStatement(text.slice(from, to))
+      );
    });
 }
 

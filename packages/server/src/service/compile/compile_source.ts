@@ -130,6 +130,7 @@ import {
    extractBinderOf,
 } from "../extracts/extract_binding";
 import { formatProblem, lastRunStatementText } from "../core/query_text";
+import { problemInText, problemsInText } from "../core/text_span";
 import {
    refinementRefused,
    rerootViewCall,
@@ -1558,6 +1559,7 @@ function viewCallAsServed(
             return refinementRefused(rerooted.target, error);
          }
          const message = errors
+            .map(problemInText(run))
             .map((p) => {
                const start = p.at?.range?.start;
                if (!start) return formatProblem(p);
@@ -1930,10 +1932,10 @@ async function compileVirtualFile(
             : [];
       return {
          problems: tagProblems([
-            ...model.problems,
+            ...(await problemsInText(model.problems, ctx.readText)),
             ...(readerProblem ? [readerProblem] : []),
             ...lintProblems,
-            ...nearMissProblems,
+            ...(await problemsInText(nearMissProblems, ctx.readText)),
             ...parameterDefaultProblems,
             ...loadCheckProblems,
             ...sqlWithheld,
@@ -1958,7 +1960,7 @@ async function compileVirtualFile(
       if (error instanceof MalloyError) {
          return {
             problems: tagProblems([
-               ...error.problems,
+               ...(await problemsInText(error.problems, ctx.readText)),
                ...(scope === "append"
                   ? []
                   : notebookLintProblems(modelName, fullSource, virtualUri)),
@@ -2050,7 +2052,13 @@ async function compilePackageDryRun(
       );
    for (const compiled of outcome.models) {
       if (compiled.problems) {
-         collect(compiled.problems as LogMessage[], compiled.modelPath);
+         collect(
+            await problemsInText(
+               compiled.problems as LogMessage[],
+               ctx.readText,
+            ),
+            compiled.modelPath,
+         );
       }
       const readerProblem =
          compiled.modelDef && compiled.modelSourceText !== undefined
@@ -2065,7 +2073,13 @@ async function compilePackageDryRun(
       if (compiled.compilationError) {
          const compilerProblems = compiled.compilationError.malloyProblems;
          if (compilerProblems) {
-            collect(compilerProblems as LogMessage[], compiled.modelPath);
+            collect(
+               await problemsInText(
+                  compilerProblems as LogMessage[],
+                  ctx.readText,
+               ),
+               compiled.modelPath,
+            );
          } else {
             collect(
                [

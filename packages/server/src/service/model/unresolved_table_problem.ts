@@ -3,6 +3,7 @@
 
 import { type LogMessage, MalloyError } from "@malloydata/malloy";
 import { redactSecrets } from "../../redaction";
+import { textOffset } from "../core/text_span";
 
 /**
  * What Malloy's translator says at a table reference it holds no answer for.
@@ -104,8 +105,13 @@ async function connectionAt(
 ): Promise<string | undefined> {
    const at = problem.at;
    if (!at) return undefined;
-   const line = (await textOf(at.url))?.split("\n")[at.range.start.line];
-   const match = line?.slice(at.range.start.character).match(TABLE_CALL);
+   const text = await textOf(at.url);
+   const from =
+      text === undefined ? undefined : textOffset(text, at.range.start);
+   const match =
+      from === undefined
+         ? undefined
+         : text?.slice(from).split("\n", 1)[0].match(TABLE_CALL);
    return match ? (match[1] ?? match[2]) : undefined;
 }
 

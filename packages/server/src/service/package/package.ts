@@ -111,6 +111,7 @@ import type {
    StoredAddressPort,
 } from "../materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath } from "../core/malloy_text";
+import { problemsInText } from "../core/text_span";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "../materialization/plan/incremental_policy";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
@@ -165,6 +166,7 @@ import {
    MalloyConfig,
    MalloyError,
    Model as MalloyModel,
+   type LogMessage,
    type ModelDef,
    type TableSourceDef,
 } from "@malloydata/malloy";
@@ -1965,15 +1967,22 @@ export class Package implements LoadGatedPackage {
             defaultConnectionName: "duckdb",
             collectProblems: true,
          });
-         return outcome.models.flatMap((model) => {
-            const error = model.compilationError;
-            if (!error) return [];
+         const failed: { modelPath: string; problems: unknown[] }[] = [];
+         for (const { modelPath, compilationError: error } of outcome.models) {
+            if (!error) continue;
             const problems =
                error.malloyProblems && error.malloyProblems.length > 0
-                  ? error.malloyProblems
+                  ? await problemsInText(
+                       error.malloyProblems as LogMessage[],
+                       (url) =>
+                          readPackageURL(packagePath, url).catch(
+                             () => undefined,
+                          ),
+                    )
                   : [{ severity: "error", message: error.message }];
-            return [{ modelPath: model.modelPath, problems }];
-         });
+            failed.push({ modelPath, problems });
+         }
+         return failed;
       } finally {
          await closeMalloyConfig(malloyConfig).catch((err: unknown) => {
             logger.debug(

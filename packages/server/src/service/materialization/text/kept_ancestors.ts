@@ -39,7 +39,7 @@ import {
    type Token,
 } from "../../core/malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../core/malloy_text";
-import { offsetOf } from "./malloy_lexer";
+import { textAt } from "../../core/text_span";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {
    type KeptAlias,
@@ -128,10 +128,9 @@ function namesAncestor(
       }
       const alias = aliases.get(named);
       if (!alias) return false;
-      const from = offsetOf(text, alias.range.start);
-      const to = offsetOf(text, alias.range.end);
-      if (from < 0 || to < from) return false;
-      const spans = declarationSpans(text.slice(from, to));
+      const written = textAt(text, alias.range);
+      const spans =
+         written === undefined ? undefined : declarationSpans(written);
       if (!spans || spans.extendStart !== undefined) return false;
       named = declaredBaseName(text, alias.range);
    }
@@ -398,14 +397,13 @@ export function confirmedAncestors(
          );
       };
       if (!namesAncestor(childText, child, ancestor, bindsAncestor)) break;
-      const from = offsetOf(text, ancestor.range.start);
-      const to = offsetOf(text, ancestor.range.end);
-      if (from < 0 || to < from) break;
-      const spans = declarationSpans(text.slice(from, to));
+      const written = textAt(text, ancestor.range);
+      if (written === undefined) break;
+      const spans = declarationSpans(written);
       if (!spans) break;
       const runText =
          spans.extendStart !== undefined
-            ? text.slice(from + spans.extendStart, to).trimEnd()
+            ? written.slice(spans.extendStart).trimEnd()
             : undefined;
       let imports: string[] = [];
       if (ancestor.url !== ownURL) {

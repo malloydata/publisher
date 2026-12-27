@@ -5,37 +5,7 @@
 
 import { describe, expect, it } from "bun:test";
 
-import { authorModelLiftContext, sliceSourceRange } from "./author_model";
-
-describe("sliceSourceRange", () => {
-   const src =
-      "line0\nsource: orders is x extend {\n  join_one: r is regions on a = r.a\n}\n";
-   it("slices a single-line range (the join declaration)", () => {
-      // Recover `r is regions on a = r.a` from line 2.
-      expect(
-         sliceSourceRange(src, {
-            start: { line: 2, character: 12 },
-            end: { line: 2, character: 35 },
-         }),
-      ).toBe("r is regions on a = r.a");
-   });
-   it("slices a multi-line range", () => {
-      expect(
-         sliceSourceRange(src, {
-            start: { line: 1, character: 8 },
-            end: { line: 3, character: 1 },
-         }),
-      ).toBe("orders is x extend {\n  join_one: r is regions on a = r.a\n}");
-   });
-   it("returns undefined for an out-of-bounds range (stale source)", () => {
-      expect(
-         sliceSourceRange("short", {
-            start: { line: 0, character: 0 },
-            end: { line: 9, character: 0 },
-         }),
-      ).toBeUndefined();
-   });
-});
+import { authorModelLiftContext } from "./author_model";
 
 describe("authorModelLiftContext sees the registry's hidden dependencies", () => {
    it("adds a hidden dependency under its declared name, namespace winning a clash", () => {

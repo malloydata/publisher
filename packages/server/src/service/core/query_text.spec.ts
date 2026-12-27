@@ -1086,6 +1086,32 @@ describe("service/core/query_text", () => {
          });
       });
 
+      it("counts the columns of a line with an emoji as a string does", () => {
+         const text = "run: x -> { where: c = '\u{1F4C8}' group_by: nope }";
+         const from = text.indexOf("nope") - 1;
+         const [located] = locateProblemsInCallerText(
+            [
+               {
+                  ...problem(),
+                  at: {
+                     url: "internal://query/0f1e",
+                     range: {
+                        start: { line: 1, character: from },
+                        end: { line: 1, character: from + 4 },
+                     },
+                  },
+               },
+            ],
+            text,
+            1,
+         );
+         const range = located.at?.range;
+         expect(range?.start.line).toBe(0);
+         expect(text.slice(range?.start.character, range?.end.character)).toBe(
+            "nope",
+         );
+      });
+
       it("drops the location of a problem outside the caller's lines", () => {
          const located = locateProblemsInCallerText(
             [
@@ -1353,6 +1379,16 @@ describe("definitionTextAt", () => {
     group_by: c  // a comment with a } in it
     where: c != '{'
   }`);
+   });
+
+   it("reads one after an emoji, whose end Malloy counts one short", () => {
+      expect(
+         definitionTextAt(
+            `// \u{1F4C8}\nview: v is { group_by: c }`,
+            range(1, 6, 1, 25),
+            "v",
+         ),
+      ).toBe("v is { group_by: c }");
    });
 
    it("reads a backticked name", () => {
