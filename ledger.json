@@ -246,11 +246,17 @@
       ],
       "inputs": {},
       "doneCheck": "Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "21dc733078115ecc8ce86c88d1e602cddcf2885e",
+        "gatesRun": 52064437475
+      },
+      "evidence": [
+        "push runs on 21dc733078 green: Linux build 52064368233, macOS and Windows 52064368250, connections 52064368225, security scans, image scan, upgrade, Playwright, main thread",
+        "release gates run 52064437475 passed on 21dc733078"
+      ]
     },
     {
       "id": "landing",
