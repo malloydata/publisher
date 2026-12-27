@@ -465,7 +465,7 @@ class PullTest(unittest.TestCase):
                            "stored_comparison_item": [{**base, "key": "cp-1|q0", "comparison_id": "cp-1", "qid": "q0"}],
                            "stored_finding": [record_schema.as_stored("finding", {
                                **base, "key": "fd-1", "finding_id": "fd-1", "scorecard_id": "sc-2"})]})
-        n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
+        n = pull_set.write_answers(model, "t", "w", self.tmp / "rows", self.tmp)
         self.assertEqual(n, 3)
         with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
             self.assertEqual(list(next(csv.DictReader(f))), record_schema.columns("verdict"))
@@ -476,7 +476,7 @@ class PullTest(unittest.TestCase):
         # Stopped part way through a table, it leaves the last whole one and no other.
         with mock.patch.object(pull_set, "cell", side_effect=[*["x"] * 5, KeyboardInterrupt]):
             with self.assertRaises(KeyboardInterrupt):
-                pull_set.write_answers(model, "t", "w", self.tmp / "cut")
+                pull_set.write_answers(model, "t", "w", self.tmp / "cut", self.tmp)
         self.assertEqual(list((self.tmp / "cut").glob("opt_*.csv")), [])
 
     def test_the_eval_toml_version_pins_every_read(self):

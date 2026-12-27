@@ -379,21 +379,21 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       edit either, is not held against the edit: that answerer found it
       another way, and `R measure` names it and goes on. When a field
       is neither returned nor named for some try, `R measure` stops and names
-      the field, the question and that try's searches: an answerer that
-      searches the same way would never see the
-      new field. Make those words reach it (the field's `#(doc)`, an
+      the field, the question and that try's searches: an answerer searching
+      that way would never see it. Make those words reach it (its `#(doc)`, an
       `#(index)`, or the package's search guide), save and run `R measure`
-      again (the watching server recompiles a saved file; do not reload it
-      as well); or go past it with `--why`, which is stored. The script decides
-      whether this check runs, from the edit's kind and whether the model's
-      fields changed, and prints why when it does not. No flag skips it. `R
+      again (a saved file recompiles: no reload); or go past it
+      with `--why`, which is stored. The script decides whether this check
+      runs, from the edit's kind and whether the model's fields changed, and
+      prints why when it does not. No flag skips it. `R
       measure --search` on an open answer candidate runs the same check by
       hand and decides nothing. No answer run is paid for the searches. The routes
       step before them is paid for, the first time an edit that changed the model's
       fields is served: the golden agent writes the aimed questions' routes
       again (about $0.25), once, and `R measure` then reuses them.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
-      Its reruns take minutes; if cut off, run it again.
+      Its reruns take minutes. If it is cut off, see `R show`, and run it
+      again only if the candidate is still open.
       - When it asks for an explanation: read what diagnose wrote about the
         lost questions and their verdicts in `R show` (never a run's answer
         files: the golden audit counts them), then `R decide --explain "<what changed, and why

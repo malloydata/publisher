@@ -1353,7 +1353,7 @@ def stored_source(table: str) -> str:
 # order (a table of RESUME_NAMED comes after the tables that name its rows). A test resumes and decides from what it
 # fetched alone, and fails when a table that is not here is read.
 RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
-                 "log_sample", "option", "candidate_target", "comparison", "comparison_item", "scorecard", "verdict",
+                 "log_sample", "option", "candidate_target", "model_edit", "comparison", "comparison_item", "scorecard", "verdict",
                  "workload", "workload_item", "subject", "finding", "finding_item", "call_field")
 # The rows of those tables that a run id alone does not find. A value of boxes/values.py is keyed by its content and
 # stored once: a later run, or a box or the model reader outside any run, that writes the same value replaces its row
@@ -1382,6 +1382,9 @@ RESUME_MUST_HOLD = ("comparison", "scorecard", "workload", "subject")
 # The one kind of a shared table a resume reads, where the table's other kinds are large: the searches each try sent
 # (R show's words for a failing question), not every hit they returned.
 RESUME_KIND_OF = {"call_field": "search_target"}
+# The columns of those tables that hold an edit's diff. An edit can state a golden, and that is one reason it is
+# dropped: such a diff is left out of the fetched rows (pull_set.write_answers).
+RESUME_DIFFS = {"model_edit": "diff", "subject": "model_diff"}
 
 
 def resume_names(table: str, rows: dict[str, list[dict]]) -> dict[tuple[str, str], str]:

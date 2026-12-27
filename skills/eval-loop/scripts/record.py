@@ -2636,14 +2636,25 @@ def refuse_missing_values(rows_dir: pathlib.Path, wf: str, own: dict[str, list[d
     """Refuse a resume when a value the run's rows name by id is stored nowhere (record_schema.RESUME_NAMED). `own`
     holds the run's rows of the tables only it writes. Without this the first verb that reads the value refuses,
     after the state was rebuilt. A replay's Comparison may name a base that was compared and never stored
-    (chain.replay_comparison), and nothing reads that base by its id, so what only it names is not asked for."""
+    (chain.replay_comparison), and nothing reads that base by its id, so what only it names is not asked for.
+    A Workload must come with every item its row counts: each version the run measured or scored, and the newest,
+    which Store.workload reads."""
     rows, missing = dict(own), []
     for t in (t for t in RESUME_TABLES if t in RESUME_MUST_HOLD):
         names, own_id = resume_names(t, rows), SCHEMA[t][0][0]
         held = [r for r in record_io.read_rows(rows_dir, t) if any(r.get(c) == x for c, x in names)]
         have = {r[own_id] for r in held}
         missing += [f"{t} {x} (named by {by})" for (c, x), by in sorted(names.items()) if c == own_id and x not in have]
-        rows[t] = [r for r in held if t != "comparison" or r.get("instrument") == "search"]
+        rows[t] = [r for r in held if t != "comparison" or r.get("instrument") != "replay"]
+    used = {(r.get("workload_id"), r.get(v) or "") for t, v in (("measurement", "set_sha"), ("scorecard", "workload_version"))
+            for r in rows[t]}
+    newest = {r["workload_id"]: r for r in sorted(rows["workload"], key=lambda r: r.get("at") or "")}
+    items = record_io.read_rows(rows_dir, "workload_item")
+    for r in rows["workload"]:
+        wid, version = r["workload_id"], r.get("set_sha") or ""
+        n = len({i["qid"] for i in items if i["workload_id"] == wid and (i.get("set_sha") or version) == version})
+        if n != int(r.get("items") or 0) and ((wid, version) in used or r is newest[wid]):
+            missing.append(f"{int(r.get('items') or 0)} items of workload {wid}, version {version[:12]} ({n} are there)")
     if missing:
         raise Refused(f"the record of workflow run {wf} names what no row in {rows_dir} holds: {'; '.join(missing)}.",
                       "load the rows the first machine wrote and did not load (R flush there), then the same command; "

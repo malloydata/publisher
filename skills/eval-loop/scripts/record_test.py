@@ -9624,7 +9624,7 @@ class BatchedLoadTest(Base):
         import golden_audit
         import pull_set
         asked = []
-        pull_set.write_answers(lambda q: asked.append(q) or [], TARGET, "w1", self.tmp / "none")
+        pull_set.write_answers(lambda q: asked.append(q) or [], TARGET, "w1", self.tmp / "none", self.set)
         named = [re.match(r"run: (\w+) ->", q)[1] for q in asked]
         self.assertEqual(named, [record_schema.resume_source(t) for t in record.RESUME_TABLES])
         self.assertEqual(set(record_schema.RESUME_COLUMNS), {"golden"})
@@ -12524,7 +12524,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         def pull(words):
             self.assertEqual(words[words.index("--rows-out") + 1], str(self.fetched.resolve()))
             pull_set.write_answers(model, words[words.index("--target") + 1], words[words.index("--answers") + 1],
-                                   self.fetched)
+                                   self.fetched, self.set)
             return 0
         self.fake.pull = pull
         self.R("begin", "--resume", self.wf, "--target", TARGET)
@@ -12600,6 +12600,61 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             self.another_machine()
         self.assertIn(f"subject {sid} (named by measurement q-{self.wf}-", str(e.exception))
         self.assertFalse((self.out / "state.json").exists())
+
+    def test_a_workload_without_its_items_and_a_scorecard_only_a_comparison_names_refuse_the_resume(self):
+        self.another_machine()
+        rows = {t: record_io.read_rows(self.fetched, t) for t in record.RESUME_TABLES}
+        own = {t: r for t, r in rows.items() if t not in record_schema.RESUME_NAMED}
+        record.refuse_missing_values(self.fetched, self.wf, own)
+        real = record_io.read_rows
+
+        def refused(change: dict) -> str:
+            with mock.patch.object(record_io, "read_rows", lambda d, t, **w: change[t] if t in change else real(d, t, **w)), \
+                    self.assertRaises(SystemExit) as e:
+                record.refuse_missing_values(self.fetched, self.wf, own)
+            return str(e.exception)
+        w = max(rows["workload"], key=lambda r: r["at"])
+        n = int(w["items"])
+        self.assertGreater(n, 1)
+        its = [i for i in rows["workload_item"] if i["workload_id"] == w["workload_id"] and i["set_sha"] == w["set_sha"]]
+        for left in (0, n - 1):
+            others = [i for i in rows["workload_item"] if i not in its]
+            self.assertIn(f"{n} items of workload {w['workload_id']}, version {w['set_sha'][:12]} ({left} are there)",
+                          refused({"workload_item": others + its[:left]}))
+        # A Workload of no item is whole; so is an older version of another run, which nothing here reads.
+        none = [{**r, "items": "0"} if r is w else r for r in rows["workload"]]
+        with mock.patch.object(record_io, "read_rows", lambda d, t, **k: none if t == "workload" else
+                               [i for i in rows["workload_item"] if i not in its] if t == "workload_item" else real(d, t, **k)):
+            record.refuse_missing_values(self.fetched, self.wf, own)
+        old = {**w, "set_sha": "another", "at": "2020-01-01 00:00:00"}
+        with mock.patch.object(record_io, "read_rows", lambda d, t, **k: [*rows["workload"], old] if t == "workload"
+                               else real(d, t, **k)):
+            record.refuse_missing_values(self.fetched, self.wf, own)
+        cmp = {**rows["comparison"][0], "comparison_id": "cp-x", "base_scorecard_id": "sc-gone"}
+        own["decision"] = [*own["decision"], {"decision_id": "d", "comparison_id": "cp-x"}]
+        for instrument in ("answer", "search"):
+            self.assertIn("scorecard sc-gone (named by comparison cp-x)",
+                          refused({"comparison": [*rows["comparison"], {**cmp, "instrument": instrument}]}))
+        # A replay's Comparison may name a base that was compared and never stored.
+        with mock.patch.object(record_io, "read_rows", lambda d, t, **k: [*rows["comparison"], {**cmp, "instrument": "replay"}]
+                               if t == "comparison" else real(d, t, **k)):
+            record.refuse_missing_values(self.fetched, self.wf, own)
+
+    def test_a_dropped_edit_is_still_refused_after_a_resume(self):
+        self.R("reject", "--reason", "other")
+        self.another_machine()
+        # Not the dropped edit's own files left in place (R undo's refusal): the same lines, made again.
+        self.file.write_text(self.file.read_text() + "\n")
+        self.assertIn("the same edit was dropped on", self.refused("candidate", "--targets", "q0", "--title", "again"))
+
+    def test_a_dropped_edit_that_states_a_golden_is_fetched_without_its_diff(self):
+        self.R("reject", "--reason", "other")
+        self.assertTrue(record_io.read_rows(self.out, "model_edit")[0]["diff"])
+        from boxes import propose_rules
+        with mock.patch.object(propose_rules, "leaks", lambda diff, set_dir: [{"qid": "q0"}]):
+            self.another_machine()
+        for t, col in record_schema.RESUME_DIFFS.items():
+            self.assertEqual({r[col] for r in record_io.read_rows(self.fetched, t)} - {""}, set(), t)
 
     def decided(self) -> dict:
         """The Comparison the last decision read, from its result file."""

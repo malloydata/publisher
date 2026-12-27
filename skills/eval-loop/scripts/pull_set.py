@@ -403,14 +403,17 @@ def cell(v: Any) -> Any:
     return "true" if v is True else "false" if v is False else v
 
 
-def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
+def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path,
+                  set_dir: pathlib.Path) -> int:
     """Every stored row a resume of a workflow run and its decisions read
     (record_schema.RESUME_TABLES), as record.py's CSVs. It is all R needs of
     a run on a machine that does not hold its folders: the rows that carry its
     run id, and the rows its own name by id, which another run may have
     written again since (record_schema.RESUME_NAMED). Of a golden only its
-    question, revision and status (record_schema.resume_source). Returns the
-    answer runs' verdicts read."""
+    question, revision and status (record_schema.resume_source), and an
+    edit's diff that states a golden of the set in `set_dir` is written empty.
+    Returns the answer runs' verdicts read."""
+    from boxes import propose_rules
     own = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
     got: dict[str, list[dict]] = {}
     for t in record_schema.RESUME_TABLES:
@@ -429,6 +432,10 @@ def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, 
                            *(("qid", "revision") if t == "golden" else ("key",))):
                 rows[(r["qid"], r["revision"]) if t == "golden" else r["key"]] = r
         got[t] = list(rows.values())
+        for r in got[t] if (diff := record_schema.RESUME_DIFFS.get(t)) else []:
+            if r.get(diff) and propose_rules.leaks(r[diff], set_dir):
+                r[diff] = ""
+                print(f"# {t} {r['key']}: its diff states a golden, so it is not written here", file=sys.stderr)
     rows_out.mkdir(parents=True, exist_ok=True)
     for table, rows in got.items():
         path = rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv"
@@ -497,7 +504,7 @@ def main(argv: list[str]) -> int:
     if a.answers:
         if not run:
             ap.error("--answers reads through the history package's model: pass --publisher URL")
-        n = write_answers(run, a.target, a.answers, a.rows_out)
+        n = write_answers(run, a.target, a.answers, a.rows_out, a.out)
         print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest",
                           "version_from": pinned_by}))
         return 0
