@@ -11813,6 +11813,52 @@ class ServedGuardTest(Base):
         self.served[TARGET]["new.malloy"] = "source: t is d.table('y')"
         self.assertIn("new.malloy differ", self.refused("measure"))
 
+    def test_a_server_that_says_no_hash_is_compared_by_the_text_of_every_file(self):
+        """A server may withhold the text of a file that names a hidden source, and show hidden files only to someone
+        who may edit the package: the draft is read from its folder, and what nobody could compare is said."""
+        self.on_published()
+        repo = self.tmp / "draft"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        text = (self.set / "eval.toml").read_text().replace("[model]\n", f'[model]\nrepo = "{repo}"\n', 1)
+        (self.set / "eval.toml").write_text(text)
+        whole = {"m.malloy": self.DRAFT, "hidden.malloy": "#(doc) Off the surface.\nsource: h is d.table('y')"}
+        editor = True
+
+        def shown(base, env, package, paths=None, version=None, hidden=False):
+            if base == "http://box":
+                return {"m.malloy": ""}
+            if hidden and not editor:
+                raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+            return {p: t for p, t in whole.items() if hidden or p == "m.malloy"}
+
+        def draft(**changed):
+            for p, t in whole.items():
+                (repo / p).write_text(changed.get(p.split(".")[0], t))
+        with mock.patch.object(record.publisher_rest, "package_models", shown), \
+                mock.patch.object(record, "files_served", lambda *a: None):
+            draft()
+            for task in ("measure-quality", "measure-latency"):
+                self.R("begin", "--task", task, "--target", TARGET)
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("matches its published version", self.err)
+                draft(hidden="source: h is d.table('y') extend { where: a = 1 }")
+                self.assertIn("is not its published version: hidden.malloy differ", self.refused("measure"))
+                draft(hidden=whole["hidden.malloy"].replace("Off", "Now off"))
+                if task == "measure-quality":
+                    self.assertIn("is not its published version: hidden.malloy differ", self.refused("measure"))
+                    draft()
+                    editor = False
+                    self.assertEqual(self.R("measure")[0], 0)
+                    self.assertIn("compared with its published version in part", self.err)
+                    self.assertIn("were not compared: hidden.malloy", self.err)
+                    editor = True
+                    continue
+                self.assertEqual(self.R("measure")[0], 0)
+                self.assertIn("only in descriptions, which change no query's time: hidden.malloy", self.err)
+                editor = False
+                self.assertIn("it does not show the text of hidden.malloy", self.refused("measure"))
+
     def test_descriptions_change_answers_so_a_quality_run_on_them_is_refused(self):
         self.on_published()
         self.served[TARGET]["m.malloy"] = self.DRAFT

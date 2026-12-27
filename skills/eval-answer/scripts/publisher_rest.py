@@ -752,6 +752,17 @@ def package_models(base: str, environment: str, package: str,
     return out
 
 
+def shown_models(base: str, environment: str, package: str) -> tuple[dict[str, str], bool]:
+    """(package_models, whether the hidden files are among them): a server refuses to show those (400), or shows
+    them only to someone who may edit the package (403)."""
+    try:
+        return package_models(base, environment, package, hidden=True), True
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (400, 403):
+            raise
+        return package_models(base, environment, package), False
+
+
 GIVEN_READ = re.compile(r"\$([A-Za-z_]\w*)")
 DENIED_SOURCE = re.compile(r'Access denied for source \\?"([^"\\]+)')
 

@@ -335,6 +335,32 @@ def note_version(set_dir: pathlib.Path, model: str, **what: Any) -> None:
         (set_dir / VERSIONS_FILE).write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in have.values()))
 
 
+def published_differs(url: str, environment: str, package: str, served: dict[str, str],
+                      repo: pathlib.Path | None) -> tuple[list[str], list[str]]:
+    """(the model files whose published text is not the one served, the files that could not be compared), by
+    text. `url` serves the published package, `served` is what the model server shows, `repo` the folder it serves.
+    Raises OSError or ValueError when the published side cannot be read.
+
+    A server leaves out the text of a file that names a source it hides, so the published side is asked for hidden
+    files too, and a text the model server does not show is read from its folder. A host that refuses that question
+    is compared on what both show, and each file of the folder that neither lists is one that could not be."""
+    import domains
+    live, whole = publisher_rest.shown_models(url, environment, package)
+    disk = {} if repo is None else {f.relative_to(repo).as_posix(): f.read_bytes().decode("utf-8", "replace")
+                                    for f in config.malloy_files(repo)}
+    hidden = [] if whole else [p for p, t in disk.items()
+                               if p not in live and p not in served and not domains.ARTIFACT.search(t)]
+    if whole and repo is not None:
+        served = {**{p: t for p, t in disk.items() if p in live or not domains.ARTIFACT.search(t)},
+                  **{p: t for p, t in served.items() if t or p not in disk}}
+        live = {p: t for p, t in live.items() if p in served or config.is_model_file(repo, p)}
+    else:
+        served = {p: t or (live.get(p) and disk.get(p)) or "" for p, t in served.items()}
+    both = set(live) | set(served)
+    return (sorted(p for p in both if live.get(p) != served.get(p)),
+            sorted([*hidden, *(p for p in both if not live.get(p) and not served.get(p))]))
+
+
 def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
     """Why the model served may not say what a golden means, and what a person does about it; None when it may.
     The one rule for every golden that rests on the model alone: nothing but a model a person let in verifies
@@ -353,6 +379,15 @@ def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
     if url:
         live = publisher_rest.package_identity(url, cfg.get("published", "environment") or server.environment,
                                                server.package).get("sourceContentSha")
+        if not live:
+            # A host may not say that hash: then the texts are compared.
+            try:
+                differ, unseen = published_differs(
+                    url, cfg.get("published", "environment") or server.environment, server.package,
+                    publisher_rest.package_models(server.publisher, server.environment, server.package), server.repo)
+                live = None if unseen else "another model" if differ else model
+            except (OSError, ValueError):
+                pass
         if not live:
             return (f"{url} ([published] in eval.toml) does not say what it serves, so nothing shows the model served "
                     f"is published. Fix: check [published], and the token that server needs")

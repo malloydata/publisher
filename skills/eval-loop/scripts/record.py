@@ -4536,6 +4536,32 @@ def only_described(sides: list[tuple[str, str]], target: str, reports: list[list
     return every if not every or describes(*texts, every) else None
 
 
+def published_by_file(url: str, env: str, target: str, models: dict[str, str], repo: pathlib.Path,
+                      latency: bool) -> tuple[list[str], list[str], bool]:
+    """(the files that differ from the published version, the files that could not be compared, whether a latency run
+    may go on because only descriptions differ), for a server that does not say the content hash of what it publishes.
+    By the text of every file, hidden ones too, and for a latency run every report. The served side is read from
+    `repo`, the folder files_served has checked: a server withholds the text of a file that names a source it hides.
+    Raises OSError or ValueError when it cannot be told."""
+    import config
+    import golden_routes
+    if not latency:
+        return (*golden_routes.published_differs(url, env, target, models, repo), False)
+    live, hidden = publisher_rest.shown_models(url, env, target)
+    reports = publisher_rest.report_paths(url, env, target)
+    if reports is None:
+        raise ValueError("it does not list a package's reports, so one that differs cannot be seen")
+    live = package_texts(url, env, target, reports, live, hidden=hidden)
+    disk = {f.relative_to(repo).as_posix(): f.read_bytes().decode("utf-8", "replace")
+            for f in config.malloy_files(repo)}
+    differ = sorted(p for p in {*live, *disk} if config.is_model_file(repo, p) and live.get(p) != disk.get(p))
+    withheld = [p for p in differ if live.get(p, None if hidden else "") == ""]
+    if withheld:
+        raise ValueError(f"it does not show the text of {some_paths(withheld)}. A server may show hidden files only to "
+                         f"someone who may edit the package")
+    return differ, [], propose_rules.only_describes((p, live.get(p), disk.get(p)) for p in differ)
+
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -4607,20 +4633,26 @@ def served_guards(a, st: State, role: str) -> None:
     # A replay times the queries of reports too, so for one their text is compared as well. Not a file that is not the
     # model's own: no query of the app reads it.
     latency = "latency" in TASK_KIND.get(st.task(), "")
-    root, reports = model_repo(a) or a.set_dir, [None, None]
+    repo, unseen, described = model_repo(a), [], None  # described: None until published_by_file has compared
+    root, reports = repo or a.set_dir, [None, None]
     own = lambda p: not latency or config.is_model_file(root, p)  # noqa: E731
     try:
-        texts = [models, publisher_rest.package_models(data_url, cenv, target)]
-        if latency:
-            reports = [publisher_rest.report_paths(*side, target) for side in sides]
-            if None not in reports:
-                texts = [package_texts(*side, target, r, x) for side, r, x in zip(sides, reports, texts)]
+        if hashes[1] is None and repo:
+            differ, unseen, described = published_by_file(data_url, cenv, target, models, repo, latency)
+        else:
+            texts = [models, publisher_rest.package_models(data_url, cenv, target)]
+            if latency:
+                reports = [publisher_rest.report_paths(*side, target) for side in sides]
+                if None not in reports:
+                    texts = [package_texts(*side, target, r, x) for side, r, x in zip(sides, reports, texts)]
+            differ = sorted(p for p in {*texts[0], *texts[1]} if own(p) and texts[0].get(p) != texts[1].get(p))
     except (OSError, ValueError) as exc:
         raise Refused(f"cannot compare {target} with its published version at {data_url} ({exc}).",
                       "check [published] publisher and environment in eval.toml, and export "
                       "EVAL_PUBLISHER_TOKEN if that server needs one (your host's setup says how), then measure")
-    differ = sorted(p for p in {*texts[0], *texts[1]} if own(p) and texts[0].get(p) != texts[1].get(p))
-    if latency and (differ or None not in hashes):
+    if described:
+        a.described = differ
+    elif described is None and latency and (differ or None not in hashes):
         try:
             a.described = only_described(sides, target, reports, texts, differ, own)
         except Refused:
@@ -4634,16 +4666,21 @@ def served_guards(a, st: State, role: str) -> None:
                   f"replay's run.json records both", file=sys.stderr)
             a.described.append("hidden model files, not compared")
             return
-        if a.described:
-            print(f"# the served {target} differs from its published version only in descriptions, which change no "
-                  f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
-            return
         differ = differ or (["files its published surface hides"] if a.described is None else [])
+    if getattr(a, "described", None):
+        print(f"# the served {target} differs from its published version only in descriptions, which change no "
+              f"query's time: {', '.join(a.described)}. The replay's run.json records it", file=sys.stderr)
+        return
     if differ:
         raise Refused(f"the served {target} is not its published version: {', '.join(differ)} differ. A chat "
                       f"takes over any open draft, so these may be someone else's unmerged edits.",
                       "put back the published text of those files and reload; or, if they are this run's "
                       "edit, open a candidate for them (R candidate) and measure it as one")
+    if unseen:
+        print(f"# the served {target} was compared with its published version in part: what both servers show is the "
+              f"same, and these files were not compared: {some_paths(unseen)}. A server may show hidden files only to "
+              f"someone who may edit the package", file=sys.stderr)
+        return
     print(matches + (" in every model file: a skill or a file under evals/ differs, which changes no query's time"
                      if latency and None not in hashes else ""), file=sys.stderr)
 
