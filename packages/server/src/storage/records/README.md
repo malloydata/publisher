@@ -4,7 +4,7 @@
 
 The TypeScript shapes of the store's main rows, as the repositories return
 them. Type declarations only: no code, no SQL. The repositories that read and
-write these rows are in [`duckdb/`](../duckdb/README.md); the tables are
+write these rows are in [`duckdb/`](../duckdb/); the tables are
 created by [`migrations/`](../migrations/README.md). The run types
 (`Materialization`, `MaterializationTarget`) are in
 [`../DatabaseInterface.ts`](../DatabaseInterface.ts), and their status type in
@@ -23,10 +23,12 @@ callers import from there.
 - [`connection.ts`](connection.ts): `ConnectionRecord`
 - [`storage_destination.ts`](storage_destination.ts): `StorageDestination`
 - [`sync.ts`](sync.ts): `SyncRecord`, `SyncInput`
+- [`last_compile.ts`](last_compile.ts): `LastCompile`, `ReadOutcome`,
+  `PackageListRecord`
 
 ## Domain model
 
-Every record has `createdAt`, `updatedAt` and `revision` (each update adds 1;
+Each stored record has `createdAt`, `updatedAt` and `revision` (each update adds 1;
 v1's ETag).
 
 - **`EnvironmentRecord`**: `id`, `name`, `path`, `description`.
@@ -35,7 +37,7 @@ v1's ETag).
 - **`Version`**: one published, immutable version of a package. Identity:
   `environmentId`, `packageName`, `versionId` (the semver from its
   `publisher.json`). Files: `dirName`, `contentHash`, `fileManifest`. Origin:
-  `sourceLocation` (redacted), `gitCommitSha`, `gitRef`, `origin` (`publish`,
+  `sourceLocation` (redacted), `gitRef`, `origin` (`publish`,
   `republish`, `edit`, `migration`), `parentVersion`. Serving: `manifestPath`
   (null serves live), `hostOwned`, `owner` (`standalone` or `host:<id>`),
   `archived`, `promotedAt` / `demotedAt`, `pinned`, `seq` (the server's order
@@ -48,6 +50,10 @@ v1's ETag).
 - **`SyncRecord`**: a dlt source in an environment, keyed by `name`: `source`,
   the owning `package`, `settings`, and write-only `secrets`. `SyncInput` is
   what a write supplies.
+- **`LastCompile`**: how the last compile of a version, or of a package with no
+  version, ended, with a redacted `error` when it failed. **`ReadOutcome`** is a
+  compile that gave no result, because the database could not be read.
+  **`PackageListRecord`**: what a package list reads of one package.
 
 Lifecycle of a version is in
 [package-versions.md](../../../../../docs/package-versions.md) and the

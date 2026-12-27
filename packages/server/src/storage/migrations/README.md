@@ -97,5 +97,5 @@ rewritten migrations and the checksum generator.
 1. [`migration.ts`](migration.ts): what a migration is.
 2. [`runner.ts`](runner.ts): `migrate`, top to bottom.
 3. [`index.ts`](index.ts): the history.
-4. A recent migration, such as
-   [`0032_materialization_targets.ts`](0032_materialization_targets.ts).
+4. A short one, such as
+   [`0037_stored_generation_marks.ts`](0037_stored_generation_marks.ts).

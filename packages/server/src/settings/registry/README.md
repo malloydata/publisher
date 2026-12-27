@@ -33,8 +33,8 @@ does not act on a value; the subsystem that owns the setting does.
   limits, `memory.*`, `packageLoad.*`, `snowflake.applicationName`),
   [`sessions.ts`](sessions.ts), [`storage.ts`](storage.ts) (`duckdb.*`,
   `ducklake.*`, `store.*`, `materialize.simulate`, `materialization.*`),
-  [`access.ts`](access.ts) (`allow.*`, `authorize.*`, `logging.*`,
-  `shutdown.*`), [`retrieval.ts`](retrieval.ts) (the structured `retrieval`
+  [`access.ts`](access.ts) (`allow.*`, `auth.*`, `authorize.*`, `logging.*`,
+  `tracing.*`, `shutdown.*`), [`retrieval.ts`](retrieval.ts) (the structured `retrieval`
   block and its leaves), [`logs.ts`](logs.ts).
 - [`retired.ts`](retired.ts): `RETIRED_SETTINGS`, settings that were removed,
   with `retiredSettingWarning` / `retiredSettingRefusal`. Read by
@@ -46,10 +46,11 @@ does not act on a value; the subsystem that owns the setting does.
    - [`retrieval_defaults.ts`](retrieval_defaults.ts): the `retrieval` block's
      defaults, used by `retrieval/`, `retrieval/llm/`, `retrieval/search/`.
    - [`provider_names.ts`](provider_names.ts): `PROVIDER_NAMES`,
-     `EMBEDDING_PROVIDER_NAMES`, re-exported by `retrieval/llm/types.ts`.
-- [`storage.ts`](storage.ts) also exports `cgroupCpuLimit` and
-  `availableCpus`, which the `duckdb.threads` default uses; only a spec in
-  `service/duckdb/` imports them from outside.
+     `EMBEDDING_PROVIDER_NAMES`, `defaultOpenAiBaseUrl`, read by
+     `config.ts` and `retrieval/llm/`.
+- [`storage.ts`](storage.ts) also exports `availableCpus`, which the
+  `duckdb.threads` default uses, and `cpuLimit` (the CPU this process may use,
+  unrounded), read by `service/server_root/resource_sampler.ts`.
 
 ## Domain model
 

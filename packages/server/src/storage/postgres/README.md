@@ -5,7 +5,7 @@
 The store's catalog on a Postgres server, used when `store.backend=postgres`
 and `store.postgresUrl` are set. `PostgresCatalogDriver` implements the same
 `CatalogDriver` as the embedded `publisher.db`, so the repositories in
-[`duckdb/`](../duckdb/README.md) and the migration runner in
+[`duckdb/`](../duckdb/) and the migration runner in
 [`migrations/`](../migrations/README.md) run on it unchanged. What the
 operator needs to know (a schema of its own, the role, TLS, one process per
 store) is in
@@ -13,20 +13,20 @@ store) is in
 
 It does not choose the backend or retry an unreachable server at boot;
 [`StorageManager`](../StorageManager.ts) does both. It holds no SQL of the
-repositories; that is in [`duckdb/`](../duckdb/README.md). Warehouse Postgres
+repositories; that is in [`duckdb/`](../duckdb/). Warehouse Postgres
 connections used by models are a different thing, in `service/connections/`.
 
 ## Interface
 
 - [`PostgresCatalogDriver.ts`](PostgresCatalogDriver.ts):
   `PostgresCatalogDriver(url, options)`, with `run`/`all`/`get`,
-  `transaction`, `isUniqueViolation`, `holdStoreLock()`,
+  `transaction`, `isUniqueViolation`, `holdStoreLock()`, `opened()`, `holdsStore`, `onTakenOver`,
   `startHealthPing(intervalMs)`, `readShape()`, `shapeOfFreshStore(create)`,
   `close()`, and `reachability`. Built by `StorageManager`; also by
   `test_helpers/spec_catalog.ts`.
 - [`catalog_health.ts`](catalog_health.ts): `isConnectionFailure(err)` (used by
   `StorageManager` and `service/versions/version_service.ts`),
-  `recordStoreBackend`, `CatalogReachability`, `StoreBackend`.
+  `recordStoreBackend`, `CatalogReachability`.
 - [`numbered_params.ts`](numbered_params.ts) and
   [`postgres_shape.ts`](postgres_shape.ts): used only by the driver.
 
@@ -49,7 +49,10 @@ its last query or ping.
   from either backend. Every session sets `TimeZone=UTC`.
 - **One process per store.** `holdStoreLock()` takes a Postgres advisory lock
   keyed on the schema, on a session held until `close()`. `StorageManager`
-  takes it before migrating.
+  takes it before migrating. From then on every write runs on that session, so
+  none can land after the lock is gone. A lost lock is taken back by the next
+  write or ping. If another process took it meanwhile, this server refuses every
+  write (`StoreLockUnavailableError`) and stays not ready until it is restarted.
 - **Health.** Each statement records whether the server answered.
   `startHealthPing` sends `SELECT 1` on its own interval (5 s by default),
   outside the statement queue. `catalog_health.ts` logs `store_unreachable` /
@@ -64,7 +67,8 @@ its last query or ping.
   ([`postgres_shape.ts`](postgres_shape.ts)), reusing the comparison in
   `duckdb/schema_shape.ts`.
 - **Imports in:** `../catalog_driver`, `../catalog_shape`,
-  `../duckdb/schema_shape`, `logger`, `telemetry`, `service/locks`; `pg`.
+  `../duckdb/schema_shape`, `logger`, `telemetry`,
+  `errors`, `driver_errors`, `service/locks`; `pg`.
 - **Specs.** `catalog_postgres.spec.ts` and `catalog_driver_postgres.spec.ts`
   run against the Postgres server `PUBLISHER_TEST_POSTGRES_URL` names, and are
   skipped when it is unset. `catalog_health.spec.ts` and

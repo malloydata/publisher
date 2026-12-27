@@ -14,8 +14,9 @@ functions: no store access, no domain logic. The records come from
 ## Interface
 
 - [`run.ts`](run.ts):
-   - `toApiRun(run)`: a `Materialization` without `version`, `leaseOwner`,
-     `leaseExpiresAt` and `revision`, which are the server's own bookkeeping.
+   - `toApiRun(run)`: a `Materialization` without `version`, `trigger`, `mode` and
+     `scope`, which go out in `metadata`, and without `leaseOwner`,
+     `leaseExpiresAt` and `revision`, the server's own bookkeeping.
    - `toApiTarget(target)`: a `MaterializationTarget` as the API's
      `MaterializationTarget`, leaving out fields the row holds no value for.
    - Called by `controller/materialization.controller.ts`.
