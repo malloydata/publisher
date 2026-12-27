@@ -223,6 +223,8 @@ test('what a run found is one plain sentence', async () => {
     'Nothing kept: before its change: 17 of 20 right on every try (two tries: 18 and 19); 2 changes tried, not kept: the working questions did not pass more often with it: net was 0 or less; one change tried, not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
     'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
+  assert.match(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, options_unknown: 2, candidates: [] }),
+    /none of the 6 sets of tables scored was predicted to make a query faster, and the time of 2 is not known\.$/)
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,
     candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'predicted' }] }), 'Typical query 1.08 s, slowest 5% 4.17 s; one change proposed.')
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'done']), checks_total: 1, measurements_taken: 2, quality_low: 70, quality_high: 75, quality_right_every: 68, quality_out_of: 82, candidates: [] }), '68 of 82 right on every try (two tries: 70 and 75).')
@@ -2112,6 +2114,36 @@ test('a query reads the forecasts of the newest simulation the run chooses from,
   assert.deepEqual(names([]), [[], []])
   assert.deepEqual(proposedOptions([...hand, ...own]), own)
   assert.deepEqual(proposedOptions(hand), hand)
+})
+
+test('a query is said to get no faster only when no forecast of it, by hand or not, helps or is unknown', async () => {
+  const { canGetFaster, forecastCell, queryForecasts } = await import('./words.js')
+  const row = (simulation_id, option, more = {}) => ({ workflow_run_id: 'w', simulation_id, option, option_source: 'orders', covered: true, before_ms: 2000, predicted_ms: 50, hand_written: simulation_id.endsWith('-hand-tables'), ...more })
+  const none = [row('s', 'fastest', { covered: false }), row('s', 'all', { covered: false })]
+  const unknown = row('s-hand-tables', 'per_day', { option_source: 'per_day', predicted_ms: null })
+  const now = { source_name: 'orders', median_ms: 2000 }
+  const said = (rows, at = now) => canGetFaster(rows, at).join('')
+  // A table written by hand answers it and its time was not forecast.
+  assert.equal(said([unknown, ...none]), 'It could, with a table written by hand: how fast is not known. Build it and measure. None of the sets of tables the simulator proposed is predicted to make it faster. The tables written by hand are over per_day, not orders, the source this query runs on, so the query would have to be rewritten.')
+  assert.equal(forecastCell(unknown), 'Not known')
+  assert.equal(forecastCell(none[0]), '2.00 s → 50 ms')
+  // The same beside a stored table that answers it now.
+  const stored = { ...now, stored_table: 't', median_ms: 300 }
+  assert.equal(said([unknown, ...none], stored), 'It already reads a stored table: 300 ms at the latest replay. A table written by hand could answer it: how fast is not known. Build it and measure. The tables written by hand are over per_day, not orders, the source this query runs on, so the query would have to be rewritten.')
+  assert.match(said(none, stored), /No set of tables of the newest simulation is predicted to make it faster than that/)
+  // The run's own table with no forecast, and a chosen one.
+  const own = row('s', 'all', { predicted_ms: null })
+  assert.equal(said([none[0], own]), 'It could, by how much is not known: with every table it could build. Build it and measure.')
+  assert.match(said([{ ...own, chosen: true }, row('s', 'quick')]), /^Not known with the chosen set of tables: the tables a change chose answer it, and their time was not forecast\. quick is predicted/)
+  assert.match(said([{ ...none[0], chosen: true }, row('s', 'quick')]), /^Not with the chosen set of tables: /)
+  // Nothing helps, and every time is known.
+  assert.equal(said(none), 'Not with any set of tables simulated: none of the 2 sets of tables of the newest simulation builds a table that answers it.')
+  assert.equal(said([...none, row('s-hand-tables', 'x', { predicted_ms: 1900 })]), 'Not with any set of tables simulated: the tables that could answer it are not predicted to make it faster by more than the noise.')
+  assert.equal(said([row('s-hand-tables', 'x', { covered: false })]), 'Not with the tables written by hand: none of them answers it.')
+  assert.match(said([]), /did not store/)
+  // Tables written by hand in two simulations of one run are both read, each as it was last simulated.
+  const two = [row('s2-hand-tables', 'other', { covered: false }), unknown, { ...unknown, simulation_id: 's0-hand-tables' }, ...none]
+  assert.deepEqual(queryForecasts(two).byHand.map((o) => o.simulation_id), ['s-hand-tables'])
 })
 
 test('a query a confirm left out of the comparison is listed with why, from its stored status', () => {

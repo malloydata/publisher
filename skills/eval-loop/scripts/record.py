@@ -7596,21 +7596,69 @@ def build_words(a, st: State) -> str:
             f"--package {model_setting_or(a, 'package', st.get('target') or '<target>')} --wait")
 
 
-def fastest_unchanged(a, st: State) -> bool:
-    """Whether the stored simulation's `fastest` is the model as it is: its
-    row stores no table (kind none), or no table could be proposed (the
-    baseline is its one option)."""
-    rows = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf
-            and o.get("simulation_id") == st.get("simulation_id")]
-    fastest = [o for o in rows if o.get("option") == "fastest"] or (
-        rows if {o.get("option") for o in rows} == {"baseline"} else [])
-    return bool(fastest) and all((o.get("kind") or "none") == "none" for o in fastest)
+def simulated_options(a, st: State) -> tuple[dict | None, list[dict], list[dict]]:
+    """(the option the run's simulation picks, its stored options, those of tables written by hand in this run). The
+    pick is simulate.pick's: `fastest` under objective = "latency", else `cheapest`, or `closest` when no set of
+    tables meets every target. With the simulation's folder gone, it is read from the options' names."""
+    ours = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf]
+    rows = [o for o in ours if o.get("simulation_id") == st.get("simulation_id")]
+    hand = [o for o in ours if propose_rules.hand_written(o.get("simulation_id"))]
+    named = {o.get("option"): o for o in rows}
+    try:
+        import simulate
+        picked = simulate.pick(json.loads((workdir(a) / "simulations" / str(st.get("simulation_id")) / "options.json")
+                                          .read_text()))
+        if picked and picked["option"] in named:
+            return named[picked["option"]], rows, hand
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass    # no folder here, or one with no objective
+    by_name = [named[n] for n in ("fastest", "cheapest", "closest") if n in named]
+    pick = next((o for o in by_name if propose_rules.has_tables(o)), None) or next(iter(by_name), None)
+    return pick or (named.get("baseline") if set(named) == {"baseline"} else None), rows, hand
 
 
-def has_fastest(a, st: State) -> bool:
-    """Whether the stored simulation names an option `fastest` (objective = "latency")."""
-    return any(o.get("option") == "fastest" for o in stored_rows(a, "option")
-               if o.get("workflow_run_id") == st.wf and o.get("simulation_id") == st.get("simulation_id"))
+def option_steps(a, st: State) -> list[str]:
+    """What follows a stored simulation (improve-latency.md, step 3.2). `R end --reason nothing_to_do` is said only
+    when the pick builds no table, and then never without any other option that helps, a table written by hand
+    included (propose_rules.option_help)."""
+    pick, rows, hand = simulated_options(a, st)
+    write = '--title "<what the edit does>" --what "<why this option>"'
+    if pick is None:
+        return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> {write}; no option is named '
+                f'fastest, so set objective = "latency" in [performance] (step 2) and simulate again']
+    name = pick["option"]
+    if propose_rules.has_tables(pick):
+        beyond = beyond_fastest(a, st)
+        after = [f"{beyond}. Do it as a candidate of its own, or say in the reply that it is open"] if beyond else []
+        if name == "fastest":
+            return [f"choose fastest ({IL}, step 3.2): R candidate --option fastest {write}", *after]
+        why = ("the cheapest set of tables that meets every target" if name == "cheapest" else
+               "no set of tables tried meets every target, and this one misses by least")
+        return [f"choose {name}, this simulation's pick ({why}; {IL}, step 3.2): R candidate --option {name} {write}",
+                'for the fastest set instead: objective = "latency" in [performance] (step 2), then simulate again',
+                'to write no table: R end --reason not_worth_a_table --why "<why not>"', *after]
+    fastest = [o for o in rows if o.get("option") == "fastest"]
+    as_is = "fastest" if fastest and not any(map(propose_rules.has_tables, fastest)) else "this simulation's pick"
+    over = next((o.get("infeasible_because") for o in rows if o.get("option") == "baseline"), None)
+    helps = propose_rules.option_help(rows)
+    by_hand = propose_rules.option_help(hand)
+    found, found_by_hand = propose_rules.option_help_words(helps), propose_rules.option_help_words(by_hand)
+    lead = (f"the simulation picked no tables, and the model as it is breaks a limit: {over} ({IL}, step 3.2)" if over
+            else f"the simulation picked no tables ({IL}, step 3.2), but it scored some that may help ({found})" if found
+            else f"{as_is} is the model as it is ({IL}, step 3.2)")
+    steps = [f"{lead}: say why for each table (the simulate report does) and what would change it, then R end "
+             f"--reason nothing_to_do"]
+    if found:
+        one = (helps["faster"] or helps["unknown"])[0]
+        steps.append(f"to write one all the same, or to build it and measure: R candidate --option {one} {write}")
+    if found_by_hand:
+        one = (by_hand["faster"] or by_hand["unknown"])[0]
+        sim = next(o["simulation_id"] for o in reversed(hand) if o["option"] == one)
+        steps.insert(0, f"a table written by hand may help ({found_by_hand}): R candidate --option {one} --simulation "
+                        f"{workdir(a) / 'simulations' / sim} {write}")
+    return [*steps, f"when the report names keys the slow queries share, or a source whose access gate blocks every "
+                    f"table: read {IL}, \"A new source for a shared key\" or \"When an access gate blocks the "
+                    f"tables\", first"]
 
 
 def calibrated(a, c: dict) -> bool:
@@ -7624,8 +7672,8 @@ def latency_steps(a, st: State) -> list[str]:
     (or measure-latency.md) gives, each command whole: the first is the one
     to do, each after it the way on when the first does not apply. A kept
     candidate ends the loop: calibrate, propose it (step 4), then R end with
-    no reason. `R end --reason nothing_to_do` is for a run whose fastest
-    option is the model as it is. A candidate opened after a kept one comes
+    no reason. `R end --reason nothing_to_do` is for a run whose simulation
+    picked no table (option_steps). A candidate opened after a kept one comes
     first until it is decided."""
     begun = (st.get("replaying") or {}).get("label")
     if begun and (run_part_done(run_dir(a, begun)) or run_part_done(run_dir(a, f"{begun}b"))):
@@ -7701,19 +7749,7 @@ def latency_steps(a, st: State) -> list[str]:
         return [f"the options ({IL}, steps 2 and 3.1): the goal and limits in eval.toml [performance], then R exec -- "
                 f"EVAL simulate --set {a.set_dir} --from {base_dir} --count-rows, then R options --simulation "
                 f"{workdir(a) / 'simulations' / ('sim-' + st['baseline_replay'])}"]
-    if fastest_unchanged(a, st):
-        return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
-                f"and what would change it, then R end --reason nothing_to_do",
-                f"when the report names keys the slow queries share, or a source whose access gate blocks every table: "
-                f"read {IL}, \"A new source for a shared key\" or \"When an access gate blocks the tables\", first"]
-    if not has_fastest(a, st):
-        return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
-                f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
-                f'[performance] (step 2) and simulate again']
-    beyond = beyond_fastest(a, st)
-    return [f'choose fastest ({IL}, step 3.2): R candidate --option fastest --title "<what the edit does>" --what '
-            f'"<why this option>"',
-            *([f"{beyond}. Do it as a candidate of its own, or say in the reply that it is open"] if beyond else [])]
+    return option_steps(a, st)
 
 
 LATENCY_NEXT_VERBS = ("begin", "measure", "candidate", "predict", "reject", "options", "exec", "pr")

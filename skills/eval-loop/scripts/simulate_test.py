@@ -3082,6 +3082,42 @@ class MinimumGain(unittest.TestCase):
                                         "s, where an access gate"), said)
         self.assertNotIn("speeds up", said)
 
+    def report_of(self, rows, tables, obj):
+        opts, preds = sim.options(rows, tables, obj, False)
+        return sim.report({"options": opts, "predictions": preds, "objective": obj, "assumptions": []})
+
+    def test_the_report_names_an_option_that_helps_when_it_picked_no_fastest_set(self):
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
+        obj = {**SLOWOBJ, "latency_band": 0.1, "stored_scan_rows_per_second": 64e6}
+        said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
+        self.assertNotIn("fastest is the model as it is", said)
+        self.assertIn("the simulation picked no fastest set of tables, though one is forecast to make a query faster "
+                      "within the limits: materialized-s-all. It picks a table only when", said)
+        # With no gain past the noise band, it is the model as it is.
+        rows = [row("slow", ["x"], ["total"], 2600, 3, source="s")]
+        said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
+        self.assertIn("fastest is the model as it is: no table here is forecast to make a query faster", said)
+
+    def test_the_report_says_the_model_as_it_is_breaks_a_limit(self):
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s"), row("other", ["y"], ["total"], 3000, 3, source="s")]
+        said = self.report_of(rows, [{"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["total"],
+                                      "rows": 5, "build_ms": 1.0}], {**SLOWOBJ, "max_query_ms": 1000.0})
+        self.assertNotIn("fastest is the model as it is", said)
+        self.assertIn("the model as it is breaks a limit: 2 queries still over max_query_ms", said)
+
+    def test_a_query_over_the_limit_names_the_table_left_out_that_answers_it(self):
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
+        _, why = sim.choose(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], {**SLOWOBJ, "max_query_ms": 500.0})
+        self.assertIn("a table left out of the search does: copy of s: large and unmeasured", why)
+        self.assertNotIn("not a table", why)
+
+    def test_an_option_with_an_unknown_time_beside_no_gain_is_not_zero_faster(self):
+        rows = [row("a", ["x"], ["total"], 11, 3), row("b", ["y"], ["total"], 3000, 3, source="s")]
+        tables = [{"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5},
+                  copy_of("s", 160_000_000)]
+        o, _ = sim.score(rows, tables, SLOWOBJ, "all")
+        self.assertEqual((o["covered"], o["cannot_tell"]["queries"], o["faster_queries"]), (2, 1, None))
+
     def test_a_table_earns_by_time_a_day_by_runs_under_the_slow_line_or_by_the_objective(self):
         base = {"feasible": True, "slow_runs_after": 0, "objective_after": 100.0, "saved_ms_per_day": 0.0}
         self.assertFalse(sim.earns({**base, "saved_ms_per_day": 9000.0}, base, SLOWOBJ))

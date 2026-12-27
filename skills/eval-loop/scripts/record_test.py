@@ -2462,6 +2462,54 @@ class LatencyNextStepsTest(ModelRepoBase):
                               "(the simulate report does) and what would change it, then R end --reason nothing_to_do")
         self.said_next(nxt)
 
+    def options_stored(self, name: str, rows: str, objective: str = "") -> str:
+        """Store a simulation of these option rows, and give the whole of what comes next."""
+        sim = self.work / "simulations" / name
+        sim.mkdir(parents=True)
+        (sim / "options.csv").write_text("option,kind,source,covered,faster_queries,feasible\n" + rows)
+        if objective:
+            opts = [{"option": r.split(",")[0]} for r in rows.splitlines()]
+            (sim / "options.json").write_text(json.dumps({"objective": {"objective": objective}, "options": opts}))
+        self.R("options", "--simulation", str(sim))
+        return self.err
+
+    def test_the_pick_under_targets_is_named_and_is_never_nothing_to_do(self):
+        wf, _ = self.to_options()
+        rows = "cheapest,rollup,s,1,1,yes\nbaseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        for name, objective in ((f"sim-l-{wf}-2", "targets"), (f"sim-l-{wf}-2x", "")):   # and with no options.json
+            said = self.options_stored(name, rows, objective)
+            self.assertIn("choose cheapest, this simulation's pick", said)
+            self.assertIn("R candidate --option cheapest", said)
+            self.assertNotIn("nothing_to_do", said)
+            self.assertNotIn("model as it is", said)
+        # The way on it names, for a run that writes no table, is one R end accepts.
+        self.assertIn("R end --reason not_worth_a_table", said)
+        self.R("end", "--reason", "not_worth_a_table", "--why", "two people read it")
+        self.assertEqual([(r["status"], r["reason"]) for r in self.rows("opt_step__") if r["event"] == "ended"
+                          and r["reason"]], [("done", "not_worth_a_table")])
+
+    def test_the_pick_under_targets_is_opened_as_a_candidate(self):
+        wf, _ = self.to_options()
+        self.options_stored(f"sim-l-{wf}-2", "cheapest,rollup,s,1,1,yes\nbaseline,none,,0,0,yes\n", "targets")
+        self.assertEqual(self.R("candidate", "--option", "cheapest", "--title", "t", "--targets", "w0")[0], 0)
+
+    def test_no_table_picked_names_the_ones_that_may_help(self):
+        wf, _ = self.to_options()
+        base = "baseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        said = self.options_stored(f"sim-l-{wf}-2", base + "small,rollup,s,1,1,yes\nbig,materialized,s,1,,yes\n"
+                                                           "dear,rollup,s,1,1,no\n", "latency")
+        self.assertNotIn("is the model as it is", said)
+        self.assertIn("it scored some that may help (forecast to make a query faster within the limits: small; "
+                      "answers a query, how fast is not known: big)", said)
+        self.assertIn("R candidate --option small", said)
+        self.assertNotIn("dear", said.split("# Next:")[1])
+        # None of the run's own helps, and one written by hand answers a query in a time nobody knows.
+        said = self.options_stored(f"sim-l-{wf}-2y", base, "latency")
+        self.assertIn("fastest is the model as it is", said)
+        said = self.options_stored(f"sim-l-{wf}-2y-hand-tables", "baseline,none,,0,0,yes\nper_day,materialized,p,1,,yes\n")
+        self.assertIn("# Next: a table written by hand may help (answers a query, how fast is not known: per_day): "
+                      "R candidate --option per_day --simulation ", said)
+
     def test_a_dropped_candidate_puts_the_model_back_and_replays_the_base_first(self):
         wf, _ = self.to_options()
         self.R("options", "--simulation", str(self.simulation(f"sim-l-{wf}-2")))

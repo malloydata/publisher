@@ -883,7 +883,7 @@ export function runOutcome(w, change = {}) {
   out.push(...candidateCounts(cands))
   if (improved('improve_quality') && !cands.some((c) => c.kind === 'quality') && (base || q)) out.push('no change was tried')
   if (improved('improve_latency') && !cands.some((c) => c.kind === 'latency')) {
-    out.push(!w.options_scored ? 'no set of tables was scored' : !w.options_faster ? `none of the ${plural(w.options_scored, 'set of tables', 'sets of tables')} scored was predicted to make a query faster` : `none of the ${plural(w.options_scored, 'set of tables', 'sets of tables')} scored was chosen`)
+    out.push(!w.options_scored ? 'no set of tables was scored' : !w.options_faster ? `none of the ${plural(w.options_scored, 'set of tables', 'sets of tables')} scored was predicted to make a query faster${w.options_unknown ? `, and the time of ${w.options_unknown} is not known` : ''}` : `none of the ${plural(w.options_scored, 'set of tables', 'sets of tables')} scored was chosen`)
   }
   if (w.questions_sampled && !out.length) out.push(`picked ${plural(w.questions_sampled, 'new question')} from the logs`)
   else if (w.samples && !out.length) out.push('read the logs and picked no new question')
@@ -1514,15 +1514,60 @@ export const proposedOptions = (rows) => { const own = (rows || []).filter((r) =
 /**
  * One query's forecasts (option_rows for_row, the newest simulation first), without the model as it is. `mine`: the
  * newest simulation of the run's own tables, and any set written by hand that a change wrote. `byHand`: the sets
- * written by hand in the same run that no change wrote and that would answer the query, fastest first, a time not forecast last.
+ * written by hand in the same run that no change wrote and that would answer the query, each as it was last simulated,
+ * fastest first, a time not forecast last.
  */
 export function queryForecasts(rows) {
   const all = (rows || []).filter((o) => o.option !== 'baseline')
   const own = (rows || []).filter((o) => !isTrue(o.hand_written))
   const run = (own[0] || (rows || [])[0])?.workflow_run_id
   const hand = all.filter((o) => isTrue(o.hand_written) && o.workflow_run_id === run)
+  const latest = hand.filter((o, i) => hand.findIndex((x) => x.option === o.option) === i)
   return { mine: all.filter((o) => (isTrue(o.hand_written) ? isTrue(o.chosen) && o.workflow_run_id === run : o.simulation_id === own[0]?.simulation_id)),
-    byHand: hand.filter((o) => !isTrue(o.chosen) && isTrue(o.covered) && o.simulation_id === hand[0].simulation_id).sort((a, z) => (a.predicted_ms ?? Infinity) - (z.predicted_ms ?? Infinity) || 0) }
+    byHand: latest.filter((o) => !isTrue(o.chosen) && isTrue(o.covered)).sort(byForecast) }
+}
+/** Forecasts of one query, the fastest first, a time not forecast last. */
+export const byForecast = (a, z) => (a.predicted_ms ?? Infinity) - (z.predicted_ms ?? Infinity) || 0
+/** What one option's forecast says of one query: `faster` (by more than the noise), `same`, `unknown` (a table answers it and its time was not forecast), or null when none of its tables answers it. */
+export const forecastState = (o) => (!o || !isTrue(o.covered) ? null : o.predicted_ms == null ? 'unknown' : noForecastGain(o) ? 'same' : 'faster')
+/** One query's time now and with an option, or that it is not known. */
+export const forecastCell = (o) => secsChange(o.before_ms, o.predicted_ms) ?? (forecastState(o) === 'unknown' ? 'Not known' : '')
+/**
+ * Whether one query can get faster, as [the answer, the rest of the sentence]. It says that no table helps only after it
+ * has read every forecast of `queryForecasts`: the run's own sets and the ones written by hand, and whether each time
+ * is known. `rows` are its option_rows, `now` its newest replay's row, `writer(o)` the name of the change that chose
+ * an option, `kept(o)` whether that change was kept.
+ */
+export function canGetFaster(rows, now = null, writer = () => null, kept = () => false) {
+  if (!(rows || []).length) return ['The simulations so far did not store each query’s predicted time.', '']
+  const { mine, byHand } = queryForecasts(rows)
+  const first = (list, state) => list.filter((o) => forecastState(o) === state).sort(byForecast)[0]
+  const small = (o) => optionWords(o.option).replace(/^[A-Z]/, (x) => x.toLowerCase())
+  const moves = (o) => secsChange(o.before_ms, o.predicted_ms)
+  const by = (o) => writer(o) || 'a change'
+  const buildIt = 'how fast is not known. Build it and measure.'
+  // Two changes may choose the same set: the one that was kept speaks for it.
+  const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(kept(y)) - Number(kept(x)))[0]
+  const state = forecastState(chosen)
+  const best = first(mine, 'faster'), unknown = first(mine, 'unknown'), hand = first(byHand, 'faster'), handUnknown = first(byHand, 'unknown')
+  const over = (o) => {
+    const src = now?.source_name
+    return `The tables written by hand are over ${String(o.option_source ?? '').split(',').join(', ')}${src && !String(o.option_source || '').split(',').includes(src) ? `, not ${src}, the source this query runs on, so the query would have to be rewritten` : ''}.`
+  }
+  const proposed = !mine.length ? '' : unknown ? `How fast it would be with ${small(unknown)} is not known. ` : 'None of the sets of tables the simulator proposed is predicted to make it faster. '
+  if (state === 'faster') return [`Yes: ${moves(chosen)} predicted`, ` with the tables ${by(chosen)} chose.`]
+  if (chosen && best) return state === 'unknown' ? ['Not known with the chosen set of tables', `: the tables ${by(chosen)} chose answer it, and their time was not forecast. ${optionWords(best.option)} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
+    : ['Not with the chosen set of tables', `: no table ${by(chosen)} chose is predicted to make it faster. ${optionWords(best.option)} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
+  if (best) return [`It could: ${moves(best)} predicted`, ` with ${small(best)}, which no change chose.`]
+  if (hand) return [`It could, with tables written by hand: ${moves(hand)} predicted`, `. ${proposed}${over(hand)}`]
+  const might = unknown ? `It could be answered with ${small(unknown)}: ${buildIt}` : handUnknown ? `A table written by hand could answer it: ${buildIt} ${over(handUnknown)}` : ''
+  // A query a stored table already answers is not "not faster": say what answers it now.
+  if (now?.stored_table) return ['It already reads a stored table', `: ${secs(now.median_ms)} at the latest replay. ${might || 'No set of tables of the newest simulation is predicted to make it faster than that by more than the noise.'}`]
+  if (unknown) return ['It could, by how much is not known', `: with ${small(unknown)}. Build it and measure.`]
+  if (handUnknown) return ['It could, with a table written by hand', `: ${buildIt} ${proposed}${over(handUnknown)}`]
+  if (byHand.length || mine.some((o) => isTrue(o.covered))) return ['Not with any set of tables simulated', ': the tables that could answer it are not predicted to make it faster by more than the noise.']
+  if (!mine.length) return rows.some((o) => o.option !== 'baseline') ? ['Not with the tables written by hand', ': none of them answers it.'] : ['The newest simulation scored no set of tables.', '']
+  return ['Not with any set of tables simulated', `: none of the ${plural(mine.length, 'set of tables', 'sets of tables')} of the newest simulation builds a table that answers it.`]
 }
 /**
  * The rows of the newest simulation only, one per source: two simulations of one workflow run share its start time, so
@@ -2025,7 +2070,7 @@ export const liveNow = (r) => [...(r?.live || []), ...(r?.lost || [])]
  * written in the query, and more) shows the simulator's own reason (missed_because) without its code.
  */
 export const SLOW_REASON = {
-  DISTINCT_NOT_IN_GRAIN: 'A distinct count at a grain that drops the field it counts, which no rollup can add up. A stored copy of the source would be just as big, so it would read no faster.',
+  DISTINCT_NOT_IN_GRAIN: 'A distinct count at a grain that drops the field it counts, which no rollup can add up. A stored copy of the source can answer it, and how fast depends on its size.',
   JOINED_FIELD: 'A named view that groups by a joined field, which Publisher answers live.',
   GRAIN_TOO_COARSE: 'A field the rollup does not keep.',
   NOT_A_VIEW: 'A query written out in full. A stored view answers only a call of that view by name, never the same query written out.',

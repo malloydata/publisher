@@ -78,10 +78,12 @@ simulated time as a table's.
       `--server-log <its publisher.log>`, so a source whose collation probe
       failed is forecast live rather than "collation unknown".
    2. **Choose** `fastest`. Do not pick a slower option because it builds
-      less. When `fastest` is the model as it is, say why for each table
+      less. When the simulation picked no table, say why for each table
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
-      person. When the report also names keys the slow queries share, do "A
+      person. When it scored one that helps and did not pick it, or one whose
+      time is not known, `R` names it: open it, or say so in the reply. When
+      the report also names keys the slow queries share, do "A
       new source for a shared key" below before you end; when it names a
       source whose access gate blocks every table, do "When an access gate
       blocks the tables". The report, `R options` and `R end`

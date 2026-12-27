@@ -51,7 +51,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
   countText, triesOf, triesWords, firstAndLatest, comparedPair, setChangeWords, setChangeLine, keptEditLine, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, restsOnWords, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, checkTries, checkLeftOut, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines, noForecastGain } from './words.js'
+  searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, restsOnWords, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, checkTries, checkLeftOut, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines, noForecastGain, canGetFaster, forecastCell, byForecast } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 // Every query's rows, with a change's words added (withWords).
 const kitQuery = (q) => rawQuery(q).then(withWords)
@@ -1751,7 +1751,7 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
           const rows = newestSimulation(all)
           if (!rows.length) return 'No simulation has checked the sources against their targets yet.'
           const met = rows.filter((r) => isTrue(r.meets)).length
-          return ['Each source has two targets: how old its data may be, and how slow its slowest 5% of runs may be. ', b(`${met} of ${plural(rows.length, 'source')} meet both`), isTrue(rows[0].closest) ? '. No set of tables meets every target, so the one that misses by least was chosen.' : '.']
+          return ['Each source has two targets: how old its data may be, and how slow its slowest 5% of runs may be. ', b(`${met} of ${plural(rows.length, 'source')} meet both`), isTrue(rows[0].closest) ? '. No set of tables simulated meets every target, so the one that misses by least was chosen.' : '.']
         },
         draw: ([chosen, every], body) => {
           const rows = newestSimulation(chosen), all = newestSimulation(every)
@@ -1779,7 +1779,7 @@ const latencyTablesPage = detailPage('latency-tables', 'The tables built for the
 const latencyQueriesPage = detailPage('latency-queries', 'Each query before and after the newest stored tables, and where the time goes in the newest replay.', () => blocks(everyQueryBlock(),
       queryTimes(LATEST),
 ))
-const latencySlowPage = detailPage('latency-slow', 'What the newest stored tables left slow, and why no table answers it.', () => blocks(leftSlowBlock()))
+const latencySlowPage = detailPage('latency-slow', 'What the newest stored tables left slow, and why none of them answers it.', () => blocks(leftSlowBlock()))
 /** Each detail page's renderer, by its route (words.js DETAIL_PAGES). */
 const DETAIL_RENDER = { 'quality-questions': qualityQuestionsPage, 'quality-score': qualityScorePage, 'quality-failures': qualityFailuresPage, 'quality-search': qualitySearchPage,
   'latency-workload': latencyWorkloadPage, 'latency-replays': latencyReplaysPage, 'latency-options': latencyOptionsPage, 'latency-tables': latencyTablesPage, 'latency-queries': latencyQueriesPage, 'latency-slow': latencySlowPage }
@@ -2204,7 +2204,7 @@ function runStory(d, w, story) {
   for (const m of arr(d.measurements).filter((x) => x.kind === 'latency')) out.push(h('li', {}, m.role === 'confirm' ? 'Replayed with the change’s tables built' : m.role === 'baseline' ? 'Replayed before any change of this run' : 'Replay', ' (', link('measurement', m.run_id, measurementName(m.run_id)), `): ${latencyWords(m) ?? 'no time recorded'}${m.failed ? `, ${m.failed} of ${m.queries} failed` : ''}. ${bytesSentence(m)}`.trim()))
   if (arr(w.kinds).some((k) => k.kind === 'improve_latency')) {
     out.push(h('li', {}, LATENCY_GOAL))
-    if (w.options_scored) out.push(h('li', {}, `It scored ${plural(w.options_scored, 'set of tables', 'sets of tables')}: ${w.options_faster} predicted to make at least one query faster${w.options_over_budget ? `, ${w.options_over_budget} over the build budget` : ''}. `, link('latency', null, 'The Latency page'), ' lists each with its build time and why it was chosen or not.'))
+    if (w.options_scored) out.push(h('li', {}, `It scored ${plural(w.options_scored, 'set of tables', 'sets of tables')}: ${w.options_faster} predicted to make at least one query faster${w.options_unknown ? `, ${w.options_unknown} whose time is not known` : ''}${w.options_over_budget ? `, ${w.options_over_budget} over the build budget` : ''}. `, link('latency', null, 'The Latency page'), ' lists each with its build time and why it was chosen or not.'))
   }
   // The kept candidate first, marked kept: a reader who opens a run from the Overview and clicks its first candidate
   // lands on the change it kept, not on a try it dropped.
@@ -3182,50 +3182,35 @@ function queryPage(s) {
         what: `For this one query: its forecast time with each set of tables the newest simulation scored. A set covers the query when one of its tables can answer it; otherwise it runs live (raw data), and the row says why. The set a candidate wrote is marked as chosen. An older simulation stored how many queries a set of tables covers and not which ones: for it, the sets of tables over this query’s source are listed instead, and one of them may not cover it.`,
         headline: ([rows, pred]) => {
           if (!rows.length) return null
-          const { mine, byHand } = queryForecasts(pred)
-          const faster = (o) => o && isTrue(o.covered) && o.saves_ms > 0
-          const at = rows.at(-1).source_name
-          const hand = faster(byHand[0]) ? [b(`It could, with tables written by hand: ${secsChange(byHand[0].before_ms, byHand[0].predicted_ms)} predicted`), `. ${mine.length ? 'None of the sets of tables the simulator proposed is predicted to make it faster. ' : ''}The tables written by hand are over ${spaced(byHand[0].option_source)}${at && !String(byHand[0].option_source || '').split(',').includes(at) ? `, not ${at}, the source this query runs on, so the query would have to be rewritten` : ''}.`] : null
-          if (!mine.length && hand) return hand
-          if (!mine.length) return 'The simulations so far did not store each query’s predicted time.'
-          const covering = mine.filter((o) => isTrue(o.covered))
-          // Two changes may choose the same set: the one that was kept speaks for it.
-          const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(/^kept/i.test(writerStatus(y) || '')) - Number(/^kept/i.test(writerStatus(x) || '')))[0]
-          const best = covering.filter(faster).sort((a, z) => a.predicted_ms - z.predicted_ms)[0]
-          if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the tables ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'a change'} chose.`]
-          if (chosen && best) return [b('Not with the chosen set of tables'), `: no table ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'the change'} chose makes it faster. ${optionWords(best.option)} is predicted to take it from ${secs(best.before_ms)} to ${secs(best.predicted_ms)}.`]
-          if (best) return [b(`It could: ${secsChange(best.before_ms, best.predicted_ms)} predicted`), ` with ${optionWords(best.option).replace(/^[A-Z]/, (x) => x.toLowerCase())}, which no change chose.`]
-          if (hand) return hand
-          // A query a stored table already answers is not "not faster": say what answers it now (readthrough T-19).
-          const now = rows.at(-1)
-          if (now?.stored_table) return [b('It already reads a stored table'), `: ${secs(now.median_ms)} at the latest replay. No set of tables simulated is predicted to make it faster than that.`]
-          return [b('Not with any set of tables simulated'), covering.length ? ': the tables that could answer it are not predicted faster than running it live.' : `: none of the ${plural(mine.length, 'set of tables', 'sets of tables')} builds a table that answers it.`]
+          const [yes, rest] = canGetFaster(pred, rows.at(-1), (o) => (o.candidate_id ? shortChange(o.candidate_id) : null), (o) => /^kept/i.test(writerStatus(o) || ''))
+          return rest ? [b(yes), rest] : yes
         },
         draw: ([rows, pred, opts], body) => {
           if (!rows.length) return hide(body)
           const { mine, byHand } = queryForecasts(pred)
           const handPart = byHand.length ? part('With tables written by hand for a simulation, not among the sets the run proposed: its predicted time',
-            plainTable(byHand, [{ label: 'Tables', cell: (o) => h('span', { title: o.option, text: optionWords(o.option) }) }, { label: 'Over these sources', cell: (o) => spaced(o.option_source) }, { label: 'This query, now → predicted', cell: (o) => secsChange(o.before_ms, o.predicted_ms) ?? '' }], { open: (o) => ['option', o.option_key], limit: 12 })) : null
+            plainTable(byHand, [{ label: 'Tables', cell: (o) => h('span', { title: o.option, text: optionWords(o.option) }) }, { label: 'Over these sources', cell: (o) => spaced(o.option_source) }, { label: 'This query, now → predicted', cell: forecastCell }], { open: (o) => ['option', o.option_key], limit: 12 })) : null
           if (!mine.length && handPart) return put(body, handPart)
+          if (!mine.length && pred.length) return put(body, state('None of the tables simulated for this package’s newest run answers this query.'))
           if (!mine.length) {
             const shown = proposedOptions(opts)
             const src = latest(rows)?.source_name
             const over = shown.filter((o) => o.simulation_id === shown[0]?.simulation_id && src && String(o.source || '').split(',').includes(src)).map(optionRow)
             put(body, missing('The simulations of this package are older ones: they stored how many queries a set of tables covers, not which ones, so no query’s predicted time under each set of tables is known.'))
-            if (!over.length) return put(body, state(opts.length ? `No set of tables of the newest simulation builds a table over ${src || 'this query’s source'}, so nothing was predicted to make this query faster.` : 'No set of tables has been simulated for this package yet. An improve-latency run scores sets of tables before it writes one.'))
+            if (!over.length) return put(body, state(opts.length ? `No set of tables of the newest simulation builds a table over ${src || 'this query’s source'}.` : 'No set of tables has been simulated for this package yet. An improve-latency run scores sets of tables before it writes one.'))
             return put(body, h('div', { class: 'options' }, part(`Sets of tables over ${src}, the source it reads (one of them may not cover this query)`, plainTable(over, [{ label: 'Tables', cell: (o) => h('span', { title: o.option, text: optionWords(o.option) }) }, { label: 'What it builds', cell: (o) => o.builds }, { label: 'Queries it covers', cell: (o) => o.covered, num: true },
               { label: 'Typical query of the workload (p50), before → after', cell: (o) => o.p50 }, { label: 'Build time, against the budget', cell: (o) => o.build }, { label: 'Refreshed', cell: (o) => o.refreshed }, { label: 'Chosen or not, and why', cell: (o) => o.outcome }], { open: (o) => ['option', o.key], limit: 10 }))))
           }
           const mark = (o) => (isTrue(o.chosen) && o.candidate_id ? [`${shortChange(o.candidate_id)}’s tables`, ' ', tone('✓ chosen', 'good')] : h('span', { title: o.option, text: optionWords(o.option) }))
           const outcome = (o) => optionOutcome({ ...o, infeasible_because: o.option_infeasible_because }, mine)
-          const covering = mine.filter((o) => isTrue(o.covered)).sort((a, z) => a.predicted_ms - z.predicted_ms)
+          const covering = mine.filter((o) => isTrue(o.covered)).sort(byForecast)
           const not = mine.filter((o) => !isTrue(o.covered))
           const builds = (o) => `${spaced(o.option_kind)}${o.option_source ? ` over ${spaced(o.option_source)}` : ''}`
           body.classList.add('options')
           put(body, h('p', { class: 'lead2__say', text: `From the simulation of ${when(mine[0].simulated_at)}: ${plural(mine.length, 'set of tables', 'sets of tables')}, ${covering.length} with a table that answers this query.` }),
-            part('Sets of tables that cover it: its predicted time with each', covering.length ? plainTable(covering, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'This query, now → predicted', cell: (o) => secsChange(o.before_ms, o.predicted_ms) ?? '' },
+            part('Sets of tables that cover it: its predicted time with each', covering.length ? plainTable(covering, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'This query, now → predicted', cell: forecastCell },
               { label: 'Answered by', cell: (o) => (o.stored_table ? h('span', { title: `Stored table ${o.stored_table}`, text: 'A stored table' }) : 'One of its tables') }, { label: 'Build time, against the budget', cell: (o) => buildWords(o) ?? '' }, { label: 'Refreshed', cell: (o) => cadence(o) ?? '' }, { label: 'Chosen or not, and why', cell: outcome }],
-            { open: (o) => ['option', o.option_key], limit: 12 }) : missing('No set of tables builds a table that can answer this query.')),
+            { open: (o) => ['option', o.option_key], limit: 12 }) : missing('None of these sets of tables builds a table that can answer this query.')),
             handPart,
             not.length ? part('Sets of tables that do not cover it, and why', plainTable(not, [{ label: 'Tables', cell: mark }, { label: 'What it builds', cell: builds }, { label: 'Why no table of it answers this query', cell: (o) => plainReason(notCovered(o)) }], { open: (o) => ['option', o.option_key], limit: 8 })) : null)
         },
