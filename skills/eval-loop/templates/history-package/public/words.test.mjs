@@ -2116,6 +2116,19 @@ test('a query reads the forecasts of the newest simulation the run chooses from,
   assert.deepEqual(proposedOptions(hand), hand)
 })
 
+test('the tables a change wrote are matched by its simulation, not by a name another simulation shares', async () => {
+  const { tablesOf } = await import('./words.js')
+  const own = { simulation_id: 's', option: 'fastest', candidate_id: null }
+  const hand = { simulation_id: 's-hand-tables', option: 'fastest', hand_written: true, candidate_id: 'c2' }
+  const wrote = { option_id: 'fastest', simulation_id: 's-hand-tables' }
+  assert.equal(tablesOf([own, hand], { candidate_id: 'c2', ...wrote }), hand)
+  assert.equal(tablesOf([own, hand], { candidate_id: 'c1', ...wrote }), hand)
+  assert.equal(tablesOf([own], { candidate_id: 'c1', ...wrote }), null)
+  assert.equal(tablesOf([hand, own], { candidate_id: 'c1', option_id: 'fastest' }), own)
+  assert.equal(tablesOf([own], { candidate_id: 'c1' }), null)
+  assert.equal(tablesOf([own], null), null)
+})
+
 test('a query is said to get no faster only when no forecast of it, by hand or not, helps or is unknown', async () => {
   const { canGetFaster, forecastCell, queryForecasts } = await import('./words.js')
   const row = (simulation_id, option, more = {}) => ({ workflow_run_id: 'w', simulation_id, option, option_source: 'orders', covered: true, before_ms: 2000, predicted_ms: 50, hand_written: simulation_id.endsWith('-hand-tables'), ...more })

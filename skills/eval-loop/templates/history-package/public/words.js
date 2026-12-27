@@ -1512,6 +1512,18 @@ function rollupNote(b, notes) {
 /** Option rows without those of tables written by hand (`hand_written`, latency.malloy): the run did not propose them. All of them when there is no other. */
 export const proposedOptions = (rows) => { const own = (rows || []).filter((r) => !isTrue(r.hand_written)); return own.length ? own : rows || [] }
 /**
+ * The set of tables a latency change wrote: the option row that names it, else the one its own row names. Two changes
+ * can write one option and its row names only one of them, and two simulations can each have an option of one name
+ * (`fastest`), so the simulation is matched too. Only a change stored with no simulation is matched by name alone.
+ */
+export function tablesOf(opts, c) {
+  if (!c) return null
+  const all = opts || []
+  const named = (rows) => rows.find((o) => o.option === c.option_id)
+  return all.find((o) => o.candidate_id === c.candidate_id)
+    || (!c.option_id ? null : c.simulation_id ? named(all.filter((o) => o.simulation_id === c.simulation_id)) : named(proposedOptions(all)) || named(all)) || null
+}
+/**
  * One query's forecasts (option_rows for_row, the newest simulation first), without the model as it is. `mine`: the
  * newest simulation of the run's own tables, and any set written by hand that a change wrote. `byHand`: the sets
  * written by hand in the same run that no change wrote and that would answer the query, each as it was last simulated,

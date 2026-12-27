@@ -2391,6 +2391,8 @@ class FactsAsTimePasses(Served):
         self.assertEqual([(r["candidate_id"], r["status"], r["facts_pending"]) for r in got],
                          [(f"{LWF}_c1", "predicted", True)])
         # A record filled over the whole record never says so.
+        self.assertEqual({r["simulation_id"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
+                         {"sim-1"})
         self.assertEqual({r["facts_pending"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
                          {False})
 

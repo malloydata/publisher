@@ -65,7 +65,7 @@ run: observations -> { aggregate: names is count(species_name) }
 
 At 5,000 or fewer, tag the dimension. Over 5,000, use the first of these that fits:
 
-1. **Tag the name where the facts use it, not on the full lookup table.** Each name is on one row of a lookup table, so "the most rows" picks nothing useful there. One bird taxonomy has 17,064 names: the index kept 5,000 and lost a very common bird. Only 919 of the names occur in the sightings, and a dimension on that source indexed them all. Take the tag off the lookup table.
+1. **Tag the name where the facts use it, not on the full lookup table.** Each name is on one row of a lookup table, so "the most rows" picks nothing useful there. One bird taxonomy has 17,064 names: the index kept 5,000 and lost a very common bird. Only 919 of the names occur in the sightings, and a dimension on that source indexed them all. Take the tag off the lookup table, unless people search that source on its own: a search scoped to it finds no values without the tag. Then keep the tag there too, and raise the limit as in 3.
 
    ```malloy
    source: observations is duckdb.table('data/observations.parquet') extend {
@@ -91,7 +91,7 @@ At 5,000 or fewer, tag the dimension. Over 5,000, use the first of these that fi
 
 **One read may take 60 seconds, and all the reads of a build 300 seconds.** A field with four values still reads its whole source, so on a very large table it can run out of time and index nothing. Index a slice, as in 2.
 
-**Check what the index holds.** The server log line "Built the search index" lists, under `report.values`, the dimensions that were `cut` at the limit, `skipped` (not read, with the reason and often the fix) and `failed` (out of time or the server was busy: read again later). A source gated by a given, or that filters on one with no default, is skipped until its values are listed as in 2. Then search for a value you know with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds. Full rules: docs/configuration.md, "Dimension value search".
+**Check what the index holds.** The server log line "Built the search index" lists, under `report.values`, the dimensions that were `cut` at the limit, `skipped` (not read, with the reason and often the fix) and `failed` (out of time or the server was busy: read again later). Listing givens as in 2 gets a skipped source indexed when it filters on a given with no default, or when its only gate is an `#(authorize)` or an `#(access_filter)` of the form `column = $GIVEN`. Any other gated source (a secure given, another kind of filter, a join to a locked source) is never indexed: its values are read when a search asks, with the caller's `givens`, up to 2,000 in no set order. Then search for a value you know with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds. Full rules: docs/configuration.md, "Dimension value search".
 
 ### Writing Doc Strings for Retrieval
 
