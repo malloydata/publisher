@@ -742,7 +742,7 @@ jobs:
   materialization:
     name: Postgres-gated materialization
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 25
+    timeout-minutes: 35 # A passing run took over 20 minutes on 26 December.
     # The materialization specs that skip unless a Postgres is reachable, on a
     # Postgres of their own.
     # Gated like the connections job, so a fork PR skips the whole suite.
