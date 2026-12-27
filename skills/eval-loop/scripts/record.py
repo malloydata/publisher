@@ -1218,7 +1218,7 @@ def show_report(a, st: State) -> dict:
                  "checks": [], "working": {}, "clusters": [],
                  "candidates": [], "waiting_for": [], "budget": budget_line(a, st),
                  "spend": [{"step": label, "usd": usd} for label, usd in spend_by_step(a, st)],
-                 "spent": spend_words(a, st)}
+                 "spent": spend_words(a, st), "proposals": proposal_lines(a, st)}
     base = str(st.get("baseline_check") or "")
     for n, ck in sorted((st.get("checks") or {}).items(), key=lambda x: int(x[0])):
         lines, verdicts = check_lines(a, st, n, ck, splits, per_question=True)
@@ -1476,6 +1476,101 @@ def routes_words(a, r: dict | None) -> str:
     return out
 
 
+def own_repairs(a, wf: str) -> list[str]:
+    """The questions whose golden in the set is this run's own repair: a hold, a retirement or a rename is none."""
+    import set_store
+    try:
+        cases = set_store.read_cases(a.set_dir)
+    except (OSError, ValueError):
+        return []
+    return sorted(c["qid"] for c in cases for n in [(c.get("golden") or {}).get("repair") or {}]
+                  if n.get("workflowRun") == wf and n.get("changed") in ("key", "rubric", "question"))
+
+
+def proposal_lines(a, st: State) -> list[str]:
+    """The goldens nobody approved, for R show and R end: what waits and what the approved set changed since (the
+    pull's note), and what this run itself repaired, which is scored in this run alone."""
+    import set_store
+    out, own = set_store.note_lines(a.set_dir), own_repairs(a, st.get("workflow"))
+    if own and set_store.pull_note(a.set_dir).get("base"):
+        out.append(f"this run repaired {len(own)} golden(s) ({', '.join(own)}): each is a proposal, used in this run "
+                   f"alone. A later run scores the approved golden until a pull request changes it. {set_store.TAKE_IN}")
+    elif own:
+        out.append(f"this run repaired {len(own)} golden(s) ({', '.join(own)}). The set has no approved home "
+                   f"(pull_set.py --base), so later runs score them and nobody approved them in a pull request")
+    return out
+
+
+def pull_again(a, *more: str) -> str:
+    """The command that pulls this set again: over the approved set it was pulled over, from where it is stored."""
+    import config
+    import set_store
+    base, store = set_store.pull_note(a.set_dir).get("base"), local_rows_dir(a)
+    try:
+        cfg = config.load(a.set_dir)
+        url, env = cfg.truth_publisher(), cfg.get("truth", "environment")
+    except (SystemExit, KeyError, OSError, ValueError):
+        url = env = None
+    source = ["--csv", str(store)] if store else ["--publisher", str(url), "--environment", str(env)] if url and env else []
+    words = ["--target", getattr(a, "target", None) or set_target(a.set_dir) or "<target>", "--out", str(a.set_dir),
+             *(["--base", base] if base else []), *source]
+    return " ".join(["python3 pull_set.py", shlex.join(words), *([] if source else ["--publisher <url> --environment <env>"]),
+                     *more])
+
+
+def refuse_taken(a) -> None:
+    """A copy pulled with --take-waiting holds goldens nobody approved: no run measures it."""
+    import set_store
+    taken = set_store.pull_note(a.set_dir).get("taken")
+    if taken:
+        raise Refused(f"the set at {a.set_dir} was pulled with --take-waiting: it holds {len(taken)} proposal(s) nobody "
+                      f"approved ({', '.join(x['qid'] for x in taken)}).",
+                      f"{pull_again(a)}, which scores the approved set; the proposals are scored once their pull "
+                      f"request is merged")
+
+
+def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: list[dict],
+                       repaired: set[str], reviews: list[dict], verdicts: list[dict]) -> None:
+    """A resumed run goes on with the questions and goldens it measured last, told by the hashes its set's rows
+    hold, and its own repairs (`repaired`; pull_set.py --workflow writes that set). `verdicts` are the run's own.
+    Any other set is refused here: R decide would refuse it later, with what the run measured lost."""
+    import set_store
+    from boxes import pin, values
+    refuse_taken(a)
+    last = next((ms for m in sorted(measured, key=lambda r: r.get("started_at") or "", reverse=True) if m.get("set_sha")
+                 for ms in [{r["qid"]: r for r in members if r.get("set_sha") == m["set_sha"]}] if ms), {})
+    rows, cases = set_store.rows_from_set(a.set_dir, target, wf, "", meta=False), set_store.read_cases(a.set_dir)
+    here = member_hashes(rows, cases)
+    held = set_store.read_jsonl(a.set_dir / set_store.NOT_SELECTED)
+    own = {c["qid"] for c in cases + held for x in (c, c.get("golden") or {})
+           if (x.get("repair") or {}).get("workflowRun") == wf}
+    # Its own repair that a person rejected is not one to go on with.
+    off = {g["qid"] for g in rows["golden"] if g["qid"] in own and set_store.effective_status(
+        {**g, "content_sha": here[g["qid"]][1]}, reviews) == "invalid"}
+    # A pull for this run put back the golden before each repair of its own that a person rejected.
+    note = set_store.pull_note(a.set_dir)
+    back = set(note.get("rejected") or []) if note.get("workflow") == wf else set()
+    was = {q: (m["case_sha"], m["golden_sha"] or "") for q, m in last.items()}
+    off |= ({q for q in {*was, *here} if was and here.get(q) != was.get(q)} | repaired) - own - back
+    if off:
+        raise Refused(f"the set at {a.set_dir} is not the one workflow run {wf} measured: {', '.join(sorted(off))} differ(s). "
+                      f"A run keeps the questions and goldens it measured, and its own repairs that no person rejected.",
+                      f"{pull_again(a, '--workflow', wf)}, then the same command")
+    # Storage holds a golden's rows file by its path alone; a verdict's golden_sha covers what was in it.
+    files = []
+    for c in (c for c in cases if (c.get("golden") or {}).get("path") and c["qid"] not in own):
+        scored = {v["golden_sha"] for v in verdicts if v["qid"] == c["qid"] and v.get("golden_sha")}
+        try:
+            same = values.sha(pin.fixed_part_of(a.set_dir, c)) in scored
+        except pin.golden_rows.GoldenRowsError:
+            same = False
+        files += [f"{c['golden']['path']} ({c['qid']})"] if scored and not same else []
+    if files:
+        raise Refused(f"the rows of {len(files)} golden(s) are not the ones workflow run {wf} measured: {', '.join(files)}.",
+                      f"put each file under {a.set_dir} back as it was when the run began (the history of the approved "
+                      f"set's repository has it), then the same command")
+
+
 def cmd_show(a) -> int:
     """R show: the run as the conductor needs it, so it never opens a run
     file. Scores for each group, each working question's verdicts, the
@@ -1498,6 +1593,7 @@ def cmd_show(a) -> int:
         out.append(f"budget: {rep['budget']}")
     if rep.get("spent"):
         out.append(f"spent: {rep['spent']}")
+    out += [f"goldens: {x}" for x in rep["proposals"]]
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
@@ -2062,6 +2158,8 @@ def begin(a) -> int:
         return resume(a)
     if not a.task:
         raise Refused("begin needs --task.", "R begin --task <task> --target <target>")
+    if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+        refuse_taken(a)
     st = State.load(a.out)
     if goes_on(a, st):
         if void_of(a, st):
@@ -2210,7 +2308,8 @@ def set_behind_check(a) -> None:
         cases = set_store.read_cases(a.set_dir)
     except OSError:
         return
-    if not cases:
+    # A set pulled over an approved one is never behind storage: what is stored since waits for a person.
+    if not cases or set_store.pull_note(a.set_dir).get("base"):
         return
     target = a.target or set_target(a.set_dir)
     if local_rows_dir(a) is None:
@@ -2234,8 +2333,8 @@ def set_behind_check(a) -> None:
         return
     raise Refused(f"the set at {a.set_dir} is behind the stored rows for {len(late)} question(s): "
                   f"{'; '.join(said)}. A run on it scores against keys storage has replaced.",
-                  f"pull the set again (python3 pull_set.py --target {target} --out {a.set_dir} --csv <the "
-                  f"stored rows> or --publisher <url> --environment <env>), or run anyway with "
+                  f"pull the set again ({pull_again(a)}; with --base <folder> when a repository holds the approved "
+                  f"set), or run anyway with "
                   f"R begin ... --stale-set \"<why this run uses the older set>\"")
 
 
@@ -2699,6 +2798,12 @@ def resume(a) -> int:
         or set_target(a.set_dir)
     if not target:
         raise Refused(f"cannot tell the target of {wf}.", "pass --target <target>")
+    if any(TASK_KIND.get(r.get("task")) in QUALITY_TASK_KINDS for r in R["step"]):
+        refuse_another_set(a, wf, target, R["measurement"], record_io.read_rows(rows_dir, "set_member", target=target),
+                           {r["qid"] for r in R["golden"] if r.get("status") == "repaired"},
+                           record_io.read_rows(rows_dir, "review", target=target),
+                           [v for v in record_io.read_rows(rows_dir, "verdict", target=target)
+                            if v.get("measurement_id") in {m["measurement_id"] for m in R["measurement"]}])
     # Every decision is written by one function now (boxes/store.Store.write_decision), and a resume reads
     # what that writer stores: the rule that decided, its version, the round, an undecided confirm check.
     # An older record is never converted: start a new one.
@@ -2871,7 +2976,7 @@ def resume(a) -> int:
         st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
     rebuild_candidates(st, R, events)
     restore_copies(st, R["run_copy"])
-    restore_spend(st, R["spend"], R["candidate"])
+    restore_spend(a, st, R["spend"], R["candidate"], R["measurement"])
     if kind == "latency":
         rebuild_replays(st, R, events, voided)
     # A confirm check measured before a later candidate's check confirms
@@ -2897,7 +3002,7 @@ def resume(a) -> int:
     newest: dict[str, dict] = {}
     for r in sorted(R["golden"], key=lambda r: int(r.get("revision") or 0)):
         newest[r["qid"]] = r
-    repaired = sorted({r["qid"] for r in R["golden"] if r.get("status") == "repaired"})
+    repaired = sorted({r["qid"] for r in R["golden"] if r.get("status") == "repaired"} | {*own_repairs(a, wf)})
     if repaired:
         st.update(repaired=repaired, repair_n=len(repaired))
     held = sorted(q for q, r in newest.items() if r.get("status") == "needs_review")
@@ -2964,6 +3069,14 @@ def resume(a) -> int:
               f"check, the golden agent's routes and any agent call cost is not in its spend; and R cannot tell "
               f"which model's files it keeps (a latency run's kept-model guard says nothing).", file=sys.stderr)
     st.save()
+    # What a run ran with is every version that worked on it, in order: the machine that goes on may have another.
+    import ledger
+    ran = {"agents_version": a.agents_version,
+           "harness_commit": (ledger.skills_git_sha(HERE.parent.parent) or "").removesuffix("-dirty")}
+    more = {k: ", ".join(x for x in (wfrow.get(k), v) if x) for k, v in ran.items()
+            if v and v not in (wfrow.get(k) or "").split(", ")}
+    if more:
+        write_workflow_row(a, st, more)
     summary = {"workflow": wf, "target": target, "next_seq": st["seq"], "open_step": st.get("step"),
                "baseline_check": st.get("baseline_check"), "baseline_replay": st.get("baseline_replay"),
                "checks": {n: c["verdict"] for n, c in st["checks"].items()},
@@ -3381,6 +3494,23 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
           f"by hand; its diff is stored with the change", file=sys.stderr)
 
 
+def definitions_first(a, st: State) -> None:
+    """Refuse the first R end of a finished quality run that left a term nobody defined and never ran R
+    definitions: it needs the open step. The same R end again ends the run without them. R definitions refuses
+    while a candidate is open, so it is not named then: R end settles the candidate."""
+    if a.status != "done" or st["step"]["task"] != "improve-quality" or st.get("definitions") or st.open_candidate() \
+            or st.get("definitions_named") or not st.get("baseline_check") or not model_repo(a):
+        return
+    import definitions
+    n = len(definitions.terms_of(sys.modules[__name__], a, st))
+    if n:
+        st["definitions_named"] = True
+        st.save()
+        raise Refused(f"{n} term(s) of this run have no definition, and R definitions comes before R end: it works "
+                      f"in the open step.", "R definitions (one agent call), then R end; or the same R end again, to "
+                                            "end the run without them")
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -3391,6 +3521,7 @@ def cmd_end(a) -> int:
                       f"(at most 40 characters) or 'exit N'.",
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
+    definitions_first(a, st)
     held = sorted(st.get("held") or [])
     # Audited before the step is written, so a golden read is recorded on the
     # step itself: a run with no candidate has no candidate event to carry it,
@@ -3441,6 +3572,8 @@ def cmd_end(a) -> int:
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     if beyond:
         print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
+    for line in proposal_lines(a, st) if step["task"] in ("improve-quality", "measure-quality") else []:
+        print(f"# goldens: {line}", file=sys.stderr)
     # The numbers the run is read by, at its start and at its end: right answers, and search.
     if step["task"] == "improve-quality":
         untried = held_untried_words(a, st)
@@ -5207,6 +5340,15 @@ def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
     return out
 
 
+def member_hashes(rows: dict[str, list[dict]], cases) -> dict[str, tuple[str, str]]:
+    """{qid: (its case's hash, its golden's or "")} of a set, from its rows (rows_from_set) and cases. A set pulled
+    from storage names the stored rows' hashes; a set written here has its hashes computed as check_row will."""
+    by, goldens = {c["qid"]: c for c in cases}, {g["qid"]: g for g in rows["golden"]}
+    return {r["qid"]: (by[r["qid"]].get("caseSha") or content_sha(r),
+                       (by[r["qid"]].get("goldenSha") or content_sha(goldens[r["qid"]])) if r["qid"] in goldens else "")
+            for r in rows["case"]}
+
+
 def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     """qid -> the set_member row of the set a quality run measured. The
     first time this workflow run sees a set hash it stores that version: a
@@ -5227,17 +5369,10 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     target, at = st["target"], now()
     rows = set_store.rows_from_set(a.set_dir, target, st.wf, at, meta=False)
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
-    # A set pulled from storage names the stored rows' hashes; a set written
-    # here has its hashes computed as check_row will.
-    members: dict[str, dict] = {}
-    for r in rows["case"]:
-        c = cases.get(r["qid"]) or {}
-        members[r["qid"]] = {**base_row(st), "set_sha": sha, "qid": r["qid"], "split": r.get("split") or "",
-                             "state": r.get("state") or "selected",
-                             "case_sha": c.get("caseSha") or content_sha(r), "golden_sha": ""}
-    for g in rows["golden"]:
-        c = cases.get(g["qid"]) or {}
-        members[g["qid"]]["golden_sha"] = c.get("goldenSha") or content_sha(g)
+    shas = member_hashes(rows, cases.values())
+    members = {r["qid"]: {**base_row(st), "set_sha": sha, "qid": r["qid"], "split": r.get("split") or "",
+                          "state": r.get("state") or "selected", "case_sha": shas[r["qid"]][0],
+                          "golden_sha": shas[r["qid"]][1]} for r in rows["case"]}
     seen = list(st.get("sets_seen") or [])
     if sha in seen:
         return members
@@ -5880,7 +6015,7 @@ RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 COPY_OF = re.compile(r"^(?P<src>.+?)(?:-(?:cl|rp|ro|rq)\d+)+$")
 
 
-def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
+def calls_in(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
     """Each paid call a run's events hold: ("answer" or "judge", what tells it from every other call, its
     dollars, how many of them are an estimate). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
     question, try, cost and the judge's own words. A copy of a run holds the same events, so its calls
@@ -5906,27 +6041,35 @@ def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
     return out
 
 
-def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[float] | None = None
-              ) -> tuple[float, float, int]:
-    """(answerer dollars, judge dollars, answers) a run paid for, from its own events.
+def charged_calls(run: pathlib.Path, counted: dict | None = None) -> list[tuple[str, tuple, float, float]]:
+    """The calls of a run's events (calls_in) that are charged to it.
 
     `counted` makes a sum over several runs count each paid call once (paid run 9, item 5: a run copied
     by R repair --clear was added to the spend again, $12.69 of $39.41). It holds the calls already
     charged, each with the runs it was charged to: a call is charged once to a run and its copies
     (COPY_OF), and a copy is never charged a call any run was charged before. So a copy adds only what
     was paid to make it: nothing for a cleared doubt, the new judgements of a run judged again. Give the
-    runs that are not copies first. With no `counted`, the run's own events are summed as they are.
-    `guessed` is given, for each call charged, how many of its dollars are an estimate."""
+    runs that are not copies first. With no `counted`, every call of the run's own events is."""
     m = COPY_OF.match(run.name)
     root = m["src"] if m else run.name
-    ans = judge = 0.0
-    n = 0
-    for kind, mark, usd, guess in charged_calls(run):
+    out = []
+    for call in calls_in(run):
         if counted is not None:
-            by = counted.setdefault((kind, mark), set())
+            by = counted.setdefault(call[:2], set())
             if root in by or (m and by):
                 continue
             by.add(root)
+        out.append(call)
+    return out
+
+
+def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[float] | None = None
+              ) -> tuple[float, float, int]:
+    """(answerer dollars, judge dollars, answers) a run paid for (charged_calls). `guessed` is given, for
+    each call charged, how many of its dollars are an estimate."""
+    ans = judge = 0.0
+    n = 0
+    for kind, _, usd, guess in charged_calls(run, counted):
         if guessed is not None:
             guessed.append(guess)
         if kind == "answer":
@@ -5966,14 +6109,22 @@ def flips_spent(run: pathlib.Path) -> float:
     return float((flip_triage.read_cost(run) or {}).get("cost_usd") or 0)
 
 
-def diagnose_spent(run: pathlib.Path) -> float:
+def diagnose_spent(run: pathlib.Path, counted: dict | None = None) -> float:
     """What diagnosing a run cost: diagnose.py appends one `diagnoser` event,
-    with its spend, to the run's findings each time it is called."""
+    with its spend, to the run's findings each time it is called. A copy of the run holds the same events:
+    `counted` charges each once (charged_calls)."""
     import ledger
+    usd = 0.0
     try:
-        return sum(float(e.get("cost_usd") or 0) for e in ledger.read_findings(run) if e.get("kind") == "diagnoser")
+        for e in ledger.read_findings(run):
+            mark = ("diagnosis", (e.get("at"), e.get("cost_usd")))
+            if e.get("kind") == "diagnoser" and mark not in (counted or {}):
+                usd += float(e.get("cost_usd") or 0)
+                if counted is not None:
+                    counted[mark] = {run.name}
     except (OSError, ValueError):
-        return 0.0
+        pass
+    return usd
 
 
 def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tuple[str, float]]:
@@ -5989,12 +6140,14 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     run again. Each paid call is counted once: a run
     R copied (R repair --clear, a run judged again) adds only what was paid
     to make the copy (run_costs). spent_usd is the sum, so the budget and
-    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'."""
+    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'.
+    A run measured before a resume, on a machine whose folders are not here, counts by its `spend` rows
+    (spent_away)."""
     import read_model
     out: list[tuple[str, float]] = []
     add = lambda label, usd: out.append((label, round(float(usd), 4))) if usd and usd > 0 else None  # noqa: E731
-    add("the model reading", sum(float(n.get("cost_usd") or 0)
-                                 for n in read_model.read_in(a.out, st.get("workflow"))))
+    add("the model reading", sum(float(n.get("cost_usd") or 0) for n in read_model.read_in(a.out, st.get("workflow")))
+        + spent_away(a, st).get("", {}).get("model_reading", (0.0,))[0])
     runs = workdir(a) / "runs"
     mine = {}
     if runs.is_dir() and st.get("workflow"):
@@ -6004,15 +6157,23 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     counted: dict = {}  # each paid call, charged once (run_costs)
 
     flips = [0.0]  # what the flip classifier cost for the runs last summed (flips_spent)
+    away = spent_away(a, st)
 
     def cost(labels: list[str]) -> tuple[float, float, float]:
         ans = judge = diag = 0.0
         flips[0] = 0.0
+        # A copy is charged what was paid to make it, and the run it copies the rest: both are its check's.
+        for lab in dict.fromkeys(x for y in labels for x in (y, (COPY_OF.match(y) or {"src": y})["src"])):
+            got = away.pop(lab, {})
+            x, j, d, f = (got.get(k, (0.0, 0.0)) for k in RUN_SPEND)
+            ans, judge, diag, flips[0] = ans + x[0], judge + j[0], diag + d[0], flips[0] + f[0]
+            if guessed is not None:
+                guessed.append(sum(v[1] for v in got.values()))
         for lab in labels:
             if lab in mine and lab not in seen:
                 seen.add(lab)
                 x, j, _ = run_costs(mine[lab], counted, guessed)
-                ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab])
+                ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab], counted)
                 flips[0] += flips_spent(mine[lab])
         return ans, judge, diag
     cands = {int(k): c for k, c in st.cands().items()}
@@ -6044,7 +6205,7 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     add(f"check {p.get('n')}, half measured: answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
     # Every other run folder of this workflow: the runs that are not copies first, so a copy is charged
     # only what was paid to make it. A copy that cost nothing adds no line.
-    ans, judge, diag = cost(sorted(mine, key=lambda lab: (bool(COPY_OF.match(lab)), lab)))
+    ans, judge, diag = cost(sorted({*mine, *away} - {""}, key=lambda lab: (bool(COPY_OF.match(lab)), lab)))
     add(f"other runs of this workflow (judged or answered again, or abandoned; a copy counts only what was "
         f"paid to make it): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
     add("the flip classifier of those runs", flips[0])
@@ -6073,10 +6234,11 @@ def spend_words(a, st: State) -> str:
     guessed: list[float] = []
     steps = spend_by_step(a, st, guessed)
     if not steps:
-        return ""
+        return unstored_words(st)
     estimated = float(st.get("estimated_usd") or 0) + sum(guessed)
     return (f"${sum(u for _, u in steps):.2f} so far, by step, from what the scripts stored: "
             + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps)
+            + (f". {unstored_words(st)}" if unstored_words(st) else "")
             + (f". ${estimated:.2f} of it is an estimate, for agent calls that reported no cost and "
                f"may have been billed" if round(estimated, 2) else ""))
 
@@ -6091,7 +6253,85 @@ def budget_line(a, st: State) -> str:
     if not b:
         return ""
     sp = spent_usd(a, st)
-    return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left"
+    return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left" + (
+        f". {unstored_words(st)}" if unstored_words(st) else "")
+
+
+# What a run's own folder holds the cost of (the other kinds of spend are charged as they are paid: spend).
+RUN_SPEND = ("answers", "judging", "diagnosis", "flip_classifier")
+
+
+def folder_spend(a, st: State) -> dict[str, list[float]]:
+    """What the folders on this machine say this workflow run paid: {"<what>|<run>": [dollars, how many are an
+    estimate]}. A run set aside and run again (`<run>-<k>`) is charged to its run, and a copy only what was
+    paid to make it (run_costs). The model reading names no run."""
+    import read_model
+    read = sum(float(n.get("cost_usd") or 0) for n in read_model.read_in(a.out, st.wf))
+    out = {"model_reading|": [read, 0.0]} if read else {}
+    dirs = [(re.sub(r"-\d+$", "", d.name) if aside else d.name, d) for name, aside in (("runs", 0), ("set-aside", 1))
+            if (workdir(a) / name).is_dir() for d in sorted((workdir(a) / name).iterdir()) if d.is_dir()]
+    counted: dict = {}
+    for run, d in sorted(dirs, key=lambda x: (bool(COPY_OF.match(x[0])), x[0])):
+        if (RUN_LABEL.match(run) or {"wf": ""})["wf"] != st.wf:
+            continue
+        for kind, _, usd, guess in charged_calls(d, counted):
+            t = out.setdefault(f"{'answers' if kind == 'answer' else 'judging'}|{run}", [0.0, 0.0])
+            t[0], t[1] = t[0] + usd, t[1] + guess
+        for what, usd in (("diagnosis", diagnose_spent(d, counted)), ("flip_classifier", flips_spent(d))):
+            out.setdefault(f"{what}|{run}", [0.0, 0.0])[0] += usd
+    return {k: v for k, v in out.items() if v[0]}
+
+
+def new_spend(st: State, here: dict[str, list[float]]):
+    """What the run's folders (`here`, folder_spend) hold beyond what was stored: (key, its total stored, how much of
+    the folder that total holds) for each, the last updated here. `folder_spend` keeps both by key. A folder first
+    seen after a resume that holds just what was stored is that run's own, copied here (eval.py pull)."""
+    for k, now_ in here.items():
+        total, seen = st.setdefault("folder_spend", {}).setdefault(k, [[0.0, 0.0], [0.0, 0.0]])
+        if not seen[0] and abs(total[0] - now_[0]) < 0.0001:
+            seen[:] = now_
+        if now_[0] - seen[0] >= 0.0001:
+            yield k, total, seen
+
+
+def store_folder_spend(a) -> None:
+    """Write as `spend` rows what the run's folders say it paid since the last time: a resume on another machine
+    has the rows and not the folders. Every command of R that works on the run does it as it ends, whatever it
+    came to, so its own cost is stored with what it measured; R flush and R push first, to load it."""
+    st = State.load(a.out)
+    if not st.get("workflow"):
+        return
+    here, rows = folder_spend(a, st), []
+    for k, total, seen in new_spend(st, here):
+        what, run = k.split("|", 1)
+        more = [round(max(x - y, 0), 4) for x, y in zip(here[k], seen)]
+        total[:], seen[:] = [round(x + y, 4) for x, y in zip(total, more)], [round(x, 4) for x in here[k]]
+        rows.append({**base_row(st), "n": st.take("spend_n"), "what": what, "run_id": run or None,
+                     "usd": more[0], "estimated_usd": more[1], "at": now()})
+    if rows:
+        record_io.write(a.out, "spend", f"{st.wf}_sp{rows[-1]['n']}{resumed_tag(st)}", rows)
+        st.save()
+
+
+def spent_away(a, st: State) -> dict[str, dict[str, tuple[float, float]]]:
+    """What the run paid that no folder here holds, by run and kind: the stored total less what the folder here
+    had in it. A run measured in part on one machine and again on another was paid for twice."""
+    here = folder_spend(a, st) if st.get("folder_spend") else {}
+    list(new_spend(st, here))
+    out: dict[str, dict[str, tuple[float, float]]] = {}
+    for k, (total, seen) in (st.get("folder_spend") or {}).items():
+        away = [round(x - min(y, z), 4) for x, y, z in zip(total, seen, here.get(k, [0.0, 0.0]))]
+        if away[0] >= 0.0001:
+            out.setdefault(k.split("|", 1)[1], {})[k.split("|", 1)[0]] = (away[0], max(away[1], 0.0))
+    return out
+
+
+def unstored_words(st: State) -> str:
+    """The runs measured before a resume whose cost no row holds: the spend is then more than it says."""
+    runs = st.get("spend_unstored") or []
+    return (f"The spend shown is less than what was paid: the record holds no cost for {len(runs)} run(s) measured before the "
+            f"resume ({', '.join(runs)}), so their answers, judging and diagnosis are not in it, and a budget is "
+            f"held to what is") if runs else ""
 
 
 def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
@@ -6119,21 +6359,27 @@ def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     st.save()
 
 
-def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
-    """Add up again, on resume, what the run paid for that no run folder holds (its `spend` rows), and
-    give each candidate back the routes the golden agent wrote for it and what they cost."""
+def restore_spend(a, st: State, rows: list[dict], candidates: list[dict], measured: list[dict]) -> None:
+    """Add up again, on resume, what the run paid for (its `spend` rows): what a run's folder holds the cost
+    of apart (`folder_spend`, each total with how much of it the folder here holds), with the `measured` answer runs
+    neither knows a cost of. And give each candidate back the routes the golden agent wrote for it and what they cost."""
     by_id = {c["id"]: c for c in st.cands().values()}
     routes: dict[str, float] = {}
+    of_folders: dict[str, list[float]] = {}
     for r in rows:
         try:
             usd = float(r.get("usd") or 0)
         except ValueError:
             continue
+        st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
+        if r.get("what") in (*RUN_SPEND, "model_reading"):
+            t = of_folders.setdefault(f"{r['what']}|{r.get('run_id') or ''}", [0.0, 0.0])
+            t[:] = [round(t[0] + usd, 4), round(t[1] + float(r.get("estimated_usd") or 0), 4)]
+            continue
         key = spend_key(r.get("what") or "", r.get("candidate_id"))
         st[key] = round(float(st.get(key) or 0) + usd, 4)
         if float(r.get("estimated_usd") or 0):
             st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + float(r["estimated_usd"]), 4)
-        st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
         if r.get("what") == "golden_routes" and r.get("candidate_id"):
             routes[r["candidate_id"]] = routes.get(r["candidate_id"], 0.0) + usd
     for r in candidates:
@@ -6142,6 +6388,17 @@ def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
         if c is not None and (written or routes.get(c["id"])):
             c["routes"] = {"asked": written, "written": dict.fromkeys(written, True), "not_written": [],
                            "cost_usd": round(routes.get(c["id"], 0.0), 4)}
+
+
+    # The total never falls: a folder here holds at most what was stored of it, and more is new spend.
+    here = folder_spend(a, st)
+    st["folder_spend"] = {k: [v, [min(x, y) for x, y in zip(v, here.get(k, [0.0, 0.0]))]] for k, v in of_folders.items()}
+    st["spend_unstored"] = sorted({r["run_id"] for r in measured if RUN_LABEL.match(r["run_id"])
+                                   and not COPY_OF.match(r["run_id"])
+                                   and f"answers|{r['run_id']}" not in of_folders
+                                   and not (workdir(a) / "runs" / r["run_id"]).is_dir()})
+    if st["spend_unstored"]:
+        print(f"# {unstored_words(st)}.", file=sys.stderr)
 
 
 def budget_refusal(a, st: State, need: float, what: str) -> None:
@@ -7063,10 +7320,12 @@ def build_words(a, st: State) -> str:
 
 def fastest_unchanged(a, st: State) -> bool:
     """Whether the stored simulation's `fastest` is the model as it is: its
-    row stores no table (kind none)."""
+    row stores no table (kind none), or no table could be proposed (the
+    baseline is its one option)."""
     rows = [o for o in stored_rows(a, "option") if o.get("workflow_run_id") == st.wf
             and o.get("simulation_id") == st.get("simulation_id")]
-    fastest = [o for o in rows if o.get("option") == "fastest"]
+    fastest = [o for o in rows if o.get("option") == "fastest"] or (
+        rows if {o.get("option") for o in rows} == {"baseline"} else [])
     return bool(fastest) and all((o.get("kind") or "none") == "none" for o in fastest)
 
 
@@ -7167,8 +7426,8 @@ def latency_steps(a, st: State) -> list[str]:
     if fastest_unchanged(a, st):
         return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
                 f"and what would change it, then R end --reason nothing_to_do",
-                f"when the report names keys the slow queries share: propose a new source first ({IL}, \"A new source "
-                f"for a shared key\")"]
+                f"when the report names keys the slow queries share, or a source whose access gate blocks every table: "
+                f"read {IL}, \"A new source for a shared key\" or \"When an access gate blocks the tables\", first"]
     if not has_fastest(a, st):
         return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
                 f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
@@ -8830,6 +9089,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     label = replay_label(a, st, role, cid, workload, extra)
     base = None
     if role == "confirm":
+        if mine:
+            gated_model_check(a, st)
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
             option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
@@ -9133,8 +9394,9 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
             parts.append(head + "The source inherits a filter (a where:) declared on a source that the "
                          "queried model cannot reach. Follow the source's `extend` chain, and any source "
                          "it is a query of, to the file whose source declares that where:, and add a bare "
-                         "import of that file to the model path the workload queries. Then open a new "
-                         "candidate with the same tables and the same option, build, and confirm again "
+                         "import of that file to the model path the workload queries (in a package with an "
+                         "access gate a person writes that: suggest it, and take out only a table this edit added). "
+                         "Then open a new candidate with the same tables and the same option, build, and confirm again "
                          "(improve-latency.md, step 4).")
         elif reason in INHERITED_FILTER_ADVICE:
             parts.append(head + INHERITED_FILTER_ADVICE[reason])
@@ -10553,6 +10815,7 @@ def cmd_candidate(a) -> int:
                           + (f" ({st.get('simulation_id')}: {', '.join(known[:12])})" if known else
                              ": none is stored yet") + ".",
                           "R options --simulation <its folder>, then name one of its options in --option")
+        gated_model_check(a, st)
         repo = model_repo(a)
         option_checks(a, st, a.option, getattr(a, "base_tree", None) or (repo_point(repo)["commit"] if repo else None),
                       finished=False)
@@ -11467,6 +11730,21 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
                       f"annotation's (`materialized` for a source, `answer` for a view or query, `extract`), then "
                       f"R exec -- EVAL simulate --set {a.set_dir} --from <base replay> --tables <file> and "
                       f"R options --simulation <its folder>")
+
+
+def gated_model_check(a, st: State) -> None:
+    """In a package with an access gate, a latency edit adds table annotations only (access_gates.refusal). It is read
+    against the model this run keeps, so an edit made before R candidate is seen too."""
+    import access_gates
+    repo, tree = model_repo(a), kept_tree(st)[0]
+    if not repo:
+        return
+    if tree:
+        model_text.revive(pathlib.Path(a.out), repo, tree)
+    why = access_gates.refusal(read_at(repo, tree, access_gates.model_files) if tree else None,
+                               access_gates.model_files(pathlib.Path(repo)))
+    if why:
+        raise Refused(*why.split(" Fix: ", 1))
 
 
 def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
@@ -13289,6 +13567,7 @@ def cmd_predict(a) -> int:
     oc = st.open_candidate()
     if not oc or oc[1].get("kind") != "latency":
         raise Refused("no open latency candidate.", "R candidate --option ... first")
+    gated_model_check(a, st)
     if a.dry_run == "serves" and oc[1].get("option"):
         # The edit is finished: a table the option did not cost is said now, not after the build.
         option_checks(a, st, oc[1]["option"], oc[1].get("base_tree") or oc[1].get("base_commit"), finished=True)
@@ -14505,7 +14784,8 @@ def cmd_review(a) -> int:
             wrong.append(f"{q} waits for a person: accepting it is {golden_rules.REPAIR_ACTS[acts[q]].lower()}, "
                          f"which the review agent may not sign")
     if wrong:
-        raise Refused("; ".join(wrong) + ".", "pull the set again (pull_set.py) and name questions it lists; "
+        again = pull_again(a, *(["--take-waiting"] if set_store.pull_note(a.set_dir).get("base") else []))
+        raise Refused("; ".join(wrong) + ".", f"pull the set again ({again}) and name questions it lists; "
                       "the app's Keys to review page lists the goldens that wait")
     wf, at = st.wf, now()
     n = st.take("review_n")
@@ -14527,6 +14807,11 @@ def cmd_review(a) -> int:
                                                                     int(src[q].get("caseRevision") or 1))},
                            target, wf, at, state=state)
         for state, qids, src in (("retired", retire, measured), ("selected", select, held)) for q in qids])
+    # Over an approved set, a review settles what storage holds: the pull matches it by the golden's hash.
+    if unheld := [q for q in accept + reject if set_store.pull_note(a.set_dir).get("base")
+                  and not measured[q].get("goldenSha")]:
+        print(f"# note: storage has never held the golden of {', '.join(unheld)}, so the review of it changes nothing. "
+              f"Change its status in the approved set, by a pull request.", file=sys.stderr)
     print(f"# {target}: {len(accept)} accepted, {len(reject)} rejected, {len(retire)} retired, "
           f"{len(select)} selected again. Load the CSVs, then pull the set again.", file=sys.stderr)
     return 0
@@ -15048,7 +15333,7 @@ def cmd_repair(a) -> int:
     cases = set_store.read_cases(a.set_dir)
     old = next((c for c in cases if c.get("qid") == a.qid), None)
     if old is None:
-        raise Refused(f"{a.qid} is not a measured question of {a.set_dir}.", "pull the set again (pull_set.py)")
+        raise Refused(f"{a.qid} is not a measured question of {a.set_dir}.", "name a question of its cases.jsonl")
     g0 = old.get("golden") or {}
     held = bool((g0.get("repair") or {}).get("held"))
     if a.decide and not held:
@@ -15756,8 +16041,8 @@ def miss_code(why: str | None) -> str | None:
 
 
 def beyond_fastest(a, st: State, folder: pathlib.Path | None = None) -> str:
-    """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster
-    (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
+    """What the run's simulation says to read beside `fastest`: a key more of the slow runs share than it makes faster,
+    or a source an access gate allows no table over (simulate.beyond_fastest). Empty when it says nothing, or its folder is gone."""
     try:
         folder = folder or workdir(a) / "simulations" / str(st["simulation_id"])
         sim = json.loads((folder / "options.json").read_text())
@@ -16795,6 +17080,8 @@ def run_verb(a) -> int:
         check_lock(a)
     if a.command in AUDIT_FIRST:
         audit_first(a)
+    if a.command in ("push", "flush"):
+        store_folder_spend(a)
     before = written_count(pathlib.Path(a.out))
     crashed = False
     from boxes import store as box_store
@@ -16813,6 +17100,10 @@ def run_verb(a) -> int:
             record_crash(a, exc)
         raise
     finally:
+        if a.command not in LOCK_FREE:
+            # A crash is the error to show, not a second one from here.
+            with contextlib.suppress(*((Exception, SystemExit) if crashed else ())):
+                store_folder_spend(a)
         # A command that stored rows writes the facts they changed (write_facts), even when it then refused.
         if (a.command != "end" or crashed) and written_count(pathlib.Path(a.out)) > before:
             write_facts(a)

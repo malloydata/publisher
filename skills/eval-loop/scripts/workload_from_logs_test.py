@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import pathlib
+import random
 import sys
 import unittest
 from unittest import mock
@@ -262,6 +263,185 @@ class ScheduledTests(unittest.TestCase):
                 out, by, _ = self.lines(rows)
                 self.assertFalse([w for w in out if w.get("group") == "likely_test"])
                 self.assertEqual(by[q]["count"], float(len([r for r in rows if r["query"] == q])))
+
+
+class Automated(unittest.TestCase):
+    """What the log itself shows of a monitor, a test suite, a popular question and one person's habit."""
+    DAY = 86_400
+
+    @staticmethod
+    def flagged(streams, caller="app", many=5):
+        """The questions called likely tests, with why, of {question: the seconds it ran at}: a session each."""
+        items = [{"query": q, "question": q, "modelPath": "m", "session": f"{q}{i}", "count": 1, "at": t, "ms": 1,
+                  "caller": caller if isinstance(caller, str) else caller[q]}
+                 for q, ts in streams.items() for i, t in enumerate(ts)]
+        return {it["question"]: it["why_test"] for it in wl.grouped(items, many) if it["group"] == wl.LIKELY_TEST}
+
+    @staticmethod
+    def monitor(rnd, runs=300):
+        """Every 15 minutes, some seconds off, with one run in 20 missing and one in 30 late by five minutes or more."""
+        return [900 * i + rnd.uniform(0, 40) + (rnd.uniform(300, 500) if rnd.random() < 1 / 30 else 0)
+                for i in range(runs) if rnd.random() > .05]
+
+    @staticmethod
+    def suite(rnd, runs=60, questions=30, shuffled=True, pause=(600, 7200)):
+        """`questions` tests seconds apart in each run, one in 30 of them missing, `pause` seconds between runs."""
+        out, t = {}, 0.0
+        for _ in range(runs):
+            order = list(range(questions))
+            if shuffled:
+                rnd.shuffle(order)
+            for q in order:
+                t += rnd.uniform(1.5, 8.5)
+                if rnd.random() > .03:
+                    out.setdefault(f"test {q}", []).append(t)
+            t += rnd.uniform(*pause)
+        return out
+
+    @staticmethod
+    def people(rnd, every, questions, upto):
+        """A question every `every` seconds or so, the first ones the most popular."""
+        out, t = {}, 0.0
+        while t < upto:
+            t += rnd.expovariate(1 / every)
+            out.setdefault(f"asked {rnd.choices(range(questions), [1 / (i + 1) for i in range(questions)])[0]}", []).append(t)
+        return out
+
+    def test_a_monitor_with_late_and_missing_runs_is_found_among_people_with_its_caller_id(self):
+        for seed in range(5):
+            rnd = random.Random(seed)
+            got = self.flagged({"is it up": self.monitor(rnd), **self.people(rnd, 300, 20, 300 * 900)})
+            self.assertEqual(got, {"is it up": "it comes at near-even times"})
+
+    def test_a_test_suite_with_the_caller_id_everyone_has_is_found_and_the_people_are_not(self):
+        """Seed 1 has a question asked, by chance, about as often as the suite runs."""
+        for seed, how in ((1, {"shuffled": False}), (1, {}), (2, {}), (3, {"runs": 100, "pause": (2, 9)})):
+            rnd = random.Random(seed)
+            suite = self.suite(rnd, **how)
+            got = self.flagged({**suite, **self.people(rnd, 60, 20, max(map(max, suite.values())))})
+            self.assertEqual(set(got), set(suite))
+            self.assertEqual(set(got.values()),
+                             {"it comes with the same other questions each time, as often as they do"})
+
+    def test_a_page_and_a_person_s_round_of_questions_are_no_test_suite(self):
+        """The queries of a page come together by nature, and so do five questions one person asks each morning."""
+        rnd = random.Random(4)
+        opened = sorted(rnd.uniform(0, 5 * self.DAY) for _ in range(40))
+        page = [{"query": f"run: tile_{n}", "modelPath": "m", "session": f"s{i}", "count": 1, "at": t + n / 10, "ms": 1,
+                 "caller": "app"} for i, t in enumerate(opened) for n in range(20)]
+        own = [r | {"session": f"{r['session']}-{r['query']}"} for r in page]
+        ask = lambda rows: [r | {"question": r["query"]} for r in rows]  # noqa: E731
+        six = lambda rows: [r for r in rows if int(r["query"].split("_")[1]) < 6]  # noqa: E731
+        for name, rows, marked in (
+                ("a page of six, no question on the rows", six(page), False),
+                ("a page of twenty, a session for each query, no question on the rows", own, False),
+                ("a page of twenty in one session, its queries named as questions", ask(page), False),
+                ("six named questions, a session each", ask(six(own)), False),
+                ("twenty named questions, a session each: nothing in a log tells it from a suite", ask(own), True)):
+            with self.subTest(name):
+                got = {it["group"] for it in wl.grouped(rows, 5)}
+                self.assertEqual(got, {wl.LIKELY_TEST if marked else "asked"})
+        # In a log that names other callers too.
+        others = [{"query": f"run: other_{i}", "modelPath": "m", "session": f"o{i}", "count": 1, "at": i, "ms": 1,
+                   "caller": f"c{i}"} for i in range(3)]
+        got = [it["group"] for it in wl.grouped(six(page) + others, 5) if it["caller"] == "app"]
+        self.assertEqual((len(got), set(got)), (240, {"asked"}))
+        for minutes in (5, 20):
+            round_of_five = {f"q{n}": [d * self.DAY + 9 * 3600 + rnd.uniform(-60, 60) * minutes + 20 * n for d in range(42)
+                                       if d % 7 < 5] for n in range(5)}
+            self.assertEqual(self.flagged(round_of_five), {})
+
+    def test_no_popular_question_is_called_automated_however_busy_the_log(self):
+        for seed in range(24):
+            rnd = random.Random(seed)
+            every, questions = rnd.choice((2, 10, 60, 600)), rnd.choice((5, 10, 30))
+            with self.subTest(seed=seed, every=every, questions=questions):
+                self.assertEqual(self.flagged(self.people(rnd, every, questions, 1200 * every)), {})
+
+    def test_one_person_s_morning_question_is_not_called_automated_and_a_nightly_job_is(self):
+        """About nine each weekday, some minutes off, by one caller in a log that names others."""
+        rnd = random.Random(3)
+        weekdays = [d for d in range(42) if d % 7 < 5]
+        others = {q: [rnd.uniform(0, 42 * self.DAY) for _ in range(3)] for q in ("a", "b")}
+        who = {"the morning number": "ann", "a": "bo", "b": "cy"}
+        for off in (300, 1200):
+            habit = [d * self.DAY + 9 * 3600 + rnd.uniform(-off, off) for d in weekdays]
+            self.assertEqual(self.flagged({"the morning number": habit, **others}, who), {})
+            self.assertEqual(self.flagged({"the morning number": habit}), {})
+        job = [d * self.DAY + 9 * 3600 + rnd.uniform(0, 20) for d in weekdays]
+        self.assertEqual(self.flagged({"the morning number": job}),
+                         {"the morning number": "it comes at near-even times"})
+
+    def test_the_owner_s_word_wins_and_the_figures_are_shown_with_and_without(self):
+        rows = [{"package": "p", "query": q, "question": q, "modelPath": "m", "session": f"{q}{t}", "at": 1_796_083_200 + t,
+                 "durationMs": ms} for q, ts, ms in (("Is it up", range(0, 9000, 900), 4000),
+                                                     ("Sales by day", (100, 1300, 1900), 500)) for t in ts]
+        _, _, err = PerDay.run_main(self, rows, "--days", "1")
+        self.assertIn("in the log, every run: 13 runs, 41.5 s of logged time, 77% over 1 second, p50 4,000 ms, p95 4,000 ms",
+                      err)
+        self.assertIn("in the log, without likely automated runs: 3 runs, 1.5 s of logged time, 0% over 1 second", err)
+        self.assertIn("MOST OF THE LOGGED TIME IS LIKELY AUTOMATED (96%)", err)
+        _, out, err = PerDay.run_main(self, rows, "--days", "1", "--not-test-question", "is it", "--test-question", "sales")
+        self.assertEqual({w["query"]: w["group"] for w in out}, {"Is it up": "asked", "Sales by day": "likely_test"})
+        self.assertNotIn("MOST OF", err)
+
+
+class Reuse(unittest.TestCase):
+    """--reuse-windows, against a timeline counted by hand."""
+
+    @staticmethod
+    def run_at(at, seconds=10, area="EAST", **more):
+        return {"package": "p", "query": "run: a -> b", "modelPath": "m", "at": 1_796_083_200 + at,
+                "durationMs": seconds * 1000, "version": "1.0.0", "decision": "open", "givens": {"AREA": area}, **more}
+
+    def reused(self, rows, *flags):
+        rc, out, err = PerDay.run_main(self, rows, "--days", "1", "--reuse-windows", "600", *flags)
+        self.assertEqual(rc, 0)
+        got = [w["reuse"] for w in out]
+        return (sum(r["avoided"]["600"]["runs"] for r in got), sum(r["avoided"]["600"]["ms"] for r in got),
+                sum(r["counted_runs"] for r in got)), err
+
+    TIMELINE = ((0, 10), (5, 12), (300, 20), (610, 4), (1000, 30), (1100, 40), (1500, 50), (1700, 60))
+
+    def test_the_hand_counted_timeline(self):
+        """0 runs. 5 starts before 0 has finished. 300 is avoided (20 s). 610 may be within 600 s of the first or not,
+        by which end the log's time is: read either way it is 606 s or more after, so it runs and starts a window.
+        1000, 1100 are avoided (30 s, 40 s). 1500 is past 610's window: it runs. 1700 is avoided (60 s)."""
+        rows = [self.run_at(at, s) for at, s in self.TIMELINE]
+        got, err = self.reused(rows)
+        self.assertEqual(got, (4, 150_000.0, 8))
+        self.assertIn("repeated answers (counted in the log)", err)
+        self.assertIn("  600 s: 4 of 8 logged runs, 150.0 s", err)
+        self.assertNotIn("predicted", err)
+
+    def test_two_given_values_versions_or_decisions_never_share(self):
+        for a, b in (({}, {"area": "WEST"}), ({}, {"version": "1.1.0"}), ({}, {"decision": "bypassed"}),
+                     ({}, {"givens": {"AREA": "EAST", "LIMIT": 1}}), ({}, {"modelPath": "n"})):
+            with self.subTest(b):
+                self.assertEqual(self.reused([self.run_at(0, **a), self.run_at(100, **b)])[0][:2], (0, 0))
+                self.assertEqual(self.reused([self.run_at(0, **b), self.run_at(100, **b)])[0][:2], (1, 10_000.0))
+
+    def test_a_run_whose_given_is_not_logged_is_not_counted_and_the_report_says_why(self):
+        no_value = {"givens": None, "givenKeys": ["AREA"]}
+        got, err = self.reused([self.run_at(0), self.run_at(100, area="[REDACTED]"), self.run_at(200, area="[REDACTED]"),
+                                self.run_at(210, **no_value), self.run_at(220, **no_value)])
+        self.assertEqual(got, (0, 0, 1))
+        self.assertIn("not counted, since the log cannot say: 4 runs, a given is logged without its value", err)
+
+    def test_a_given_filled_here_is_not_counted(self):
+        got, err = self.reused([self.run_at(t, givens=None) for t in (0, 100)], "--given", "AREA=EAST")
+        self.assertEqual(got, (0, 0, 0))
+        self.assertIn("2 runs, its givens were filled by --given, not logged", err)
+
+    def test_overlapping_failed_and_refused_runs_avoid_nothing_and_start_no_window(self):
+        self.assertEqual(self.reused([self.run_at(0, 300), self.run_at(200, 300)])[0][:2], (0, 0))
+        got, err = self.reused([self.run_at(0, status=500), self.run_at(10, status=403), self.run_at(100), self.run_at(200)])
+        self.assertEqual(got, (1, 10_000.0, 2))
+        self.assertIn("  600 s: 1 of 2 logged runs, 10.0 s", err)
+
+    def test_a_query_on_the_current_time_is_flagged(self):
+        _, err = self.reused([self.run_at(t, query="run: a -> { where: d > now - 7 days }") for t in (0, 100)])
+        self.assertIn("(it reads the current time or a relative date: a reused answer is for the earlier time)", err)
 
 
 class Rows(unittest.TestCase):

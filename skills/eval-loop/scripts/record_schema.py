@@ -185,7 +185,9 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 # What a `spend` row is for (spend).
 SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "definitions", "golden_repair", "search_probe",
-               "derived_goldens", "confirmed_goldens")
+               "derived_goldens", "confirmed_goldens",
+               # What a run's own folder holds the cost of (record.store_folder_spend).
+               "answers", "judging", "diagnosis", "flip_classifier", "model_reading")
 
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
@@ -211,7 +213,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("origin", "varchar", ("local", "hosted")), ("started_at", "timestamp", V),
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
-        # whether the skills differed from it: what reproduces the run.
+        # whether the skills differed from it as it began: what reproduces the
+        # run. A resume with another agents_version or commit adds it ("a, b").
         ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
         # A caveat from whoever ran it, shown wherever the run or its
         # candidates appear (`R begin --caveat`, `R caveat`): for example, that
@@ -341,13 +344,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("copy_run_id", "varchar", V), ("why", "varchar", ("cleared", "rejudged", "reopened", "reanswered")),
         ("qids", "varchar", V), ("at", "timestamp", V)]),
-    # What a run paid for that no run folder holds (spend): the judge check,
-    # the golden agent's routes on an edit, and each agent call of `eval.py
-    # optimize`. One row a payment, written when it is charged. A resume
+    # What a run paid for. Of what no run folder holds (spend: the judge check,
+    # the golden agent's routes on an edit, each agent call of `eval.py
+    # optimize`), one row a payment, written when it is charged. Of what a run
+    # folder holds, named in `run_id`, what was paid since the last row, written
+    # as the command that paid it ends (store_folder_spend). A resume
     # adds them up again, so the run's spend and its budget do not undercount.
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
-        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("usd", "double", V),
+        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("run_id", "varchar", V),
+        ("usd", "double", V),
         # How much of `usd` is an estimate: a call that was cut off reports no cost, and may have been billed.
         ("estimated_usd", "double", V), ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The
@@ -1352,8 +1358,8 @@ def stored_source(table: str) -> str:
 # The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one, in this
 # order (a table of RESUME_NAMED comes after the tables that name its rows). A test resumes and decides from what it
 # fetched alone, and fails when a table that is not here is read.
-RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
-                 "log_sample", "option", "candidate_target", "model_edit", "comparison", "comparison_item", "scorecard", "verdict",
+RESUME_TABLES = ("workflow", "workflow_event", "measurement", "set_member", "check", "candidate", "decision", "golden",
+                 "review", "log_sample", "option", "candidate_target", "model_edit", "comparison", "comparison_item", "scorecard", "verdict",
                  "workload", "workload_item", "subject", "finding", "finding_item", "call_field")
 # The rows of those tables that a run id alone does not find. A value of boxes/values.py is keyed by its content and
 # stored once: a later run, or a box or the model reader outside any run, that writes the same value replaces its row
@@ -1362,6 +1368,9 @@ RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidat
 # Every other table's key holds the run's id, or a name made from it, so only that run writes its rows; a golden's
 # holds its revision, and a later run stores a new one.
 RESUME_NAMED = {
+    "set_member": (("set_sha", (("measurement", "set_sha"),)),),
+    # Another run stores a person's review of what this one repaired.
+    "review": (("qid", (("golden", "qid"),)),),
     "comparison": (("comparison_id", (("decision", "comparison_id"), ("check", "comparison_id"))),),
     "comparison_item": (("comparison_id", (("comparison", "comparison_id"),)),),
     "scorecard": (("measurement_id", (("measurement", "measurement_id"),)),

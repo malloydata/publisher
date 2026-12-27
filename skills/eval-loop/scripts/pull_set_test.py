@@ -19,12 +19,14 @@ from unittest import mock
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import golden_routes  # noqa: E402
 import pull_set  # noqa: E402
 import record  # noqa: E402
 import record_io  # noqa: E402
 import record_schema  # noqa: E402
 import set_store  # noqa: E402
 import set_store_test  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 
 
 class FakeModel:
@@ -171,12 +173,12 @@ class PullTest(unittest.TestCase):
     def test_a_shipped_set_takes_what_later_runs_stored(self):
         """A hosted run added goldens and routes, and the next run started from the package's copy of the set
         without them: the golden agent was paid for the same routes again."""
-        import golden_routes
         base, out = self.tmp / "src", self.tmp / "set"
         rows = {t: [dict(r) for r in self.stored[t]] for t in ("case", "golden")}   # no set_meta: a run stores none
         moved = next(r for r in rows["golden"] if r["qid"] == "t-scalar")
-        rows["golden"].append({**moved, "revision": 2, "value_json": '{"n": 4}', "content_sha": "s2"})
-        rows["case"].append({**rows["case"][0], "qid": "q-new", "key": "t|q-new", "question": "new?"})
+        rows["golden"].append(self.repaired(moved, 2, '{"n": 4}', "w1"))
+        rows["case"].append({**rows["case"][0], "qid": "q-new", "key": "t|q-new", "question": "new?", "tags": "from_logs",
+                             "content_sha": "s-new"})
         case = next(c for c in set_store.read_cases(base) if c["qid"] == "t-scalar")
         case["golden"]["value"] = {"n": 4}
         sha = golden_routes.golden_sha(self.tmp, case)
@@ -195,29 +197,50 @@ class PullTest(unittest.TestCase):
                 {"routes_id": rid, "target": "t"})]
         with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(rows)):
             args = ("--target", "t", "--out", str(out), "--base", str(base), "--publisher", "u",
-                    "--environment", "e", "--local", str(self.tmp / "none"))
+                    "--environment", "e", "--local", str(self.tmp / "none"), "--take-waiting")
             _, counts = self.main(*args)
             self.assertEqual((counts["cases"], counts["routes"], counts["edited_in_base"]), (5, 1, []))
             self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 4})
             line = golden_routes.routes_for(out, "m1")["t-scalar"]
             self.assertEqual((line["routes"][0]["query"], line["goldenSha"]), ("run: s -> v", sha))
-            # A golden a person then changed in the shipped set is the newest, and its old route is not about it.
+            # A golden a person then changed in the shipped set is the one scored, and its old route is not about it.
             cs = set_store.read_jsonl(base / "cases.jsonl")
             next(c for c in cs if c["qid"] == "t-scalar")["golden"]["value"] = {"n": 5}
             (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
             shutil.rmtree(out)
-            _, counts = self.main(*args)
+            _, counts = self.main(*args[:-1])
             self.assertEqual((counts["routes"], counts["edited_in_base"]), (0, ["t-scalar"]))
             self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 5})
 
-    def pull_on(self, rows, base):
+    def pull_on(self, rows, base, *how):
         """What a pull of `rows` over the folder `base` writes: its cases, and the counts it prints."""
         out = self.tmp / "out"
         shutil.rmtree(out, ignore_errors=True)
         with mock.patch.object(pull_set, "from_csv", return_value=rows):
             _, counts = self.main("--target", "t", "--out", str(out), "--base", str(base), "--csv", "x",
-                                  "--local", str(self.tmp / "none"))
+                                  "--local", str(self.tmp / "none"), *how)
         return self.cases("out"), counts
+
+    def repaired(self, golden, revision, value, wf, reason="wrong"):
+        """The row R repair stores for run `wf`, as a later load leaves it: under the id of another run."""
+        r = {**golden, "revision": revision, "value_json": value, "status": "repaired", "workflow_run_id": "another",
+             "golden_json": json.dumps({**json.loads(golden["golden_json"] or "{}"), "repair": {
+                 "reason": reason, "workflowRun": wf, "changed": "key", "fromRevision": revision - 1}})}
+        r.pop("key", None), r.pop("content_sha", None)
+        return record_io.check_row("golden", r)
+
+    def golden(self, qid):
+        return next(r for r in self.stored["golden"] if r["qid"] == qid)
+
+    def measured(self, wf, d, at="2026-12-02T00:00:00+00:00"):
+        """The rows R measure leaves of the set in the folder `d`, its members under the id of another run."""
+        rows = set_store.rows_from_set(d, "t", wf, "x", meta=False)
+        shas = record.member_hashes(rows, set_store.read_cases(d))
+        return {"measurement": [{"target": "t", "workflow_run_id": wf, "run_id": f"q-{wf}-1a", "set_sha": f"{wf}{at}",
+                                 "started_at": at}],
+                "set_member": [{"target": "t", "workflow_run_id": "another", "set_sha": f"{wf}{at}", "qid": r["qid"],
+                                "split": r["split"], "case_sha": shas[r["qid"]][0], "golden_sha": shas[r["qid"]][1]}
+                               for r in rows["case"]]}
 
     def edit(self, d, qid, change):
         cs = set_store.read_jsonl(d / "cases.jsonl")
@@ -239,20 +262,277 @@ class PullTest(unittest.TestCase):
         self.assertEqual({q: c["golden"]["status"] for q, c in self.cases("base").items() if "golden" in c},
                          {"t-scalar": "verified", "t-rows": "invalid", "t-gap": "needs_review"})
         later = {**first, "golden": first["golden"] + [
-            {**g, "revision": g["revision"] + 1, "status": "repaired", "value_json": '{"n": 9}',
-             "content_sha": g["qid"] + "-2"} for g in first["golden"]]}
-        got, counts = self.pull_on(later, base)
+            self.repaired(g, g["revision"] + 1, '{"n": 9}', "w1") for g in first["golden"]]}
+        got, counts = self.pull_on(later, base, "--take-waiting")
         self.assertEqual(counts["edited_in_base"], [])
-        self.assertEqual(counts["not_applied_from_base"], [])
         self.assertEqual({q: (c["golden"]["status"], c["golden"]["value"]) for q, c in got.items() if "golden" in c},
                          dict.fromkeys(("t-scalar", "t-rows", "t-gap"), ("repaired", {"n": 9})))
-        # A value a person changed in the folder still wins, and is named, whatever the review said.
+        # A value a person changed in the folder is the one scored, and is named, whatever the review said.
         self.edit(base, "t-scalar", lambda c: c["golden"].update(value={"n": 5}))
         got, counts = self.pull_on(later, base)
         self.assertEqual((counts["edited_in_base"], got["t-scalar"]["golden"]["value"]), (["t-scalar"], {"n": 5}))
 
+    def test_the_approved_golden_is_scored_and_what_a_run_stored_waits(self):
+        """A run's own repair, or a question from the logs, was scored by every later run with nobody's approval."""
+        base, out = self.tmp / "src", self.tmp / "out"
+        rows = {**self.stored, "review": [],
+                "golden": [*self.stored["golden"], self.repaired(self.golden("t-scalar"), 2, '{"n": 777}', "w2")],
+                "case": [*self.stored["case"], {**self.stored["case"][0], "qid": "q-new", "question": "new?",
+                                                "tags": "from_logs", "workflow_run_id": "w3",
+                                                "content_sha": "s-new"}]}
+        want = self.cases("src")["t-scalar"]["golden"]["value"]
+        got, counts = self.pull_on(rows, base)
+        self.assertEqual((got["t-scalar"]["golden"]["value"], "q-new" in got), (want, False))
+        self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("q-new", "w3"), ("t-scalar", "w2")])
+        self.assertIn("golden value", counts["waiting"][1]["changed"])
+        for f in (p for p in out.rglob("*") if p.is_file()):
+            self.assertNotIn("777", f.read_text(), f)
+        # Sampling the logs sees the new question, so it is not derived and paid for again.
+        self.assertIn("q-new", {c["qid"] for c in set_store.read_jsonl(out / set_store.NOT_SELECTED)})
+        # The run's report says it, R begin does not call the approved set behind, and the pull it prints keeps --base.
+        a = record.argparse.Namespace(set_dir=out, target="t", out=self.tmp / "none", stale_set="")
+        with mock.patch.object(record, "stored_rows", lambda a, t: rows[t]):
+            record.set_behind_check(a)
+        self.assertIn("2 proposal(s) wait for a person", record.proposal_lines(a, record.State())[0])
+        self.assertIn(f"--base {base.resolve()}", record.pull_again(a))
+        # A note a person adds to the golden in the folder settles nothing: the repair still waits.
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(note="checked"))
+        got, counts = self.pull_on(rows, base)
+        self.assertEqual((got["t-scalar"]["golden"]["note"], len(counts["waiting"])), ("checked", 2))
+        # A copy with the proposals in it is not the approved set: no run measures it, and the Fix is the right pull.
+        taken, _ = self.pull_on(rows, base, "--take-waiting")
+        self.assertEqual((taken["t-scalar"]["golden"]["value"], "q-new" in taken), ({"n": 777}, True))
+        with self.assertRaisesRegex(SystemExit, "nobody approved(.|\n)*Fix: python3 pull_set.py .*--base"):
+            record.refuse_taken(a)
+        # One command, on the repository's own folder. Merged, it is scored and waits no more, and neither does the
+        # row a run stored of it before the next pull request changed it, nor a question deleted since.
+        with mock.patch.object(pull_set, "from_csv", return_value=rows):
+            self.main("--target", "t", "--out", str(base), "--base", str(base), "--csv", "x", "--take-waiting",
+                      "--local", str(self.tmp / "none"))
+        record.refuse_taken(record.argparse.Namespace(set_dir=base))
+        got, counts = self.pull_on(rows, base)
+        self.assertEqual((got["t-scalar"]["golden"]["value"], counts["waiting"]), ({"n": 777}, []))
+        self.edit(base, "t-scalar", lambda c: c["golden"].pop("repair"))
+        cs = [c for c in set_store.read_jsonl(base / "cases.jsonl") if c["qid"] != "q-new"]
+        (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+        got, counts = self.pull_on(rows, base)
+        self.assertEqual((counts["waiting"], counts["not_in_base"], "q-new" in got), ([], ["q-new"], False))
+
+    def test_every_repair_waits_until_a_person_settles_it(self):
+        """Two runs repaired one question: only the newest was named, and none once it was rejected. And taking
+        another proposal in wrote the rejected golden over the approved one, as invalid."""
+        base = self.tmp / "src"
+        g = self.golden("t-scalar")
+        one, two = self.repaired(g, 2, '{"n": 11}', "w1"), self.repaired(g, 3, '{"n": 22}', "w2")
+        no = lambda r: {"target": "t", "qid": r["qid"], "revision": r["revision"], "golden_sha": r["content_sha"],  # noqa: E731
+                        "decision": "reject", "at": "2026-12-03"}
+        rows = {**self.stored, "review": [], "golden": [*self.stored["golden"], one, two,
+                                                        self.repaired(self.golden("t-rows"), 2, '[{"a": 8}]', "w2")]}
+        runs = lambda c: [(w["qid"], w["run"]) for w in c]  # noqa: E731
+        _, counts = self.pull_on(rows, base)
+        self.assertEqual(runs(counts["waiting"]), [("t-rows", "w2"), ("t-scalar", "w1"), ("t-scalar", "w2")])
+        got, counts = self.pull_on(rows, base, "--take-waiting")
+        self.assertEqual((got["t-scalar"]["golden"]["value"], runs(counts["taken"]), runs(counts["waiting"])),
+                         ({"n": 22}, [("t-rows", "w2"), ("t-scalar", "w2")], [("t-scalar", "w1")]))
+        # The one not taken goes on waiting once the other is merged, until a person rejects it.
+        merged = self.tmp / "merged"
+        shutil.copytree(self.tmp / "out", merged)
+        self.assertEqual(runs(self.pull_on(rows, merged)[1]["waiting"]), [("t-scalar", "w1")])
+        self.assertEqual(self.pull_on({**rows, "review": [no(one)]}, merged)[1]["waiting"], [])
+        _, counts = self.pull_on({**rows, "review": [no(two)]}, base)
+        self.assertEqual(runs(counts["waiting"]), [("t-rows", "w2"), ("t-scalar", "w1")])
+        got, counts = self.pull_on({**rows, "review": [no(one), no(two)]}, base, "--take-waiting")
+        self.assertEqual(runs(counts["taken"]), [("t-rows", "w2")])
+        self.assertEqual(got["t-scalar"]["golden"], self.cases("src")["t-scalar"]["golden"])
+
+    def defined(self, golden, wf, value=9):
+        """The row stored of a golden whose undefined term the model now defines, as golden_routes.py writes it."""
+        g = golden_rules.undefined_golden([{"term": "active", "source": "nobody"}], [{"reading": "a"}, {"reading": "b"}])
+        g = {**golden_rules.defined_golden(g, [{"term": "active", "field": "measure:s:active"}], {"n": value}, "run: s -> v"),
+             "status": "verified"}
+        r = set_store.golden_row({"qid": golden["qid"], "golden": g, "goldenRevision": 2}, None, "t", wf, "x")
+        return record_io.check_row("golden", r)
+
+    def test_a_repair_of_one_question_does_not_settle_another_s(self):
+        """R writes one note for each golden a term's definition settles, so merging one question's hid the next's."""
+        base = self.tmp / "src"
+        rows = {**self.stored, "review": [],
+                "golden": [*self.stored["golden"], self.defined(self.golden("t-scalar"), "w1")]}
+        with mock.patch.object(pull_set, "from_csv", return_value=rows):
+            self.main("--target", "t", "--out", str(base), "--base", str(base), "--csv", "x", "--take-waiting",
+                      "--local", str(self.tmp / "none"))
+        self.assertEqual(self.cases("src")["t-scalar"]["golden"]["value"], {"n": 9})
+        rows["golden"].append(self.defined(self.golden("t-rows"), "w9"))
+        _, counts = self.pull_on(rows, base)
+        self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("t-rows", "w9")])
+        # Nor does one value a term's definition gave settle a later run's other value. A note in the folder unsettles none.
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(note="checked"))
+        rows["golden"].append({**self.defined(self.golden("t-scalar"), "w10", 12), "revision": 3})
+        _, counts = self.pull_on(rows, base)
+        self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("t-rows", "w9"), ("t-scalar", "w10")])
+
+    def reviewed(self, rows, copy, *decision):
+        """`rows` with what R review stores of a decision on the set in `copy`."""
+        a = record.argparse.Namespace(**{**dict.fromkeys(("accept", "reject", "retire", "select")), "out": self.tmp / "rv",
+                                         "set_dir": copy, "reviewer": "a person", "target": "t", decision[0]: decision[1]})
+        shutil.rmtree(a.out, ignore_errors=True)
+        a.out.mkdir()
+        st = record.State(workflow="w-review", target="t", step={"task": "review-set"})
+        st.path = a.out / "state.json"
+        st.save()
+        with mock.patch.object(record, "stored_rows", lambda a, t: rows[t]), redirect_stdout(io.StringIO()):
+            record.cmd_review(a)
+        return {**rows, **{t: [*rows[t], *record_io.read_rows(a.out, t)] for t in ("case", "review")}}
+
+    def test_a_review_of_a_golden_the_folder_holds_waits_and_is_taken_in(self):
+        """A question merged as `needs_review` was never scored: the pull ignored a person's review of it."""
+        base = self.tmp / "src"
+        g = self.golden("t-scalar")
+        g.update(status="needs_review")
+        g.pop("content_sha"), record_io.check_row("golden", g)
+        rows = {**self.stored, "review": []}
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(status="needs_review"))
+        copy = self.tmp / "out"
+        for decision, status in (("accept", "verified"), ("reject", "invalid")):
+            with self.subTest(decision):
+                self.pull_on(rows, base, "--take-waiting")
+                said = self.reviewed(rows, copy, decision, "t-scalar")
+                got, counts = self.pull_on(said, base)
+                self.assertEqual(got["t-scalar"]["golden"]["status"], "needs_review")
+                self.assertEqual(counts["waiting"], [{"qid": "t-scalar", "changed": ["golden status"], "run": "w-review"}])
+                got, _ = self.pull_on(said, base, "--take-waiting")
+                self.assertEqual((got["t-scalar"]["golden"]["status"], got["t-scalar"]["golden"]["value"]), (status, {"n": 3}))
+                merged = self.tmp / decision
+                shutil.copytree(copy, merged)
+                self.assertEqual(self.pull_on(said, merged)[1]["waiting"], [])
+
+    def test_a_retire_and_a_disagreement_wait_whatever_the_folder_changed_since(self):
+        """A retire was hidden once a run stored the question as a pull request had reworded it since, and a golden a
+        route gave another value for was never listed."""
+        base = self.tmp / "src"
+        self.pull_on({**self.stored, "review": []}, base)
+        rows = self.reviewed({**self.stored, "review": []}, self.tmp / "out", "retire", "t-scalar")
+        self.edit(base, "t-scalar", lambda c: c.update(question="Reworded?", split="dev", tags=["mine"]))
+        later = set_store.rows_from_set(base, "t", "w2", "x", only=["t-scalar"])["case"][0]
+        rows["case"].append(record_io.check_row("case", {**later, "revision": 9}))
+        # The golden R measure stores when a route gives another value (golden_routes.py marks the set).
+        copy = self.tmp / "marked"
+        shutil.copytree(self.tmp / "out", copy)
+        golden_routes.mark_disagreed_in_set(copy, {"t-rows": {"query": "run: s -> v", "rows": [{"a": 2}]}})
+        bad = set_store.rows_from_set(copy, "t", "w3", "x", only=["t-rows"])["golden"][0]
+        rows["golden"] = [*rows["golden"], record_io.check_row("golden", bad)]
+        _, counts = self.pull_on(rows, base)
+        self.assertEqual([(w["qid"], w["run"]) for w in counts["waiting"]], [("t-rows", "w3"), ("t-scalar", "w-review")])
+        # Selected again by a person, it waits no more.
+        self.pull_on(rows, base, "--take-waiting")
+        self.assertNotIn("t-scalar", self.cases("out"))
+        merged = self.tmp / "merged"
+        shutil.copytree(self.tmp / "out", merged)
+        rows = self.reviewed(rows, self.tmp / "out", "select", "t-scalar")
+        self.assertEqual([w["qid"] for w in self.pull_on(rows, base)[1]["waiting"]], ["t-rows"])
+        # Once the retire is merged, that waits, and --take-waiting puts the question back with its golden.
+        self.assertEqual([w["qid"] for w in self.pull_on(rows, merged)[1]["waiting"]], ["t-scalar"])
+        self.assertEqual(self.pull_on(rows, merged, "--take-waiting")[0]["t-scalar"]["golden"]["value"], {"n": 3})
+
+    def test_the_newest_proposal_is_the_one_stored_last(self):
+        """A rewording with case revision 11 was taken over a golden repaired later, whose revision is 3."""
+        note = {"workflowRun": "w1", "reason": "clearer"}
+        q = next(r for r in self.stored["case"] if r["qid"] == "t-scalar")
+        case = {**q, "revision": 11, "question": "Reworded?", "at": "2026-12-01 10:00:00", "extra_json": json.dumps({"repair": note})}
+        gold = {**self.repaired(self.golden("t-scalar"), 3, '{"n": 9}', "w2"), "at": "2026-12-02T09:00:00Z"}
+        case.pop("content_sha")
+        rows = {**self.stored, "review": [], "case": [*self.stored["case"], record_io.check_row("case", case)],
+                "golden": [*self.stored["golden"], gold]}
+        _, counts = self.pull_on(rows, self.tmp / "src", "--take-waiting")
+        self.assertEqual([[w["run"] for w in counts[k]] for k in ("taken", "waiting")], [["w2"], ["w1"]])
+
+    def test_taking_a_repair_keeps_the_folders_split_and_tags(self):
+        """--take-waiting moved a question a person had made a working one back to holdout."""
+        base = self.tmp / "src"
+        case = next(c for c in self.stored["case"] if c["qid"] == "t-gap")
+        held = record_io.check_row("case", {k: v for k, v in {**case, "split": "holdout"}.items() if k != "content_sha"})
+        fixed = dict(held, revision=2, question="Reworded?", extra_json=json.dumps({"repair": {
+            "reason": "wrong", "workflowRun": "w1", "changed": "question"}}))
+        fixed.pop("content_sha")
+        rows = {**self.stored, "review": [], "case": [c for c in self.stored["case"] if c is not case] + [
+            held, record_io.check_row("case", fixed)]}
+        self.edit(base, "t-gap", lambda c: c.update(split="dev", tags=["mine"]))
+        got, _ = self.pull_on(rows, base, "--take-waiting")
+        self.assertEqual({k: got["t-gap"][k] for k in ("question", "split", "tags")},
+                         {"question": "Reworded?", "split": "dev", "tags": ["mine"]})
+
+    def test_a_golden_verified_while_measuring_is_still_verified_after_a_resume(self):
+        """Confirming a golden kept the stamp of the row it was pulled from, so the run's set named the old row, a
+        resume brought the old status back, and the check was paid for again."""
+        import confirm_golden
+        import ledger
+        base, copy = self.tmp / "src", self.tmp / "copy"
+        g = self.golden("t-scalar")
+        g.update(status="provisional")
+        g.pop("content_sha"), record_io.check_row("golden", g)
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(status="provisional"))
+        rows = {**self.stored, "review": []}
+        self.pull_on(rows, base)
+        shutil.copytree(self.tmp / "out", copy)
+        confirm_golden.store(copy, golden_routes.cases_by_qid(copy), {"t-scalar": {"outcome": "verified", "at": "x"}})
+        a = record.argparse.Namespace(out=self.tmp / "opt", set_dir=copy)
+        a.out.mkdir()
+        st = record.State(workflow="w1", target="t")
+        st.path = a.out / "state.json"
+        with mock.patch.object(record, "stored_rows", lambda a, t: rows[t]), redirect_stdout(io.StringIO()):
+            sha = ledger.dataset_sha(copy)
+            record.measured_set(a, st, sha)
+        rows = {**rows, "golden": [*rows["golden"], *record_io.read_rows(a.out, "golden")],
+                "set_member": record_io.read_rows(a.out, "set_member"),
+                "measurement": [{"target": "t", "workflow_run_id": "w1", "set_sha": sha, "started_at": "2026-12-02"}]}
+        got, _ = self.pull_on(rows, base, "--workflow", "w1")
+        self.assertEqual(got["t-scalar"]["golden"]["status"], "verified")
+
+    def test_a_run_that_goes_on_keeps_the_set_it_measured(self):
+        """Its rows were looked for by its run id, which a later load of the same row replaces: the run got the
+        goldens a pull request changed since, and R decide refused."""
+        base = self.tmp / "src"
+        self.edit(base, "t-gap", lambda c: c["golden"].update(status="needs_review"))
+        self.golden("t-gap").update(status="needs_review")
+        record_io.check_row("golden", self.golden("t-gap"))
+        rows = {**self.stored, "review": [], **self.measured("w1", base)}
+        began = self.cases("src")
+        self.edit(base, "t-scalar", lambda c: c["golden"].update(value={"n": 5}))
+        cs = [c for c in set_store.read_jsonl(base / "cases.jsonl") if c["qid"] != "t-rows"]
+        (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in [
+            *cs, {"qid": "t-more", "question": "More?", "split": "dev", "state": "selected"}]))
+        got, counts = self.pull_on(rows, base, "--workflow", "w1")
+        self.assertEqual({q: c.get("golden") for q, c in got.items()}, {q: c.get("golden") for q, c in began.items()})
+        said = " ".join(set_store.note_lines(self.tmp / "out"))
+        self.assertIn("t-more (added), t-rows (removed), t-scalar (golden changed)", said)
+        def resumes(*repaired):  # noqa: E306
+            a = record.argparse.Namespace(set_dir=self.tmp / "out", target="t", out=self.tmp / "none")
+            record.refuse_another_set(a, "w1", "t", rows["measurement"], rows["set_member"], set(repaired), rows["review"], [])
+        resumes()
+        # With a question gone, or another in, since that pull, it is another set.
+        whole = (self.tmp / "out" / "cases.jsonl").read_text()
+        for change in (lambda c: c.update(qid="t-gone"), lambda c: c.pop("caseSha") and c.update(question="Else?")):
+            self.edit(self.tmp / "out", "t-scalar", change)
+            with self.assertRaisesRegex(SystemExit, "not the one workflow run w1 measured: .*t-scalar"):
+                resumes()
+            (self.tmp / "out" / "cases.jsonl").write_text(whole)
+        # Its own repair since is used too, and once a person rejects it the golden before it is.
+        fixed = self.repaired(self.golden("t-scalar"), 2, '{"n": 777}', "w1")
+        rows["golden"] = [*rows["golden"], fixed]
+        got, counts = self.pull_on(rows, base, "--workflow", "w1")
+        self.assertEqual((got["t-scalar"]["golden"]["value"], counts["waiting"]), ({"n": 777}, []))
+        resumes("t-scalar")
+        again = self.measured("w1", self.tmp / "out", "2026-12-04T00:00:00+00:00")
+        rows.update({t: rows[t] + again[t] for t in again}, review=[{
+            "target": "t", "qid": "t-gap", "revision": 1, "decision": "reject", "at": "2026-12-03"}, {
+            "target": "t", "qid": "t-scalar", "revision": 2, "golden_sha": fixed["content_sha"], "decision": "reject",
+            "at": "2026-12-05"}])
+        got, _ = self.pull_on(rows, base, "--workflow", "w1")
+        self.assertEqual((got["t-scalar"]["golden"]["value"], got["t-gap"]["golden"]["status"]), ({"n": 3}, "needs_review"))
+        self.assertIn("rejected this run's repair of t-scalar", " ".join(set_store.note_lines(self.tmp / "out")))
+        resumes("t-scalar")
+
     def test_the_folders_routes_and_slices_come_with_it(self):
-        import golden_routes
         base = self.tmp / "src"
         cases = self.cases("src")
         for q, sha, query in (("t-scalar", None, "run: s -> base"), ("t-gap", None, "run: s -> sealed"),
@@ -278,7 +558,6 @@ class PullTest(unittest.TestCase):
 
     def test_a_stored_line_that_names_a_missing_definition_was_looked_at(self):
         """Or the golden agent would be paid to look at the same model version again."""
-        import golden_routes
         rows = self.route_rows("r1", self.cases("src")["t-scalar"], "run: s -> a")
         head = {"routes_id": "r1", "target": "t", "at": "x"}
         for model, missing in (("m1", []), ("m2", [{"term": "best", "why": "no such field"}])):
@@ -288,14 +567,12 @@ class PullTest(unittest.TestCase):
             self.assertEqual("stillUndefined" in line, bool(missing))
 
     def route_rows(self, routes_id, case, *queries):
-        import golden_routes
         from boxes import store
         return store.route_rows([{"qid": case["qid"], "golden_sha": golden_routes.golden_sha(self.tmp, case), "state": "reproduces",
                                   "routes": [{"query": q, "reading": 1, "state": "reproduces"} for q in queries]}],
                                 {"routes_id": routes_id, "target": "t"})
 
     def test_a_route_held_in_storage_and_in_local_comes_back_once(self):
-        import golden_routes
         rows = self.route_rows("r1", self.cases("src")["t-scalar"], "run: s -> a", "run: s -> b")
         as_text = [{k: "" if v is None else str(v) for k, v in r.items()} for r in rows]   # as a CSV holds them
         head = {"routes_id": "r1", "target": "t", "content_hash": "m1", "at": "2026-12-01 09:00:00"}
@@ -311,7 +588,6 @@ class PullTest(unittest.TestCase):
     def test_the_routes_checked_last_win_wherever_they_are(self):
         """Storage's always replaced the folder's, so a route checked on December 1 took the place of one from
         December 3; and a route stored again long after its check read as new."""
-        import golden_routes
         base, case = self.tmp / "src", self.cases("src")["t-scalar"]
         line = lambda query, at: golden_routes.write_line(base, case, {  # noqa: E731
             "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
@@ -377,7 +653,6 @@ class PullTest(unittest.TestCase):
     def test_a_folder_s_newer_route_line_takes_no_note_from_an_older_one(self):
         """`derivation` and `dataHolds` say how that line's own routes were made. Only a stored line, which has no
         column for them, keeps a folder's."""
-        import golden_routes
         base, out, case = self.tmp / "src", self.tmp / "out", self.cases("src")["t-scalar"]
         self.pull_on(self.stored, base)
         for d, at, more in ((out, "2026-12-09T00:00:00Z", {}),
@@ -390,24 +665,20 @@ class PullTest(unittest.TestCase):
         self.assertEqual((got["checkedAt"], got.get("derivation"), got.get("dataHolds")),
                          ("2026-12-09T00:00:00Z", None, None))
 
-    def test_what_the_folder_changed_and_the_pull_does_not_apply_is_named(self):
+    def test_the_folder_is_the_set_and_a_split_it_may_not_move_is_named(self):
         base = self.tmp / "src"
         cs = [c for c in set_store.read_jsonl(base / "cases.jsonl") if c["qid"] != "t-bare"]   # a question deleted
         by = {c["qid"]: c for c in cs}
-        del by["t-gap"]["golden"]                    # a golden removed
         by["t-scalar"]["split"] = "holdout"          # a move storage never makes
         by["t-rows"]["split"] = "dev"                # the one it does
         (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
         (base / "set.json").write_text('{"name": "t-quality", "note": "mine"}')
         got, counts = self.pull_on(self.stored, base)
-        self.assertEqual((got["t-bare"]["question"], got["t-gap"]["golden"]["rubric"]), ("Best?", "says no"))
         self.assertEqual((got["t-scalar"]["split"], got["t-rows"]["split"]), ("dev", "dev"))
-        self.assertEqual(counts["edited_in_base"], ["t-rows"])
-        said = counts["not_applied_from_base"]
-        self.assertEqual([x.split(":")[0] for x in said], ["t-bare", "t-gap", "t-scalar", "set.json"])
-        for line, fix in zip(said, ("R review --retire", "R review --reject", "sample-logs.md", "R set-rows --from")):
-            self.assertIn(fix, line)
-        self.assertNotIn("says no", json.dumps(counts))
+        self.assertEqual({k: counts[k] for k in ("edited_in_base", "split_not_moved", "not_in_base", "waiting")},
+                         {"edited_in_base": ["t-rows"], "split_not_moved": ["t-scalar"], "not_in_base": ["t-bare"],
+                          "waiting": []})
+        self.assertEqual(json.loads((self.tmp / "out/set.json").read_text())["note"], "mine")
 
     def test_a_set_read_back_is_the_same_version(self):
         """A run resumed on a new machine recorded a second version of the set it had started: the version

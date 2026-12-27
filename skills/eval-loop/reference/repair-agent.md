@@ -165,7 +165,9 @@ lead as something to check.
    and the next `R begin` compares the set on disk with the newest stored
    goldens; a set that is behind stops, names the questions and offers
    `pull_set.py` (or `R begin ... --stale-set "<why>"`, the conductor's call).
-   A repaired golden is scored from the next measurement on; a run scored on
+   A repaired golden is scored from the next measurement on, in this run; a
+   later run waits for a pull request where the set has an approved home
+   (`set-states.md`, "Where the approved goldens are"). A run scored on
    the old revision sets the question aside, so a repair never counts as an
    edit fixing it. Who signs it off is below ("Who signs a repair").
 5. **When a person lets an agent decide** a held question, you are started on
@@ -201,7 +203,7 @@ rule (`framework.md`, "Who signs off"; `golden_rules.repair_act`):
   run's first answers, never by `R repair`. When a script cannot tell that
   the field is new, it waits for a person (`needs_review`). By hand it is a change to a definition, which a person signs.
 - **A repair** (a rubric, a wording), and **a new value where the data or the
-  model is the authority**: stored as `repaired`, scored at once, set aside
+  model is the authority**: stored as `repaired`, scored in this run, set aside
   for the rest of the run, and signed by a person with `R review --accept
   <qid> --reviewer <name>` (or `--reject`). When the set's owner turned the
   review agent on (`[signoff]` in `eval.toml`), it may sign these with

@@ -298,6 +298,13 @@ def table_storage_set(cfg: Any) -> bool:
     return "serving" in given or "table_storage" in given
 
 
+def freshness_set(cfg: Any) -> bool:
+    """Whether the set's eval.toml says how old stored data may be, or domains.settings fills in its default."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    return "freshness_hours" in given or "max_staleness_hours" in given
+
+
 # Folders of a package that hold no model file, beside any whose name starts with ".".
 NOT_MODEL_FOLDERS = ("node_modules", "evals", "publisher_data")
 

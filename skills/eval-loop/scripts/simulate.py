@@ -140,6 +140,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
+import access_gates  # noqa: E402
 import config  # noqa: E402
 import costmodel  # noqa: E402
 import domains  # noqa: E402
@@ -332,6 +333,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "min_table_saved_ms_per_day": get("min_table_saved_ms_per_day"),
             "min_table_gain": get("min_table_gain"),
             "max_staleness_hours": targets["freshness_hours"],
+            "freshness_set": config.freshness_set(cfg),
             "max_build_ms_per_day": get("max_build_ms_per_day"),
             "max_usd_per_day": get("max_usd_per_day"),
             "usd_per_compute_hour": get("usd_per_compute_hour"),
@@ -623,7 +625,7 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
 NAMED_DEF = re.compile(r"^[ \t]*(view|query)\s*:\s*([A-Za-z_]\w*)\s+is\b", re.M)
 NESTS = re.compile(r"\bnest\s*:")
 READS_GIVEN = re.compile(r"\$[A-Za-z_]")
-GATE_TAG = re.compile(r"#\((access_filter|authorize)\)")
+GATE_TAG = re.compile(r"#[(\[{<](access_filter|authorize)[)\]}>]")
 
 
 def groups_by_nothing(body: str) -> bool:
@@ -819,6 +821,8 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
     - `stored` (`#(materialize)`, `#(rollup)`): a row filter it inherits from a source it extends or derives
       from, or any gate on a source it or one of those joins (docs/materialization.md; server
       materialization_eligibility.ts). A lock it inherits and its own gate are kept on every read.
+
+    `gates` has, by form, the fields the gate reads for each, and whether the source only inherits it (no join brings one).
     """
     sources = declared_sources(repo)
 
@@ -848,6 +852,7 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
 
     extract: dict[Declared, str] = {}
     stored: dict[Declared, str] = {}
+    reads: dict[str, dict[Declared, Any]] = {"extract": {}, "stored": {}}
     for s in sources:
         up = chain(s)[1:]
         gate = next((x for x in up if gates(x)), None)
@@ -858,10 +863,14 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
         elif above:
             extract[s] = f"its query reads {up[0][1]}, which joins {said(above)}"
         if row_filter:
-            stored[s] = f"it inherits the row filter of {row_filter[1]}"
+            stored[s] = f"it inherits the row filter of {row_filter[1]}" + (f", and it joins {said(via)}" if via else "")
         elif via:
             stored[s] = f"it joins {said(via)}"
-    return {"extract": by_name(extract, sources), "stored": by_name(stored, sources)}
+        for form, hit, other in (("extract", gate, above), ("stored", row_filter, via)):
+            of = [*(x for x in up if hit and gates(x)), *([other] if other else [])]
+            reads[form][s] = (sorted({f for x in of for f in sources[x]["gate_fields"]}), not other) if of else None
+    return {"extract": by_name(extract, sources), "stored": by_name(stored, sources),
+            "gates": {form: by_name(got, sources) for form, got in reads.items()}}
 
 
 GATE_SHAPE = {
@@ -880,6 +889,8 @@ def gate_lines(refused: dict[str, dict[str, str]], stored: list[str], extract: l
     out += [f"as the model is written, no extract of {s}: {refused['extract'][s]}, and an extract is built for no "
             f"caller, so Publisher fails the package's load (extract-caller-dependent)"
             for s in extract if s in refused["extract"]]
+    out += [f"the gate on {s} reads {', '.join(refused['gates'][f][s][0]) or 'no field'}"
+            for f, names in (("stored", stored), ("extract", extract)) for s in names if s in refused[f]]
     forms = [f for f, names in (("stored", stored), ("extract", extract)) if set(names) & set(refused[f])]
     return out + [f"what would change it: {GATE_SHAPE[f]}. That changes the model, and a gate left out or changed "
                   f"shows rows to the wrong people: propose it for a person to approve" for f in forms]
@@ -991,9 +1002,9 @@ def model_imports(repo: pathlib.Path | None, model_path: str | None) -> set[str]
 
 def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None:
     """The first source up `source`'s derivation chain (not `source` itself)
-    whose definition declares a `where:`, with its file, when the target
-    model (set.json targetModelPath) neither is that file nor imports it
-    directly. Publisher then refuses every query the rollup answers,
+    whose definition declares a `where:` in a file that is not the target
+    model (set.json targetModelPath) and that it does not import directly,
+    with that file. Publisher then refuses every query the rollup answers,
     403 INHERITED_FILTER_UNVERIFIED (#2388), while the dry run says it
     serves; an `import` of that file in the target model is the fix."""
     defs = obj.get("source_filters") or {}
@@ -1003,11 +1014,45 @@ def inherited_filter(source: str, obj: dict[str, Any]) -> tuple[str, str] | None
     parent, seen = (defs.get(source) or {}).get("parent"), {source}
     while parent and parent not in seen and parent in defs:
         d = defs[parent]
-        if d["where"]:
-            return None if d["file"] == target or d["file"] in imports else (parent, d["file"])
+        if d["where"] and d["file"] != target and d["file"] not in imports:
+            return parent, d["file"]
         seen.add(parent)
         parent = d.get("parent")
     return None
+
+
+def edit_tables(before: dict[str, str], after: dict[str, str]) -> dict[str, list[tuple]]:
+    """The rollups and stored results two sets of model files (file -> text) declare: those in `before`, and those the
+    edit `added` or changed. Each is (kind, source, name, grain, its tags); the source is None where it is not known."""
+    def read(files: dict[str, str]) -> collections.Counter:
+        out: collections.Counter = collections.Counter()
+        for text in files.values():
+            for a in rules.table_annotations(text):
+                kind = "rollup" if a["tag"] in ROLLUP_TAGS else "answer" if a["on"] in ("view", "query") else None
+                if kind:
+                    g = GRAIN.search(a["payload"])
+                    grain = tuple(sorted(x.strip().strip("'\"") for x in next(filter(None, g.groups()), "").split(",")
+                                         if x.strip())) if g else ()
+                    out[kind, None if a["on"] == "query" else source_at(text, a["line"]), a["name"], grain,
+                        f"{a['tag']} {' '.join(a['tags'].split())}"] += 1
+        return out
+    was, now = read(before), read(after)
+    return {"before": list(was), "added": list(now - was)}
+
+
+def was_there(t: dict[str, Any], obj: dict[str, Any]) -> bool:
+    """Whether the model had this dry-run table before the edit, as it is now (edit_tables)."""
+    edit = obj.get("edit_tables")
+    if edit is None or t.get("tier") != "dry-run":
+        return False
+    defs, chain, at = obj.get("source_filters") or {}, {None}, t["source"]
+    while at and at not in chain:
+        chain.add(at)
+        at = (defs.get(at) or {}).get("parent")
+    # A rollup is told by its grain, a stored result by its name.
+    mine = {w: [d for d in edit[w] if d[0] == t["kind"] and d[1] in chain] for w in edit}
+    same = lambda d: d[3] == tuple(sorted(t.get("grain") or [])) if t["kind"] == "rollup" else d[2] == t.get("view")  # noqa: E731
+    return not mine["added"] or any(map(same, mine["before"])) and not any(map(same, mine["added"]))
 
 
 def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> None:
@@ -1026,7 +1071,10 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
     - inherited_filter_unverified: a rollup on a source that inherits a
       `where:` from a file the target model does not import directly
       (inherited_filter). Only a prediction until Publisher #2388 ships, so
-      the table is not marked refused; the line names the import to add."""
+      the table is not marked refused; the line names the import to add. In
+      a package with an access gate the import is a person's to write, so a
+      table the edit adds is marked refused there. One that `was_there` may
+      serve another model file, and stays."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     joins = obj.get("joins") or {}
     stored = set(declared) | {t["source"] for t in tables if t.get("kind") == "materialized"}
@@ -1039,13 +1087,20 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
         if hit:
             base, file = hit
             what = "a rollup" if t.get("kind") == "rollup" else "a stored result"
+            line = f"`import \"{file}\"` in {obj['target_model']}"
+            stays = bool(obj.get("gated_package")) and was_there(t, obj)
+            todo = (f"This was already here, so leave it as it is; a person should add {line}" if stays else
+                    f"The package has an access gate, so leave this table out, and suggest it and {line} together for a "
+                    f"person to write" if obj.get("gated_package") else f"Add {line}")
+            if obj.get("gated_package") and not stays:
+                t["verdict"] = "refused"
+                t["verdict_message"] = f"predicted refusal (inherited_filter_unverified): {todo}"
             t.setdefault("predicted_refusals", []).append({
                 "code": "inherited_filter_unverified",
                 "why": (f"{what} on {t['source']} inherits the where: of {base}, declared in {file}, "
                         f"which {obj['target_model']} does not import; Publisher answers its "
-                        f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). Add `import \"{file}\"` "
-                        f"in {obj['target_model']}"),
-                "fix": f'import "{file}"', "in": obj["target_model"]})
+                        f"queries 403 INHERITED_FILTER_UNVERIFIED (#2388). {todo}"),
+                "fix": f'import "{file}"', "in": obj["target_model"], "stays": stays})
         if t.get("kind") != "materialized":
             continue
         notes = []
@@ -3786,13 +3841,13 @@ def report(sim: dict[str, Any]) -> str:
                     f". A stored copy of {c['source']} alone does not answer it: {c['why_not']}")
             lines.append(f"  {r['qid']}: {r['why']}{said}")
     lines += lookups.lines(sim.get("lookups") or [])
+    lines += access_gates.lines(sim.get("blocked_sources") or [])
     lines += shared_keys.lines(sim.get("shared_keys") or [], ROW_GRAIN_SHARE)
     for x in sim["options"]:
         if x.get("how_found") and x["option"] in ("fastest", "cheapest"):
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
-    if serving_line(o):
-        lines.insert(1, serving_line(o))
+    lines[1:1] = filter(None, (serving_line(o), freshness_line(o)))
     if calibration(o):
         # Second, after the goal: a forecast on the built-in speeds is read
         # with that in mind, not found at the end.
@@ -3886,16 +3941,19 @@ def is_option(o: dict[str, Any], name: str) -> bool:
 
 
 def beyond_fastest(opts: list[dict[str, Any]], preds: list[dict[str, Any]], shared: list[dict[str, Any]],
-                   slow: float, band: float) -> str | None:
-    """The key more slow runs share than `fastest` speeds up beyond the noise band, in words (shared_keys). None when
-    there is none, or no feasible `fastest`."""
+                   slow: float, band: float, blocked: list[dict[str, Any]] = ()) -> str | None:
+    """The key more slow runs share, or the source an access gate blocks that more of them read, than `fastest` speeds
+    up beyond the noise band, in words (shared_keys, access_gates). None when there is none, or `fastest` is not
+    feasible. With no table to propose there is no `fastest`, and nothing is sped up."""
     best = next((o for o in opts if is_option(o, "fastest") and o["feasible"]), None)
-    if not best or not shared:
+    if not best and any(is_option(o, "fastest") for o in opts) or not (shared or blocked):
         return None
     runs = [(p["count"], p["predicted_ms"] < p["before_ms"] * (1 - band)) for p in preds
-            if p["option"] == best["option"] and p["before_ms"] > slow]
-    return shared_keys.beyond_fastest(shared, sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1),
-                                      ROW_GRAIN_SHARE)
+            if best and p["option"] == best["option"] and p["before_ms"] > slow]
+    sped_up = sum(n for n, faster in runs if faster) / (sum(n for n, _ in runs) or 1)
+    said = ". ".join(filter(None, (access_gates.beyond_fastest(blocked, sped_up),
+                                   shared_keys.beyond_fastest(shared, sped_up, ROW_GRAIN_SHARE)))) or None
+    return said if best or not said else said.replace("fastest speeds up 0%", "no table proposed speeds up any")
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
@@ -3944,6 +4002,16 @@ def serving_line(obj: dict[str, Any]) -> str | None:
             + f": {SERVING_MEANS[mode]}"
             + ("" if obj.get("table_storage_set") else ". Ask the owner where tables may live, and set "
                "[performance] serving to warehouse, lake or either"))
+
+
+def freshness_line(obj: dict[str, Any]) -> str | None:
+    """How old stored data may be under these options, and whether the set says it or it is the default."""
+    if "freshness_set" not in obj:
+        return None
+    return (f"freshness_hours = {obj['max_staleness_hours']:g}"
+            + ("" if obj["freshness_set"] else " (ASSUMED: eval.toml does not say)")
+            + ": how old a stored answer may be"
+            + ("" if obj["freshness_set"] else ". Ask the owner, and set [performance] freshness_hours"))
 
 
 def calibration(obj: dict[str, Any]) -> str | None:
@@ -4615,6 +4683,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.gates:
         obj = objective(cfg)
         print(serving_line(obj))
+        print(freshness_line(obj))
         repo = pathlib.Path(cfg.get("model", "repo") or "")
         if not cfg.get("model", "repo") or not repo.is_dir():
             raise SystemExit("--gates reads the model's text, and [model] repo names no folder. Fix: set [model] repo")
@@ -4660,6 +4729,7 @@ def main(argv: list[str] | None = None) -> int:
     # import (predicted_refusals: inherited_filter_unverified).
     obj["source_filters"] = source_filters(text)
     obj["target_model"] = cfg.set_meta.get("targetModelPath")
+    obj["gated_package"] = bool(text) and access_gates.gated(access_gates.model_files(text))
     imports = model_imports(text, obj["target_model"])
     obj["target_imports"] = None if imports is None else sorted(imports)
     # Whether the target model limits what it publishes with an `export { }`:
@@ -4704,6 +4774,12 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --candidate {a.candidate}: " + " ".join(checked["refused"])
                              + " (an annotation is added when [model] repo does not hold it)")
         legacy = checked["legacy"]
+        in_place = not repo or pathlib.Path(repo).resolve() == a.candidate.resolve()
+        before = access_gates.last_commit(a.candidate) if in_place else access_gates.model_files(pathlib.Path(repo))
+        after = access_gates.model_files(a.candidate)
+        if why := access_gates.refusal(before, after):
+            raise SystemExit(f"Invalid --candidate {a.candidate}: {why}")
+        obj["edit_tables"] = edit_tables(before or {}, after)
         # Said, not refused: the model may have had it before the edit. R refuses one the edit adds (option_checks).
         never_read = one_row_results(declared_tables(a.candidate)["results"], model_definitions(a.candidate))
     if a.candidate and not local_server(cfg.model_publisher()):
@@ -4758,7 +4834,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"{', source ' + x['source'] if x['source'] else ''}). A built table is "
                   f"refused the same way: fix it before building"
                   + (" (INHERITED_FILTER_UNVERIFIED with unresolved_declaration: import the "
-                     "file that declares the inherited where: in the target model path)"
+                     "file that declares the inherited where: in the target model path. In a package with an "
+                     "access gate, a person writes that: take out only a table this edit added)"
                      if x["reason"] == "INHERITED_FILTER_UNVERIFIED"
                      and x["reason_class"] in (None, "unresolved_declaration") else ""),
                   file=sys.stderr)
@@ -4773,6 +4850,10 @@ def main(argv: list[str] | None = None) -> int:
     blocked = rules.string_gate_blocks(gate_rows)
     tables = block_tables(tables, blocked)
     predicted_refusals(tables, obj)
+    if a.candidate and obj["gated_package"] and (left_out := [
+            f"{table_name(t)}: {p['why']}" for t in tables for p in t.get("predicted_refusals") or []
+            if p["code"] == "inherited_filter_unverified" and not p["stays"]]):
+        raise SystemExit(f"Invalid --candidate {a.candidate}: " + "\n  ".join(["", *left_out]))
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
@@ -4810,6 +4891,9 @@ def main(argv: list[str] | None = None) -> int:
         obj.get("slow_query_ms") or SLOW_QUERY_MS)
     if shared and a.count_rows:
         count_shared_keys(cfg, rows, shared, sims / "row-counts.json", obj)
+    behind_gate = [] if a.candidate or a.tables else access_gates.blocked(
+        rows, obj["gate_refusals"], [f for f, on in zip(("stored", "extract"), proposes(obj)) if on],
+        obj.get("slow_query_ms") or SLOW_QUERY_MS)
     tables, narrow = narrow_copies(tables, rows, obj)
     tables, row_grain = row_grain_rollups(tables)
     # After row_grain_rollups: a lookup's rollup holds one row per key by design.
@@ -4883,9 +4967,11 @@ def main(argv: list[str] | None = None) -> int:
            "lookups": found,
            # Keys several slow queries on one source share: evidence for a new source, never an option (shared_keys.py).
            "shared_keys": shared,
+           # Sources slow queries read that an access gate allows no table over, and the fields it reads (access_gates.py).
+           "blocked_sources": behind_gate,
            # The one that covers more of the slow runs than `fastest` speeds up, in words: R options and R end say it.
            "beyond_fastest": beyond_fastest(opts, preds, shared, obj.get("slow_query_ms") or SLOW_QUERY_MS,
-                                            obj.get("latency_band") or 0.0),
+                                            obj.get("latency_band") or 0.0, behind_gate),
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,

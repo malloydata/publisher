@@ -276,7 +276,8 @@ answerer: `R measure` refuses otherwise.
   run from its stored rows. Never begin another run over it.
 
 Each workflow row names the skills commit it ran with (`harness_commit`, and
-`harness_dirty` when the skills differed).
+`harness_dirty` when the skills differed) and its `--agents-version`. A
+resume with another one adds it: `0.1.13, 0.1.14`.
 
 ## Ending a step early
 
@@ -345,11 +346,12 @@ that knows it (`state.json` lost, or another run resumed since) is read from
 the record by the same functions (`record.stored_pin`): its base, its noise
 replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
-The run's budget (`R begin --budget-usd`) and what it paid for that no run
-folder holds (`workflow_event` rows of kind `spend`) come back too, so the budget does not undercount.
+The run's budget (`R begin --budget-usd`) and what it paid (`workflow_event` rows of kind `spend`) come
+back too: its answers, judging, diagnosis, flip classifier and model reading, and every other agent call.
+R writes what a run folder holds the cost of as each command ends; what a script beside R paid (a diagnosis) is
+stored by the next command, `R flush` included. The total never falls on a resume: a run measured on two machines
+was paid for twice. A run measured with no such row is named by `R show` as not in the total.
 Its objective comes back from the same row (`workflow.objective`); a row with none is `answer_quality`.
-What the run folders hold is read from them: on another machine, where they
-are gone, their answers are not in the total.
 
 What the run pinned when it began comes back from its rows too: each golden's
 hash (`workflow_event` rows of kind `golden_pin`, written when its improve-quality step began) and who
@@ -363,20 +365,22 @@ The set a run starts from is read the same way: `pull_set.py` reads the stored
 `case`, `golden`, `review` and `set_meta` rows as stored and keeps each
 question's newest revision. That is not the model's `questions` source, which
 is the set the latest run measured. The two differ after a repair, or after a
-question is stored, until the next measurement. That is by design: the next
-run must start from the repaired golden.
+question is stored, until the next measurement.
 
 The stored `routes` and `route` rows come with it, as the set's routes files,
-so the golden agent is not paid for them again. When a package ships the set as
-a folder, `--base <folder>` starts from it and puts the stored rows on top. A
-question or golden edited in that folder since, which storage has never held,
-counts as the newest and is named in the output (`edited_in_base`). The
-folder's `slices.json` and the routes of its current goldens come too. Some
-differences are not applied, and `not_applied_from_base` names each with what
-to do instead: a question or a golden the folder lacks (deleted there, or
-stored since), a split other than the stored one, and a `set.json` other than
-the stored one. The one split change that is applied is from holdout or test
-to dev.
+so the golden agent is not paid for them again. When the approved set is a
+folder in a repository, `--base <folder>` scores that folder's set, and what
+runs stored since waits (`set-states.md`, "Where the approved goldens are"). The
+folder's `slices.json` and the routes of its current goldens come too. The pull
+names what it did not take from either side: `edited_in_base` (a question or
+golden storage has never held; the folder's is scored), `split_not_moved` (only
+holdout or test to dev is applied) and `not_in_base` (a stored question the
+folder does not hold and no run proposes).
+
+A resumed run is pulled with `--workflow <W>` too. It gets the set it measured
+last, found through its `measurement` rows and read by hash from the
+`set_member` rows, with its own repairs. A repair a person rejected gives way to
+the golden before it. A run that measured nothing gets the approved set.
 
 ## Who sees a golden
 

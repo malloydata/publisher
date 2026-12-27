@@ -123,12 +123,47 @@ Every run counts, however many sessions a question came in: popular is not the
 same as scheduled. When the rows name a `session`, a line is marked
 `likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
 one `--test-caller` names, or the same `question` (or query, with none given)
-came in 5 sessions or more (`--repeated-sessions`), either all from one caller
-in a log that names others, or from one caller at near-even times. It still
+came in 5 sessions or more (`--repeated-sessions`) in one of three ways: all
+from one caller in a log that names others, with a `question`; from one caller at near-even times, a
+few late or missing runs aside (a monitor); or from one caller with the same
+other questions each time, as often as they come (a test suite: a dozen questions
+or more that keep pace with one another, in sessions of their own). A suite is
+looked for only on rows that hold a `question`: the queries of a page come
+together too. Name a smaller suite with `--test-question`. A question asked
+about once a day may be a person's habit, so its caller and its times mark it only
+when it comes within a minute of the same time. This is a guess: the summary names
+the questions, with the logged figures with and without them, and the owner
+settles it with `--test-question` or `--not-test-question`. A marked line still
 counts every run, beside what one session of it would count (`count_once`);
 `--likely-tests once` ranks it by that. A `dashboard` or `report` line is
-marked only by `--test-caller`. `--environment` also filters rows that
+marked only by the owner's word (`--test-caller`, `--test-question`). `--environment` also filters rows that
 name theirs, so a test environment can be left out.
+
+**Repeated answers.** `--reuse-windows 600,3600,86400` counts the logged runs that
+would not reach the warehouse if an answer were reused for that many seconds: the
+same query text, model path, package version and value of every given, started
+after the earlier run finished. Each line gets `reuse`, and the summary the
+totals. The rows need `durationMs`, and `version` and `decision` when the log has
+them.
+
+- It is a count of past runs, never a forecast. Do not say that the p95 falls or
+  that the answers were unchanged, put no price on it, and never add it to what
+  a table saves on the same query.
+- A run is counted only when every given it names has a logged value. The summary
+  says how many were not and why. Standard logs keep the values of `#(secure)`
+  givens only, and can leave out one whose gate is in another model: compare the
+  names with the model's.
+- Publisher reuses no answer itself: this belongs in the application that calls
+  it. That application must check the caller's access before it reuses an answer,
+  and key on every given. A reused answer writes no access record.
+- A query that reads `now` or a relative date is flagged (`relative_date`).
+
+A rewritten line may carry `"when_empty": "<the old query>"`, the query its caller
+runs when this one returns no rows, for a key newer than the table's last build.
+The replay then runs both and adds their times (`fell_back`). Two cases it does
+not catch: an aggregate with no `group_by` returns one row of nulls or zeros, so
+group by the key too; and a given that holds several values, only some of them
+new, still returns rows, without the new ones.
 
 A query that finds no data here has no time: the replay lists it under the
 times, leaves it out of all of them, and says the likely cause, most often a
@@ -361,8 +396,11 @@ wrong coverage or `table_read_ms` before the next simulation. `--against` and
 reports the evidence for one: each key two or more slow queries on a source
 share, by counting it distinct or by grouping by it first and then summarizing
 (`shared_keys` in options.json, and `beyond_fastest` when one covers more of
-the slow runs than `fastest` speeds up). An agent writes the source
-(`../workflows/improve-latency.md`, "A new source for a shared key"), then its
+the slow runs than `fastest` speeds up); and each source slow queries read where
+an access gate blocks every table (`blocked_sources`: the gate's fields and the
+source's share of the slow runs). An agent writes the source for a shared key
+(`../workflows/improve-latency.md`, "A new source for a shared key"), and only
+suggests one in a package with an access gate. It then writes its
 tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the
 tables it is built on), and `build_ms` and `build_bytes` (one build's cost).

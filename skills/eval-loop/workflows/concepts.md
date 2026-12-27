@@ -41,7 +41,9 @@ person publishes.
   `golden`, `review`, `case_ask`, `set_meta`) and read through the history
   package. A run works on a copy, `<set>`, that `pull_set.py` writes as
   `cases.jsonl`, `gold/`, `set.json` and `slices.json`, with holdout and test
-  goldens in `held-out/`. Only a question in state `selected` is measured
+  goldens in `held-out/`. When the approved set is a folder in a repository
+  (`--base`), its goldens are scored and what runs stored since waits for a
+  pull request. Only a question in state `selected` is measured
   (`../reference/set-states.md`).
 - **group** (a question's `split`, fixed when it enters the set): **working**
   (`split: dev`, the failures you read to choose an edit), **holdout** (scored,

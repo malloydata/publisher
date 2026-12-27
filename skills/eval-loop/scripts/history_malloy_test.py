@@ -2816,7 +2816,8 @@ class ReadersOfStoredRows(Served):
             read.add(table)
             return real(d, table, **where)
         try:
-            with mock.patch.object(record_io, "read_rows", spy):
+            # The set stands for the one a pull with --workflow writes: R refuses another than the run's own.
+            with mock.patch.object(record_io, "read_rows", spy), mock.patch.object(record, "refuse_another_set"):
                 if not rows:
                     self.fetching(r, name)
                 r.R("begin", "--resume", wf, *(["--rows", str(rows)] if rows else []), "--target", record_test.TARGET)

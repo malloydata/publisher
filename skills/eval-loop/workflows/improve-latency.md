@@ -35,8 +35,9 @@ simulated time as a table's.
    <set> --gates`. It reads the model's text and names each source no table can be built over because of
    an access gate, such as a row filter the source inherits. That holds for
    the model as it is written now, not for good, and it prints the shape that
-   is allowed. Do not make that change here. Put it in the reply for
-   a person to approve, with the slow queries it would let a table answer.
+   is allowed. Do not write that shape yourself: "When an access gate blocks
+   the tables" (below) says what to suggest. In a package with an access gate
+   your edit adds table annotations and nothing else (step 3.4).
    Then replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts
    every such replay (`../reference/latency-concepts.md`, "The band, the
@@ -63,7 +64,9 @@ simulated time as a table's.
 
    Say in the reply which one you used and what it means. When nobody said,
    the default is `lake`: say that you assumed it. The report's `serving =`
-   line has the words.
+   line has the words. `freshness_hours` is the owner's rule too: while the
+   report marks it ASSUMED, ask how old an answer may be, and say in the reply
+   that 24 hours was assumed.
 3. **Loop** until the stop rules end it (`concepts.md`, "Candidate states":
    `R candidate` refuses a fourth candidate without `--max-tries N --why
    "..."`):
@@ -79,9 +82,13 @@ simulated time as a table's.
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
       person. When the report also names keys the slow queries share, do "A
-      new source for a shared key" below before you end. The report, `R
-      options` and `R end` say when one covers more of the slow runs than
-      `fastest` speeds up: then do both, or say in the reply that it is open.
+      new source for a shared key" below before you end; when it names a
+      source whose access gate blocks every table, do "When an access gate
+      blocks the tables". The report, `R options` and `R end`
+      say when one covers more of the slow runs than `fastest` speeds up: then
+      do both, or say in the reply that it is open. When the workload's summary
+      shows repeated answers or likely automated runs (`measure-latency.md`),
+      put them in the reply too: neither needs a table.
    3. **Open the candidate** before editing: `R candidate --option fastest
       --title "..." --what "..."`. It is aimed at the queries the option is
       forecast to answer from a stored table; name others with `--targets
@@ -91,6 +98,15 @@ simulated time as a table's.
       is replayed beside this candidate (`R` says so when it was not).
    4. **Edit** (an agent writes it), in an editable copy: annotations only,
       by the `malloy-materialization` skill's authoring rule.
+      - **In a package where any file has an access gate**, the dry run, `R
+        candidate`, `R predict` and `R measure --confirm` refuse every other
+        change to the model: a source, query, field, given, import, export or
+        gate. (They pass a doc or `#(index)`, which changes no rows.) The import below, a lookup's measures and a rewritten caller's
+        named query are then a person's to write: suggest them in the reply,
+        with the table that needs them. Do not commit the edit before the dry
+        run, which compares the copy with its last commit. No
+        `refresh="incremental"` on a gated source: a row that changes owner
+        stays with the old one.
       - A stored copy is `#(materialize)` on the source as written. An
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
@@ -113,8 +129,10 @@ simulated time as a table's.
         model path (set.json `targetModelPath`) in the same edit, or
         Publisher refuses every query routed to the table (403
         `INHERITED_FILTER_UNVERIFIED`). Simulate prints the line
-        (`inherited_filter_unverified`). This import is the one edit that is
-        not an annotation.
+        (`inherited_filter_unverified`). Outside a package with an
+        access gate, this import is the one edit that is not an annotation. In
+        one, the dry run refuses a table the edit adds: leave it out. One that
+        was there stays: suggest its import.
       - A stored result on a view or named query the workload already calls
         is `#(materialize)` on that definition. An ad hoc query gets none:
         a stored result serves only a call by name. With `--answers`,
@@ -186,7 +204,8 @@ simulated time as a table's.
       - Dropped for changed rows or a failed query: name each query and its
         error or rows, and who owns it. A 403 `INHERITED_FILTER_UNVERIFIED`
         with `unresolved_declaration` is Publisher refusing the table: add
-        the import from step 4, open a new candidate with the same option,
+        the import from step 4 (in a package with an access gate, leave out
+        a table the edit added), open a new candidate with the same option,
         build and confirm again. Its other reasons (`redefined_field`,
         `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
       - Kept: write the measured numbers beside the forecast, then calibrate:
@@ -259,7 +278,7 @@ measure:
   is not built, and runs live.
 - A gated source must declare the gate itself, with the gate's field in the
   grain. One that inherits its gate runs live: it needs a new source over the
-  table, with its own gate.
+  table, with its own gate, which a person writes.
 - An extension that adds a `where:` is not answered by its base's rollup.
   Write the measures on the extension itself.
 - `count()` is stricter than `count(x)`: two rows holding the same value pass
@@ -314,9 +333,9 @@ person approves it.
 3. **Write the source in the copy, with no annotation yet**: `source: <new
    source> is <base> -> { group_by: <the key, and fields with one value per
    key> aggregate: ... } extend { ... }`. Leave every existing source as it is,
-   so a query you do not rewrite is unchanged. When the base has an access
-   gate, run `simulate --gates` again. Compile it (`compile_model`, scope
-   `package`).
+   so a query you do not rewrite is unchanged. Compile it (`compile_model`,
+   scope `package`). In a package with an access gate, write nothing: suggest
+   the source in the reply, with the checklist below.
 4. **Rewrite the queries** in a copy of the workload, as in "Rewriting callers"
    step 2: change only `query`, and keep qid and count.
 5. **Check the rows, before the annotation.** An `#(extract)` with no built
@@ -336,13 +355,65 @@ It is never kept by itself. A confirm replay (step 3.7, with `--workload
 the result is undecided with `needs_approval`: propose it with the measured
 numbers.
 
+**When an access gate blocks the tables.** `simulate` names each source slow
+queries read that no table may be built over: the fields its gate reads and its
+share of the slow runs. **Only suggest a new source.** A person writes and merges
+it, and a later run may measure it: a mistake there shows a caller rows that are
+not theirs. A gate that comes through a join has no such way out.
+
+Say in the reply which source, its share, the gate's fields, the slow queries
+that would move, and this checklist. **No script checks any of it.**
+
+- The new source has the same gate as the one it replaces, word for word,
+  written above `source:`.
+- Every field the gate reads is a bare name in the copied part's `group_by`,
+  not renamed or worked out, there or after.
+- The copied part has no `limit:`, `top:`, `all()`, window function or second
+  stage: it runs over every caller's rows, before the gate.
+- Every `where:` of the old source, and of each source under it, is copied.
+- No field the old source hides is given out (`except:`, `private`, `internal`,
+  or not in its `accept:`).
+- To hide the gate's field, add this to the new source, with both lines: with
+  `internal:` alone, every other field is private too. The gate still reads the
+  field, and a caller can still ask for it by name.
+
+  ```malloy
+  include {
+    public: *
+    internal: area
+  }
+  ```
+
+- The `given:` is still the imported one, and still `#(secure)`.
+- The ungated table is read inline. No source or export gives it a name that
+  anyone can query.
+- `freshness.max` is set beside `freshness.window`. A row that changes owner is
+  still shown to the old one until then, or for twice the window when it is not
+  set. Never `refresh="incremental"` here: the row would stay with the old one.
+- The caller runs the old query when the new one returns no rows, for a key
+  newer than the table (`when_empty`, `../reference/query-performance.md`).
+- A given that holds several values, only some of them new, gets rows without
+  the new ones. Such a query stays on the old source, unless its caller can ask
+  for one value at a time.
+- Whoever can read the stored table itself can read every caller's rows.
+
+**After a person has merged it**, measure it: replay the old queries, then the
+rewritten ones with `R exec -- EVAL query-replay --set <set> --queries
+<rewritten file> --label <label> --cold --baseline <base replay> --rewritten
+<qid,qid>`, each line with its `when_empty`. Ask for a key the table lacks too:
+on local DuckDB files, take the new key's rows out, build, and put them back.
+Otherwise the replay prints `NOT TESTED: a key the stored table lacks`: say so.
+
 **Offer in the reply:** publish the candidate as a test package on a
 non-production host (`<target>_test`), let the host build, then confirm with
 `R measure --confirm <candidate> --candidate-package <target>_test
 --baseline-package <target>` (`measure-latency.md`). After it is published,
 `measure-latency` with `--confirm <candidate>` measures the real effect.
 
-**Reply:** this run's page in the history app; the goal and limits used;
+**Reply:** lead with the largest saving, even when it needs a change to the
+model or to the calling application. Label each number: *counted* (from the
+log), *predicted* (the simulator's) or *measured* (a replay's). Then: this run's
+page in the history app; the goal and limits used;
 each option's p50 and p95 before and after, build time against the budget,
 and why chosen or not; the chosen option's predicted (and, after step 7,
 measured) time per query; the dry run's verdicts; where the annotations are
