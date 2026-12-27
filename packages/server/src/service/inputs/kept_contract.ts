@@ -13,6 +13,8 @@ import {
    decodeContractForms,
    type VersionContract,
 } from "./contract";
+import { hasCredential } from "./embedded_credential";
+import { shownInput } from "./missing_inputs";
 
 /** A version's contract, and where it came from. */
 export interface HeldContract {
@@ -37,10 +39,46 @@ export function heldContractOf(kept: KeptVersionContract): HeldContract {
    };
 }
 
-/** `held` as an answer to its host, with what its file says. */
-export function handedOut({ contract, kept }: HeldContract) {
+/**
+ * Why `held` is not handed out, for the log. A host can name any file, so the
+ * rule of the publish check is asked of the whole file before it goes out:
+ * the input that breaks it, or no input where another text does. Undefined
+ * when it is handed out.
+ */
+export function withheldFor(
+   held: HeldContract,
+): Partial<ReturnType<typeof shownInput>> | undefined {
+   const { contract, kept } = held;
+   const input = contract.inputs.find(refusesPublish);
+   if (input) {
+      const { connectionName, handle, kind } = input;
+      return shownInput({
+         connectionName,
+         kind: kind === "table" ? "table" : "sql",
+         asked: handle,
+      });
+   }
+   return refusesPublish(contractForms(contract)) ||
+      (kept !== undefined && refusesPublish(JSON.parse(kept.file)))
+      ? {}
+      : undefined;
+}
+
+/** `held` as an answer to its host, with what its file says; undefined when it is withheld. */
+export function handedOut(held: HeldContract) {
+   if (withheldFor(held)) return undefined;
+   const { contract, kept } = held;
    const { schema } = kept
       ? (JSON.parse(kept.file) as ContractForms)
       : contractForms(contract);
    return { contract, ...contractForms(contract), schema };
+}
+
+/** Whether any text in `value`, keys included, is one that {@link hasCredential} finds. */
+function refusesPublish(value: unknown): boolean {
+   if (typeof value === "string") return hasCredential(value);
+   if (value === null || typeof value !== "object") return false;
+   return Object.entries(value).some(
+      ([key, item]) => hasCredential(key) || refusesPublish(item),
+   );
 }
