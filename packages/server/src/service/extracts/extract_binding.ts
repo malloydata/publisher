@@ -69,6 +69,7 @@ import {
    buildSQL,
    declaredBuild,
 } from "../governance/build_statement";
+import { ColumnReads, inputKey } from "../model/ir/column_reads";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
 import { mkSourceID } from "../core/source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -253,7 +254,7 @@ import {
    readPreparedQuery,
    viewRunTarget,
 } from "../model/ir/prepared_query";
-import { modelDefOf } from "../model/ir/compiled_model";
+import { modelDefOf, modelDefOfModel } from "../model/ir/compiled_model";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -3153,6 +3154,56 @@ function ownTextParts(
    };
 }
 
+/** `connection`, whose schemas are read again when last read before `readAt`. */
+function readSince(connection: Connection, readAt: number): Connection {
+   return new Proxy(connection, {
+      get(target, prop) {
+         const value = Reflect.get(target, prop, target) as unknown;
+         if (typeof value !== "function") return value;
+         const call = value as (...a: unknown[]) => unknown;
+         if (
+            prop === "fetchSchemaForTables" ||
+            prop === "fetchSchemaForSQLStruct"
+         ) {
+            return (asked: unknown, options?: FetchSchemaOptions) =>
+               call.call(target, asked, {
+                  refreshTimestamp: readAt,
+                  ...options,
+               });
+         }
+         return call.bind(target);
+      },
+   });
+}
+
+/** One extract's own query, to read its inputs from. */
+export interface ExtractInputQuery {
+   /**
+    * The compiler flags and definitions its query reads, which extracts over
+    * one source share; absent when `text` holds them.
+    */
+   definitions?: string;
+   text: string;
+   /** The name `text` defines the query as. */
+   queryName: string;
+   /** The source or query that declares the extract, as a finding names it. */
+   declaredBy: string;
+}
+
+/** Each extract `scan` declares, as its own query compiles, for the load to read its inputs from. */
+export function extractInputQueriesOf(scan: ExtractScan): ExtractInputQuery[] {
+   return scan.declarations.map((d) => {
+      const split = ownTextParts(d);
+      return {
+         ...(split
+            ? { definitions: split.definitions, text: split.query }
+            : { text: d.compileText }),
+         queryName: d.compileQueryName,
+         declaredBy: d.sourceName ?? d.queryName,
+      };
+   });
+}
+
 /**
  * `make()`'s model, kept in `models` under `key` for the scan's later
  * compiles; dropped again if its translation fails, so the next compile
@@ -4254,12 +4305,17 @@ export class ExtractBinder {
    async scan(
       overlay?: ReadonlyMap<string, string>,
       whatIf = false,
+      refreshOrigins = false,
    ): Promise<ExtractScan> {
       if (whatIf && !checkOpens.getStore()) {
-         return checkOpens.run(new Map(), () => this.scan(overlay, whatIf));
+         return checkOpens.run(new Map(), () =>
+            this.scan(overlay, whatIf, refreshOrigins),
+         );
       }
       if (!translationScope.getStore()?.open) {
-         return inOneOperation(() => this.scan(overlay, whatIf));
+         return inOneOperation(() =>
+            this.scan(overlay, whatIf, refreshOrigins),
+         );
       }
       if (this.env.entriesAtLoad) {
          this.entriesAtLoad = await this.env.entriesAtLoad.catch(() => []);
@@ -4269,6 +4325,7 @@ export class ExtractBinder {
          ...(overlay && overlay.size > 0 ? { overlay } : {}),
          storage: this.storageRewriteContext(),
       });
+      if (refreshOrigins) this.originsReadAt.set(scan, Date.now());
       const findings = [...scan.findings];
       // Where each connection's extracts would be built: a declaration that
       // no destination can build fails the load, as one that is miswritten does.
@@ -5456,13 +5513,26 @@ export class ExtractBinder {
     * queries: what the version's contract holds is answered from it.
     */
    private compileConnections(scan: ExtractScan): LookupConnection<Connection> {
+      const readAt = this.originsReadAt.get(scan);
       return {
-         lookupConnection: async (name?: string) =>
-            (name !== undefined && name !== "duckdb"
-               ? await this.lookup(name, scan)
-               : undefined) ?? this.answeredBase(name),
+         lookupConnection: async (name?: string) => {
+            const bound =
+               name !== undefined && name !== "duckdb"
+                  ? await this.lookup(name, scan)
+                  : undefined;
+            if (bound) return bound;
+            const origin = await this.answeredBase(name);
+            return readAt === undefined ? origin : readSince(origin, readAt);
+         },
       };
    }
+
+   /**
+    * When each scan of a refreshing load (a publish, a reload) began: its
+    * extracts' own queries compile here, not on the worker that refetches
+    * what the models read, and a connection remembers a table's columns.
+    */
+   private readonly originsReadAt = new WeakMap<ExtractScan, number>();
 
    /** Connection `name`, unbound, for a compile of the package's own text. */
    private async answeredBase(name?: string): Promise<Connection> {
@@ -5626,6 +5696,7 @@ export class ExtractBinder {
                ? { queryExpression: queryExpressionOf(d) }
                : {}),
             ...(compiled ? await this.viewReadsOf(d, scan) : {}),
+            ...(compiled ? await this.inputsOf(d, scan) : {}),
             ...(compiled?.view ? argumentReadsIn(d, compiled.view) : {}),
             ...(argumentsUnread ? { argumentsUnread } : {}),
             ...(d.incrementalBuild
@@ -5704,6 +5775,29 @@ export class ExtractBinder {
                const modelPath = fileOf.get(r.source);
                return modelPath === undefined ? [] : [{ ...r, modelPath }];
             }),
+         };
+      } catch {
+         return {};
+      }
+   }
+
+   /** The inputs an extract's own query reaches; absent when its model cannot be read here, so a build counts them as unchecked. */
+   private async inputsOf(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<Pick<PlannedExtract, "inputs">> {
+      try {
+         const model = await this.ownTextModel(d, scan).getModel();
+         const reads = new ColumnReads();
+         reads.addSource(modelDefOfModel(model), d.compileQueryName);
+         return {
+            inputs: [
+               ...new Set(
+                  [...reads.inputs.values()].map((read) =>
+                     inputKey(read.connectionName, read.handle),
+                  ),
+               ),
+            ],
          };
       } catch {
          return {};

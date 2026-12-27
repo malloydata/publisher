@@ -408,8 +408,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth and the
-tenth, and checked the seventh and the eighth only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth, the
+tenth and the eleventh, and checked the seventh, the eighth and the twelfth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -442,14 +442,16 @@ tenth, and checked the seventh and the eighth only by reading the code.
   ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
   ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
-- **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
-  with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
-  number to text: the filter then compares text, so 10 > 9 is false. Publish a version whose extract casts each such
-  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and build it. This works before
-  the change and after it, also where a build has already stored wrong rows. If you cannot publish at once, stop that
-  extract's builds before the change: its copy keeps answering the right rows. Publishing the same text again, a
-  Malloy cast (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish
-  again any version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+- **In 0.30.0, an `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can
+  succeed with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change
+  from number to text: the filter then compares text, so 10 > 9 is false. From 0.30.1 such a build stops, and readers
+  keep the last good copy. A version published before 0.30.1 is not checked until you publish it again.
+  If a column has changed type, publish a version whose extract casts it in the SQL text of a `.sql()` source, such as
+  `CAST(qty AS integer) AS qty`, and build it. This works before the change and after it, also where a build has
+  already stored wrong rows. From 0.30.1 a Malloy cast (`qty::number`) works too; on 0.30.0 it does not help, and
+  neither does publishing the same text again or exposing the origin table as a source. If you cannot publish at once
+  on 0.30.0, stop that extract's builds before the change: its copy keeps answering the right rows.
+  ([#3241](https://github.com/malloydata/publisher/issues/3241))
 - **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
   watches only the columns that the SQL returns, so nothing is reported. For example, in
   `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
@@ -473,3 +475,13 @@ tenth, and checked the seventh and the eighth only by reading the code.
   for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
   `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
   BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))
+- **A stored source that also uses SQL text can keep its old table after a column's type changes.** This happens
+  when it joins a table to a `.sql()` source, or holds a SQL expression such as `sql_number()`, and no other stored
+  source in the package reads that table without either. Nothing is reported, and a new version with the same text
+  answers from the old table. Publish the package again, then run `malloy-pub materialize --force-refresh` once.
+  ([#3275](https://github.com/malloydata/publisher/issues/3275))
+- **An `#(extract)` can look newer than its data.** This happens when a standalone run of named sources builds an
+  extract over a stored table and does not build that table again. The extract's `dataAsOf` is then the time of the
+  run, not the age of the table, and its freshness limit is measured from that time. The rows are those of the stored
+  table. Run the whole package instead of naming the extract alone.
+  ([#3276](https://github.com/malloydata/publisher/issues/3276))

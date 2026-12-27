@@ -626,6 +626,7 @@ measures are answered from the source's own table, when it has one, or live.
 | Query speed and CPU (additive) | the 0.29.1 figures of the same load test | 7 to 12 percent more answers a second and 4 to 8 percent less CPU for each answer, but the slowest 5 percent of queries take 13 to 18 percent longer. These figures come from one load test on 2 cores with generated packages | none for most servers; if you alert on the 95th percentile of query time, allow for the longer time |
 | `--check` with `--check-fail-on-warnings`, on a package that gets one of the new warnings (additive) | the check passes | the check exits 1 on `description-deprecated`, `markdown-misplaced`, `annotation-rule-in-text`, `upstream-types-unread`, `duckdb-regex-partial-match`, `duckdb-star-regex-match`, `duckdb-operator-order`, `duckdb-arrow-lambda` and `duckdb-division-by-zero`, and on `annotation-near-miss` for the words and places it did not cover before | fix what the warning names. `annotation-rule-in-text`, and a warning whose `codes` hold `annotation-access-near-miss`, can mean that an access rule is not applied, so do not turn `--check-fail-on-warnings` off to pass them |
 | A server with `SSL_CERT_FILE` set that reads cloud storage over HTTPS (S3, GCS, R2, or a DuckLake data path there) | the file is ignored for cloud storage, which is verified against the system bundle | cloud storage is verified against that file, in place of the system bundle | if the file holds only a private CA, add the public CAs that your storage uses, or cloud storage reads fail certificate verification. Keep certificates only in it, never a private key. |
+| (0.30.1) A published version with an `#(extract)` whose query reads a table that no other source of the package reads | the version's contract does not hold the table. When a column of it changes type, nothing is reported, and a build can store other rows | a version published on 0.30.1 holds the table, and every extract that reads it stops building once a column it holds changes type or is gone; readers keep the last good copy. A version published earlier builds as before, with the package warning `load-extract-unchecked` for each such extract. A version published on 0.30.1 while the table could not be read gets the same warning, and that extract's builds fail with `code: source_refused`. An extract over a table with a column whose type a contract cannot store builds as before, in every version, with the same warning naming the table | publish each version that has the warning again, as a new version, while the extract's database answers |
 | (0.30.1) A run of a published version that builds a stored table, view, query, rollup or extract over an input that no longer holds what the version was published with (a table or column gone, or a column of another type), also when the build only joins that input or never uses the changed column | the build reads the input as it is now and replaces the table, unless DuckDB 2.0 itself made the new type | the run checks the version's inputs before it builds. Each build that reads such an input fails with the `code` `source_refused` and `retryable: false`, and writes nothing. The input is refused for the whole source, not for a column: a build that extends or joins it, at any depth, fails even if it uses no changed column. The table built before stays in the run's manifest and goes on answering, as old as it is. The run's other tables build. An input that only gained columns or widened, or that could not be read, stops nothing | repair the input, or publish a new version that reads it as it is now; the next run builds again. To build over changed inputs as before, set `refuseOnDrift` to `false` (`PUBLISHER_REFUSE_ON_DRIFT=false`), which also stops refusing queries over them |
 | (0.30.1) A standalone run of named sources (`sourceNames`), in a package whose other stored tables declare a freshness window | the run's manifest gives each table it does not touch the time of the run, so an old table counts as fresh | each table it does not touch keeps the time its data is as of. Some tables newly count as stale, and one past its limit answers live, or 409 `SOURCE_REFUSED` under `freshness.fallback="refuse"`, until it is built again. A time an earlier run already moved stays until then | schedule or run the builds of every source that declares a window, not only the ones you name |
 
@@ -645,6 +646,7 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - 0.29.x opens a store that has `materialization_targets.started_at` and ignores the column.
 - A stored table whose upstream column was retyped after the publish is rebuilt once more on 0.29.x.
 - 0.29.x ignores the stored checks, and each load checks before it answers.
+- An earlier 0.30 reads the new contract, warns of nothing, and builds such an extract without the check when its contract lacks the table.
 - An earlier 0.30 builds over a changed input again and replaces the table that was kept.
 
 ## 4. Check before you upgrade
@@ -709,13 +711,14 @@ Then read the rows above that apply to you, and check:
 - Find alerts on `publisher_memory_releases_total`.
 - Compare the highest `publisher_process_rss_bytes` of each server with 80 percent of its memory limit.
 - If `SSL_CERT_FILE` is set, check that the file also holds the public CAs.
+- Look for packages that declare `#(extract)` and were published before 0.30.1.
 - Look in `/status` and in each version's `inputFindings` for refused inputs that a scheduled run builds over.
 - Look for runs that name some sources of a package whose other sources declare `freshness.window`.
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth and the
-tenth, and checked the seventh and the eighth only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth, the
+tenth and the eleventh, and checked the seventh, the eighth and the twelfth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -748,14 +751,16 @@ tenth, and checked the seventh and the eighth only by reading the code.
   ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
   ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
-- **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
-  with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
-  number to text: the filter then compares text, so 10 > 9 is false. Publish a version whose extract casts each such
-  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and build it. This works before
-  the change and after it, also where a build has already stored wrong rows. If you cannot publish at once, stop that
-  extract's builds before the change: its copy keeps answering the right rows. Publishing the same text again, a
-  Malloy cast (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish
-  again any version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+- **In 0.30.0, an `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can
+  succeed with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change
+  from number to text: the filter then compares text, so 10 > 9 is false. From 0.30.1 such a build stops, and readers
+  keep the last good copy. A version published before 0.30.1 is not checked until you publish it again.
+  If a column has changed type, publish a version whose extract casts it in the SQL text of a `.sql()` source, such as
+  `CAST(qty AS integer) AS qty`, and build it. This works before the change and after it, also where a build has
+  already stored wrong rows. From 0.30.1 a Malloy cast (`qty::number`) works too; on 0.30.0 it does not help, and
+  neither does publishing the same text again or exposing the origin table as a source. If you cannot publish at once
+  on 0.30.0, stop that extract's builds before the change: its copy keeps answering the right rows.
+  ([#3241](https://github.com/malloydata/publisher/issues/3241))
 - **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
   watches only the columns that the SQL returns, so nothing is reported. For example, in
   `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
@@ -779,3 +784,13 @@ tenth, and checked the seventh and the eighth only by reading the code.
   for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
   `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
   BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))
+- **A stored source that also uses SQL text can keep its old table after a column's type changes.** This happens
+  when it joins a table to a `.sql()` source, or holds a SQL expression such as `sql_number()`, and no other stored
+  source in the package reads that table without either. Nothing is reported, and a new version with the same text
+  answers from the old table. Publish the package again, then run `malloy-pub materialize --force-refresh` once.
+  ([#3275](https://github.com/malloydata/publisher/issues/3275))
+- **An `#(extract)` can look newer than its data.** This happens when a standalone run of named sources builds an
+  extract over a stored table and does not build that table again. The extract's `dataAsOf` is then the time of the
+  run, not the age of the table, and its freshness limit is measured from that time. The rows are those of the stored
+  table. Run the whole package instead of naming the extract alone.
+  ([#3276](https://github.com/malloydata/publisher/issues/3276))

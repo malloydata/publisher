@@ -9827,6 +9827,13 @@ components:
             version loaded; a later load reads them again, and a stored
             table built from one before then may be rebuilt once (one per
             package, no `subject`; `warn`; see docs/inputs.md).
+            `load-extract-unchecked`: an extract's own query reads a
+            table the version's input contract does not hold, because it
+            could not be read when the version was published, or the
+            version was published before 0.30.1; its builds are refused in
+            the first case and run unchecked in the second, until the
+            package is published again (one per extract, `subject` the
+            source or query that declares it; `warn`; see docs/inputs.md).
             `classification-coverage`: a
             published source with a dimension or measure that carries no
             `#(classification)` while some field in the package does (one
