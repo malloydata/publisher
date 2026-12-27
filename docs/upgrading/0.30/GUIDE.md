@@ -108,6 +108,8 @@ API clients and hosts:
 - In a run's `targets`, `updatedAt` also moves every 30 seconds while a table is being built.
 - A build over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade,
   fails with the code `source_refused`.
+- From 0.30.2, a build with `buildInstructions` fails when it reads one of two stored sources with the same
+  SQL and the `referenceManifest` names only the other one's table.
 - The package warning for a build plan that could not be derived has the severity `error`, not `warn`.
 - A published version's DuckDB `.sql()` that DuckDB refuses answers 409 `SOURCE_REFUSED` with
   `load-sql-refused`, not 400.
