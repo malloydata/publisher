@@ -37,14 +37,22 @@
       ],
       "inputs": {
         "issue": 3329,
+        "pr": 3333,
         "title": "A stored source is built from the table of the stored source it reads, also when another has the same SQL"
       },
       "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.2",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 3333,
+        "head": "402a32877e09d6a8637bc709f5bdb12f1a801ea8",
+        "mergeCommit": "243163d6a13e91ea5cef648187899fe0515f3e04"
+      },
+      "evidence": [
+        "#3333 squash-merged into release/0.30.2 as 243163d6a1; review and security-review markers at 402a32877e",
+        "the check list derived again after the merge is the same 27 checks, all passed"
+      ],
       "regressionTest": "same_sql_build_reads.spec.ts",
       "rolloutCheck": "packages with two stored sources of the same SQL and different tables are listed; each stored source that reads one of them has, in its manifest entry's builtFrom, the table of the source it names, or was built again with forceRefresh"
     },

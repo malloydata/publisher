@@ -9,7 +9,7 @@ Patch gates: patch-gate.mjs v0.30.1 against the branch, with no finding; plan le
 | Step | Depends on | Status | Done when |
 |---|---|---|---|
 | cut | — | done | release/0.30.2 is on origin at the main commit named here |
-| fix-3329 | cut | pending | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.2 |
+| fix-3329 | cut | done | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.2 |
 | branch-green | fix-3329 | pending | Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip |
 | landing | branch-green | pending | landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
 | gates-on-main | landing | pending | the three release gate marks pass on the landing commit |
