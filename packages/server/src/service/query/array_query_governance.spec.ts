@@ -62,7 +62,8 @@ import {
 import * as arrayQueryIr from "../model/ir/array_query";
 import type { Model } from "../package/model";
 import { QueryPrivileges } from "./model_query_request";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 
 /** Two people, each with an array of purchases; a purchase has tags. */
 const SEED = `
@@ -521,7 +522,12 @@ describe("array queries: a join inside the array query refuses a governed packag
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      return Package.create("env", "pkg", dir, config);
+      return packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: dir,
+         connections: config,
+      });
    }
 
    async function loadRefusal(text: string): Promise<string> {

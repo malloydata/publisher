@@ -2628,6 +2628,67 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       expect(await pool.stopIdleWorkers()).toBe(0);
    });
 
+   it("runs one job at a time once told to, and keeps one worker", async () => {
+      open(4);
+      const busy = () => workers().filter((w) => w.inFlight.size > 0).length;
+      const names = ["a", "b", "c", "d"];
+      const four = Promise.all(names.map((name) => load(name)));
+      await until(() => busy() === 4 && workers().every((w) => w.isReady));
+      pool.oneJobAtATime();
+      let most = 0;
+      const later = names.map(async (name) => {
+         const thread = await load(name);
+         most = Math.max(most, busy());
+         return thread;
+      });
+      // Those that ran go on, and nothing starts beside them.
+      expect(busy()).toBe(4);
+      const before = await four;
+      expect(new Set(before).size).toBe(4);
+      const after = new Set(await Promise.all(later));
+      expect(after.size).toBe(1);
+      expect(before).toContain([...after][0]);
+      expect(most).toBeLessThanOrEqual(1);
+      await until(() => pool.size === 1);
+      expect(said(warn, "exited")).toEqual([]);
+   });
+
+   it("gives workers that are starting their jobs when told to run one at a time", async () => {
+      open(3);
+      const three = Promise.all([load("a"), load("b"), load("c")]);
+      await until(() => workers().length === 3);
+      expect(workers().every((w) => !w.isReady)).toBe(true);
+      pool.oneJobAtATime();
+      expect(new Set(await three).size).toBe(3);
+      await until(() => pool.size === 1);
+   });
+
+   it("goes on with one job at a time after one ran out of time", async () => {
+      pool = new PackageLoadPool(2, SLOW, { jobTimeoutMs: 10 });
+      pool.oneJobAtATime();
+      let most = 0;
+      const look = setInterval(() => {
+         const busy = workers().filter((w) => w.inFlight.size > 0);
+         most = Math.max(most, busy.length);
+      }, 1);
+      const names = await Promise.all(
+         ["a", "b", "c"].map((name) =>
+            load(name).catch((error: Error) => error.name),
+         ),
+      );
+      clearInterval(look);
+      expect(new Set(names)).toEqual(new Set(["PackageLoadTimeoutError"]));
+      expect(most).toBe(1);
+   });
+
+   it("stops the idle workers at once when told to run one job at a time", async () => {
+      open(3);
+      await Promise.all([load("a"), load("b"), load("c")]);
+      pool.oneJobAtATime();
+      await until(() => pool.size === 1);
+      expect(await load("d")).toStartWith("thread-");
+   });
+
    const pass = async () => {
       const { MalloyConfig } = await import("@malloydata/malloy");
       return pool.compileServedCopy({

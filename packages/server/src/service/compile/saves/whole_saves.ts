@@ -57,7 +57,7 @@ export interface ReadInputs {
 }
 
 /** Reads inputs. What it does not answer counts as refused. */
-type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
+export type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
 
 export type WholeSaves = {
    made: MadeSave[];

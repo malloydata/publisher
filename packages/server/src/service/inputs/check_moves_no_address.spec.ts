@@ -24,7 +24,8 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { InputChecker } from "./checker";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 import { describeOutputTypes } from "../extracts/describe_extract";
@@ -49,14 +50,14 @@ async function load(
    inputs?: PackageLoadInputs,
    packageDir: string = dir,
 ): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      packageDir,
-      environmentConfig(),
-      false,
-      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: packageDir,
+      connections: environmentConfig(),
+      versionId: "1.0.0",
+      ...(inputs ? { inputs } : {}),
+   });
    loaded.push(pkg);
    return pkg;
 }

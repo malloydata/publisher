@@ -16,7 +16,8 @@ Nothing serves from it yet.
 
 ## Interface
 
-**Public files:** `version_capture.ts` and `whole_saves.ts`.
+**Public files:** `models_in_memory.ts`, `version_capture.ts`, `version_file.ts` and
+`whole_saves.ts`.
 
 - [`save_store.ts`](./save_store.ts): `SaveStore(directory)`:
    - `put(key, value)` flushes the file, then renames it into place. It throws
@@ -91,6 +92,17 @@ Nothing serves from it yet.
    Where a row has none, and it is worked out from what was kept when the version was
    published, that must hold the digests of the written texts (`rewritten`) too.
 
+- [`version_maker.ts`](./version_maker.ts): `VersionMaker(pool)`, one for the whole
+  server. `make(version)` has a worker make the saves, writes the version file, and
+  answers its key or why there is none. It never rejects, so one version that fails
+  stops no other. Ask for all versions at once: the pool runs as many as it may, and
+  those in the `background` wait for the others of their package.
+  A `signal`, or that of the package load it runs in, cancels a version.
+- [`kept_versions.ts`](./kept_versions.ts): what a start does with the versions of
+  the store. `makeKeptVersions` makes those that lack a file or a save, on a full
+  disk after deleting what nothing lists, and gives a reason fit for callers for
+  each that has none. `deleteUnlisted` deletes the files that nothing lists, only
+  while no job makes a save.
 - [`version_capture.ts`](./version_capture.ts): `captureVersion`, the one compile
   of a version that may read its databases. The load worker makes the saves, a
   `Capture` of `service/inputs/` answers it, and the result is the contract's text or
@@ -100,7 +112,6 @@ Nothing serves from it yet.
   not whole is refused, and then nothing of it is to be written. `savesOver` is the
   same with no contract, for edited texts. Nothing calls it yet. It is here, as
   `service/inputs/` may not import this directory.
-
 - [`version_file.ts`](./version_file.ts): `VersionFiles(directory)`, one file for each
   version: `put(key, version)`, and `get(key)`, which also says whose saves are
   `gone`. Its `store` lists and deletes them. `writeVersionFile` (`whole_saves.ts`)
@@ -112,10 +123,22 @@ Nothing serves from it yet.
   `ensure(key, make)` and `read(key, make)` call `make` when there is no usable
   save, once for all who ask at the same time. When a read fails they read again,
   then give the caller the error: a failed read never leads to a compile.
+- [`models_in_memory.ts`](./models_in_memory.ts): `ModelsInMemory(store, cache)`,
+  one for the whole server. `use(files, run, signal)` has the models of `files` in
+  memory while `run` works, reads each once for all who ask, and one save at a time.
+  Its `makes` is the server's `MakeOnce`.
+- [`version_record.ts`](./version_record.ts): `VersionRecord`, what is always in
+  memory of a version: the keys of its saves, the names they export, and what is
+  bound to it, replaced in one step. It holds no model.
+- [`model_entry.ts`](./model_entry.ts): `ModelEntry`, one model in memory: what the
+  save held, its query model, built at first use, and at most 32 copies, each counted.
+  `model()` and `copy(…)` give a model that `over(runtime)` puts on a query's own
+  connections.
 
 `put` encodes synchronously, which can take a second for a large model: call it on
 a worker. `get` can run on the main thread. It gives a turn of the event loop after
-each step, and its longest step is the parse of one save's text.
+each step, and many while it puts the objects together. Its longest step is the
+parse of one save's text.
 
 What a caller must know:
 
@@ -155,13 +178,12 @@ What a caller must know:
   plan, and a plan that failed, under the same key.
 - **A failed compile is the caller's to record.** `MakeOnce` forgets it, so
   whoever serves queries records it on the version, and no query asks again while
-  the record stands. That change owes a test: with `put` failing on a full disk,
-  ten queries one after another give one compile.
+  the record stands (`SavedFile.lost`, noted by `version_record.ts`).
 - **`make` works for everyone who waits**, not for the request that came first: no
   signal, deadline or identity of that request. It always settles, by the compile
   job's own deadline and when the worker dies. Who gives up just stops waiting.
-- **`read` decodes once for each caller.** The memory in front of it owes that one
-  read serves everyone.
+- **`read` decodes once for each caller.** So a query asks `ModelsInMemory`, where
+  one read serves everyone.
 - **To make a sound save again, delete it first.** `ensure` and `read` accept it
   as it is.
 - **A file that stays unreadable is not made again.** Only the versions that need
@@ -200,6 +222,7 @@ What a caller must know:
 | `package_files.ts`     | the package's files, each read once                               |
 | `stored_tables_job.ts` | what the plan of the stored tables is made from                   |
 | `make_once.ts`         | one compile for each key, with everyone else waiting for it       |
+| `models_in_memory.ts`  | the models in use, read one save at a time                        |
 
 Rules that hold here:
 

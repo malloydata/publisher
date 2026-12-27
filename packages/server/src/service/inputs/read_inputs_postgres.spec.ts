@@ -24,7 +24,8 @@ import {
 } from "../connections/connection";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { unrecordedAudit } from "../governance/access_record";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
 import { Capture } from "./capture";
 import type { InputContract, PackageLoadInputs } from "./contract";
@@ -440,14 +441,14 @@ describe.skipIf(!PG_URL)("two output columns of one name", () => {
             temp.dir,
             false,
          );
-         const pkg = await Package.create(
-            "env",
-            "shop",
-            temp.dir,
-            malloyConfig,
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "shop",
+            packagePath: temp.dir,
+            connections: malloyConfig,
+            versionId: "1.0.0",
+            ...(inputs ? { inputs } : {}),
+         });
          loaded.push(pkg);
          return pkg;
       };

@@ -30,7 +30,8 @@ import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -107,14 +108,14 @@ describe("contracts from v0.25.0, checked by this release", () => {
       setInputCheckModeForTests("enforce");
       const contract = decodeContract(json("duckdb/contract.v0.25.0.json"));
       expect(contract.capturedBy).toBeUndefined();
-      const pkg = await Package.create(
-         "env",
-         "skew",
-         temp.dir,
-         new MalloyConfig({ connections: {} }),
-         false,
-         { versionId: "1.0.0", inputs: { contract } },
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "skew",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({ connections: {} }),
+         versionId: "1.0.0",
+         inputs: { contract },
+      });
       loaded.push(pkg);
       expect(refusals(pkg.getInputFindings())).toEqual([]);
       // Every check finished: one that ran out of time reports only that,
@@ -133,14 +134,13 @@ describe("contracts from v0.25.0, checked by this release", () => {
    });
 
    it("records this release in a contract it captures over the same data", async () => {
-      const pkg = await Package.create(
-         "env",
-         "skew",
-         temp.dir,
-         new MalloyConfig({ connections: {} }),
-         false,
-         { versionId: "1.0.1" },
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "skew",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({ connections: {} }),
+         versionId: "1.0.1",
+      });
       loaded.push(pkg);
       expect(pkg.getInputContract()?.capturedBy).toEqual(currentRelease());
    });
@@ -241,24 +241,23 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
          await writer.close();
       }
       setInputCheckModeForTests(options.mode ?? "enforce");
-      const pkg = await Package.create(
-         "env",
-         "skew",
-         temp.dir,
-         new MalloyConfig({ connections: options.connections ?? {} }),
-         false,
-         {
-            versionId: "1.0.0",
-            ...(options.contract
-               ? {
-                    inputs: {
-                       contract: options.contract,
-                       ...(options.check ? { check: options.check } : {}),
-                    },
-                 }
-               : {}),
-         },
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "skew",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({
+            connections: options.connections ?? {},
+         }),
+         versionId: "1.0.0",
+         ...(options.contract
+            ? {
+                 inputs: {
+                    contract: options.contract,
+                    ...(options.check ? { check: options.check } : {}),
+                 },
+              }
+            : {}),
+      });
       loaded.push(pkg);
       return pkg;
    }

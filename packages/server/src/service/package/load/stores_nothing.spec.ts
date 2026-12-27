@@ -24,7 +24,7 @@ import os from "os";
 import path from "path";
 import { memoryDuckdbConfig } from "../../../test_helpers/memory_duckdb";
 import * as compile from "../../materialization/plan/build_plan_compile";
-import { Package } from "../package";
+import { packageFromFolder } from "../load_package";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
@@ -65,7 +65,12 @@ async function planOf(model: string): Promise<LoadPackageOutcome["buildPlan"]> {
    );
    const { malloyConfig, duckdb } = memoryDuckdbConfig();
    cleanups.push(() => duckdb.close());
-   await Package.create("env", "pkg", dir, malloyConfig).catch(() => {});
+   await packageFromFolder({
+      environmentName: "env",
+      packageName: "pkg",
+      packagePath: dir,
+      connections: malloyConfig,
+   }).catch(() => {});
    expect(outcomes).toHaveLength(1);
    return outcomes[0].buildPlan;
 }

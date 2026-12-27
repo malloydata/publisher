@@ -16,7 +16,8 @@ import {
    writePackageFiles,
 } from "../../test_helpers/temp_package";
 import { compileRunPlan } from "../materialization/run/run_plan";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 
 usePackageLoadPool();
@@ -54,7 +55,11 @@ async function load(
             "lake",
          ).lookupConnection(name),
    }));
-   const pkg = await Package.create("env", "shop", dir, config, false, {
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: dir,
+      connections: config,
       ...(versionId ? { versionId } : {}),
       ...(inputs ? { inputs } : {}),
    });

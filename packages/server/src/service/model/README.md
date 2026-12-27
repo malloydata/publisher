@@ -51,8 +51,25 @@ Reading what a file serves:
   API's model and source descriptions; `undescribableParameterDefaults`.
 - [`model_projection.ts`](./model_projection.ts): hides the identities of
   unpublished sources from a definition. Used by `package/model.ts`.
+- [`published_surface.ts`](./published_surface.ts): `publishedSurface`, the names a
+  caller may reach in each file, from what the files export.
 - [`model_policy.ts`](./model_policy.ts): `ModelPolicy`, what a `Model` is told
   by its owner; `PackageModelPolicy`, the one a `Package` fills.
+
+Keeping what versions share in memory, and what each adds:
+
+- [`version_facts.ts`](./version_facts.ts): `VersionFacts`, what one version
+  has worked out about each model it reads (over its connections, tables and
+  files), so none of it hangs on a model two versions share.
+
+- [`model_cache.ts`](./model_cache.ts): `ModelCache`, compiled models and what
+  a package's search builds from them, by key, under one limit in bytes. Over it,
+  the one used longest ago leaves first, and one in use never leaves.
+  `use(kept, run, signal)` reads each once for all who ask, and lets them go
+  when `run` ends, a read fails or the caller leaves. `serverModelCache` makes the
+  server's one, under `packageLoad.modelCacheMaxBytes`. Nothing serves from it yet.
+- `model_maps_ratchet.spec.ts` lists every module-level weak map the server
+  keeps by a model: such a map holds only what follows from the model.
 
 Inspection compiles (compile a query to read facts, never run it):
 
@@ -108,8 +125,9 @@ model, so the main thread does not walk the IR again. `model_load_checks.ts`
 logs nothing, so it is safe in the worker; the caller reports its findings.
 
 State is caches only: `model_annotation_findings.ts` memoizes per `ModelDef`
-and by a digest of the notes, and `render_tag_findings_cache.ts` holds a
-bounded LRU (1024 entries). No locks, no persistence.
+and by a digest of the notes, `render_tag_findings_cache.ts` holds a
+bounded LRU (1024 entries), and `model_cache.ts` holds what its owner reads
+through it. No locks, no persistence.
 
 Dependencies in: `@malloydata/malloy`, `service/governance/` (the gate checks,
 givens, filters), `service/core/` (annotations, Malloy text),

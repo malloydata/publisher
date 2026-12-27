@@ -41,7 +41,7 @@ import {
    type FindingCell,
 } from "./model_annotation_findings";
 import { ModelPolicy } from "./model_policy";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
 
 const EXAMPLES = path.resolve(__dirname, "../../../../../examples");
 
@@ -162,12 +162,12 @@ describe("the worker's annotation findings", () => {
       try {
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          duckdbs.push(duckdb);
-         const pkg = await Package.create(
-            "env",
-            "pkg",
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
             packagePath,
-            malloyConfig,
-         ).catch(() => undefined);
+            connections: malloyConfig,
+         }).catch(() => undefined);
          await pkg?.releaseConnections();
       } finally {
          pool.loadPackage = loadPackage;

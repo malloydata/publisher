@@ -514,7 +514,7 @@ describe("verdicts read the moment a bind's commit returns", () => {
          model as unknown as { servingSnapshot(): object }
       ).servingSnapshot();
       expect(
-         scopeFactsOf(model.stringCapabilityRuntime(), serving as never),
+         scopeFactsOf(model.versionFacts(), serving as never),
       ).toBeDefined();
       await expectServedEqualLive();
    });

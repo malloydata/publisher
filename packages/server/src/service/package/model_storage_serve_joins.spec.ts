@@ -27,6 +27,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import type { Binding } from "../materialization/domain/binding";
 import { parseContract } from "../materialization/domain/column_contract";
@@ -258,7 +259,12 @@ async function buildGatedModel(): Promise<Model> {
       "CREATE OR REPLACE TABLE regions_mz AS SELECT 'r1' AS region_id, 'STORE' AS region_name",
    );
    const connMap = new Map<string, DuckDBConnection>([["duckdb", duckdb]]);
-   const model = await Model.create("pkg", dir, "m.malloy", connMap);
+   const model = await modelFromFile({
+      packageName: "pkg",
+      packagePath: dir,
+      modelPath: "m.malloy",
+      connections: connMap,
+   });
    model.setServedCopyContext(dir, connMap);
    await recordModelCapabilities(model);
    serveFrom(model, [ORDERS_BINDING, REGIONS_BINDING]);

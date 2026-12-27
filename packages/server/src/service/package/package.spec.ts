@@ -16,6 +16,7 @@ import sinon from "sinon";
 import { PackageNotFoundError } from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
 import { Model } from "./model";
+import { packageFromFolder } from "./load_package";
 import { Package } from "./package";
 
 // Minimal partial types for mocking
@@ -107,12 +108,12 @@ describe("service/package/package", () => {
    describe("a data file's row count beside a gated source (K-1)", () => {
       const listed = async (model: string) => {
          await fs.writeFile(join(testPackageDirectory, "m.malloy"), model);
-         const pkg = await Package.create(
-            "testProject",
-            "testPackage",
-            testPackageDirectory,
-            new Map(),
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "testProject",
+            packageName: "testPackage",
+            packagePath: testPackageDirectory,
+            connections: new Map(),
+         });
          try {
             return pkg.listDatabases().find((d) => d.path === "database.csv")
                ?.info;
@@ -207,12 +208,12 @@ describe("service/package/package", () => {
             restoreSettings = installSettings({
                env: { EXTENSION_FETCH_POLICY: "local-only" },
             }).restore;
-            const pkg = await Package.create(
-               "testProject",
-               "testPackage",
-               testPackageDirectory,
-               new Map(),
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "testProject",
+               packageName: "testPackage",
+               packagePath: testPackageDirectory,
+               connections: new Map(),
+            });
             try {
                const sandbox = (await pkg
                   .getMalloyConfig()
@@ -295,12 +296,12 @@ describe("service/package/package", () => {
    describe("instance methods", () => {
       describe("create", () => {
          it("should throw PackageNotFoundError, which a router re-places on, if the package's own folder is gone", async () => {
-            const error = await Package.create(
-               "testProject",
-               "testPackage",
-               join(testPackageDirectory, "no-such-folder"),
-               new Map(),
-            ).catch((e: unknown) => e as Error);
+            const error = await packageFromFolder({
+               environmentName: "testProject",
+               packageName: "testPackage",
+               packagePath: join(testPackageDirectory, "no-such-folder"),
+               connections: new Map(),
+            }).catch((e: unknown) => e as Error);
             expect(error).toBeInstanceOf(PackageNotFoundError);
             expect((error as Error).message).toMatch(/directory .* is gone/);
          });
@@ -309,12 +310,12 @@ describe("service/package/package", () => {
             sinon.stub(fs, "stat").rejects(new Error("File not found"));
 
             await expect(
-               Package.create(
-                  "testProject",
-                  "testPackage",
-                  testPackageDirectory,
-                  new Map(),
-               ),
+               packageFromFolder({
+                  environmentName: "testProject",
+                  packageName: "testPackage",
+                  packagePath: testPackageDirectory,
+                  connections: new Map(),
+               }),
             ).rejects.toBeInstanceOf(PackageNotFoundError);
          });
          it(
@@ -338,12 +339,12 @@ describe("service/package/package", () => {
                readFileStub.restore();
                readFileStub.resolves(Buffer.from(JSON.stringify([])));
 
-               const packageInstance = await Package.create(
-                  "testProject",
-                  "testPackage",
-                  testPackageDirectory,
-                  new Map(),
-               );
+               const packageInstance = await packageFromFolder({
+                  environmentName: "testProject",
+                  packageName: "testPackage",
+                  packagePath: testPackageDirectory,
+                  connections: new Map(),
+               });
 
                expect(packageInstance).toBeInstanceOf(Package);
                expect(packageInstance.getPackageName()).toBe("testPackage");
@@ -391,12 +392,12 @@ describe("service/package/package", () => {
                );
 
                const absolutePackageDirectory = resolve(testPackageDirectory);
-               const packageInstance = await Package.create(
-                  "testProject",
-                  "testPackage",
-                  absolutePackageDirectory,
-                  new Map(),
-               );
+               const packageInstance = await packageFromFolder({
+                  environmentName: "testProject",
+                  packageName: "testPackage",
+                  packagePath: absolutePackageDirectory,
+                  connections: new Map(),
+               });
                try {
                   const rootModel = packageInstance.getModel(
                      "models/root_read.malloy",
@@ -435,12 +436,12 @@ describe("service/package/package", () => {
                );
 
                await expect(
-                  Package.create(
-                     "testProject",
-                     "testPackage",
-                     resolve(testPackageDirectory),
-                     new Map(),
-                  ),
+                  packageFromFolder({
+                     environmentName: "testProject",
+                     packageName: "testPackage",
+                     packagePath: resolve(testPackageDirectory),
+                     connections: new Map(),
+                  }),
                ).rejects.toThrow();
             },
             { timeout: 20000 },
@@ -471,12 +472,12 @@ describe("service/package/package", () => {
                   // DuckDB lockdown (duckdb_lockdown.ts), so the model fails
                   // to compile and the package to load.
                   await expect(
-                     Package.create(
-                        "testProject",
-                        "testPackage",
-                        resolve(testPackageDirectory),
-                        new Map(),
-                     ),
+                     packageFromFolder({
+                        environmentName: "testProject",
+                        packageName: "testPackage",
+                        packagePath: resolve(testPackageDirectory),
+                        connections: new Map(),
+                     }),
                   ).rejects.toThrow(/Permission Error/);
                } finally {
                   await fs.rm(outsidePath, { force: true });

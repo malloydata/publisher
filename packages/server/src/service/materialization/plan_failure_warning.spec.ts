@@ -28,7 +28,8 @@ import {
    PackageLoadPool,
    type LoadPackageOutcome,
 } from "../package/load/package_load_pool";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 
 usePackageLoadPool();
 
@@ -77,14 +78,13 @@ async function load(
    config.wrapConnections(
       () => new FixedConnectionMap(new Map([["lake", lake]]), "lake"),
    );
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      packageDir,
-      config,
-      false,
-      options,
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: packageDir,
+      connections: config,
+      ...options,
+   });
    loaded.push(pkg);
    return pkg;
 }

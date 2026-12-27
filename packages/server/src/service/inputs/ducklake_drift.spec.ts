@@ -38,7 +38,8 @@ import {
    ExtractBoundConnection,
 } from "../extracts/extract_binding";
 import { DescribeTimeoutError } from "../extracts/describe_timeout";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 
@@ -189,28 +190,25 @@ async function load(
       false,
       { origin: "storage-destination", environmentName: "env" },
    );
-   const pkg = await Package.create(
-      "env",
-      "lakeshop",
-      dir,
-      env.malloyConfig,
-      false,
-      {
-         ...(versionId ? { versionId } : {}),
-         ...(inputs ? { inputs } : {}),
-         ...(withDestination
-            ? {
-                 extracts: {
-                    environmentName: "env",
-                    destinations: () => destinations,
-                    connections: () => [connection],
-                    destinationConfig: () => destinationEnv.malloyConfig,
-                    snapshotsChangingTables,
-                 },
-              }
-            : {}),
-      },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "lakeshop",
+      packagePath: dir,
+      connections: env.malloyConfig,
+      ...(versionId ? { versionId } : {}),
+      ...(inputs ? { inputs } : {}),
+      ...(withDestination
+         ? {
+              extracts: {
+                 environmentName: "env",
+                 destinations: () => destinations,
+                 connections: () => [connection],
+                 destinationConfig: () => destinationEnv.malloyConfig,
+                 snapshotsChangingTables,
+              },
+           }
+         : {}),
+   });
    loaded.push({
       pkg,
       release: async () => {

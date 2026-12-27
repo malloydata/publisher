@@ -374,10 +374,7 @@ export interface VariantTarget {
    /** The run target's `sourceID`: the variant redeclares it in its declaring file. */
    sourceID: string;
    struct: object;
-   views: readonly string[];
    dimensions: readonly ExtensionDimension[];
-   /** The derived measures the query reads, each after those it reads. */
-   measures: readonly DerivedMeasure[];
 }
 
 /** A held rollup's stored columns, as {@link storedTypedSource} reads them. */

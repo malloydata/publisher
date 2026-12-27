@@ -14,7 +14,7 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "./load/package_load_pool";
-import { Package } from "./package";
+import { packageFromFolder } from "./load_package";
 
 const NOTEBOOK = `>>>markdown
 # Settings
@@ -63,7 +63,12 @@ describe("a .malloynb's own settings on the reports read", () => {
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
       try {
-         const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: malloyConfig,
+         });
          const report = await pkg.getReport("settings.malloynb");
          expect(report?.notebook?.format).toBe("malloynb");
          expect(report?.notebook?.autorun).toBe(false);

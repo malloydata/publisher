@@ -43,7 +43,7 @@ export function packageFiles(
 
 /**
  * {@link packageFiles} as a model compiled them: each file in `recorded` (the
- * texts that model's compile read, `recordCompiledTexts`) is read as that
+ * texts that model's compile read, `readCompiledTexts`) is read as that
  * text, not the file on disk now, so a variant compiled over a model the
  * package keeps serving after a failed reload compiles as that model did. A
  * file not recorded, or no record at all, is read from disk; an overlay a

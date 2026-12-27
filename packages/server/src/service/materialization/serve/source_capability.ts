@@ -4,8 +4,8 @@
 /**
  * How each source of a compiled model compares its strings live, read once
  * per bind (a load, a reload, a publish and a rebuild each bind) and kept
- * with the model's runtime, so a query looks it up instead of probing the
- * warehouse (`admission_lookup.ts`). The source-side half of what
+ * in the version's facts of the model, so a query looks it up instead of
+ * probing the warehouse (`admission_lookup.ts`). The source-side half of what
  * `admission_lookup.ts` reads per query:
  *
  * - Postgres: each string field of each named source, through its joins to
@@ -48,11 +48,11 @@
  * and anything a read failed on is absent or `unread`, which a lookup reads
  * as unknown: the comparison answers live. Never thrown.
  *
- * Kept per runtime, so a reload (a new runtime) starts from nothing and a
- * rebind of the same model replaces what it read, except that what a rebind
+ * Kept per model of a version, so a reload (a new model) starts from nothing
+ * and a rebind of the same model replaces what it read, except that what a rebind
  * could not read keeps what the previous read of that model found
- * ({@link keepingLastRead}). The compiles are kept per
- * compiled model, so a rebind only reads the catalog again: a collation
+ * ({@link keepingLastRead}). The compiles are kept there
+ * too, so a rebind only reads the catalog again: a collation
  * altered in the warehouse is seen at the next bind.
  */
 
@@ -71,6 +71,7 @@ import {
 } from "@malloydata/malloy";
 import { malloyIdentifiers } from "../../core/query_text";
 import { identifier } from "../../core/malloy_text";
+import { type ModelFacts, versionFact } from "../../model/version_facts";
 import { queryTableReads } from "../../model/ir/source_reads";
 import {
    type Collation,
@@ -232,16 +233,16 @@ export function fieldKey(path: readonly string[]): string {
    return path.join("\u0000");
 }
 
-const recorded = new WeakMap<object, StringCapabilities>();
-/** The read {@link refreshStringCapabilities} is making for a runtime, while it runs. */
-const reading = new WeakMap<object, Promise<void>>();
+const RECORDED = versionFact<StringCapabilities>("string capabilities");
+/** The read {@link refreshStringCapabilities} is making for a model, while it runs. */
+const READING = versionFact<Promise<void>>("string capabilities being read");
 
-/** Keep `capabilities` for queries compiled by `runtime`. */
+/** Keep `capabilities` in `kept`, the model's facts. */
 export function recordStringCapabilities(
-   runtime: object,
+   kept: ModelFacts,
    capabilities: StringCapabilities,
 ): void {
-   recorded.set(runtime, capabilities);
+   kept.set(RECORDED, capabilities);
 }
 
 /**
@@ -263,22 +264,22 @@ export function setCapabilityWaitMsForTests(ms: number): () => void {
 }
 
 /**
- * What the last read recorded for `runtime`'s model (at load, or at the last
- * commit), or undefined: none. A read still running for it, such as the one
+ * What the last read recorded in `kept`, the model's facts (at load, or at the
+ * last commit), or undefined: none. A read still running for it, such as the one
  * a load or a commit starts without waiting, is waited for, so a query over
  * a table bound since never judges it before the record lands; but only up
  * to {@link CAPABILITY_WAIT_MS}: past it the answer is none, so a stored
  * answer that needs a capability declines and is answered live.
  */
 export async function stringCapabilitiesOf(
-   runtime: object | undefined,
+   kept: ModelFacts | undefined,
 ): Promise<StringCapabilities | undefined> {
-   if (!runtime) return undefined;
-   const inFlight = reading.get(runtime);
+   if (!kept) return undefined;
+   const inFlight = kept.get(READING);
    if (inFlight && !(await settlesWithin(inFlight, capabilityWaitMs))) {
       return undefined;
    }
-   return recorded.get(runtime);
+   return kept.get(RECORDED);
 }
 
 /** Whether `promise` settles within `ms`; the timer never holds the process open. */
@@ -353,13 +354,13 @@ export function stringLeaves(struct: unknown): StringLeaf[] {
 }
 
 /**
- * The compiled probe SQL of a source's fields, kept per compiled model, by
- * dialect reader and source name.
+ * The compiled probe SQL of a source's fields, by dialect reader and source
+ * name. Compiled through one version's runtime, so kept in its facts.
  */
-const compiled = new WeakMap<
-   object,
-   Map<string, Promise<{ probe: ProbeSql; column: string }[] | undefined>[]>
->();
+const PROBES =
+   versionFact<
+      Map<string, Promise<{ probe: ProbeSql; column: string }[] | undefined>[]>
+   >("probes");
 
 /** The probes of `sourceName`'s `leaves`, compiled once per model and reader. */
 function probesOf(
@@ -368,16 +369,15 @@ function probesOf(
    sourceName: string,
    leaves: readonly StringLeaf[],
 ): Promise<{ probe: ProbeSql; column: string }[] | undefined>[] {
-   let byModel = compiled.get(args.modelDef);
-   if (!byModel) {
-      byModel = new Map();
-      compiled.set(args.modelDef, byModel);
-   }
+   const compile = () =>
+      probeQueries(args, sourceName, leaves, scope === "column");
+   const known = args.kept?.getOrMake(PROBES, () => new Map());
+   if (!known) return compile();
    const key = `${scope}\u0000${sourceName}`;
-   let probes = byModel.get(key);
+   let probes = known.get(key);
    if (!probes) {
-      probes = probeQueries(args, sourceName, leaves, scope === "column");
-      byModel.set(key, probes);
+      probes = compile();
+      known.set(key, probes);
    }
    return probes;
 }
@@ -523,6 +523,8 @@ interface CapabilityReadArgs {
     */
    readonly round?: CapabilityRound;
    readonly modelDef: ModelDef;
+   /** The model's facts, which keep the compiled probes for the next read. */
+   readonly kept?: ModelFacts;
    /** Compiles a query in the model as it serves (`Model.authorQueryLoader`). */
    readonly load: (query: string) => QueryMaterializer;
    /** The model's live connection of that name. */
@@ -1275,36 +1277,36 @@ function fieldOf(row: Record<string, unknown>, name: string): unknown {
 }
 
 /**
- * Read a model's capabilities and keep them with `runtime`, for the
+ * Read a model's capabilities and keep them in `kept`, its facts, for the
  * lookups: what a bind commit runs for each model. Never throws.
  */
 export async function refreshStringCapabilities(
-   runtime: object,
+   kept: ModelFacts,
    args: CapabilityReadArgs,
 ): Promise<void> {
    // Only the latest read records: an earlier one landing late (a load's,
    // overtaken by a commit's) never replaces what the later one read.
-   const read: Promise<void> = readStringCapabilities(args).then(
+   const read: Promise<void> = readStringCapabilities({ ...args, kept }).then(
       (capabilities) => {
-         if (reading.get(runtime) === read) {
+         if (kept.get(READING) === read) {
             recordStringCapabilities(
-               runtime,
-               keepingLastRead(recorded.get(runtime), capabilities),
+               kept,
+               keepingLastRead(kept.get(RECORDED), capabilities),
             );
          }
       },
    );
-   reading.set(runtime, read);
+   kept.set(READING, read);
    try {
       await read;
    } finally {
-      if (reading.get(runtime) === read) reading.delete(runtime);
+      if (kept.get(READING) === read) kept.delete(READING);
    }
 }
 
 /**
  * `next`, a read of a model, keeping what `last`, the previous read of the
- * same model (the same runtime), found for what `next` could not read: a
+ * same model, found for what `next` could not read: a
  * connection whose read threw (absent from `next`), a field whose statement
  * failed ({@link FieldCapability.unread}), and every field a source whose
  * whole read failed lacks ({@link SourceCapability.unread}). A field a read

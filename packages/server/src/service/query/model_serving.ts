@@ -37,6 +37,7 @@ import {
    type InputVerdict,
 } from "../inputs/refusal";
 import { recordSourceRefused } from "../inputs/inputs_metrics";
+import type { ModelFacts } from "../model/version_facts";
 import { errorCodeOf } from "../../error_code";
 import {
    restoreTargetOutputMetadata,
@@ -460,6 +461,8 @@ export interface ModelServingHost {
    assertFileOnSurface(): void;
    modelMaterializer(): ModelMaterializer | undefined;
    modelDef(): ModelDef | undefined;
+   /** The version's facts of the model, for a query compiled against it; undefined for any other. */
+   factsFor(runnable: QueryMaterializer): ModelFacts | undefined;
    modelInfo(): Malloy.ModelInfo | undefined;
    dataStyles(): DataStyles;
    sources(): ApiSource[] | undefined;
@@ -1481,6 +1484,7 @@ export class ModelServing {
                queryString: prepared.queryString,
                givens: prepared.surfaceGivens,
                authorRunnable: runnable,
+               kept: this.host.factsFor(runnable),
             },
             pinned,
             { modelPath: this.host.modelPath },
@@ -1549,7 +1553,12 @@ export class ModelServing {
       const route = await routeQuery(
          variantsOf(
             legs,
-            { queryString, givens: undefined, authorRunnable },
+            {
+               queryString,
+               givens: undefined,
+               authorRunnable,
+               kept: this.host.factsFor(authorRunnable),
+            },
             pinned,
             { modelPath: this.host.modelPath },
          ),

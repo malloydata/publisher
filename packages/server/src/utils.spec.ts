@@ -12,13 +12,12 @@ import {
    linkTextSteps,
    compiledImports,
    compiledTextReader,
-   compiledTextsOf,
    IMPORT_OUTSIDE_PACKAGE_MESSAGE,
    listPackageTree,
    packageTextReader,
    readPackageURL,
    readPackageURLSync,
-   recordCompiledTexts,
+   readCompiledTexts,
 } from "./utils";
 import { createHash } from "crypto";
 import { restoredSpies } from "./test_helpers/restored_spies";
@@ -291,30 +290,26 @@ describe("compiledTextReader and compiledImports", () => {
       ).toBeUndefined();
    });
 
-   it("reads the texts a model compiled from once they are recorded, whatever the files hold now", () => {
+   it("reads the texts a model compiled from when it is handed them, whatever the files hold now", () => {
       const def = modelDef();
       const sha = (t: string) => createHash("sha256").update(t).digest("hex");
-      // A digest that is not the file's text now: nothing is recorded.
+      // A digest that is not the file's text now: nothing is kept.
       expect(
-         recordCompiledTexts(pkg, def, new Map([[own(), sha("not b")]])),
-      ).toBe(false);
-      expect(compiledTextsOf(def)).toBeUndefined();
-      expect(
-         recordCompiledTexts(
-            pkg,
-            def,
-            new Map([
-               [own(), sha("b")],
-               [imported(), sha("a")],
-            ]),
-         ),
-      ).toBe(true);
+         readCompiledTexts(pkg, new Map([[own(), sha("not b")]])),
+      ).toBeUndefined();
+      const texts = readCompiledTexts(
+         pkg,
+         new Map([
+            [own(), sha("b")],
+            [imported(), sha("a")],
+         ]),
+      );
       const file = path.join(pkg, "models", "sub", "b.malloy");
       fs.writeFileSync(file, "saved since, broken");
       try {
-         expect(compiledTextReader(def, pkg)(own())).toBe("b");
-         // Another compile of the same files reads them as they are now.
-         expect(compiledTextReader(modelDef(), pkg)(own())).toBe(
+         expect(compiledTextReader(def, pkg, texts)(own())).toBe("b");
+         // Without them, the files are read as they are now.
+         expect(compiledTextReader(def, pkg)(own())).toBe(
             "saved since, broken",
          );
       } finally {

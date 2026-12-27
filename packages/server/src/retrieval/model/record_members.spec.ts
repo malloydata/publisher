@@ -8,7 +8,7 @@ import { type Connection } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { fakeOf } from "../../test_helpers/store_fakes";
 import { RetrievalRegistry } from "../registry";
@@ -631,12 +631,12 @@ source: visits is duckdb.sql("""select 7 as cid, {'source': 'google', 'city': 'D
 }
 `,
          );
-         const model = await Model.create(
-            "pkg",
-            dir,
-            "m.malloy",
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          const pkg = {
             listModels: async () => [{ path: "m.malloy" }],
             getModel: (p: string) => (p === "m.malloy" ? model : undefined),

@@ -76,6 +76,12 @@ const COMPILE_SITES: Record<
       "compiles",
       "compile_model, at file and package scope an author's whole file",
    ],
+   "service/compile/compile_source.ts#loadAppendBase _loadModelFromModelDef": [
+      "extends",
+      "a version's own model, for compile_model at append scope",
+   ],
+   "service/compile/saves/model_entry.ts#QueryableModel.over _loadModelFromModelDef":
+      ["extends", "a saved model, for a query"],
    "service/compile/saves/make_saves.ts#modelOf Malloy.compile": [
       "saves",
       "the one compile of a model file, from its parse",
@@ -127,6 +133,8 @@ const COMPILE_SITES: Record<
       "extends",
       "the runtime of every saved model",
    ],
+   "service/model/translator_warm_up.ts#warmUpTranslator _loadModelFromModelDef":
+      ["extends", "a made-up table, once before the server is ready"],
    "service/package/load/package_load_worker.ts#compileServedCopy new Runtime":
       ["compiles", "a served copy, on the load worker"],
    "service/package/load/package_load_worker.ts#jobRuntime new Runtime": [

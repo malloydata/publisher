@@ -88,6 +88,7 @@ import {
    viewSubject,
 } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
+import { COMPILED_TEXTS, type ModelFacts } from "../../model/version_facts";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
    type Binding,
@@ -118,6 +119,8 @@ type VirtualMap = Map<string, Map<string, string>>;
 interface ViewVariantHost {
    modelPath(): string;
    modelDef(): ModelDef | undefined;
+   /** What the version knows of the model; undefined with no compile. */
+   facts(): ModelFacts | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
    /** The package's planned tables, to find each view's address. */
    catalog(): MaterializedTableCatalog | undefined;
@@ -591,6 +594,7 @@ export class PersistedViewServe extends PersistedResultLeg<
          packagePath,
          packageConfig,
          modelDef,
+         compiledTexts: this.host.facts()?.get(COMPILED_TEXTS),
          modelPath: this.host.modelPath(),
          companionPlans: () => ({
             views: this.host.planModelPersistedViews(modelDef).plans,
@@ -659,6 +663,8 @@ export async function compilePersistedResultVariant(args: {
    packagePath: string;
    packageConfig: ModelConnectionInput;
    modelDef: ModelDef;
+   /** The texts `modelDef` compiled from, when the version kept them. */
+   compiledTexts: ReadonlyMap<string, string> | undefined;
    modelPath: string;
    /** Every persisted view and named query the model sees: the companion's. */
    companionPlans(): {
@@ -715,6 +721,7 @@ export async function compilePersistedResultVariant(args: {
       packageConfig,
       config: packageConfig,
       modelDef: args.modelDef,
+      compiledTexts: args.compiledTexts,
       ...args.redeclare,
       copySuffix: VIEW_AUTHOR_COPY_SUFFIX,
       queryModelURL: pathToFileURL(`${modelFile}.view.malloy`),

@@ -17,7 +17,8 @@ import {
 import { recordConnectionsAsConfigured } from "../connections/connection_type";
 import { compileRunPlan } from "../materialization/run/run_plan";
 import * as schemaReads from "../materialization/run/upstream_schema_read";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../package/load_package";
+import type { Package } from "../package/package";
 import {
    decodeContract,
    readingsThroughContract,
@@ -65,7 +66,11 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
             "lake",
          ).lookupConnection(name),
    }));
-   const pkg = await Package.create("env", "shop", dir, config, false, {
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: dir,
+      connections: config,
       versionId: "1.0.0",
       ...(inputs ? { inputs } : {}),
    });
@@ -154,7 +159,11 @@ describe("the upstream types a contract holds", () => {
          name === "lake" ? lake : undefined,
       );
       const load = (contract?: VersionContract) =>
-         Package.create("env", "shop", dir, config, false, {
+         packageFromFolder({
+            environmentName: "env",
+            packageName: "shop",
+            packagePath: dir,
+            connections: config,
             versionId: "1.0.0",
             ...(contract ? { inputs: { contract } } : {}),
          });
@@ -263,14 +272,14 @@ source: opaque is lake.table('t') -> { group_by: x is sql_number("\${v} + 1") }
                      "lake",
                   ).lookupConnection(name),
             }));
-            const pkg = await Package.create(
-               "env",
-               "hides",
-               hides,
-               config,
-               false,
-               { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "hides",
+               packagePath: hides,
+               connections: config,
+               versionId: "1.0.0",
+               ...(inputs ? { inputs } : {}),
+            });
             loaded.push(pkg);
             const names = Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
                (s) => s.name,
