@@ -1233,16 +1233,16 @@ def line_unsettled(line: dict[str, Any] | None) -> bool:
 
 
 def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]], revised: bool = True) -> None:
-    """Write changed goldens back into cases.jsonl and seal the held-out ones again. Each is a new revision,
-    and no longer the stored row its goldenSha names: with that stamp left on, the record would take the
-    golden as it was for the one this set holds. Not `revised`: only its status changed, not what it says, so
+    """Write changed goldens back into cases.jsonl and seal the held-out ones again. None is the stored row its
+    goldenSha names any more: with that stamp left on, the record would take the golden as it was for the one this
+    set holds, and a resumed run would lose the change. Each is a new revision. Not `revised`: only its status changed, not what it says, so
     earlier scores stay comparable (as verify_goldens.py --promote)."""
     now_ = {q: c for q, c in cases_by_qid(set_dir).items() if q in changed}
     for q, c in now_.items():
         c["golden"] = changed[q]
         if revised:
             c["goldenRevision"] = int(c.get("goldenRevision") or 1) + 1
-            c.pop("goldenSha", None)
+        c.pop("goldenSha", None)
     ledger.rewrite_goldens(set_dir, now_)
 
 

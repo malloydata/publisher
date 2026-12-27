@@ -1530,11 +1530,12 @@ def refuse_taken(a) -> None:
 
 
 def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: list[dict],
-                       repaired: set[str], reviews: list[dict]) -> None:
+                       repaired: set[str], reviews: list[dict], verdicts: list[dict]) -> None:
     """A resumed run goes on with the questions and goldens it measured last, told by the hashes its set's rows
     hold, and its own repairs (`repaired`; pull_set.py --workflow writes that set). Any other set is refused here:
     R decide would refuse it later, with what the run measured lost."""
     import set_store
+    from boxes import pin, values
     refuse_taken(a)
     last = next((ms for m in sorted(measured, key=lambda r: r.get("started_at") or "", reverse=True) if m.get("set_sha")
                  for ms in [{r["qid"]: r for r in members if r.get("set_sha") == m["set_sha"]}] if ms), {})
@@ -1543,6 +1544,19 @@ def refuse_another_set(a, wf: str, target: str, measured: list[dict], members: l
     held = set_store.read_jsonl(a.set_dir / set_store.NOT_SELECTED)
     own = {c["qid"] for c in cases + held for x in (c, c.get("golden") or {})
            if (x.get("repair") or {}).get("workflowRun") == wf}
+    # Storage holds a golden's rows file by its path alone; a verdict's golden_sha covers what was in it.
+    files = []
+    for c in (c for c in cases if (c.get("golden") or {}).get("path") and c["qid"] not in own):
+        scored = {v["golden_sha"] for v in verdicts if v["qid"] == c["qid"] and v.get("golden_sha")}
+        try:
+            same = values.sha(pin.fixed_part_of(a.set_dir, c)) in scored
+        except pin.golden_rows.GoldenRowsError:
+            same = False
+        files += [f"{c['golden']['path']} ({c['qid']})"] if scored and not same else []
+    if files:
+        raise Refused(f"the rows of {len(files)} golden(s) are not the ones workflow run {wf} measured: {', '.join(files)}.",
+                      f"put each file under {a.set_dir} back as it was when the run began (the history of the approved "
+                      f"set's repository has it), then the same command")
     # Its own repair that a person rejected is not one to go on with.
     off = {g["qid"] for g in rows["golden"] if g["qid"] in own and set_store.effective_status(
         {**g, "content_sha": here[g["qid"]][1]}, reviews) == "invalid"}
@@ -2785,7 +2799,8 @@ def resume(a) -> int:
     if any(TASK_KIND.get(r.get("task")) in QUALITY_TASK_KINDS for r in R["step"]):
         refuse_another_set(a, wf, target, R["measurement"], record_io.read_rows(rows_dir, "set_member", target=target),
                            {r["qid"] for r in R["golden"] if r.get("status") == "repaired"},
-                           record_io.read_rows(rows_dir, "review", target=target))
+                           record_io.read_rows(rows_dir, "review", target=target),
+                           record_io.read_rows(rows_dir, "verdict", target=target))
     # Every decision is written by one function now (boxes/store.Store.write_decision), and a resume reads
     # what that writer stores: the rule that decided, its version, the round, an undecided confirm check.
     # An older record is never converted: start a new one.

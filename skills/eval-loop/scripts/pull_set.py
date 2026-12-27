@@ -44,7 +44,7 @@ files its goldens name (`path`; a held-out question's go to the sealed folder, a
 counted in `rows_files_missing`). What a run stored since is a proposal (`proposals`): named in `waiting` (its id,
 what changed, which run; never a value), kept in `<out>/waiting.json` for R's report, and not scored.
 `--take-waiting` puts the newest proposal of each question in the set instead, for that pull request; an older one
-of the same question is named in `passed_over`, and is settled with it. `edited_in_base` names a question or golden
+of the same question goes on waiting until a person rejects it. `edited_in_base` names a question or golden
 storage has never held, `split_not_moved` a split the folder may not move, `not_in_base` a stored question the
 folder does not hold and no run proposes. The history package version its eval.toml pins ([truth] version) is read
 when `--out` pins none; `version_from` in the output says which one was used.
@@ -198,78 +198,97 @@ def of_target(rows: dict[str, list[dict]], target: str) -> dict[str, list[dict]]
             for t in ("case", "golden", "review")}
 
 
-def mark(row: dict) -> str:
-    """What tells one proposal from another, whatever is written on its row since: the hash of the note R repair
-    left on it. A row with none (a question from the logs, one a person retired) is told by its content."""
-    note = set_store.repair_note(row)
-    return record_io.content_sha(note) if note else str(row.get("content_sha") or record_io.content_sha(row))
+def identity(row: dict) -> str:
+    """What tells one proposal from another, on the golden and the case a repair changed alike, whatever is written on
+    its row since: the question, the run and the reason (the note R leaves), or its content where it has no note. A
+    route's disagreement is told by its content: it keeps the note of the golden it is about."""
+    note = set_store.repair_note(row) if row.get("needs_review_because") != "disagreed" else {}
+    return record_io.content_sha({"q": row["qid"], **(
+        {"run": note.get("workflowRun"), "why": note.get("reason")} if note else
+        {"sha": row.get("content_sha") or record_io.content_sha(row)})})
 
 
-def whose(row: dict) -> tuple:
-    """The repair a row is of: its run and its reason, the same on the golden and the case it changed."""
-    note = set_store.repair_note(row)
-    return note.get("workflowRun"), note.get("reason")
-
-
-def turned_down(mine: dict[str, list[dict]]) -> set[tuple[str, tuple]]:
-    """The repairs a person rejected: a review names the golden, and what the repair changed on the case goes too."""
-    return {(g["qid"], whose(g)) for g in mine["golden"]
-            if set_store.repair_note(g) and set_store.effective_status(g, mine["review"]) == "invalid"}
+def turned_down(mine: dict[str, list[dict]]) -> set[str]:
+    """The proposals a person rejected: a review names the golden, and what the repair changed on the case goes too."""
+    return {identity(g) for g in mine["golden"] if set_store.effective_status(g, mine["review"]) == "invalid"}
 
 
 def proposals(target: str, stored: dict[str, list[dict]], approved: dict[str, list[dict]],
               settled: Iterable[str]) -> list[dict]:
-    """What runs stored and nobody approved, the newest last: one {"qid", "changed", "run", "rows": {table: row},
-    "marks"} for each run and question. A repair is known by the note R repair leaves on it, so a copy of an older
-    approved golden is none, and one the folder holds, or `settled` names (it was taken in before), is none
-    either, whatever a pull request changed on it since. A question the folder lacks is one when it came from the
-    logs; any other was deleted there. A question retired by a person's review is one too. A golden a person
-    rejected is left out, and the run's one before it stands. `changed` names fields, never a value."""
-    mine, settled = of_target(stored, target), set(settled)
+    """What waits for a person, the newest last: one {"qid", "changed", "run", "rows": {table: row}, "ids"} for each
+    run and question. That is: a repair (known by its note, so a copy of an older approved golden is none), a route's
+    disagreement with the newest golden, a question a person retired, one from the logs that the folder lacks (any
+    other was deleted there), and a person's review of the golden the folder holds. Not one the folder holds, one
+    `settled` names (it was taken in before), or one a person rejected. Each row is as --take-waiting puts it in the
+    set: a golden with the status its reviews give it, a case with the folder's split and tags. `changed` names
+    fields, never a value."""
+    mine = of_target(stored, target)
     base = {t: {r["qid"]: r for r in approved[t]} for t in ("case", "golden")}
     old = {q: set_store.to_case(c, base["golden"].get(q), [], None) for q, c in base["case"].items()}
-    settled |= {mark(r) for t in base for r in base[t].values()}
-    newest = {k[1]: r for k, r in set_store.latest(mine["case"]).items()}
-    no = turned_down(mine)
-    live = {t: [r for r in mine[t] if (r["qid"], whose(r)) not in no
-                and (t == "case" or set_store.effective_status(r, mine["review"]) != "invalid")] for t in ("case", "golden")}
-    found: dict[tuple[str, str], dict[str, dict]] = {}
-    marks: dict[tuple[str, str], list[str]] = {}
-    for t, rows in live.items():
-        for r in sorted(rows, key=set_store.revision):
+    done = {*settled, *turned_down(mine), *(identity(r) for t in base for r in base[t].values())}
+    newest = {t: {k[1]: r for k, r in set_store.latest(mine[t]).items()} for t in base}
+    out: dict[tuple[str, str], dict] = {}
+
+    def add(q: str, run: str | None, t: str, row: dict, *ids: str) -> None:
+        p = out.setdefault((q, run or ""), {"qid": q, "run": run or "", "rows": {}, "ids": []})
+        p["rows"][t], p["ids"] = row, [*p["ids"], *ids]
+
+    status = lambda g: {**g, "status": set_store.effective_status(g, mine["review"])}  # noqa: E731
+    for t in base:
+        for r in sorted((r for r in mine[t] if r["qid"] in old), key=set_store.revision):
             q, note = r["qid"], set_store.repair_note(r)
-            retired = t == "case" and r is newest[q] and r.get("state") == "retired"
-            if q in old and (note or retired) and mark(r) not in settled:
-                k = q, note.get("workflowRun") or r.get("workflow_run_id") or ""
-                found.setdefault(k, {})[t] = r
-                marks.setdefault(k, []).append(mark(r))
-    had, left = {g["qid"] for g in mine["golden"]}, {k[1]: g for k, g in set_store.latest(live["golden"]).items()}
-    for q, c in newest.items():
-        if q not in old and from_logs(set_store.to_case(c, None, [], None)) and mark(c) not in settled \
-                and (c.get("state") or "selected") == "selected" and (q in left or q not in had):
-            k = q, c.get("workflow_run_id") or ""
-            found[k], marks[k] = {"case": c, **({"golden": left[q]} if q in left else {})}, [mark(c)]
-    out = []
-    for (q, run), rows in found.items():
-        changed = ["a question the set lacks"]
+            if identity(r) in done:
+                continue
+            run = note.get("workflowRun") or r.get("workflow_run_id")
+            if t == "golden" and (r is newest[t][q] if r.get("needs_review_because") == "disagreed" else note):
+                add(q, run, t, status(r), identity(r))
+            elif t == "case" and (note or r.get("state") == "retired" and not selected_again(r, mine["case"])):
+                add(q, run, t, {**r, **{k: base[t][q].get(k) for k in ("split", "tags")}}, identity(r))
+    for q, c in newest["case"].items():
+        had = sorted((g for g in mine["golden"] if g["qid"] == q), key=set_store.revision)
+        good = [g for g in had if identity(g) not in done]
+        if q not in old and from_logs(set_store.to_case(c, None, [], None)) and identity(c) not in done \
+                and (c.get("state") or "selected") == "selected" and (good or not had):
+            add(q, c.get("workflow_run_id"), "case", c, identity(c))
+            if good:
+                add(q, c.get("workflow_run_id"), "golden", status(good[-1]))
+    for q, g in base["golden"].items():
+        # A review names the content it saw, at whichever revision storage has it.
+        seen = [{**r, "revision": set_store.revision(g)} for r in mine["review"]
+                if r["qid"] == q and g.get("content_sha") and r.get("golden_sha") == g["content_sha"]]
+        was = next((s for s in mine["golden"] if s["qid"] == q and s.get("content_sha") == g.get("content_sha")), g)
+        now = set_store.effective_status({**was, "revision": g["revision"]}, seen)
+        if seen and now != g.get("status"):
+            by = max(seen, key=lambda r: str(r.get("at") or ""))
+            if (q, by["workflow_run_id"] or "") not in out:
+                add(q, by["workflow_run_id"], "golden", {**g, "status": now})
+    for p in out.values():
+        q, rows = p["qid"], p["rows"]
+        p["changed"] = ["a question the set lacks"]
         if q in old:
             now = set_store.to_case(rows.get("case") or base["case"][q], rows.get("golden") or base["golden"].get(q),
-                                    mine["review"] if "golden" in rows else [], None)
+                                    [], None)
             a, b = now.get("golden") or {}, old[q].get("golden") or {}
             skip = {"golden", "repair", "caseRevision", "goldenRevision", "caseSha", "goldenSha", "questionSha"}
-            changed = [k for k in sorted({*now, *old[q]} - skip) if now.get(k) != old[q].get(k)] + [
+            p["changed"] = [k for k in sorted({*now, *old[q]} - skip) if now.get(k) != old[q].get(k)] + [
                 f"golden {k}" for k in sorted({*a, *b} - {"repair"}) if a.get(k) != b.get(k)] or ["golden derivation"]
-        out.append({"qid": q, "changed": changed, "run": run, "rows": rows, "marks": marks[q, run]})
-    return sorted(out, key=lambda p: (p["qid"], max(map(set_store.revision, p["rows"].values()))))
+    return sorted(out.values(), key=lambda p: (p["qid"], max(map(set_store.revision, p["rows"].values()))))
 
 
-def taken_in(approved: dict[str, list[dict]], waits: list[dict], reviews: list[dict]) -> dict[str, list[dict]]:
-    """The approved rows with the newest proposal of each question in place of its own, and the reviews of those
-    goldens. Every other approved row stays as it is, whatever a review in storage says of it."""
-    newest = {p["qid"]: p["rows"] for p in waits}
-    out = {t: [r for r in approved[t] if t not in newest.get(r["qid"], {})]
-           + [rows[t] for rows in newest.values() if t in rows] for t in ("case", "golden")}
-    return {**approved, **out, "review": [r for r in reviews if "golden" in newest.get(r.get("qid"), {})]}
+def selected_again(retired: dict, cases: list[dict]) -> bool:
+    """Whether a person selected a retired question again: a later row of the same question, but for its state and
+    what the folder decides (its split and tags). One a run measured since as the folder reworded it is not that."""
+    other = {k: retired.get(k) for k in ("state", "split", "tags")}
+    return any(c["qid"] == retired["qid"] and set_store.revision(c) > set_store.revision(retired)
+               and set_store.same_row({**c, **other}, retired) for c in cases)
+
+
+def taken_in(approved: dict[str, list[dict]], waits: list[dict]) -> dict[str, list[dict]]:
+    """The approved rows with each proposal's in place of its question's. Every other approved row stays as it is."""
+    new = {(t, p["qid"]): r for p in waits for t, r in p["rows"].items()}
+    return {**approved, "review": [], **{
+        t: [r for r in approved[t] if (t, r["qid"]) not in new] + [r for (u, _), r in new.items() if u == t]
+        for t in ("case", "golden")}}
 
 
 def measured_sets(run: Callable | None, target: str, workflow: str, dirs: list[pathlib.Path]) -> list[tuple[str, list[dict]]]:
@@ -305,7 +324,7 @@ def run_rows(target: str, stored: dict[str, list[dict]], sets: list[tuple[str, l
     by = {(t, r["qid"], r.get("content_sha")): r for t in ("case", "golden") for r in mine[t]}
     own = lambda r: set_store.repair_note(r).get("workflowRun") == workflow  # noqa: E731
     no = turned_down(mine)
-    refused = lambda r: own(r) and (r["qid"], whose(r)) in no  # noqa: E731
+    refused = lambda r: own(r) and identity(r) in no  # noqa: E731
     repairs = {t: {r["qid"]: r for r in sorted(mine[t], key=set_store.revision) if own(r) and not refused(r)}
                for t in ("case", "golden")}
     out: dict[str, list[dict]] = {"case": [], "golden": [], "review": [
@@ -668,11 +687,10 @@ def main(argv: list[str]) -> int:
         shown = [{k: p[k] for k in ("qid", "changed", "run")} for p in waits]
         held = {r["qid"] for r in approved["case"]}
         if a.take_waiting:
-            last = {p["qid"]: i for i, p in enumerate(waits)}
-            said = {"taken": [x for i, x in enumerate(shown) if last[x["qid"]] == i],
-                    "passed_over": [x for i, x in enumerate(shown) if last[x["qid"]] != i]}
-            scored = taken_in(approved, waits, of_target(rows, a.target)["review"])
-            note = {"settled": sorted({*settled, *(m for p in waits for m in p["marks"])})}
+            taken = list({p["qid"]: p for p in waits}.values())
+            said = {t: [x for x, p in zip(shown, waits) if (p in taken) == (t == "taken")] for t in ("taken", "waiting")}
+            scored = taken_in(approved, taken)
+            note = {"settled": sorted({*settled, *(i for p in taken for i in p["ids"])})}
             if a.out.resolve() != a.base.resolve():
                 note = {"base": str(a.base.resolve()), "taken": said["taken"], **note}
         else:

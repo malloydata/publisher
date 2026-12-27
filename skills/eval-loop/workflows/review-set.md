@@ -44,8 +44,8 @@ person merges the pull request that takes it in
    (`../reference/framework.md`, "Who signs off"). The review agent sees
    neither the edit's diff nor the judges' reasons.
 4. `R end`. Load every CSV `R` printed: `R push`.
-5. Pull the set again and read the counts `pull_set.py` prints: they show
-   the decisions took effect.
+5. Pull the set again the same way and read the counts `pull_set.py` prints:
+   they show the decisions took effect.
 6. Rebuild the app (`build-history-app.md`, "Rebuild the app"), so its
    review page shows what still waits.
 

@@ -9944,6 +9944,18 @@ class FirstPinSurvivesResumeTest(Base):
                                                              "workflow_run_id": "another", "at": record.now()}])
         self.assertIn(f"measured: {q} differ", self.not_resumed(wf))
 
+    def test_a_rows_file_changed_since_the_run_measured_is_named(self):
+        """Storage holds the path of a golden's rows and not the rows, so a resume went on and R decide refused."""
+        f = self.set / "rows.csv"
+        f.write_text("n\n3\n")
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases[1]["golden"] = {"kind": "rows", "status": "verified", "path": "rows.csv"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.baseline()
+        self.resume()
+        f.write_text("n\n4\n")
+        self.assertIn("measured: rows.csv (q1)", self.not_resumed(self.state()["workflow"]))
+
     def not_resumed(self, wf: str) -> str:
         """R's refusal of a resume of `wf` whose state was lost."""
         (self.out / "state.json").unlink(missing_ok=True)

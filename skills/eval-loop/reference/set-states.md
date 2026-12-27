@@ -41,11 +41,13 @@ Storage ignores any other move.
 
 With an approved set in a repository (`pull_set.py --base <folder>`), a golden
 is approved by a pull request a person merges, and the folder's set is the one
-scored. What a run stores is a **proposal**: a golden it repaired, or a question
-from the logs. It is stored at once, so a resume has it, and no later run scores
-it. A proposal waits until a person rejects it or the folder has taken it in.
-Each run's proposal waits on its own, and another change to the same golden in
-the folder does not settle it. The pull names each by id, field and run
+scored. What storage has beyond it is a **proposal**: a golden or question a run
+repaired, a question from the logs, a golden a route gave another value for, a
+question a person retired, and a person's review of a golden the folder holds. It
+is stored at once, so a resume has it, and no later run uses it. It waits until
+a person rejects it or the folder has taken it in. Each run's proposal waits on
+its own, and another change to the same golden in the folder does not settle it.
+The pull names each by id, field and run
 (`<set>/waiting.json`, never a value), and `R show` and `R end` say how many.
 
 A run keeps the questions and goldens it measured, and its own repairs, until it
@@ -59,13 +61,16 @@ pull request:
     python3 pull_set.py --target <target> --base <approved set> --out <approved set> \
       --take-waiting --publisher <url> --environment <env>
 
-When two runs changed one question, the newest goes in and the pull names the
-other (`passed_over`). The folder's `waiting.json` records, by hash, what was
-settled there: commit it with the change.
+Do not measure from this folder until the pull request is merged. When two runs
+changed one question, the newest goes in and the other goes on waiting: reject
+it, or the next `--take-waiting` puts it over the merged one. The folder keeps
+its own split and tags for a question. Its `waiting.json` records, by hash, what
+was taken in: commit it with the change.
 
 To turn one down, pull a copy with `--take-waiting` (another `--out`), then
-`R review --reject <qid>`, or `--retire <qid>` for a question. `R begin` refuses
-to measure such a copy: nobody has approved what is in it.
+`R review --reject <qid>`, `--retire <qid>` for a new question, or
+`--select <qid>` for one retired. `R begin` refuses to measure such a copy:
+nobody has approved what is in it.
 
 With no `--base`, storage is the set's only home: the newest stored golden is
 scored, and the pull says nobody approved it in a pull request.
