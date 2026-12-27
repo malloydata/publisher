@@ -2871,7 +2871,7 @@ def resume(a) -> int:
         st["baseline_check"], st["base_labels"] = n, list(ck["a"]) + list(ck["b"])
     rebuild_candidates(st, R, events)
     restore_copies(st, R["run_copy"])
-    restore_spend(st, R["spend"], R["candidate"])
+    restore_spend(a, st, R["spend"], R["candidate"], R["measurement"])
     if kind == "latency":
         rebuild_replays(st, R, events, voided)
     # A confirm check measured before a later candidate's check confirms
@@ -5880,7 +5880,7 @@ RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 COPY_OF = re.compile(r"^(?P<src>.+?)(?:-(?:cl|rp|ro|rq)\d+)+$")
 
 
-def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
+def calls_in(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
     """Each paid call a run's events hold: ("answer" or "judge", what tells it from every other call, its
     dollars, how many of them are an estimate). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
     question, try, cost and the judge's own words. A copy of a run holds the same events, so its calls
@@ -5906,27 +5906,35 @@ def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
     return out
 
 
-def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[float] | None = None
-              ) -> tuple[float, float, int]:
-    """(answerer dollars, judge dollars, answers) a run paid for, from its own events.
+def charged_calls(run: pathlib.Path, counted: dict | None = None) -> list[tuple[str, tuple, float, float]]:
+    """The calls of a run's events (calls_in) that are charged to it.
 
     `counted` makes a sum over several runs count each paid call once (paid run 9, item 5: a run copied
     by R repair --clear was added to the spend again, $12.69 of $39.41). It holds the calls already
     charged, each with the runs it was charged to: a call is charged once to a run and its copies
     (COPY_OF), and a copy is never charged a call any run was charged before. So a copy adds only what
     was paid to make it: nothing for a cleared doubt, the new judgements of a run judged again. Give the
-    runs that are not copies first. With no `counted`, the run's own events are summed as they are.
-    `guessed` is given, for each call charged, how many of its dollars are an estimate."""
+    runs that are not copies first. With no `counted`, every call of the run's own events is."""
     m = COPY_OF.match(run.name)
     root = m["src"] if m else run.name
-    ans = judge = 0.0
-    n = 0
-    for kind, mark, usd, guess in charged_calls(run):
+    out = []
+    for call in calls_in(run):
         if counted is not None:
-            by = counted.setdefault((kind, mark), set())
+            by = counted.setdefault(call[:2], set())
             if root in by or (m and by):
                 continue
             by.add(root)
+        out.append(call)
+    return out
+
+
+def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[float] | None = None
+              ) -> tuple[float, float, int]:
+    """(answerer dollars, judge dollars, answers) a run paid for (charged_calls). `guessed` is given, for
+    each call charged, how many of its dollars are an estimate."""
+    ans = judge = 0.0
+    n = 0
+    for kind, _, usd, guess in charged_calls(run, counted):
         if guessed is not None:
             guessed.append(guess)
         if kind == "answer":
@@ -5966,14 +5974,22 @@ def flips_spent(run: pathlib.Path) -> float:
     return float((flip_triage.read_cost(run) or {}).get("cost_usd") or 0)
 
 
-def diagnose_spent(run: pathlib.Path) -> float:
+def diagnose_spent(run: pathlib.Path, counted: dict | None = None) -> float:
     """What diagnosing a run cost: diagnose.py appends one `diagnoser` event,
-    with its spend, to the run's findings each time it is called."""
+    with its spend, to the run's findings each time it is called. A copy of the run holds the same events:
+    `counted` charges each once (charged_calls)."""
     import ledger
+    usd = 0.0
     try:
-        return sum(float(e.get("cost_usd") or 0) for e in ledger.read_findings(run) if e.get("kind") == "diagnoser")
+        for e in ledger.read_findings(run):
+            mark = ("diagnosis", (e.get("at"), e.get("cost_usd")))
+            if e.get("kind") == "diagnoser" and mark not in (counted or {}):
+                usd += float(e.get("cost_usd") or 0)
+                if counted is not None:
+                    counted[mark] = {run.name}
     except (OSError, ValueError):
-        return 0.0
+        pass
+    return usd
 
 
 def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tuple[str, float]]:
@@ -5989,12 +6005,14 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     run again. Each paid call is counted once: a run
     R copied (R repair --clear, a run judged again) adds only what was paid
     to make the copy (run_costs). spent_usd is the sum, so the budget and
-    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'."""
+    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'.
+    A run measured before a resume, on a machine whose folders are not here, counts by its `spend` rows
+    (spent_away)."""
     import read_model
     out: list[tuple[str, float]] = []
     add = lambda label, usd: out.append((label, round(float(usd), 4))) if usd and usd > 0 else None  # noqa: E731
-    add("the model reading", sum(float(n.get("cost_usd") or 0)
-                                 for n in read_model.read_in(a.out, st.get("workflow"))))
+    add("the model reading", sum(float(n.get("cost_usd") or 0) for n in read_model.read_in(a.out, st.get("workflow")))
+        + spent_away(a, st).get("", {}).get("model_reading", (0.0,))[0])
     runs = workdir(a) / "runs"
     mine = {}
     if runs.is_dir() and st.get("workflow"):
@@ -6004,15 +6022,23 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     counted: dict = {}  # each paid call, charged once (run_costs)
 
     flips = [0.0]  # what the flip classifier cost for the runs last summed (flips_spent)
+    away = spent_away(a, st)
 
     def cost(labels: list[str]) -> tuple[float, float, float]:
         ans = judge = diag = 0.0
         flips[0] = 0.0
+        # A copy is charged what was paid to make it, and the run it copies the rest: both are its check's.
+        for lab in dict.fromkeys(x for y in labels for x in (y, (COPY_OF.match(y) or {"src": y})["src"])):
+            got = away.pop(lab, {})
+            x, j, d, f = (got.get(k, (0.0, 0.0)) for k in RUN_SPEND)
+            ans, judge, diag, flips[0] = ans + x[0], judge + j[0], diag + d[0], flips[0] + f[0]
+            if guessed is not None:
+                guessed.append(sum(v[1] for v in got.values()))
         for lab in labels:
             if lab in mine and lab not in seen:
                 seen.add(lab)
                 x, j, _ = run_costs(mine[lab], counted, guessed)
-                ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab])
+                ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab], counted)
                 flips[0] += flips_spent(mine[lab])
         return ans, judge, diag
     cands = {int(k): c for k, c in st.cands().items()}
@@ -6044,7 +6070,7 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     add(f"check {p.get('n')}, half measured: answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
     # Every other run folder of this workflow: the runs that are not copies first, so a copy is charged
     # only what was paid to make it. A copy that cost nothing adds no line.
-    ans, judge, diag = cost(sorted(mine, key=lambda lab: (bool(COPY_OF.match(lab)), lab)))
+    ans, judge, diag = cost(sorted({*mine, *away} - {""}, key=lambda lab: (bool(COPY_OF.match(lab)), lab)))
     add(f"other runs of this workflow (judged or answered again, or abandoned; a copy counts only what was "
         f"paid to make it): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
     add("the flip classifier of those runs", flips[0])
@@ -6073,10 +6099,11 @@ def spend_words(a, st: State) -> str:
     guessed: list[float] = []
     steps = spend_by_step(a, st, guessed)
     if not steps:
-        return ""
+        return unstored_words(st)
     estimated = float(st.get("estimated_usd") or 0) + sum(guessed)
     return (f"${sum(u for _, u in steps):.2f} so far, by step, from what the scripts stored: "
             + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps)
+            + (f". {unstored_words(st)}" if unstored_words(st) else "")
             + (f". ${estimated:.2f} of it is an estimate, for agent calls that reported no cost and "
                f"may have been billed" if round(estimated, 2) else ""))
 
@@ -6091,7 +6118,73 @@ def budget_line(a, st: State) -> str:
     if not b:
         return ""
     sp = spent_usd(a, st)
-    return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left"
+    return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left" + (
+        f". {unstored_words(st)}" if unstored_words(st) else "")
+
+
+# What a run's own folder holds the cost of (the other kinds of spend are charged as they are paid: spend).
+RUN_SPEND = ("answers", "judging", "diagnosis", "flip_classifier")
+
+
+def folder_spend(a, st: State) -> dict[str, list[float]]:
+    """What the folders on this machine say this workflow run paid: {"<what>|<run>": [dollars, how many are an
+    estimate]}. A run set aside and run again (`<run>-<k>`) is charged to its run, and a copy only what was
+    paid to make it (run_costs). The model reading names no run."""
+    import read_model
+    read = sum(float(n.get("cost_usd") or 0) for n in read_model.read_in(a.out, st.wf))
+    out = {"model_reading|": [read, 0.0]} if read else {}
+    dirs = [(re.sub(r"-\d+$", "", d.name) if aside else d.name, d) for name, aside in (("runs", 0), ("set-aside", 1))
+            if (workdir(a) / name).is_dir() for d in sorted((workdir(a) / name).iterdir()) if d.is_dir()]
+    counted: dict = {}
+    for run, d in sorted(dirs, key=lambda x: (bool(COPY_OF.match(x[0])), x[0])):
+        if (RUN_LABEL.match(run) or {"wf": ""})["wf"] != st.wf:
+            continue
+        for kind, _, usd, guess in charged_calls(d, counted):
+            t = out.setdefault(f"{'answers' if kind == 'answer' else 'judging'}|{run}", [0.0, 0.0])
+            t[0], t[1] = t[0] + usd, t[1] + guess
+        for what, usd in (("diagnosis", diagnose_spent(d, counted)), ("flip_classifier", flips_spent(d))):
+            out.setdefault(f"{what}|{run}", [0.0, 0.0])[0] += usd
+    return {k: v for k, v in out.items() if v[0]}
+
+
+def store_folder_spend(a) -> None:
+    """Write as `spend` rows what the run's folders say it paid since the last time: a resume on another
+    machine has the rows and not the folders. Every command of R that works on the run does it first, so
+    what a script beside R paid (a diagnosis) is stored by the next one, R flush and R push included."""
+    st = State.load(a.out)
+    if not st.get("workflow"):
+        return
+    was, rows = st.setdefault("folder_spend", {}), []
+    for k, (usd, guess) in folder_spend(a, st).items():
+        usd0, guess0 = was.get(k) or (0.0, 0.0)
+        if usd - usd0 < 0.0001:
+            continue
+        what, run = k.split("|", 1)
+        was[k] = [round(usd, 4), round(guess, 4)]
+        rows.append({**base_row(st), "n": st.take("spend_n"), "what": what, "run_id": run or None,
+                     "usd": round(usd - usd0, 4), "estimated_usd": round(max(guess - guess0, 0), 4), "at": now()})
+    if rows:
+        record_io.write(a.out, "spend", f"{st.wf}_sp{rows[-1]['n']}{resumed_tag(st)}", rows)
+        st.save()
+
+
+def spent_away(a, st: State) -> dict[str, dict[str, tuple[float, float]]]:
+    """What the run paid on another machine before a resume, by run and kind (restore_spend). A run whose
+    folder came here since (eval.py pull) is read from the folder."""
+    here = folder_spend(a, st) if st.get("spent_away") else {}
+    out: dict[str, dict[str, tuple[float, float]]] = {}
+    for k, v in (st.get("spent_away") or {}).items():
+        if abs(here.get(k, [0.0])[0] - v[0]) >= 0.0001:
+            out.setdefault(k.split("|", 1)[1], {})[k.split("|", 1)[0]] = (v[0], v[1])
+    return out
+
+
+def unstored_words(st: State) -> str:
+    """The runs measured before a resume whose cost no row holds: the spend is then more than it says."""
+    runs = st.get("spend_unstored") or []
+    return (f"The spend shown is less than what was paid: the record holds no cost for {len(runs)} run(s) measured before the "
+            f"resume ({', '.join(runs)}), so their answers, judging and diagnosis are not in it, and a budget is "
+            f"held to what is") if runs else ""
 
 
 def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
@@ -6119,21 +6212,27 @@ def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     st.save()
 
 
-def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
-    """Add up again, on resume, what the run paid for that no run folder holds (its `spend` rows), and
-    give each candidate back the routes the golden agent wrote for it and what they cost."""
+def restore_spend(a, st: State, rows: list[dict], candidates: list[dict], measured: list[dict]) -> None:
+    """Add up again, on resume, what the run paid for (its `spend` rows): what a run's folder holds the cost
+    of apart (`folder_spend` where the folder is here, else `spent_away`), with the `measured` answer runs
+    neither knows a cost of. And give each candidate back the routes the golden agent wrote for it and what they cost."""
     by_id = {c["id"]: c for c in st.cands().values()}
     routes: dict[str, float] = {}
+    of_folders: dict[str, list[float]] = {}
     for r in rows:
         try:
             usd = float(r.get("usd") or 0)
         except ValueError:
             continue
+        st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
+        if r.get("what") in (*RUN_SPEND, "model_reading"):
+            t = of_folders.setdefault(f"{r['what']}|{r.get('run_id') or ''}", [0.0, 0.0])
+            t[:] = [round(t[0] + usd, 4), round(t[1] + float(r.get("estimated_usd") or 0), 4)]
+            continue
         key = spend_key(r.get("what") or "", r.get("candidate_id"))
         st[key] = round(float(st.get(key) or 0) + usd, 4)
         if float(r.get("estimated_usd") or 0):
             st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + float(r["estimated_usd"]), 4)
-        st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
         if r.get("what") == "golden_routes" and r.get("candidate_id"):
             routes[r["candidate_id"]] = routes.get(r["candidate_id"], 0.0) + usd
     for r in candidates:
@@ -6142,6 +6241,16 @@ def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
         if c is not None and (written or routes.get(c["id"])):
             c["routes"] = {"asked": written, "written": dict.fromkeys(written, True), "not_written": [],
                            "cost_usd": round(routes.get(c["id"], 0.0), 4)}
+
+
+    here = folder_spend(a, st)
+    st["folder_spend"] = {k: v for k, v in of_folders.items() if k in here}
+    st["spent_away"] = {k: v for k, v in of_folders.items() if k not in here}
+    st["spend_unstored"] = sorted({r["run_id"] for r in measured if RUN_LABEL.match(r["run_id"])
+                                   and not COPY_OF.match(r["run_id"])
+                                   and f"answers|{r['run_id']}" not in {**of_folders, **here}})
+    if st["spend_unstored"]:
+        print(f"# {unstored_words(st)}.", file=sys.stderr)
 
 
 def budget_refusal(a, st: State, need: float, what: str) -> None:
@@ -16797,6 +16906,8 @@ def run_verb(a) -> int:
         check_lock(a)
     if a.command in AUDIT_FIRST:
         audit_first(a)
+    if a.command in ("push", "flush") or a.command not in (*LOCK_FREE, "begin", "judge-check"):
+        store_folder_spend(a)
     before = written_count(pathlib.Path(a.out))
     crashed = False
     from boxes import store as box_store

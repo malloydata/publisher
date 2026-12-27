@@ -12475,6 +12475,8 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
         self.file = self.repo / "model" / "m.malloy"
         self.fake.real_accept = True
+        self.fake.attempt = {"cost_usd": 0.2, "cost_estimated_usd": 0.01}
+        self.fake.score, self.fake.flip_usd = {"judge_cost_usd": 0.1}, 0.3
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         self.wf = self.state()["workflow"]
         self.answers_as("1a", "1b", misses=self.BASE_MISSES)
@@ -12594,6 +12596,50 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         self.assertEqual(self.R("decide")[0], 0)
         self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
         self.assertEqual(self.R("end")[0], 0, self.err)
+
+    def test_the_spend_of_a_resumed_run_is_the_whole_run_s(self):
+        """R show read $0.98 of about $13 after a resume: the answers, the judging, the diagnosis and the flip
+        classifier were in the folders of the first machine alone, so a budget would not have held."""
+        import ledger
+        self.to_the_answer_check()
+        runs = self.work / "runs"
+        ledger.append_findings(runs / f"q-{self.wf}-2a", [ledger.event("diagnoser", model="m", cost_usd=0.76,
+                                                                      at=ledger.now())])
+        (self.out / "model-reader").mkdir()
+        (self.out / "model-reader" / "s.json").write_text(json.dumps({"workflow": self.wf, "cost_usd": 0.5}))
+        # A run set aside was paid for, and a copy of a run was not.
+        shutil.copytree(runs / f"q-{self.wf}-2b", self.work / "set-aside" / f"q-{self.wf}-2b-1")
+        shutil.copytree(runs / f"q-{self.wf}-2a", runs / f"q-{self.wf}-2a-cl1")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        before, words = record.spent_usd(a, record.State.load(self.out)), record.spend_words(a, record.State.load(self.out))
+        self.assertGreater(before, 10)
+        self.R("flush"), self.R("flush")  # the second finds nothing more to store
+        shutil.rmtree(self.work / "set-aside")
+        stored = self.out
+        self.another_machine()
+        a.out = self.out
+        st = record.State.load(self.out)
+        self.assertEqual(record.spent_usd(a, st), before, record.spend_words(a, st))
+        self.assertEqual(re.findall(r"[$][0-9.]+ of it is an estimate", record.spend_words(a, st)),
+                         re.findall(r"[$][0-9.]+ of it is an estimate", words))
+        self.assertNotIn("no cost for", self.R("show")[1])
+        # What this machine pays is added, and a third machine reads the sum.
+        self.assertEqual(self.R("decide")[0], 0, self.err)
+        after = record.spent_usd(a, record.State.load(self.out))
+        self.assertGreater(after, before + 1)
+        self.R("flush")
+        for f in stored.glob("*.csv"):
+            shutil.copy(f, self.out)
+        shutil.rmtree(self.work / "runs")
+        self.R("begin", "--resume", self.wf, "--rows", str(self.out), "--target", TARGET)
+        self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)), after, places=2)
+
+    def test_a_resumed_run_with_no_stored_cost_says_its_spend_is_not_whole(self):
+        for f in self.out.glob(f"{record_schema.PREFIX}workflow_event__*sp*.csv"):
+            f.unlink()
+        self.another_machine()
+        self.assertIn("the record holds no cost for 2 run(s) measured before the resume "
+                      f"(q-{self.wf}-1a, q-{self.wf}-1b)", self.R("show")[1])
 
     def test_a_value_the_run_names_and_nothing_stores_refuses_the_resume(self):
         sid = next(r["subject_id"] for r in record_io.read_rows(self.out, "measurement") if r["subject_id"])

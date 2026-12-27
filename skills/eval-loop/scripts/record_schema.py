@@ -185,7 +185,9 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 # What a `spend` row is for (spend).
 SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "definitions", "golden_repair", "search_probe",
-               "derived_goldens", "confirmed_goldens")
+               "derived_goldens", "confirmed_goldens",
+               # What a run's own folder holds the cost of (record.store_folder_spend).
+               "answers", "judging", "diagnosis", "flip_classifier", "model_reading")
 
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
@@ -341,13 +343,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("copy_run_id", "varchar", V), ("why", "varchar", ("cleared", "rejudged", "reopened", "reanswered")),
         ("qids", "varchar", V), ("at", "timestamp", V)]),
-    # What a run paid for that no run folder holds (spend): the judge check,
-    # the golden agent's routes on an edit, and each agent call of `eval.py
-    # optimize`. One row a payment, written when it is charged. A resume
+    # What a run paid for. Of what no run folder holds (spend: the judge check,
+    # the golden agent's routes on an edit, each agent call of `eval.py
+    # optimize`), one row a payment, written when it is charged. Of what a run
+    # folder holds, named in `run_id`, what was paid since the last row, written
+    # by the next command of R (store_folder_spend). A resume
     # adds them up again, so the run's spend and its budget do not undercount.
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
-        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("usd", "double", V),
+        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("run_id", "varchar", V),
+        ("usd", "double", V),
         # How much of `usd` is an estimate: a call that was cut off reports no cost, and may have been billed.
         ("estimated_usd", "double", V), ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The

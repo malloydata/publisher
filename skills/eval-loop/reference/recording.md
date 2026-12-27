@@ -345,11 +345,11 @@ that knows it (`state.json` lost, or another run resumed since) is read from
 the record by the same functions (`record.stored_pin`): its base, its noise
 replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
-The run's budget (`R begin --budget-usd`) and what it paid for that no run
-folder holds (`workflow_event` rows of kind `spend`) come back too, so the budget does not undercount.
+The run's budget (`R begin --budget-usd`) and what it paid (`workflow_event` rows of kind `spend`) come
+back too: its answers, judging, diagnosis, flip classifier and model reading, and every other agent call.
+R writes what a run folder holds the cost of at its next command, `R flush` included. A run measured with no
+such row is named by `R show` as not in the total.
 Its objective comes back from the same row (`workflow.objective`); a row with none is `answer_quality`.
-What the run folders hold is read from them: on another machine, where they
-are gone, their answers are not in the total.
 
 What the run pinned when it began comes back from its rows too: each golden's
 hash (`workflow_event` rows of kind `golden_pin`, written when its improve-quality step began) and who
