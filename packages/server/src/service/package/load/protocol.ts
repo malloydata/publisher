@@ -41,6 +41,7 @@ import type { VersionContract } from "../../inputs/contract";
 import type { CheckRead, FindingDraft } from "../../inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
+import type { DeclaredTexts } from "../../model/declared_texts";
 import type { PhysicalTableRead } from "../../model/physical_table_reads";
 import type {
    AnnotationFinding,
@@ -423,6 +424,8 @@ export interface SerializedModel {
     * discovery slices code out of it. Absent for a file compiled as it is.
     */
    modelCompiledText?: string;
+   /** Of a saved model, {@link DeclaredTexts}. */
+   declaredTexts?: DeclaredTexts[];
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */

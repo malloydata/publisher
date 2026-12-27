@@ -123,7 +123,7 @@ export function compiledFileOf(
                       },
               ),
            }
-         : { modelSourceText: text }),
+         : { modelSourceText: text, declaredTexts: save.declaredTexts }),
       ...(entities && {
          entities:
             entities.status === "failed"

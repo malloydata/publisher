@@ -100,3 +100,17 @@ export async function withModels<R>(
       ? pkg.modelsInUse.use(modelPaths, run)
       : run(modelPaths.map((modelPath) => pkg.getModel(modelPath)));
 }
+
+/**
+ * {@link withModels} for what the models say of themselves. It reads none of the
+ * files that they import, so `run` asks no query.
+ */
+export async function withModelsAlone<R>(
+   pkg: ReadsModels,
+   modelPaths: readonly string[],
+   run: (models: (Model | undefined)[]) => R | Promise<R>,
+): Promise<R> {
+   return pkg.modelsInUse
+      ? pkg.modelsInUse.useAlone(modelPaths, run)
+      : withModels(pkg, modelPaths, run);
+}

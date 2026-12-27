@@ -7213,7 +7213,7 @@ export class Package implements LoadGatedPackage {
 
    /** Of a version that keeps no model in memory: how `withModel` reads them. Absent: {@link getModel} does. */
    public get modelsInUse():
-      | Pick<ModelsInUse, "use" | "useOne" | "inUse">
+      | Pick<ModelsInUse, "use" | "useAlone" | "useOne" | "inUse">
       | undefined {
       return this.held;
    }

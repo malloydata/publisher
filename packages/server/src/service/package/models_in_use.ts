@@ -174,6 +174,23 @@ export class ModelsInUse {
    }
 
    /**
+    * {@link use} without the files that they import: for what a model says of itself,
+    * never for a query, whose access rules may need the others.
+    */
+   useAlone<R>(
+      paths: readonly string[],
+      run: (models: (Model | undefined)[]) => R | Promise<R>,
+   ): Promise<R> {
+      const known = new Set(this.version.paths);
+      return this.usingNow((now) =>
+         now.use(
+            [...new Set(paths)].filter((path) => known.has(path)),
+            () => run(paths.map((path) => now.get(path))),
+         ),
+      );
+   }
+
+   /**
     * {@link use} for one file. The files that it imports are read only when a query of it
     * may need them, so that a large version does not fill the memory with files that
     * nothing reads.

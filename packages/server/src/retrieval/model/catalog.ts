@@ -55,7 +55,7 @@ import {
    isUnconditionalDenyAuthorize,
 } from "../../service/governance/access_gates";
 import { sha256Hex } from "../../service/address/digest";
-import { withModels } from "../../service/package/load_package";
+import { withModelsAlone } from "../../service/package/load_package";
 
 type NodeKind = Entity["kind"];
 
@@ -1305,7 +1305,7 @@ export async function withCatalogInput<R>(
    const paths = (await pkg.listModels())
       .flatMap((m) => (m.path ? [m.path] : []))
       .sort(comparePaths);
-   return withModels(pkg, paths, (models) =>
+   return withModelsAlone(pkg, paths, (models) =>
       run(
          catalogInputOf(
             pkgIndex,

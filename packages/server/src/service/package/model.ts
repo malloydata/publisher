@@ -3,6 +3,7 @@
 
 import { noteDeprecated } from "../../deprecations/deprecation_notes";
 import { compileFacts } from "../model/compile_facts";
+import type { DeclaredTexts } from "../model/declared_texts";
 import { surfaceOf, type SurfaceRule } from "../governance/surface_view";
 import type { InputVerdict } from "../inputs/refusal";
 import {
@@ -637,6 +638,7 @@ export class Model {
     * on disk is newer than the served IR.
     */
    private compiledSourceText: string | undefined;
+   private declaredTexts: DeclaredTexts[] | undefined;
    /** The text the IR was built from, when a re-root made it differ from {@link compiledSourceText}. */
    private rerootedSourceText: string | undefined;
    /**
@@ -1304,6 +1306,7 @@ export class Model {
       // Paired with `modelDef` above: the coordinates in that IR index this
       // text and no other revision of the file.
       model.compiledSourceText = data.modelSourceText;
+      model.declaredTexts = data.declaredTexts;
       model.shareQueryModelOf = options.shareQueryModel;
       model.rerootedSourceText = data.modelCompiledText;
       model.preparedRenderTagResults = data.renderTagResults as
@@ -1676,6 +1679,11 @@ export class Model {
     */
    public getIndexedSourceText(): string | undefined {
       return this.rerootedSourceText ?? this.compiledSourceText;
+   }
+
+   /** What a saved model keeps of the texts its sources are declared in. */
+   public getDeclaredTexts(): DeclaredTexts[] | undefined {
+      return this.declaredTexts;
    }
 
    /**

@@ -24,6 +24,7 @@ import {
    type Runtime,
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
+import { fileURLToPath } from "url";
 import { BadRequestError, ModelCompilationError } from "../../../errors";
 import {
    ImportOutsidePackageError,
@@ -46,6 +47,10 @@ import {
    type AuthorSqlInventory,
 } from "../../model/author_sql_inventory";
 import { compileFacts } from "../../model/compile_facts";
+import {
+   declaredTextsOf,
+   type DeclaredTexts,
+} from "../../model/declared_texts";
 import { explainFewerColumns } from "../../model/fewer_columns_problem";
 import { governsAccess } from "../../model/ir/array_query";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
@@ -108,6 +113,8 @@ export interface SavedModel
    governsAccess: boolean;
    /** Whether a query reads the models of the files that this one imports. */
    needsImports: boolean;
+   /** Of what it imports too. A notebook has none: search does not read it. */
+   declaredTexts?: DeclaredTexts[];
    /** The compiler's own warnings. */
    problems: Model["problems"];
    annotationFindings: ReturnType<typeof modelAnnotationFindings>[number][];
@@ -258,7 +265,14 @@ export async function savedModelOf(
       physicalTableReads: physicalTableReads(model),
       ...(cells
          ? { cells: cells.map(savedCellOf) }
-         : { entities: await entitiesOf(compiled, file) }),
+         : {
+              entities: await entitiesOf(compiled, file),
+              declaredTexts: declaredTextsOf(model, (url) =>
+                 url.startsWith("file:")
+                    ? file.texts.get(fileURLToPath(url))
+                    : undefined,
+              ),
+           }),
       ...(report && { report }),
    };
 }
