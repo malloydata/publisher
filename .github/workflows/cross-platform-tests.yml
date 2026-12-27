@@ -162,7 +162,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Near 25 minutes in all when the shards are balanced; one that took many new
+    # specs without a timing was cancelled at 30 while passing.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -467,8 +469,10 @@ jobs:
           - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
     runs-on: ${{ matrix.os }}
     # A slow macOS machine has needed more than 45 minutes for a shard that
-    # takes 25 to 39 on others.
-    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 60 || 45) || 30 }}
+    # takes 25 to 39 on others. A Windows shard takes up to about 40: the
+    # materialization specs run nearly twice as long there as on Linux, whose
+    # durations place the files, so a fifth shard would not shorten the longest.
+    timeout-minutes: ${{ matrix.shard && 60 || 30 }}
 
     steps:
       - name: Configure Temp Directory (Windows)
@@ -678,6 +682,17 @@ jobs:
 
           echo "unit tests exit $unit_status, component tests exit $component_status, integration tests exit $integration_status"
           [ "$unit_status" -eq 0 ] && [ "$component_status" -eq 0 ] && [ "$integration_status" -eq 0 ]
+        shell: bash
+
+      # A shard that is cancelled at its limit never prints the two logs above.
+      # Their ends tell a slow suite from one that hangs, and in which spec.
+      - name: Show how far the unit and component tests came
+        if: ${{ cancelled() && matrix.shard }}
+        run: |
+          for suite in unit component; do
+            echo "===== $suite tests, when they were stopped ====="
+            tail -n 100 "$RUNNER_TEMP/server-$suite-tests.log" || true
+          done
         shell: bash
 
       # The failed specs by name, and the JUnit files, whatever the logs above
