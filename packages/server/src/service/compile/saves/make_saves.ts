@@ -78,6 +78,7 @@ import {
 } from "./saved_model";
 import { SaveStore } from "./save_store";
 import type { AuthorSqlText } from "../../model/author_sql_facts";
+import { type ModelReads, modelReadsOf } from "../../inputs/model_reads";
 import { outcomeOf, type FileOutcome } from "./version_file";
 
 /** Plain data: it crosses to the worker as it is. */
@@ -105,6 +106,8 @@ export interface SavesJob {
    trial?: { path: string; text: string }[];
    /** Absent: the stored tables are not planned. */
    storedTables?: StoredTablesJob;
+   /** What the models read is known, and not answered again. */
+   plansOnly?: true;
 }
 
 export type MadeSave = {
@@ -113,6 +116,8 @@ export type MadeSave = {
    key: string | null;
    /** Of a trial: what would be saved, unless the store has it. */
    save?: SavedModel | SavedFailure;
+   /** Of one that has a model, but for a trial's. No file holds it. */
+   reads?: ModelReads;
    /**
     * Of one that is `refused` for a connection that is not configured: what the
     * compiler says of it. It names the connections there are, so only an author
@@ -197,7 +202,7 @@ class Maker {
       string,
       Outcome & Pick<MadeSave, "unconfigured">
    >();
-   /** What the plan of the stored tables reads: each model file's save. */
+   /** What is worked out once every file has its save: each model file's. */
    private readonly models = new Map<string, SavedModel>();
    /** What is not written, by key. */
    private readonly held = new Map<string, SavedModel | SavedFailure>();
@@ -251,12 +256,28 @@ class Maker {
                  reason: "The package has no such file.",
               });
       const save = this.held.get(key ?? "");
-      const made = { path, key, ...(save && { save }), ...outcome };
+      const reads = await this.readsOf(path);
+      const made = {
+         path,
+         key,
+         ...(save && { save }),
+         ...(reads && { reads }),
+         ...outcome,
+      };
       if (outcome.state !== "failed" && outcome.state !== "refused") {
          return made;
       }
       const report = await this.brokenReport(path);
       return { ...made, ...(report && { report }) };
+   }
+
+   private async readsOf(path: string): Promise<ModelReads | undefined> {
+      const saved = this.models.get(path);
+      if (!saved || this.job.trial || this.job.plansOnly) return undefined;
+      const cells = (saved.cells ?? []).flatMap((cell) =>
+         cell.type === "code" ? [cell.model] : [],
+      );
+      return modelReadsOf(path, [saved.model, ...cells]);
    }
 
    /** The report that a file with no model is listed as, with its error. */
@@ -635,9 +656,7 @@ class Maker {
    }
 
    private done(path: string, save: SavedModel | SavedFailure): void {
-      if (this.job.storedTables && !("failed" in save)) {
-         this.models.set(path, save);
-      }
+      if (!("failed" in save)) this.models.set(path, save);
       this.outcomes.set(path, outcomeOf(save, this.files.pathOf));
    }
 

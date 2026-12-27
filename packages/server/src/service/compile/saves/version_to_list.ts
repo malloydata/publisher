@@ -35,9 +35,11 @@ async function* filesToList(
    directory: string,
    { made }: Saves,
 ): VersionToList["files"] {
+   const reads = new Map(made.map((file) => [file.path, file.reads]));
    for await (const { path, save } of savedFiles(directory, made)) {
       yield {
          path,
+         reads: reads.get(path),
          ...(save && { compiled: compiledFileOf(path, save) }),
          renderTags: save && !("failed" in save) ? save.chartTagFindings : [],
       };

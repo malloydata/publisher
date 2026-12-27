@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { modelColumns } from "../../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -86,7 +87,7 @@ async function captured(): Promise<VersionContract> {
                ._modelDef,
       ),
    );
-   const result = await capture.finish(models, {
+   const result = await capture.finish(await modelColumns(models), {
       tables: (tables) =>
          readUpstreamSchemas({
             tables,

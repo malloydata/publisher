@@ -14,6 +14,7 @@ import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import {
    lacksItsData,
    malloyFilesOf,
@@ -24,6 +25,7 @@ import { withSteadyNames } from "../../../test_helpers/steady_names";
 import { PackageLoadPool } from "../../package/load/package_load_pool";
 import { compileURL } from "../../core/compile_root";
 import { StoredTablesPlanner } from "../../materialization/plan/stored_tables";
+import { modelReadsOf } from "../../inputs/model_reads";
 import { compiledVersionKey } from "../../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../../address/compiler_output";
 import { sha256Hex } from "../../address/digest";
@@ -1203,6 +1205,18 @@ query: q is wh.table('shop.orders') -> { select: id }`;
                   different.push(
                      `${name}: ${save ? "another model" : JSON.stringify(outcome)}`,
                   );
+               }
+               // Worked out over the model in hand, it is that of the save read back.
+               const reads =
+                  save &&
+                  (await modelReadsOf(file, [
+                     save.model,
+                     ...(save.cells ?? []).flatMap((cell) =>
+                        cell.type === "code" ? [cell.model] : [],
+                     ),
+                  ]));
+               if (!isDeepStrictEqual(outcome.reads, reads)) {
+                  different.push(`${name}: other reads`);
                }
                compared++;
             }

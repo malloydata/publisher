@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type Connection, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -276,7 +277,7 @@ describe("nativeTypes", () => {
          .loadModel("source: moods is db.table('moods')")
          .getModel();
       const { inputs, missing } = await capture.finish(
-         [model._modelDef],
+         await modelColumns([model._modelDef]),
          types,
       );
       expect(missing).toEqual([]);
@@ -324,7 +325,7 @@ describe("nativeTypes", () => {
             .loadModel(`source: f is db.table('${asked}')`)
             .getModel();
          const { inputs, missing } = await capture.finish(
-            [model._modelDef],
+            await modelColumns([model._modelDef]),
             types,
          );
          expect(missing).toEqual([]);

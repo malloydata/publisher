@@ -36,7 +36,7 @@ What it does not do:
 **Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_file.ts`, `check_state.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
 `duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
-`missing_inputs.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
+`missing_inputs.ts`, `model_reads.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
 `named_contract.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`,
 `untyped_reads.ts` and `version_permits.ts`.
 
@@ -51,6 +51,9 @@ The other outside imports below are ratchet entries in
   [`missing_inputs.ts`](./missing_inputs.ts): what `GET …/contract` answers,
   the file that the store keeps or what the version still waits for. Used by
   `environment/` and `controller/version.controller.ts`.
+- [`model_reads.ts`](./model_reads.ts): `modelReadsOf`, what one compiled model
+  file reads. The load worker answers it with the file's save; the capture and
+  the listing of a version read it. Used by `compile/saves/` and `package/`.
 - [`named_contract.ts`](./named_contract.ts): reads the contract that a host
   names by location and hash. [`policy.ts`](./policy.ts): what `inputs.policy`
   makes of a verdict.

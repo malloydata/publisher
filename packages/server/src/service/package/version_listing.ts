@@ -25,6 +25,7 @@ import type {
 } from "../materialization";
 import type { ExtractBinder } from "../extracts/extract_binding";
 import type { CheckRead } from "../inputs/binding_check";
+import type { ModelReads } from "../inputs/model_reads";
 import type { PhysicalTableRead } from "../model/physical_table_reads";
 import type { LoadPackageOutcome } from "./load/package_load_pool";
 import type { ReportFileStatus } from "../reports/report_metrics";
@@ -140,6 +141,8 @@ export interface VersionToList {
       path: string;
       /** Absent: what it reads could not be read. */
       compiled?: LoadPackageOutcome["models"][number];
+      /** What its model reads. Absent: it has no model. */
+      reads?: Pick<ModelReads, "reaches" | "ruled">;
       renderTags: readonly Pick<Warning, "subject" | "message" | "severity">[];
    }>;
    /** The connections by their names and dialects alone. */

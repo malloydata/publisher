@@ -396,11 +396,7 @@ export async function namesWithRules(
 const columnReadsOf = async (
    compiled: CompiledQuery,
    isPublished: (name: string) => boolean,
-   yielder?: EventLoopYielder,
-) =>
-   reachesAccessRule(compiled)
-      ? undefined
-      : readsOf(compiled, isPublished, yielder);
+) => (reachesAccessRule(compiled) ? undefined : readsOf(compiled, isPublished));
 
 /**
  * By each source and query of a model that a caller may query, and the key of
@@ -409,20 +405,23 @@ const columnReadsOf = async (
  */
 export async function columnsBySource(
    { contents }: Pick<ModelDef, "contents">,
+   /** The {@link namesWithRules}: every column counts, for a rule may read any. */
+   ruled: ReadonlySet<string>,
    isPublished: (name: string) => boolean,
    yielder: EventLoopYielder,
 ): Promise<Record<string, Record<string, readonly string[]>>> {
    const found: [string, Record<string, readonly string[]>][] = [];
    for (const [name, entry] of Object.entries(contents)) {
       const isQuery = entry.type === "query";
-      if (!isPublished(name) || !(isQuery || isSourceDef(entry))) continue;
+      if (ruled.has(name) || !isPublished(name)) continue;
+      if (!isQuery && !isSourceDef(entry)) continue;
       const query = isQuery ? entry : { structRef: name, pipeline: [] };
-      const reads = await columnReadsOf(
+      const { inputs } = await readsOf(
          { query, contents },
          isPublished,
          yielder,
       );
-      const tables = [...(reads?.inputs.values() ?? [])].flatMap(
+      const tables = [...inputs.values()].flatMap(
          ({ connectionName, handle, kind, columns }) =>
             kind === "table" && columns !== "all"
                ? [[inputKey(connectionName, handle), [...columns]] as const]

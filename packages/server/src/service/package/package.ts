@@ -66,6 +66,7 @@ import {
    verdictsOf,
    type InputVerdict,
 } from "../inputs/refusal";
+import type { ModelReads } from "../inputs/model_reads";
 import {
    contractForms,
    inferredContractsOf,
@@ -536,7 +537,6 @@ import { sha256Hex } from "../address/digest";
 import { parseSourceID } from "../core/source_identity";
 import {
    columnsBySource,
-   namesWithRules,
    VersionPermits,
    type VersionPermitsParts,
 } from "../inputs/version_permits";
@@ -953,22 +953,6 @@ const readsWhatBroke =
       const names = new Set(read.map((name) => name.toLowerCase()));
       return broken.some((name) => names.has(name.toLowerCase()));
    };
-
-/** Of each source and query of `model`, the keys of the inputs it reads. */
-async function reachesOf(
-   model: Model,
-   yielder: EventLoopYielder,
-): Promise<Record<string, string[]>> {
-   const contents = model.getModelDef()?.contents ?? {};
-   const reaches: [string, string[]][] = [];
-   for (const [name, entry] of Object.entries(contents)) {
-      // Neither serves a query.
-      if (["function", "given"].includes(entry.type)) continue;
-      await yielder.maybeYield();
-      reaches.push([name, [...relationsReached(entry, contents)]]);
-   }
-   return Object.fromEntries(reaches);
-}
 
 /** The handle keys of the inputs a check read, as {@link verdictsOf} takes them. */
 function checkedInputsOf(
@@ -2667,7 +2651,12 @@ export class Package implements LoadGatedPackage {
             callerVisibleError(error, folder),
             { policy: policy.forModel(modelPath) },
          );
-      for await (const { path: modelPath, compiled, renderTags } of files) {
+      const modelReads = new Map<
+         string,
+         Pick<ModelReads, "reaches" | "ruled">
+      >();
+      for await (const file of files) {
+         const { path: modelPath, compiled, renderTags } = file;
          await yielder.maybeYield();
          if (!compiled) {
             const error = new Error(
@@ -2694,6 +2683,11 @@ export class Package implements LoadGatedPackage {
             noteGovernsAccess(model.getModelDef(), compiled.governsAccess);
          }
          models.set(modelPath, model);
+         // Without it, a source with an access rule would list as one with none.
+         if (!file.reads) {
+            throw new Error(`What ${modelPath} reads was not worked out.`);
+         }
+         modelReads.set(modelPath, file.reads);
          // The cells of a notebook too, each over its own model.
          for (const modelDef of [
             compiled.modelDef,
@@ -2793,14 +2787,11 @@ export class Package implements LoadGatedPackage {
       await yielder.maybeYield();
       const refusals = await pkg.loadRefusals(stored, targets);
       await yielder.maybeYield();
-      const listing = await pkg.listing(yielder);
+      const listing = await pkg.listing(modelReads, yielder);
       const readWithRules = new Set<string>();
-      for (const [path, model] of pkg.models) {
-         const { contents = {} } = model.getModelDef() ?? {};
-         for (const name of await namesWithRules({ contents }, yielder)) {
-            for (const key of listing.reaches[path]?.[name] ?? []) {
-               readWithRules.add(key);
-            }
+      for (const { reaches, ruled } of modelReads.values()) {
+         for (const name of ruled) {
+            for (const key of reaches[name] ?? []) readWithRules.add(key);
          }
       }
       const copies = Object.fromEntries(
@@ -3136,15 +3127,19 @@ export class Package implements LoadGatedPackage {
 
    /** What this package shows of itself, worked out over all its models. */
    private async listing(
-      yielder = createEventLoopYielder(),
+      modelReads: ReadonlyMap<string, Pick<ModelReads, "reaches" | "ruled">>,
+      yielder: EventLoopYielder,
    ): Promise<Omit<VersionListing, "refusals">> {
       const classification = this.getClassificationSummary();
       const reaches: VersionListing["reaches"] = {};
       const columnsRead: NonNullable<VersionListing["columnsRead"]> = {};
       for (const [path, model] of this.models) {
-         reaches[path] = await reachesOf(model, yielder);
+         const reads = modelReads.get(path);
+         // Absent: the file has no model.
+         reaches[path] = reads?.reaches ?? {};
          columnsRead[path] = await columnsBySource(
             { contents: model.getModelDef()?.contents ?? {} },
+            new Set(reads?.ruled),
             (name) => this.isPublished(name, path),
             yielder,
          );

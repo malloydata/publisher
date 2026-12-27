@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    type Connection,
@@ -76,13 +77,13 @@ async function capture(
    const model = await modelOver(captured.source, malloy)
       .getModel()
       .catch((error) => void (failed = error));
-   const finish = (
+   const finish = async (
       types: Partial<NativeTypeReader> = {},
       planTables?: UpstreamTable[],
       needsTypes = true,
    ) =>
       captured.finish(
-         model ? [model._modelDef] : [],
+         await modelColumns(model ? [model._modelDef] : []),
          { ...typesOf(on), ...types },
          planTables,
          needsTypes,

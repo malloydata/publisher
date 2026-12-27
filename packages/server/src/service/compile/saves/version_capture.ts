@@ -14,11 +14,9 @@
  * that read it, and not the job.
  */
 
-import type { ModelDef, SQLSourceDef } from "@malloydata/malloy";
 import { redactSecrets } from "../../../redaction";
 import { settings } from "../../../settings";
 import {
-   savedModels,
    savesAnswerOf,
    type SavesJob,
    type WantedInput,
@@ -27,10 +25,6 @@ import {
 import type { GivenInput } from "./given_schemas";
 import { causeOfFile, causeOfInput, refusesEach } from "./publish_causes";
 import { within } from "../../core/deadline";
-import {
-   createEventLoopYielder,
-   type EventLoopYielder,
-} from "../../core/event_loop_yield";
 import { namesExtractAddress } from "../../materialization/domain/extract_generation";
 import {
    type UpstreamSchemaReadings,
@@ -54,6 +48,7 @@ import {
    isPseudoColumn,
    type VersionContract,
 } from "../../inputs/contract";
+import type { ModelReads } from "../../inputs/model_reads";
 import {
    type InputName,
    malloyColumns,
@@ -215,6 +210,7 @@ async function plannedOver(
                ...ran,
                inputs: withTypes(saves.inputs, readings),
                connections: saves.connections,
+               plansOnly: true,
             } satisfies SavesJob,
             read: async () => ({ inputs: [], connections: [] }),
             background,
@@ -297,21 +293,21 @@ export async function captureVersion(
    const { saves } = first;
    const virtual = new Map<string, FindingDraft>();
    const readers = new Map<string, TextReader>();
-   const turns = createEventLoopYielder();
-   const models = async function* (): AsyncGenerator<ModelDef> {
-      for await (const { path, model } of savedModels(
-         job.directory,
-         saves.made,
-      )) {
-         for (const source of await noteTexts(path, model, readers, turns)) {
-            const finding = virtualSourceRefused(path, source);
-            virtual.set(finding.message, finding);
-         }
-         yield model;
+   const columns: ModelReads["columns"] = [];
+   for (const { path, reads } of saves.made) {
+      if (!reads) continue;
+      columns.push(...reads.columns);
+      for (const source of reads.virtual) {
+         const finding = virtualSourceRefused(path, source);
+         virtual.set(finding.message, finding);
       }
-   };
+      for (const [key, reader] of reads.texts) {
+         const nearest = readers.get(key)?.distance ?? Infinity;
+         if (reader.distance < nearest) readers.set(key, reader);
+      }
+   }
    const found = await capture.finish(
-      models(),
+      columns,
       types,
       // No build writes an extract's address, so it has no types.
       saves.askedTables.filter(({ table }) => !namesExtractAddress(table)),
@@ -433,55 +429,6 @@ function readingOf(
       reading = { columns, refused: redactSecrets(listed.detail) };
    }
    return { input: { connectionName, kind: "table", asked: handle }, reading };
-}
-
-/**
- * The sources of `model`, of the file `path`, that read an author's `virtual()`,
- * which names no table. For each SQL text that the model reads, `readers` gets
- * the definition that is nearest to it, by {@link readKey}: one of this file
- * before an imported one, and one over the text itself before one that joins it
- * or is built on another.
- */
-async function noteTexts(
-   path: string,
-   model: ModelDef,
-   readers: Map<string, TextReader>,
-   turns: EventLoopYielder,
-): Promise<string[]> {
-   const virtual = new Set<string>();
-   for (const [name, def] of Object.entries(model.contents)) {
-      const { location, ...of } = def as {
-         location?: { url: string };
-         extends?: unknown;
-         referenceID?: unknown;
-      };
-      const url = location?.url;
-      const isDerived = (of.extends ?? of.referenceID) !== undefined;
-      const isImported =
-         url === undefined || !decodeURIComponent(url).endsWith(`/${path}`);
-      const seen = new Set<unknown>();
-      const visit = (value: unknown, isNested: boolean): void => {
-         if (typeof value !== "object" || value === null || seen.has(value)) {
-            return;
-         }
-         seen.add(value);
-         const { type, connection, selectStr } = value as Partial<SQLSourceDef>;
-         if ((type as string) === "virtual") virtual.add(name);
-         if (type === "sql_select" && connection && selectStr) {
-            const key = readKey(connection, "sql", selectStr);
-            const distance =
-               (isImported ? 2 : 0) + (isNested || isDerived ? 1 : 0);
-            if (distance < (readers.get(key)?.distance ?? Infinity)) {
-               const kind = def.type === "query" ? "query" : "source";
-               readers.set(key, { path, kind, name, distance });
-            }
-         }
-         for (const child of Object.values(value)) visit(child, true);
-      };
-      visit(def, false);
-      await turns.maybeYield();
-   }
-   return [...virtual];
 }
 
 /** Why files are refused for want of a connection's dialect: it did not open. */

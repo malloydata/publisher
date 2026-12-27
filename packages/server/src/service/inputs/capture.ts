@@ -79,7 +79,11 @@ import {
    schemaAnswers,
    SchemaSource,
 } from "./schema_source";
-import { watchedColumns } from "./watched_columns";
+import {
+   columnsOfModel,
+   type ModelColumns,
+   watchedColumns,
+} from "./watched_columns";
 
 /** What a compile in the load worker asks for (`compile/saves/`, which imports this directory). */
 type WantedInput = { connection: string } & (
@@ -683,13 +687,13 @@ export class Capture {
 
    /**
     * What the version's compiles read, once they have all ended. `models` are
-    * all the models they made, those of access rule probes too. `planTables`
+    * of all the models they made, those of access rule probes too. `planTables`
     * are the tables whose column types the addresses of the version's stored
     * tables cover: a file can lack those of a table whose schema it holds.
     * After this no compile may ask for anything new.
     */
    async finish(
-      models: Iterable<ModelDef> | AsyncIterable<ModelDef>,
+      models: readonly ModelColumns[],
       types: NativeTypeReader,
       planTables: readonly UpstreamTable[] = [],
       needsTypes = false,
@@ -761,17 +765,17 @@ export class Capture {
          some.flatMap(({ schema }) =>
             schema.type === "table" ? [schema] : [],
          );
-      const ofExtracts = this.#ofExtracts;
-      const watched = await watchedColumns(
+      const ofExtracts: ModelColumns[] = [];
+      for (const model of this.#ofExtracts) {
+         ofExtracts.push(await columnsOfModel(model));
+      }
+      const watched = watchedColumns(
          tablesOf(once).map((schema) => ({
             connectionName: schema.connection,
             path: schema.tablePath,
             columns: schema.fields.map((f) => f.name),
          })),
-         (async function* () {
-            yield* ofExtracts;
-            yield* models;
-         })(),
+         [...ofExtracts, ...models],
       );
       // A file's input is captured again only for a column that it does not
       // watch, which a source reads by a path that the file lacks.

@@ -35,25 +35,40 @@ interface CapturedTable {
    columns: readonly string[];
 }
 
+/** What one compiled model tells of the columns to watch. Plain data. */
+export interface ModelColumns {
+   /** The columns it holds for each table, by `inputKey`. */
+   held: [key: string, columns: string[]][];
+   /** The tables to watch whole, by `inputKey`. */
+   whole: string[];
+}
+
+export async function columnsOfModel(
+   model: ModelDef,
+   yielder: EventLoopYielder = createEventLoopYielder(),
+): Promise<ModelColumns> {
+   const { tables, embedded, facts } = await scan(model, yielder);
+   const roots = [...embedded, ...holdRawSql(model, facts)];
+   return {
+      held: [...tables].map(([key, columns]) => [key, [...columns]]),
+      whole: [...(await tablesUnder(roots, model, yielder))],
+   };
+}
+
 /** The watched columns of each of `tables`, by `inputKey`, over every model of one capture. */
-export async function watchedColumns(
+export function watchedColumns(
    tables: readonly CapturedTable[],
-   models: Iterable<ModelDef> | AsyncIterable<ModelDef>,
-): Promise<Map<string, Set<string>>> {
+   models: Iterable<ModelColumns>,
+): Map<string, Set<string>> {
    const held = new Map<string, Set<string>>();
    const whole = new Set<string>();
-   const yielder = createEventLoopYielder();
-   for await (const model of models) {
-      const found = await scan(model, yielder);
-      for (const [key, names] of found.tables) {
+   for (const found of models) {
+      for (const [key, names] of found.held) {
          const all = held.get(key) ?? new Set();
          for (const name of names) all.add(name);
          held.set(key, all);
       }
-      const roots = [...found.embedded, ...holdRawSql(model, found.facts)];
-      for (const key of await tablesUnder(roots, model, yielder)) {
-         whole.add(key);
-      }
+      for (const key of found.whole) whole.add(key);
    }
    return new Map(
       tables.map(({ connectionName, path, columns }) => {

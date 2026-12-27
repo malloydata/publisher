@@ -18,6 +18,7 @@
  * with a new way to take a column off a table, or a new thing that makes SQL.
  */
 
+import { modelColumns } from "../../src/test_helpers/model_columns";
 import type { ModelDef } from "@malloydata/malloy";
 import {
    afterAll,
@@ -224,9 +225,9 @@ describe("a column no compiled model holds", () => {
 
          it("is found by the scan, which watches all that the contract does", async () => {
             const captured = await capturedTables(server);
-            const watched = await watchedColumns(
+            const watched = watchedColumns(
                captured,
-               await modelDefsOf(pkg),
+               await modelColumns(await modelDefsOf(pkg)),
             );
             for (const { path, columns } of captured) {
                const free = columns.filter(

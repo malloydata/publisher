@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig, Runtime, type Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, expect, it } from "bun:test";
@@ -139,18 +140,21 @@ it("makes what reads an extract from the contract alone, with no address in it",
       urlReader: { readURL: async () => `source: o is ${ORIGIN}` },
       connections: capture.source.connections,
    }).getModel(new URL(testFileURL("m.malloy")));
-   const captured = await capture.finish([model._modelDef], {
-      tables: (tables) =>
-         readUpstreamSchemas({
-            tables,
-            connection: async () => origin,
-            refresh: true,
-            keepLastOnFailure: false,
-         }),
-      output: async () => {
-         throw new Error("It reads no SQL text.");
+   const captured = await capture.finish(
+      await modelColumns([model._modelDef]),
+      {
+         tables: (tables) =>
+            readUpstreamSchemas({
+               tables,
+               connection: async () => origin,
+               refresh: true,
+               keepLastOnFailure: false,
+            }),
+         output: async () => {
+            throw new Error("It reads no SQL text.");
+         },
       },
-   });
+   );
    expect(captured.missing).toEqual([]);
    const contract = decodeContract(
       JSON.parse(contractText(captured, { publisher: "0.30.0" })),

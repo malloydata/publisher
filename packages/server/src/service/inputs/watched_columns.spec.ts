@@ -7,6 +7,7 @@
  * tests/component/unwatched_columns.component.spec.ts.
  */
 
+import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -46,9 +47,9 @@ async function compile(text: string): Promise<ModelDef> {
 
 /** The watched columns of `t` and `u` over `texts`, each a model of its own. */
 async function watched(...texts: string[]) {
-   const found = await watchedColumns(
+   const found = watchedColumns(
       [T, U],
-      await Promise.all(texts.map((text) => compile(text))),
+      await modelColumns(await Promise.all(texts.map((text) => compile(text)))),
    );
    const of = (table: { path: string }) => [
       ...found.get(inputKey("wh", table.path))!,
@@ -150,9 +151,9 @@ describe("the columns a change may not touch", () => {
             path: "right_t",
             columns: ["k", "gone"],
          };
-         const found = await watchedColumns(
+         const found = watchedColumns(
             [u],
-            [(await model.getModel())._modelDef],
+            await modelColumns([(await model.getModel())._modelDef]),
          );
          expect([...found.get(inputKey("wh", "right_t"))!]).toEqual(["k"]);
 
@@ -207,7 +208,7 @@ describe("the columns a change may not touch", () => {
                return Reflect.ownKeys(target);
             },
          });
-         const found = await watchedColumns([T], [model]);
+         const found = watchedColumns([T], await modelColumns([model]));
          expect([...found.get(inputKey("wh", "t"))!]).toEqual(T.columns);
          return reads;
       };

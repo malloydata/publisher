@@ -10,6 +10,7 @@
 //
 // Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres whose login may
 // create databases and roles.
+import { modelColumns } from "../../test_helpers/model_columns";
 import { Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { Client } from "pg";
@@ -109,7 +110,10 @@ describe.skipIf(!PG_URL)("a login that may not read Postgres's catalog", () => {
          .loadModel(`source: t is pg.table('${table}')`)
          .getModel()
          .catch(() => undefined);
-      return captured.finish(model ? [model._modelDef] : [], types);
+      return captured.finish(
+         await modelColumns(model ? [model._modelDef] : []),
+         types,
+      );
    }
 
    /** How `input` stands after a check now, as the first under its login. */
@@ -406,7 +410,12 @@ describe.skipIf(!PG_URL)("two output columns of one name", () => {
          );
       const { _modelDef } = await over(captured.source.connections).getModel();
       const model = over({ lookupConnection: async () => pg });
-      const found = await captured.finish([_modelDef], types, [], needsTypes);
+      const found = await captured.finish(
+         await modelColumns([_modelDef]),
+         types,
+         [],
+         needsTypes,
+      );
       const run = async (field: string) =>
          (await model.loadQuery(`run: q -> { select: ${field} }`).run()).data
             .value as unknown;

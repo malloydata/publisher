@@ -8,7 +8,6 @@
  * main thread reads the databases, and writes the version's own file at the end.
  */
 
-import type { ModelDef } from "@malloydata/malloy";
 import {
    compiledVersionKey,
    compileInputsHash,
@@ -250,21 +249,6 @@ export async function* savedFiles(
    }
 }
 
-/** The compiled models of `made`, a notebook's one for each cell, with one save in memory at a time. */
-export async function* savedModels(
-   directory: string,
-   made: readonly MadeSave[],
-): AsyncGenerator<{ path: string; model: ModelDef }> {
-   for await (const { path, save } of savedFiles(directory, made)) {
-      if (!save || "failed" in save) continue;
-      const { model, cells = [] } = save;
-      yield { path, model };
-      for (const cell of cells) {
-         if (cell.type === "code") yield { path, model: cell.model };
-      }
-   }
-}
-
 function holdsPlanned(facts: PlannedTables | undefined): boolean {
    if (facts === undefined || "failed" in facts) return true;
    return each(facts.strings, ["sourceID", "connection", "dialect"]);
@@ -363,7 +347,7 @@ export async function writeVersionFile(
       return (await known).reads;
    };
    const files: VersionFile["files"] = [];
-   for (const { path, key, unconfigured: _, ...outcome } of made) {
+   for (const { path, key, unconfigured: _, reads: __, ...outcome } of made) {
       if (key === null || outcome.state === "unsaved") return undefined;
       if (outcome.state !== "saved") {
          files.push({ path, key, ...outcome });

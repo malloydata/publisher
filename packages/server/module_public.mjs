@@ -109,6 +109,7 @@ export const MODULE_PUBLIC = {
       "input_state",
       "kept_contract",
       "missing_inputs",
+      "model_reads",
       "package_data",
    ],
    "service/entities": ["plan", "extract", "to_api"],
