@@ -5,8 +5,8 @@
 -- ==== source scoped_rollup
 -- sourceID: scoped_rollup@<hammer>/f1/f1.malloy
 -- connection: orders_pg
--- sourceEntityId: 269c35c90dee4883cd235f30808341e61b4d6f4246c1065dc916fd9c67755620
--- compiler key: 269c35c90dee4883cd235f30808341e61b4d6f4246c1065dc916fd9c67755620 (the sourceEntityId)
+-- sourceEntityId: f281b216805bcf9e26aef50adcbbe1376a82117015c7fd39d5eadf2fc22493e3
+-- compiler key: 269c35c90dee4883cd235f30808341e61b4d6f4246c1065dc916fd9c67755620
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

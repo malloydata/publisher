@@ -4,7 +4,7 @@
 /// <reference types="bun-types" />
 
 /**
- * `--check` end to end: a real `bun src/server.ts --check` process against a
+ * `--check` end to end: a real `bun src/boot/server.ts --check` process against a
  * real config, for the contract CI reads: the exit code (0 clean, 1 problems,
  * 2 could not check), stdout holding finding lines and nothing else, and the
  * summary line on stderr. Also that it reads the config as written, never

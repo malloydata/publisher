@@ -11,7 +11,8 @@ import { observeDatabaseSessions } from "./metrics";
 /** The broker's limits, from settings. */
 export function brokerLimitsFromSettings(): BrokerLimits {
    return {
-      perDatabase: settings.get("sessions.perDatabase"),
+      queryPoolSize: settings.get("sessions.queryPoolSize"),
+      buildPoolSize: settings.get("sessions.buildPoolSize"),
       total: settings.get("sessions.total"),
       waitMs: settings.get("sessions.waitMs"),
       queueMax: settings.get("sessions.queueMax"),
@@ -19,7 +20,6 @@ export function brokerLimitsFromSettings(): BrokerLimits {
       maxLifetimeMs: settings.get("sessions.maxLifetimeMs"),
       loginsPerSecond: settings.get("sessions.loginsPerSecond"),
       loginBurst: settings.get("sessions.loginBurst"),
-      statementsPerDatabase: settings.get("sessions.statementsPerDatabase"),
       breaker: settings.get("sessions.breaker"),
    };
 }

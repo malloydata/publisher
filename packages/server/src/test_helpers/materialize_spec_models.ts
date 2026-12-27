@@ -27,7 +27,7 @@ export const BASE = `source: orders_raw is duckdb.sql("""
 export async function contentsOf(
    pkg: PlannedPackage["pkg"],
 ): Promise<Record<string, unknown>> {
-   const { Model } = await import("../service/model");
+   const { Model } = await import("../service/package/model");
    const { runtime, modelURL, importBaseURL } = await Model.getModelRuntime(
       pkg.getPackagePath(),
       "m.malloy",
@@ -99,7 +99,7 @@ source: orders is orders_raw extend {
 }
 `;
 
-export const PICKED = `${DATED}
+const PICKED = `${DATED}
 source: picks is duckdb.sql("""
   select * from (values (10, 1, date '2026-01-07'), (11, 3, date '2026-01-08')) as t(pick_id, line_id, picked_on)
 """) extend { primary_key: pick_id }

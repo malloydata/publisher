@@ -10,7 +10,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import {
    hardCloseOwnedDuckDBConnections,
    ownDuckDBConnection,
-} from "../../duckdb_hard_close";
+} from "../../duckdb/duckdb_hard_close";
 import { readStoredTableFactsOn } from "./stored_table_facts";
 
 const owner = {};

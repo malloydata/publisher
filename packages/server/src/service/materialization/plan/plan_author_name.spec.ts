@@ -4,7 +4,7 @@
 // A build plan entry that is a persisted view's or named query's generated
 // build source (`tq__v1__view`, `q1__query`) carries `authorName`, the name
 // its author wrote: `tq -> v1` for a view, `q1` for a query, whichever
-// spelling declared it (`#(materialize)` or `#@ persist`), as its refusal
+// spelling declared it (`#(materialize)` or `#(materialize)`), as its refusal
 // names it. A plain source's entry, whose `name` is the author's, has none.
 import { afterEach, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
@@ -23,7 +23,7 @@ afterEach(async () => {
 const ROWS = `duckdb.sql("SELECT 1 AS id, 'a' AS cat")`;
 
 describe("a build plan entry's authorName", () => {
-   for (const sigil of ["#(materialize)", "#@ persist"]) {
+   for (const sigil of ["#(materialize)", "#(materialize)"]) {
       it(`names a ${sigil} view as <source> -> <view> and a query by its name, and a plain source not at all`, async () => {
          restore = installSettings({ env: {} }).restore;
          const pkg = await packages.create({

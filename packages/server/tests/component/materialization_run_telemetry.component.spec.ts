@@ -6,7 +6,7 @@ import * as path from "path";
 import * as sinon from "sinon";
 import { logger } from "../../src/logger";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
@@ -50,12 +50,12 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'a' AS who, 1 AS k")`,
-   "#@ persist",
+   "#(materialize)",
    "source: good is base -> { group_by: who }",
    // Compiles (the schema read never evaluates error()), fails at the CTAS
    // with a message that quotes the planted value.
    `source: bad_base is warehouse.sql("SELECT error('${PLANTED}')::VARCHAR AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "source: bad is bad_base -> { group_by: who }",
    "",
 ].join("\n");
@@ -160,7 +160,7 @@ describe("materialization run telemetry, through a real build", () => {
       const first = await build();
       expect(first.status).toBe("MANIFEST_FILE_READY");
 
-      // One built, one failed: counted once each, by kind and tier. `#@ persist`
+      // One built, one failed: counted once each, by kind and tier. `#(materialize)`
       // on a source is `#(materialize)`'s synonym, so its kind is `materialize`.
       expect(
          await builds({

@@ -80,15 +80,15 @@ include {
   public: golden_status
   #(doc) Bumped whenever the golden value changes; pins what a verdict was judged against.
   public: golden_revision
-  #(doc) The reference answer in one readable line. What to show beside an arm's answer.
+  #(doc) The golden in one readable line. What to show beside an arm's answer.
   public: golden_display
-  #(doc) The reference answer verbatim, as JSON.
+  #(doc) The golden verbatim, as JSON.
   public: golden_value
   #(doc) What counts as right, close-but-wrong and wrong. The judge scored against this.
   public: rubric
   #(doc) Caveats an answer must carry to be fully correct, such as a truncated date window.
   public: must_state
-  #(doc) How many entities the reference answer needs. Zero for an unanswerable case.
+  #(doc) How many entities the golden needs. Zero for an unanswerable case.
   public: n_required
   #(doc) The entities a correct answer needs, pipe-separated. Recall is measured over these.
   public: required_entities
@@ -254,9 +254,9 @@ include {
   #(doc) Which stage the failure sits in: construction, get_context,
   #(doc) get_context/agent-call or get_context/model. Empty when the attempt passed.
   public: component
-  #(doc) model, agent-skill, or undecided when the run cannot tell and eval-diagnose
-  #(doc) decides, or unknown when coverage was never measured. Kept to match
-  #(doc) eval-diagnose's taxonomy; for reading, use where_to_fix.
+  #(doc) model or agent-skill, or empty when the run cannot tell (eval-diagnose
+  #(doc) decides) or coverage was never measured. Kept to match eval-diagnose's
+  #(doc) owners; for reading, use where_to_fix.
   public: owner
   #(doc) Where to go and fix it: model coverage, not retrieved, never asked, delivered wrong,
   #(doc) refusal behaviour, or coverage not measured. Empty unless the attempt failed. Every failure
@@ -267,7 +267,7 @@ include {
   public: where_to_fix
   #(doc) One sentence on why it landed there.
   public: why
-  #(doc) True only for a decided failure. near_match and needs_human are neither passed nor failed.
+  #(doc) True only for a decided failure. needs_human is neither passed nor failed.
   public: failed
   #(doc) Required entities the agent never received, pipe-separated.
   public: missing
@@ -331,13 +331,21 @@ include {
   public: sample
   #(doc) Run phase.
   public: phase
-  #(doc) match, near_match, no_match, needs_human, or empty when not scorable.
+  #(doc) match, no_match, needs_human, or empty when not scorable.
   public: verdict
-  #(doc) pass, fail or neither: the verdict classified by the same function the acceptance check uses (flip_table.outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
+  #(doc) The try's outcome by Score's rule (score_rules.try_outcome): right, followed_policy or wrong. Empty when the try has no outcome (no verdict, a golden that does not count, or left for a person). A run folder does not hold which route the final query took, so "right, by another route" is not told apart here; the history app shows it.
+  public: try_outcome
+  #(doc) The try's outcome in the words a reader sees (score_rules.TRY_OUTCOMES).
+  public: try_outcome_words
+  #(doc) How a wrong answer was wrong: another_definition, another_population, statement_left_out or outside_tolerance (score_rules.WRONG_TAGS). Empty for a right answer, and for a wrong one the judge gave no tag.
+  public: wrong_tag
+  #(doc) The tag in the words a reader sees.
+  public: wrong_tag_words
+  #(doc) pass, fail or neither: the verdict classified by Score's one rule (eval-loop scripts/boxes/score_rules.py, outcome). Read this, never re-derive it from verdict - a second definition is how this package and the flip table came to disagree about what a flip is.
   public: outcome
   #(doc) The judge's one-line why. Read this before re-running anything.
   public: reason
-  #(doc) Judge confidence, 1 to 10. Five or below is forced to needs_human.
+  #(doc) Judge confidence, 1 to 10. At or below score_rules.UNSURE_CONFIDENCE it is forced to needs_human.
   public: confidence
   #(doc) Which judge produced the verdict.
   public: judge_version
@@ -346,8 +354,8 @@ include {
   #(doc) Golden revision at score time.
   public: golden_revision
   #(doc) verified, verified_benign, suspect or verified_wrong.
-  public: gold_status
-  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (gold_status verified_wrong): the answer was scored against a key that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from flip_table.counts_toward_score, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
+  public: judge_doubt
+  #(doc) Whether this score belongs in the aggregates. False for a golden a person has established is WRONG (judge_doubt verified_wrong): the answer was scored against a golden that does not hold, so its verdict says nothing about the model. Written by build_run_package.py from score_rules.counts, the same rule run_baseline.py applies before printing a pass rate -- this column exists so the two cannot drift, which they had.
   public: counts
   #(doc) Fields from golden.mustNotUse found in the final query, pipe-separated.
   #(doc) A hit forces no_match: a script decides this, never the judge.
@@ -371,17 +379,15 @@ extend {
   measure:
     #(doc) Rows with a verdict, scorable or not. The only measure here that does NOT drop an excluded golden, so scored_count minus the others shows what left.
     scored_count is count()
-    #(doc) Verdicts the acceptance check counts: decided ones only. near_match and needs_human are excluded, both being the judge declining to decide. A score whose golden is verified_wrong is excluded too -- see `counts`.
+    #(doc) Verdicts the acceptance check counts: decided ones only. needs_human is excluded, being the judge declining to decide. A score whose golden is verified_wrong is excluded too -- see `counts`.
     confident_count is count() { where: outcome ? 'pass' | 'fail'; where: counts::string = 'true' }
-    #(doc) Attempts the judge accepted. A near_match is NOT a pass: it means defensibly different, and an arguable verdict must not move an acceptance check.
+    #(doc) Attempts the judge accepted.
     passed is count() { where: outcome = 'pass'; where: counts::string = 'true' }
-    #(doc) Attempts the judge rejected.
+    #(doc) Attempts the judge rejected. Close is wrong: a wrong answer carries a tag for how (wrong_tag).
     failed is count() { where: outcome = 'fail'; where: counts::string = 'true' }
-    #(doc) Defensibly different: neither a pass nor a fail. Watch this climb - it is the leading indicator of a rubric going vague.
-    near_matches is count() { where: verdict = 'near_match'; where: counts::string = 'true' }
     #(doc) Verdicts referred to a human because the judge was not confident.
     needs_human is count() { where: verdict = 'needs_human'; where: counts::string = 'true' }
-    #(doc) Passes over DECIDED verdicts. The headline number; excludes near_match and needs_human by design.
+    #(doc) Passes over DECIDED verdicts. The headline number; excludes needs_human by design.
     # percent
     pass_rate is passed / confident_count
 }
@@ -629,7 +635,7 @@ extend {
 #(doc) Headline: pass rate per run. The first thing to look at.
 query: run_summary is scores -> {
   group_by: arm is runs.label
-  aggregate: pass_rate, passed, failed, near_matches, needs_human, confident_count
+  aggregate: pass_rate, passed, failed, needs_human, confident_count
   order_by: pass_rate desc
 }
 
@@ -735,7 +741,7 @@ query: coverage_gaps is cases -> {
 #(doc) separates a real gain from noise, so this is the table an A/B is read from.
 #(doc) Written so it holds for any number of arms rather than two named ones.
 #(doc) The denominator is DECIDED arms, not all arms. An arm where the judge said
-#(doc) near_match or needs_human has not disagreed with an arm that said match; it
+#(doc) needs_human has not disagreed with an arm that said match; it
 #(doc) has declined to say. Counting it as a non-pass manufactures a flip every
 #(doc) time the judge hedged once and not twice, which is noise wearing a
 #(doc) verdict's clothes, and it is what this query used to do.
@@ -766,7 +772,7 @@ query: failed_everywhere is scores -> {
 
 #(doc) The matrix the app is built on: one row per case, one nested row per arm.
 #(doc) Everything needed to render and filter a case without opening it -- the
-#(doc) question, the reference answer, and each arm's verdict and where-to-fix.
+#(doc) question, the golden, and each arm's verdict and where-to-fix.
 #(doc) A one-arm run renders a one-column matrix, which is the single-ended view.
 #(doc) The limit is the server's row ceiling: a run with more cases fails with an
 #(doc) error instead of being cut at the default 1000 rows.
@@ -781,7 +787,7 @@ query: case_matrix is scores -> {
     arms is count()
     arms_passed is passed
   nest: by_arm is {
-    group_by: arm is runs.label, verdict, outcome, confidence, counts,
+    group_by: arm is runs.label, verdict, outcome, try_outcome_words, wrong_tag_words, confidence, counts,
               where_to_fix is retrieval.where_to_fix,
               recall is retrieval.recall
     order_by: arm
@@ -790,7 +796,7 @@ query: case_matrix is scores -> {
   limit: 100000
 }
 
-#(doc) Everything behind one cell, for the drawer: the reference answer and its
+#(doc) Everything behind one cell, for the drawer: the golden and its
 #(doc) rubric, what the arm answered, the Malloy it ran, and the judge's reasoning.
 #(doc) Filter to one qid in the app; unfiltered it is the whole run, long.
 query: case_drawer is scores -> {
@@ -802,7 +808,7 @@ query: case_drawer is scores -> {
             rubric is cases.rubric,
             must_state is cases.must_state,
             coverage is cases.coverage,
-            verdict, confidence, gold_status,
+            verdict, try_outcome_words, wrong_tag_words, confidence, judge_doubt,
             must_not_use_hits, judge_verdict,
             judge_reasoning is reason,
             answer is attempts.answer_text,

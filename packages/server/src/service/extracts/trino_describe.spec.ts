@@ -21,7 +21,7 @@ import {
    type TrinoQuery,
    trinoOriginType,
 } from "./trino_describe";
-import { parseTrinoType } from "./trino_type";
+import { parseTrinoType } from "../materialization/domain/trino_type";
 
 const conn = { name: "tr", dialectName: "trino" } as unknown as Connection;
 

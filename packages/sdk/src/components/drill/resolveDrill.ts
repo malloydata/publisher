@@ -13,7 +13,7 @@
  * That propagation is the premise the whole design rests on, and NOTHING IN THIS
  * PR pins it: the specs here drive a hand-built tag stub, deliberately, because
  * what they test is the grammar. It is pinned against the real compiler by
- * `packages/server/src/service/drill_probe.spec.ts`, which arrives with the
+ * `packages/server/src/service/query/drill_probe.spec.ts`, which arrives with the
  * dashboard slice of this split rather than here. If a Malloy upgrade stopped
  * propagating dimension annotations, drill would go quiet everywhere at once and
  * this slice's tests would all still pass.
@@ -151,7 +151,7 @@ export function drillDestinations(field: DrillField | undefined): string[] {
    if (!drill) return [];
    // Malloyyo accepts a lone destination unbracketed (`to=overview`) as well as
    // the list form. The server grows the same leniency in `readDrillTag`
-   // (`service/report_manifest.ts`) with the dashboard slice of this split; it is not
+   // (`service/reports/report_manifest.ts`) with the dashboard slice of this split; it is not
    // in the tree yet, so keep the two in step when it lands.
    return (
       drill.textArray("to") ?? [drill.text("to")].filter(isNonEmpty)

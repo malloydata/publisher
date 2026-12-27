@@ -17,5 +17,77 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:11Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "2d1adc3f15d4895d",
+  "query": "run: observations -> { where: season = 2023; group_by: site_id; aggregate: checklist_count } -> { where: checklist_count >= 20; aggregate: sites_with_20_plus_checklists is count() }\n-> { select: `value` is `sites_with_20_plus_checklists` }",
+  "costUsd": 0.22528,
+  "verdict": "confirmed",
+  "why": "Counting distinct valid checklists per site for season 2023 gives 5,884 sites with 20 or more. The same number comes from the one-row-per-checklist source and from selecting the season by calendar dates, and I found no duplicates, nulls or checklists spanning several sites that would distort it.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: checklists -> { where: season = 2023; group_by: site_id; aggregate: n is count(), d is count(observation_date) } -> { aggregate: sites is count(), ge20 is count() { where: n >= 20 }, gt20 is count() { where: n > 20 }, ge20_dates is count() { where: d >= 20 }, null_sites is count() { where: site_id is null }, checklists_total is n.sum(), max_n is n.max() }",
+    "shows": "Counting rows per site in the checklists source gives 5,884 sites with at least 20 checklists out of 17,185. A strict 'more than 20' would give 5,389, and no site is null.",
+    "rows": [
+     {
+      "sites": 17185,
+      "ge20": 5884,
+      "gt20": 5389,
+      "ge20_dates": 5878,
+      "null_sites": 0,
+      "checklists_total": 233750,
+      "max_n": 91
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; aggregate: row_n is count(), checklist_count, site_count, first_d is observation_date.min(), last_d is observation_date.max(), null_sub is count() { where: checklist_id is null }, null_site is count() { where: site_id is null } }",
+    "shows": "Season 2023 covers 2023-11-01 to 2024-04-29, with 233,750 checklists at 17,185 sites and no null checklist or site ids. The checklist total matches the sum of the per-site counts in check 1.",
+    "rows": [
+     {
+      "row_n": 2566366,
+      "checklist_count": 233750,
+      "site_count": 17185,
+      "first_d": "2023-11-01T00:00:00.000Z",
+      "last_d": "2024-04-29T00:00:00.000Z",
+      "null_sub": 0,
+      "null_site": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-01 and observation_date < @2024-07-01; group_by: site_id; aggregate: n is count(checklist_id) } -> { aggregate: sites is count(), ge20 is count() { where: n >= 20 }, total is n.sum() }",
+    "shows": "Selecting by observation date (October 2023 through June 2024) instead of the season field gives the same 5,884 sites and 233,750 checklists.",
+    "rows": [
+     {
+      "sites": 17185,
+      "ge20": 5884,
+      "total": 233750
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: checklist_id; aggregate: s is count(site_id), d is count(observation_date), r is count(), sp is count(species_code) } -> { aggregate: checklists is count(), multi_site is count() { where: s > 1 }, multi_date is count() { where: d > 1 }, dup_species is count() { where: r > sp } }",
+    "shows": "No checklist in the season belongs to more than one site or date, and none repeats a species row, so no checklist is counted twice.",
+    "rows": [
+     {
+      "checklists": 233750,
+      "multi_site": 0,
+      "multi_date": 0,
+      "dup_species": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -71,9 +71,9 @@ describe("planSnapshot", () => {
             [
                "##! experimental.persistence",
                "source: orders is duckdb.table('orders.csv')",
-               '#@ persist name="ps_rollup"',
+               '#(materialize) name="ps_rollup"',
                "source: rollup is orders -> { group_by: region; aggregate: total is amount.sum() }",
-               '#@ persist name="ps_by_region"',
+               '#(materialize) name="ps_by_region"',
                "source: by_region is rollup -> { group_by: region; aggregate: t is total.sum() }",
                "",
             ].join("\n"),

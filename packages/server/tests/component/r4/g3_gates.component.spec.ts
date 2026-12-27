@@ -6,7 +6,7 @@
  * adversarially, through the real package path
  * (conformance/package_harness.ts): the plan's eligibility, the bind, the
  * router and `govern()`. Once per model: database `#(materialize)` tables,
- * and `#(materialize)` and v1 `#@ persist` tables side by side.
+ * and `#(materialize)` and v1 `#(materialize)` tables side by side.
  *
  * G3 serves a table past the entry point's own row-level gate because the
  * gate is re-applied when it is read: a source's own row-level gate (an
@@ -61,7 +61,7 @@ function both(
    rest: Omit<Case, "name" | "malloy">,
 ): Case[] {
    return (["mz", "v1"] as const).map((prefix) => ({
-      name: `${prefix === "mz" ? "#(materialize)" : "#@ persist"}: ${name}`,
+      name: `${prefix === "mz" ? "#(materialize)" : "#(materialize)"}: ${name}`,
       malloy: query(prefix),
       ...rest,
    }));
@@ -222,7 +222,7 @@ const PERSIST_GATED = [
 ];
 
 const PERSIST: Tier = {
-   label: "#(materialize) and #@ persist",
+   label: "#(materialize) and #(materialize)",
    model: G3_PERSIST_MODEL,
    cases: [
       ...both(
@@ -319,7 +319,7 @@ const PERSIST: Tier = {
    verdicts: [
       "mz_gated:serves",
       "v1_gated:serves",
-      // A v1 extension that only inherits `#@ persist` holds no table and has
+      // A v1 extension that only inherits `#(materialize)` holds no table and has
       // no verdict: it is served through its base's table, its gate grafted
       // through the extension at read.
       "mz_lock:serves",

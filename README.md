@@ -252,6 +252,9 @@ The running server serves its full OpenAPI spec at `http://localhost:4000/api-do
 - **Any data.** DuckDB is built in for CSV, Parquet, JSON, and Excel; connect BigQuery, Snowflake,
   Postgres, MySQL, SQL Server, Trino, Databricks, MotherDuck, and DuckLake — [docs/connections.md](docs/connections.md).
 - **Any host.** `npx`, Docker, or Docker Compose, in minutes — [docs/deployment.md](docs/deployment.md).
+  Opt-in token authentication on every port is in
+  [docs/security-posture.md](docs/security-posture.md#bearer-token-authentication); the `malloy-pub`
+  CLI and the SDK cannot send the token yet, so with one set they need a proxy that adds the header.
 - **Alongside dbt.** Where Malloy and dbt fit together, and the plan to close the gaps —
   [docs/dbt-roadmap.md](docs/dbt-roadmap.md).
 

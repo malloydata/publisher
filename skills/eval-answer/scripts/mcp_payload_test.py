@@ -114,7 +114,7 @@ class SearchTerms(unittest.TestCase):
 class SearchTargets(unittest.TestCase):
     def test_every_target_is_kept_as_sent_including_a_bare_one(self):
         # `search_terms` drops the bare target and flattens the rest; this is
-        # the request target by target, which score_targets pairs with goldens.
+        # the request target by target.
         self.assertEqual(
             search_targets({"search_targets": [
                 {"target_type": "dimension", "search_text": " category ",

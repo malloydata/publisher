@@ -67,7 +67,7 @@
             "outcome": "skipped",
             "reason": "COUNT_SEMANTICS",
             "sourceName": "lines_in",
-            "tableId": "56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0"
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c"
           }
         ],
         "notConsidered": [],
@@ -143,7 +143,7 @@
             "outcome": "skipped",
             "reason": "COUNT_SEMANTICS",
             "sourceName": "lines_in",
-            "tableId": "56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0"
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c"
           }
         ],
         "notConsidered": [],
@@ -213,7 +213,7 @@
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "lines_in",
-            "tableId": "56e862e449ad426465cdf0ee8f2ef79b6a254c58c2301d0265ae60ebf453c1c0"
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c"
           }
         ],
         "notConsidered": [
@@ -223,7 +223,7 @@
             "origin": "rollup",
             "relationship": "sibling",
             "sourceName": "lines",
-            "tableId": "ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91"
+            "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc"
           }
         ],
         "query": {
@@ -296,7 +296,7 @@
             "outcome": "skipped",
             "reason": "COUNT_SEMANTICS",
             "sourceName": "lines",
-            "tableId": "ea7a32eb791f5d5e237d80571b0bd0dbde9460cd58ea650ba82d2045d4fabc91"
+            "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc"
           }
         ],
         "notConsidered": [],

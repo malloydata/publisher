@@ -10,7 +10,7 @@ import { describe, expect, it } from "bun:test";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { PackageLoadTimeoutError } from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
 import { VersionCache } from "./version_cache";
@@ -115,6 +115,40 @@ describe("a shared version load", () => {
          expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
          expect(released).toEqual(["1.0.0: 1.0.0 loaded"]);
          expect(cache.isLoaded("pkg", "1.0.0")).toBe(false);
+      } finally {
+         restore();
+      }
+   });
+
+   it("names what a load the deadline refused stored and keeps, in place of nothing committed", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      });
+      try {
+         const cache = new VersionCache<string>({
+            // Stores its captured contract, then finishes past its deadline.
+            load: async () => {
+               await new Promise((r) => setTimeout(r, 250));
+               return "1.0.0 captured";
+            },
+            release: () => undefined,
+            retainedOnRefusal: (_pkg, versionId, value) =>
+               value === "1.0.0 captured"
+                  ? `version ${versionId}'s input contract, captured by this load, was stored before the deadline passed, and stays`
+                  : undefined,
+         });
+         const failure = await cache
+            .get("pkg", "1.0.0")
+            .catch((error: unknown) => error);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         const timeout = failure as PackageLoadTimeoutError;
+         expect(timeout.retained).toBe(
+            "version 1.0.0's input contract, captured by this load, was stored before the deadline passed, and stays",
+         );
+         expect(timeout.message).toContain(
+            "the load was cancelled and nothing else was committed, but version 1.0.0's input contract, captured by this load, was stored before the deadline passed, and stays.",
+         );
+         expect(timeout.message).not.toContain("and nothing was committed");
       } finally {
          restore();
       }

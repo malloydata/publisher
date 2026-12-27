@@ -14,7 +14,12 @@
       "forceConsistentCasingInFileNames": true,
       "noUnusedLocals": true,
       "noUnusedParameters": true,
-      "noFallthroughCasesInSwitch": true
+      "noFallthroughCasesInSwitch": true,
+      // The skills package's types are read from its source (its
+      // `malloy-publisher-source` export condition), so a check needs no
+      // build of that package first. A condition, not `paths`: Bun's bundler
+      // follows `paths` and would inline the package into dist.
+      "customConditions": ["malloy-publisher-source"]
    },
    "include": ["src/**/*", "scripts/**/*", "tests/**/*"],
    "exclude": ["node_modules", "dist", "templates"]

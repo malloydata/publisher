@@ -5,7 +5,7 @@
 // `filterParams` and `bypassFilters` (see RELEASE_NOTES deprecations).
 // Every test in this file is about that deprecated feature.
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Connection } from "@malloydata/malloy";
 import {
@@ -20,7 +20,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { BadRequestError } from "../../src/errors";
-import { Model } from "../../src/service/model";
+import { Model } from "../../src/service/package/model";
 import {
    seededDuckdb,
    writeTempPackage,
@@ -178,7 +178,7 @@ import "orders_givens.malloy"
 >>>malloy
 run: orders -> by_given_region
 `;
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 // One malformed note (`type=between` is no filter type) beside a well-formed
 // required filter and a well-formed optional one.

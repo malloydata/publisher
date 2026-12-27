@@ -25,6 +25,8 @@ const invalidBoolean = (
    path: string,
 ) => ({
    code: 400,
+   retry: "none",
+   scope: "all",
    message:
       `Invalid ${name} value ${JSON.stringify(value)}: expected "true" or ` +
       `"false". Fix: ${method} ${path}?${name}=true.`,
@@ -32,20 +34,45 @@ const invalidBoolean = (
 
 const collectionReload = (route: string) => ({
    code: 400,
+   retry: "none",
+   scope: "all",
    message:
       "Reload recompiles one named resource, and this endpoint lists them. " +
       `Use GET ${route}?reload=true instead.`,
 });
 
+const reloadRemoved = {
+   code: 400,
+   retry: "none",
+   scope: "all",
+   message:
+      "Environment reload was removed in 0.27.0. To pick up a package's " +
+      "changed files, reload the package: GET /api/v0/environments/" +
+      "{environmentName}/packages/{packageName}?reload=true. A changed " +
+      "publisher.config.json is read when the server starts.",
+};
+
+describe("reload on one environment answers { code, message }, removed in 0.27.0", () => {
+   it.each([
+      [ENV, "true"],
+      [ENV, "1"],
+      // The legacy alias of the same route, refused the same way.
+      [PROJECT, "true"],
+      [PROJECT, "1"],
+   ])("GET %s?reload=%s", async (path, value) => {
+      const res = await request(app).get(`${path}?reload=${value}`);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(reloadRemoved);
+   });
+});
+
 describe("a malformed boolean query param answers { code, message }", () => {
    it.each([
-      ["GET", ENV, "reload"],
       ["GET", PKG, "reload"],
       ["GET", `${PKG}/models`, "includeHiddenFilesAndSources"],
       ["GET", `${PKG}/models/m.malloy`, "includeHiddenFilesAndSources"],
       ["GET", `${PKG}/entities`, "includeHiddenFilesAndSources"],
       ["POST", `${ENV}/packages`, "dryRun"],
-      ["GET", PROJECT, "reload"],
       ["GET", LEGACY_PKG, "reload"],
    ])("%s %s?%s=1", async (method, path, name) => {
       const res = await request(app)
@@ -64,6 +91,8 @@ describe("dropTables=true on a materialization delete answers { code, message }"
          expect(res.status).toBe(400);
          expect(res.body).toEqual({
             code: 400,
+            retry: "none",
+            scope: "all",
             message:
                "dropTables=true is no longer supported: deleting a " +
                "materialization is record-only and never drops a table. " +
@@ -76,7 +105,26 @@ describe("dropTables=true on a materialization delete answers { code, message }"
    );
 });
 
-describe("a malformed dropTables answers a fix that omits it", () => {
+describe("dropTables=false answers that 0.27.0 removed it, with a fix that omits it", () => {
+   it.each([`${PKG}/materializations/m1`, `${LEGACY_PKG}/materializations/m1`])(
+      "DELETE %s?dropTables=false",
+      async (path) => {
+         const res = await request(app).delete(`${path}?dropTables=false`);
+         expect(res.status).toBe(400);
+         expect(res.body).toEqual({
+            code: 400,
+            message:
+               `dropTables=false was removed in 0.27.0: a materialization ` +
+               `delete is record-only and takes no dropTables. Fix: DELETE ` +
+               `${path} (omit dropTables).`,
+            retry: "none",
+            scope: "all",
+         });
+      },
+   );
+});
+
+describe("any other dropTables answers a fix that omits it", () => {
    it.each([
       [`${PKG}/materializations/m1`, "1"],
       [`${LEGACY_PKG}/materializations/m1`, "yes"],
@@ -85,10 +133,12 @@ describe("a malformed dropTables answers a fix that omits it", () => {
       expect(res.status).toBe(400);
       expect(res.body).toEqual({
          code: 400,
+         retry: "none",
+         scope: "all",
          message:
             `Invalid dropTables value "${value}": a materialization delete ` +
             `is record-only and takes no dropTables. Fix: DELETE ${path} ` +
-            `(omit dropTables, or send dropTables=false).`,
+            `(omit dropTables).`,
       });
    });
 });
@@ -97,10 +147,13 @@ describe("reload on a collection answers { code, message }", () => {
    it.each([
       [
          `${API_PREFIX}/environments`,
-         `${API_PREFIX}/environments/{environmentName}`,
+         `${API_PREFIX}/environments/{environmentName}/packages/{packageName}`,
       ],
       [`${ENV}/packages`, `${ENV}/packages/{packageName}`],
-      [`${API_PREFIX}/projects`, `${API_PREFIX}/projects/{projectName}`],
+      [
+         `${API_PREFIX}/projects`,
+         `${API_PREFIX}/projects/{projectName}/packages/{packageName}`,
+      ],
       [`${PROJECT}/packages`, `${PROJECT}/packages/{packageName}`],
    ])("GET %s?reload=true", async (path, route) => {
       const res = await request(app).get(`${path}?reload=true`);
@@ -116,6 +169,8 @@ it("givens that are not one JSON object answer { code, message }", async () => {
    expect(res.status).toBe(400);
    expect(res.body).toEqual({
       code: 400,
+      retry: "none",
+      scope: "all",
       message: "givens must be one JSON object",
    });
 });
@@ -125,6 +180,8 @@ it("a workflow's bad skills value answers { code, message }", async () => {
    expect(res.status).toBe(400);
    expect(res.body).toEqual({
       code: 400,
+      retry: "none",
+      scope: "all",
       message: `'skills' must be 'full' or 'summary', got "some".`,
    });
 });
@@ -134,6 +191,8 @@ it("a skill set's bad skills value answers { code, message }", async () => {
    expect(res.status).toBe(400);
    expect(res.body).toEqual({
       code: 400,
+      retry: "none",
+      scope: "all",
       message: `'skills' must be 'full' or 'summary', got "some".`,
    });
 });
@@ -145,6 +204,8 @@ it("a repeated skills value is refused with the repeated values named", async ()
    expect(res.status).toBe(400);
    expect(res.body).toEqual({
       code: 400,
+      retry: "none",
+      scope: "all",
       message: `'skills' must be 'full' or 'summary', got ["full","summary"].`,
    });
 });

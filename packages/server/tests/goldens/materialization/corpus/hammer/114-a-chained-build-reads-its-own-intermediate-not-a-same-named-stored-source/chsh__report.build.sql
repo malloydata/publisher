@@ -5,34 +5,47 @@
 -- ==== source mid
 -- sourceID: mid@<hammer>/chsh/other.malloy
 -- connection: orders_pg
--- sourceEntityId: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a
--- compiler key: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a (the sourceEntityId)
+-- sourceEntityId: 5daa5590c8e3e2bcc4f8d16617655ecb73efce37276cfd04822d1e300bd971ad
+-- compiler key: 742bdac8eb59da13113ea94d5e49488ce79d67718c6006bbce9ff78bfb37657e
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     max(base."amount") as "v"
+  FROM public.chsh_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   max(base."amount") as "v"
-FROM public.chsh_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."v" as "v"
+FROM __stage0 as base
 
 -- ==== source daily
 -- sourceID: daily@<hammer>/chsh/report.malloy
 -- connection: orders_pg
--- sourceEntityId: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e
--- compiler key: 14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e (the sourceEntityId)
+-- sourceEntityId: 3d0ffae57ee6463adb68f0a1baa249d747d1d02cacc4cbc5d97539e1cfb826d4
+-- compiler key: 7bfeac46a3495590da0e70a6f6ccf6e9ad36648ac10035223d32c382d82ab088
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.chsh_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.chsh_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/chsh/report.malloy
 -- connection: orders_pg
--- sourceEntityId: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c
--- compiler key: baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c (the sourceEntityId)
+-- reads: daily@<hammer>/chsh/report.malloy
+-- sourceEntityId: c0be4ff8721f7a9b909c6746690272787bf0a3709c10142fb6aa3cb2b6d14652
+-- compiler key: 626638a7f6636b13a3c86ac0426ea62d8c90a76e6c28379fba83fb12688fa3be
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -45,63 +58,97 @@ WITH __stage0 AS (
 , __stage1 AS (
   SELECT 
      base."order_date" as "order_date",
-     COALESCE(SUM(base."total_amount"),0) as "v"
+     base."total_amount" as "total_amount"
   FROM __stage0 as base
+)
+, __stage2 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."total_amount"),0) as "v"
+  FROM __stage1 as base
   GROUP BY 1
   ORDER BY 1 desc NULLS LAST
 )
+, __stage3 AS (
+  SELECT 
+     COALESCE(SUM(base."v"),0) as "grand_total"
+  FROM __stage2 as base
+)
 SELECT 
-   COALESCE(SUM(base."v"),0) as "grand_total"
+   base."grand_total" as "grand_total"
+FROM __stage3 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."total_amount"),0) as "v"
+  FROM built.daily as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     COALESCE(SUM(base."v"),0) as "grand_total"
+  FROM __stage0 as base
+)
+SELECT 
+   base."grand_total" as "grand_total"
 FROM __stage1 as base
 
 -- generated files
-
--- ==== <hammer>/chsh/other.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.chsh_orders')
-
-                                
-source: mid is orders -> {
-  group_by: order_date
-  aggregate: v is amount.max()
-}
 
 -- ==== <hammer>/chsh/other.malloy.materialize.malloy
 ##! experimental.persistence
 import { mid__mat__base is mid } from 'other.malloy'
 
 #@ persist name="chsh_other_mid"
-source: mid__mat is mid__mat__base
+source: mid__mat is mid__mat__base -> {
+  select:
+    order_date,
+    v
+}
 
--- ==== <hammer>/chsh/report.malloy
+-- ==== <hammer>/chsh/report.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'report.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.chsh_orders')
 
-                            
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+#(materialize) name="chsh_daily"
+source: daily is daily__mat
 
 source: mid is daily -> {
   group_by: order_date
   aggregate: v is total_amount.sum()
 }
 
-                             
+#(materialize) name="chsh_rollup"
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
 
--- ==== <hammer>/chsh/report.malloy.materialize.malloy
+-- ==== <hammer>/chsh/report.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'report.malloy'
-import { rollup__mat__base is rollup } from 'report.malloy'
 
 #@ persist name="chsh_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}
+
+-- ==== <hammer>/chsh/report.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'report.malloy.0.materialize-build.malloy'
 
 #@ persist name="chsh_rollup"
-source: rollup__mat is rollup__mat__base
+source: rollup__mat is rollup__mat__base -> {
+  select:
+    grand_total
+}
+
+-- ==== <hammer>/chsh/report.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'report.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'report.malloy.1.materialize-level.malloy'

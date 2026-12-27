@@ -1,7 +1,7 @@
 ---
 id: annotations
 paths:
-  - "packages/server/src/service/annotation_reader.ts"
+  - "packages/server/src/service/core/annotations/annotation_reader.ts"
   - "packages/server/src/service/deprecated/**"
   - "scripts/consistency-scan/**"
 ---

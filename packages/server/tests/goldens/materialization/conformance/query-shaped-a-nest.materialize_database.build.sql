@@ -5,8 +5,8 @@
 -- ==== source nested
 -- sourceID: nested@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c
--- compiler key: 2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c (the sourceEntityId)
+-- sourceEntityId: 548a5cd701d198558032a076ae46e8c77ca59cdd2b2d81423779a674ddde0a22
+-- compiler key: 2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c
 -- build SQL:
 WITH __stage0 AS (
   SELECT

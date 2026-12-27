@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { lintNotebookText } from "../../../../server/src/service/notebook_lint";
+import { lintNotebookText } from "../../../../server/src/service/reports/notebook_lint";
 import { isQueryTile, isTextTile } from "../ReportBuilder/document";
 import {
    readDashboardDocument,

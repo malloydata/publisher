@@ -13,6 +13,7 @@
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import {
    afterEach,
    beforeEach,
@@ -20,18 +21,17 @@ import {
    expect,
    it,
    setDefaultTimeout,
-   spyOn,
 } from "bun:test";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -87,29 +87,30 @@ describe("every stored entry a run writes carries schema and dataAsOf", () => {
       }));
       unreadable = false;
       const fetch = MalloyDuckDBConnection.prototype.fetchSchemaForTables;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "fetchSchemaForTables",
-      ).mockImplementation(async function (
-         this: MalloyDuckDBConnection,
-         tables: Record<string, string>,
-         ...rest: unknown[]
-      ) {
-         const built = Object.keys(tables).filter((k) => k.startsWith("ms_"));
-         if (unreadable && built.length > 0) {
-            return {
-               schemas: {},
-               errors: Object.fromEntries(
-                  built.map((k) => [k, "the catalog read timed out"]),
-               ),
-            };
-         }
-         return (fetch as (...a: unknown[]) => unknown).call(
-            this,
-            tables,
-            ...rest,
-         );
-      } as never);
+      spy = spyOnDuckDB("fetchSchemaForTables").mockImplementation(
+         async function (
+            this: MalloyDuckDBConnection,
+            tables: Record<string, string>,
+            ...rest: unknown[]
+         ) {
+            const built = Object.keys(tables).filter((k) =>
+               k.startsWith("ms_"),
+            );
+            if (unreadable && built.length > 0) {
+               return {
+                  schemas: {},
+                  errors: Object.fromEntries(
+                     built.map((k) => [k, "the catalog read timed out"]),
+                  ),
+               };
+            }
+            return (fetch as (...a: unknown[]) => unknown).call(
+               this,
+               tables,
+               ...rest,
+            );
+         } as never,
+      );
       restore = installSettings({ env: {} }).restore;
       await __setPackageLoadPoolForTests(null);
       writePackageFiles(
@@ -231,6 +232,7 @@ describe("every stored entry a run writes carries schema and dataAsOf", () => {
                sourceID: b.sourceID,
                materializedTableId: "mt-b",
                physicalTableName: "ms_b_instructed",
+               generation: 1,
                realization: "COPY",
             },
          ],

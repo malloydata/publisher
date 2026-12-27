@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import type {
    Materialization,
    ResourceRepository,
@@ -17,8 +17,8 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
 import { MaterializationService } from "./materialization_service";
 import { KEPT_TABLES_KEY } from "./reclaimer";
 
@@ -42,7 +42,7 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'fresh' AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "query: top is base -> { group_by: who }",
    "",
 ].join("\n");
@@ -185,12 +185,12 @@ describe("a persisted named query's table name", () => {
          [
             "##! experimental.persistence",
             `source: orders is warehouse.sql("SELECT 'view' AS who") extend {`,
-            "  #@ persist",
+            "  #(materialize)",
             "  view: top is { group_by: who }",
             "}",
-            "#@ persist",
+            "#(materialize)",
             `source: orders_top is warehouse.sql("SELECT 'source' AS who") -> { group_by: who }`,
-            "#@ persist",
+            "#(materialize)",
             `query: orders__top is warehouse.sql("SELECT 'query' AS who") -> { group_by: who }`,
             "",
          ].join("\n"),

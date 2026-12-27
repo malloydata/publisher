@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/uag/uag.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "uag_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "3e75f73fd9eacbefeead7937d9606b9c842442a8e5bc1ab88c5b5913711bbc4a",
+        "sourceEntityId": "61230ba9d27827878ad81673d27a9ff2e559218cc556ebaa01ce0f93dfedc27f",
         "sourceID": "daily@<hammer>/uag/uag.malloy",
         "sql": "sha256:fb5f071a86845739"
       }

@@ -7,7 +7,7 @@
  * over `dimension: late is region > 'M'` orders `region`, and `'a' > 'M'`
  * holds byte-exact but not case-insensitively. Declared on a source that
  * extends a stored one, the dimension is computed from the stored string when
- * the table is read (as is one declared on a `#@ persist` source itself),
+ * the table is read (as is one declared on a `#(materialize)` source itself),
  * so a case-insensitive column on either side (the
  * source's `COLLATE NOCASE`, or the stored table's, altered after the build)
  * admits other rows than live does. Every caller of such a gate or scope gets

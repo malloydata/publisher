@@ -179,7 +179,7 @@ describe("Manifest binding via Package.manifestLocation (E2E)", () => {
 
    /**
     * Build + physicalise the persist source (auto-run self-assigns
-    * physicalTableName = "order_summary" from `#@ persist name=...`) so a
+    * physicalTableName = "order_summary" from `#(materialize) name=...`) so a
     * `SELECT * FROM order_summary` is actually queryable, then revert the
     * package to live (unbound) — keeping the table — so a subsequent
     * manifest-URI bind is what routes the served query.

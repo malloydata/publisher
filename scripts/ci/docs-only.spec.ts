@@ -38,7 +38,7 @@ describe("isDocPath", () => {
     "docs/screenshots/home.png",
     "package.json",
     ".github/workflows/build.yml",
-    "packages/server/src/server.ts",
+    "packages/server/src/boot/server.ts",
   ])("%s runs the suites", (path) => {
     expect(isDocPath(path)).toBe(false);
   });
@@ -56,7 +56,7 @@ describe("isDocsOnly", () => {
   });
 
   it("is false when any file is not documentation", () => {
-    expect(isDocsOnly("M\tdocs/deployment.md\nM\tpackages/server/src/server.ts\n")).toBe(false);
+    expect(isDocsOnly("M\tdocs/deployment.md\nM\tpackages/server/src/boot/server.ts\n")).toBe(false);
     expect(isDocsOnly("M\tREVIEW.md\nM\t.coderabbit.yaml\n")).toBe(false);
   });
 

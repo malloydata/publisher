@@ -6,7 +6,7 @@
 // model, an `index.malloy` surface, two reports, and deterministic local
 // Parquet data written by DuckDB. Runs under Bun, never under k6.
 //
-//   bun perf/gen-package.ts <out-dir> [--preset small|medium|large] [--rows N] [--seed S]
+//   bun perf/gen-package.ts <out-dir> [--preset tiny|small|medium|large] [--rows N] [--seed S]
 //
 // The data is a pure function of (rows, seed): every value is derived from
 // DuckDB's `hash()` of the row number and the seed, so two runs with the same
@@ -28,9 +28,24 @@ export interface PackageShape {
    measures: number;
    /** Extra generated views per source (beyond the fixed four). */
    views: number;
+   /**
+    * How many of the fixed string dimensions (category, brand, region,
+    * segment, in that order) carry `#(index)`: each is fingerprinted on every
+    * load (#1727). Absent or 0: none, as before.
+    */
+   indexed?: number;
 }
 
 export const PRESETS: Record<string, PackageShape> = {
+   // One model, one source: the long tail of a multitenant fleet, and the
+   // unit the `scale` scenario repeats a thousand times.
+   tiny: {
+      models: 1,
+      sourcesPerModel: 1,
+      dimensions: 2,
+      measures: 2,
+      views: 1,
+   },
    small: {
       models: 2,
       sourcesPerModel: 2,
@@ -200,6 +215,14 @@ const MEASURE_EXPRS = [
    (i: number) => `count(customer_id) { where: discount < ${(i % 30) / 100} }`,
 ];
 
+/** The fixed string dimensions, in the order `indexed` tags them. */
+const INDEXABLE = [
+   "category is products.category",
+   "brand is products.brand",
+   "region is stores.region",
+   "segment is customers.segment",
+];
+
 function factSource(m: number, s: number, shape: PackageShape): string {
    const name = sourceName(m, s);
    const dims: string[] = [];
@@ -236,10 +259,7 @@ source: ${name} is duckdb.table('data/fact.parquet') extend {
     order_month is order_date.month
     order_year is order_date.year
     line_total is quantity * unit_price * (1 - discount)
-    category is products.category
-    brand is products.brand
-    region is stores.region
-    segment is customers.segment
+${INDEXABLE.map((d, i) => `${i < (shape.indexed ?? 0) ? "    #(index)\n" : ""}    ${d}`).join("\n")}
 ${dims.join("\n")}
 
   measure:
@@ -363,6 +383,8 @@ export async function generatePackage(opts: {
    dataFrom?: string;
    /** A shape of its own, overriding the preset's (the preset still names it). */
    shape?: PackageShape;
+   /** The `version` publisher.json declares (default 1.0.0). */
+   version?: string;
 }): Promise<GeneratedPackage> {
    const shape = opts.shape ?? PRESETS[opts.preset];
    if (!shape) {
@@ -380,7 +402,7 @@ export async function generatePackage(opts: {
       JSON.stringify(
          {
             name,
-            version: "1.0.0",
+            version: opts.version ?? "1.0.0",
             description: `Generated perf package: preset ${opts.preset}, ${rows} fact rows, seed ${seed}`,
          },
          null,
@@ -450,7 +472,7 @@ if (import.meta.main) {
    };
    if (!out) {
       console.error(
-         "usage: bun perf/gen-package.ts <out-dir> [--preset small|medium|large] [--rows N] [--seed S]",
+         "usage: bun perf/gen-package.ts <out-dir> [--preset tiny|small|medium|large] [--rows N] [--seed S]",
       );
       process.exit(2);
    }

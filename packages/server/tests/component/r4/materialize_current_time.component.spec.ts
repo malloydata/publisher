@@ -4,7 +4,7 @@
 /**
  * A `#(materialize)` source whose query (`->`) reads the current time holds
  * the rows as of its build: nothing re-applies that query at read, only the
- * source's own `where:`. So, as for `#@ persist`, it is refused
+ * source's own `where:`. So, as for `#(materialize)`, it is refused
  * (`current_time`) and answered live when it is gated, or when an access
  * decision reads it; otherwise a grant that has expired since the build
  * would still show in a gated answer.

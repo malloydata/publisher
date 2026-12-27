@@ -33,12 +33,13 @@ source: answer is orders_pg.sql("SELECT 1 as n")
 ## Store the last migration's row deleted
 
 ```sql
-DELETE FROM schema_migrations WHERE version = 22
+DELETE FROM schema_migrations
+ WHERE version = (SELECT max(version) FROM schema_migrations)
 ```
 
 ## Ledger
 
-count: 21
+count: all - 1
 
 ## Restart
 
@@ -64,6 +65,7 @@ Expect:
 
 | version | name                         | checksum     |
 | ------- | ---------------------------- | ------------ |
-| 20      | materialization_leases       | this release |
-| 21      | incremental_ledger_mark_rule | this release |
-| 22      | version_contracts            | this release |
+| 27      | run_control_columns          | this release |
+| 28      | settings_and_secrets         | this release |
+| 29      | versions_owner               | this release |
+| 30      | syncs                        | this release |

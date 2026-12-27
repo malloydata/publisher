@@ -3,9 +3,10 @@
 
 /**
  * The session broker's telemetry (docs/database-sessions.md §10). Every
- * series is labelled by `connection`, the name of the first connection that
- * reached the database (never its host), and, where it differs by lane, by
- * `lane`. Every other label is a closed code.
+ * series is labelled by `connection`, the connection's own name (never its
+ * host), and by `catalog` (`true` for its catalog connection's sessions);
+ * where it differs by pool, by `class` (`query` or `build`; a catalog read's
+ * is `query`). Every other label is a closed code.
  */
 
 import {
@@ -16,15 +17,15 @@ import {
 } from "../../telemetry";
 import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
-import type { Lane } from "./scope";
+
+/** A connection's pool: its `query` or its `build`. */
+export type PoolClassLabel = "query" | "build";
 
 /** Why a caller got no session ({@link ExhaustionCause}). */
 export type ExhaustionCause =
    | "queue_full"
    | "cap"
    | "breaker"
-   | "lane"
-   | "statements"
    | "login_rate"
    | "total";
 
@@ -42,7 +43,7 @@ export type CloseReason =
 
 const waitSeconds = lazyHistogram(
    "publisher_db_session_wait_seconds",
-   "How long a statement waited for a database session, served or not. Labels: connection, lane.",
+   "How long a statement waited for a database session, served or not. Labels: connection, class, catalog.",
    {
       unit: "s",
       buckets: [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
@@ -51,7 +52,7 @@ const waitSeconds = lazyHistogram(
 
 const exhausted = lazyCounter(
    "publisher_db_sessions_exhausted_total",
-   "Statements answered 503 CONNECTION_POOL_EXHAUSTED because no session of their database came free. Labels: connection, lane, cause ('queue_full'|'cap'|'breaker'|'lane'|'statements'|'login_rate'|'total').",
+   "Statements answered 503 CONNECTION_POOL_EXHAUSTED because no session of their connection's pool came free. Labels: connection, class ('query'|'build'), catalog ('true'|'false'), cause ('queue_full'|'cap'|'breaker'|'login_rate'|'total').",
 );
 
 const logins = lazyCounter(
@@ -66,18 +67,29 @@ const closed = lazyCounter(
 
 export function recordSessionWait(
    connection: string,
-   lane: Lane,
+   cls: PoolClassLabel,
+   catalog: boolean,
    ms: number,
 ): void {
-   waitSeconds().record(ms / 1000, { connection, lane });
+   waitSeconds().record(ms / 1000, {
+      connection,
+      class: cls,
+      catalog: String(catalog),
+   });
 }
 
 export function recordSessionExhausted(
    connection: string,
-   lane: Lane,
+   cls: PoolClassLabel,
+   catalog: boolean,
    cause: ExhaustionCause,
 ): void {
-   exhausted().add(1, { connection, lane, cause });
+   exhausted().add(1, {
+      connection,
+      class: cls,
+      catalog: String(catalog),
+      cause,
+   });
 }
 
 export function recordSessionLogin(
@@ -94,13 +106,52 @@ export function recordSessionClosed(
    closed().add(1, { connection, reason });
 }
 
-/** One database's numbers at a scrape. */
+/** One pool's numbers at a scrape. */
+export interface PoolGaugeReading {
+   class: PoolClassLabel;
+   inUse: number;
+   waiting: number;
+   /** Its size in force. */
+   capEffective: number;
+}
+
+/** One connection's, or its catalog connection's, numbers at a scrape. */
 export interface DatabaseGaugeReading {
    connection: string;
+   catalog: boolean;
    open: number;
-   capEffective: number;
-   inUse: Record<Lane, number>;
-   waiting: Record<Lane, number>;
+   pools: PoolGaugeReading[];
+}
+
+/**
+ * Readings merged by their labels, which carry no environment: two
+ * environments' connections of one name are summed into one series, not
+ * observed twice under the same labels.
+ */
+export function mergedGaugeReadings(
+   readings: readonly DatabaseGaugeReading[],
+): DatabaseGaugeReading[] {
+   const out = new Map<string, DatabaseGaugeReading>();
+   for (const r of readings) {
+      const key = `${r.connection}\u0000${r.catalog}`;
+      const merged = out.get(key);
+      if (!merged) {
+         out.set(key, { ...r, pools: r.pools.map((p) => ({ ...p })) });
+         continue;
+      }
+      merged.open += r.open;
+      for (const pool of r.pools) {
+         const same = merged.pools.find((p) => p.class === pool.class);
+         if (!same) {
+            merged.pools.push({ ...pool });
+            continue;
+         }
+         same.inUse += pool.inUse;
+         same.waiting += pool.waiting;
+         same.capEffective += pool.capEffective;
+      }
+   }
+   return [...out.values()];
 }
 
 let observed: (() => DatabaseGaugeReading[]) | null = null;
@@ -110,31 +161,31 @@ const gauges = lazyInstrument(() => {
    const meter = publisherMeter();
    const open = meter.createObservableGauge("publisher_db_sessions_open", {
       description:
-         "Sessions open on a database: in use, idle, being reset, and reserved by DuckDB attaches. Label: connection.",
+         "Sessions open on a connection: in use, idle, being reset, and reserved by DuckDB attaches. Labels: connection, catalog.",
    });
    const inUse = meter.createObservableGauge("publisher_db_sessions_in_use", {
       description:
-         "Sessions of a database taken now: lent to a statement, logging in for one, or reserved by a DuckDB attach. Labels: connection, lane.",
+         "Sessions of a connection's pool taken now: lent to a statement, logging in for one, or reserved by a DuckDB attach. Labels: connection, class, catalog.",
    });
    const waiting = meter.createObservableGauge(
       "publisher_db_sessions_waiting",
       {
          description:
-            "Statements waiting for a session of a database. Labels: connection, lane.",
+            "Statements waiting for a session of a connection's pool. Labels: connection, class, catalog.",
       },
    );
    const cap = meter.createObservableGauge(
       "publisher_db_sessions_cap_effective",
       {
          description:
-            "A database's session cap now: its configured cap, or lower while the refusal breaker is open. Label: connection.",
+            "A connection's pool size in force now: its size, or lower while its refusal breaker is open. Labels: connection, class, catalog.",
       },
    );
    meter.addBatchObservableCallback(
       (result) => {
          let readings: DatabaseGaugeReading[];
          try {
-            readings = observed?.() ?? [];
+            readings = mergedGaugeReadings(observed?.() ?? []);
          } catch (error) {
             // Logged at most once a minute: the export interval would repeat it.
             const now = Date.now();
@@ -147,17 +198,21 @@ const gauges = lazyInstrument(() => {
             return;
          }
          for (const r of readings) {
-            result.observe(open, r.open, { connection: r.connection });
-            result.observe(cap, r.capEffective, { connection: r.connection });
-            for (const lane of Object.keys(r.inUse) as Lane[]) {
-               result.observe(inUse, r.inUse[lane], {
+            const catalog = String(r.catalog);
+            result.observe(open, r.open, { connection: r.connection, catalog });
+            for (const pool of r.pools) {
+               const labels = {
                   connection: r.connection,
-                  lane,
-               });
-               result.observe(waiting, r.waiting[lane], {
+                  class: pool.class,
+                  catalog,
+               };
+               result.observe(cap, pool.capEffective, {
                   connection: r.connection,
-                  lane,
+                  class: pool.class,
+                  catalog,
                });
+               result.observe(inUse, pool.inUse, labels);
+               result.observe(waiting, pool.waiting, labels);
             }
          }
       },

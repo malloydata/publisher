@@ -24,30 +24,50 @@ export { plansAnyTable } from "./domain/one_plan";
 export { sourceChain } from "./text/source_map";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
+export { addressMoved } from "./domain/binding";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,
    type MaterializationSummary,
 } from "./materialization_summary";
-export { removeStaleBuildDirs } from "./run/materialization_build_session";
+export {
+   applyLoadSessionSettings,
+   CommitOutcomeUnknownError,
+   createLocalDataPaths,
+   inTransaction,
+   isCatalogDestination,
+   type IsolatedSessionConnection,
+   lockDownDestinationSession,
+   lostCreateRace,
+   pinSessionToUTC,
+   removeStaleBuildDirs,
+   withIsolatedSession,
+} from "./run/materialization_build_session";
 export { readDuckLakeTableStats } from "./run/ducklake_table_stats";
 export { MaterializationService } from "./run/materialization_service";
+// A sync's schema is made in the catalog its destination writes.
+export { createStorageSchemas } from "./run/storage_admin";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
+export { runStoreBindingResolverFor } from "./run/run_history";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChangingTables } from "./run/extract_catalog";
-// A generated extract refuses an inferred-exact column its readers' gates read.
-export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 // The package supplies the describe a staged extract build reads.
 export type { OriginDescribe } from "./host";
 export {
+   fetchManifestEntries,
    isUsableTableName,
+   LocationNotAFileError,
    LocationTooLargeError,
    readLocationBounded,
    readManifestBytes,
 } from "./run/manifest_loader";
+export type { FetchedManifest, ManifestPreread } from "./domain/types";
 // The admin API refuses a write into a table a build marked as its own.
 export { parseOwnedTableComment } from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
+export { CronEvaluator } from "./run/cron_evaluator";
+// The live-source index window rule, read by the index refresh.
+export { resolveIndexFreshness } from "./plan/freshness_checks";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
 export {
    driverStatements,
@@ -55,10 +75,17 @@ export {
    wrappedRows,
 } from "./run/warehouse_sql";
 export { fromSubselect } from "./subselect";
+// A DuckLake table's column types, for the admin loads and a DuckDB describe.
+export {
+   ducklakeColumnType,
+   ducklakeColumnValue,
+   selectAsStored,
+} from "./ducklake_column_types";
 export {
    readUpstreamSchemas,
    type UpstreamReadFailure,
 } from "./run/upstream_schema_read";
+export { readLiveUpstreamTypes } from "./run/live_upstream_types";
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";

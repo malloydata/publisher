@@ -97,35 +97,115 @@
          : undefined;
    }
    var pageVersion = pageVersionParam();
+   // The settled answer: the version to pin, or undefined for `latest`. Only
+   // a definite answer is kept; a lookup that failed is asked again by the
+   // next read, so one transient error never sends the page to `latest`.
    var pagePin = null;
+   // The lookup in flight, shared by the reads that wait on it.
+   var pageLookup = null;
+   // A lookup that answered neither way (a 5xx, a 429, a network error) is
+   // asked again this many times, after these waits, before the read fails.
+   var PIN_RETRY_DELAYS_MS = [250, 1000];
+   function sleep(ms) {
+      return new Promise(function (resolve) {
+         setTimeout(resolve, ms);
+      });
+   }
+   // One read of the package at the page's version: `{ pin }` when it
+   // answers, `{ failure }` when it could not tell.
+   function lookUpPageVersion() {
+      return fetch(
+         apiBase +
+            "/environments/" +
+            encodeURIComponent(ctx.environment) +
+            "/packages/" +
+            encodeURIComponent(ctx.package) +
+            "?versionId=" +
+            encodeURIComponent(pageVersion),
+         { credentials: "include", headers: authHeaders() },
+      ).then(
+         function (res) {
+            // Not a version of this package (a proxy's own `versionId`): the
+            // page was served from `latest`, so it queries `latest`.
+            if (res.status === 400 || res.status === 404) {
+               return { pin: undefined };
+            }
+            // Asking again cannot change another refusal of the read (a
+            // 401 or 403 from a gateway): queries go to `latest`, as they
+            // always have, but not silently.
+            if (
+               res.status >= 400 &&
+               res.status < 500 &&
+               res.status !== 408 &&
+               res.status !== 429
+            ) {
+               if (typeof console !== "undefined" && console.warn) {
+                  console.warn(
+                     "Publisher: the read of this page's version " +
+                        pageVersion +
+                        " was refused (HTTP " +
+                        res.status +
+                        "); its queries go to the package's latest version.",
+                  );
+               }
+               return { pin: undefined };
+            }
+            // A 5xx, a 408 or a 429 may answer next time.
+            if (!res.ok) {
+               return { failure: "HTTP " + res.status, status: res.status };
+            }
+            return res.json().then(
+               function (pkg) {
+                  return {
+                     pin:
+                        pkg && pkg.versionId === pageVersion
+                           ? pageVersion
+                           : undefined,
+                  };
+               },
+               function () {
+                  return { failure: "a response that is not JSON" };
+               },
+            );
+         },
+         function (e) {
+            return { failure: (e && e.message) || "a network error" };
+         },
+      );
+   }
+   async function lookUpWithRetries() {
+      var outcome = await lookUpPageVersion();
+      for (var i = 0; outcome.failure && i < PIN_RETRY_DELAYS_MS.length; i++) {
+         await sleep(PIN_RETRY_DELAYS_MS[i]);
+         outcome = await lookUpPageVersion();
+      }
+      return outcome;
+   }
    function pinnedVersion() {
       if (!pageVersion || !ctx.environment || !ctx.package) {
          return Promise.resolve(undefined);
       }
-      if (!pagePin) {
-         pagePin = fetch(
-            apiBase +
-               "/environments/" +
-               encodeURIComponent(ctx.environment) +
-               "/packages/" +
-               encodeURIComponent(ctx.package) +
-               "?versionId=" +
-               encodeURIComponent(pageVersion),
-            { credentials: "include", headers: authHeaders() },
-         )
-            .then(function (res) {
-               return res.ok ? res.json() : null;
-            })
-            .then(function (pkg) {
-               return pkg && pkg.versionId === pageVersion
-                  ? pageVersion
-                  : undefined;
-            })
-            .catch(function () {
-               return undefined;
-            });
+      if (pagePin) return pagePin;
+      if (!pageLookup) {
+         pageLookup = lookUpWithRetries().then(function (outcome) {
+            pageLookup = null;
+            if (!outcome.failure) {
+               pagePin = Promise.resolve(outcome.pin);
+               return outcome.pin;
+            }
+            // Fail the read rather than answer it from another version.
+            var err = new Error(
+               "Publisher: could not confirm this page's version " +
+                  pageVersion +
+                  " (" +
+                  outcome.failure +
+                  "), so the read was not sent to latest; try again.",
+            );
+            if (outcome.status) err.status = outcome.status;
+            throw err;
+         });
       }
-      return pagePin;
+      return pageLookup;
    }
 
    // --- Query helpers -----------------------------------------------------

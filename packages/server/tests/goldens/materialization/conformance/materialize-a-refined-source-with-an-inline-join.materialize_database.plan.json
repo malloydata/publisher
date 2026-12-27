@@ -163,6 +163,7 @@
     "refusedSources": {},
     "sources": {
       "enriched@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "enriched"
         },
@@ -221,7 +222,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909",
+        "sourceEntityId": "64438bff59e433c426211119683da04258c6156074f6f19854c5dd57f688db62",
         "sourceID": "enriched@<pkg>/m.malloy",
         "sql": "sha256:21f6be2b9884c488"
       }

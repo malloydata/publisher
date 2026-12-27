@@ -149,7 +149,7 @@ describe("Linear reports (E2E)", () => {
    describe("titles in the package listing", () => {
       // Compared as served: a title or description never carries a `\r`,
       // whatever line endings the checkout gave the fixture
-      // (`service/report_listing_crlf.spec.ts`).
+      // (`service/environment/report_listing_crlf.spec.ts`).
       const listed = async (reportPath: string) =>
          (await env.getJson<LinearReport[]>(env.api("/reports"))).find(
             (r) => r.path === reportPath,

@@ -18,16 +18,20 @@ import {
    type SqlRunner,
 } from "./incremental_apply";
 import {
-   advanceLedgerAfterSeed,
    applyIncrementalStep,
+   boundaryAfterSeed,
+   indexDroppedLedger,
+   ledgerFields,
    mergeKeyNotUniqueFields,
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./incremental_build";
+import { recordedTableKey } from "../domain/physical_table";
+import { markRule } from "../domain/watermark";
 
 /**
  * The incremental reason codes a refresh falls back on when something it
- * reads or writes fails: an unreadable ledger, a delta that cannot be planned,
+ * reads or writes fails: a delta that cannot be planned,
  * an unreadable frontier, and a pair delta whose parent-row check fails. Each
  * one rebuilds (or skips) rather than failing the run, and is counted under
  * its own reason.
@@ -48,8 +52,6 @@ const LINEAGE = {
 };
 
 const LEDGER = {
-   environmentId: "env",
-   packageName: "pkg",
    sourceEntityId: "sid",
    coveredThroughValue: "2024-06-01",
    coveredThroughType: "date",
@@ -58,9 +60,7 @@ const LEDGER = {
    derivedStrategy: "range_replace" as const,
    physicalTableName: "analytics.daily",
    connectionName: "wh",
-   advancedByMaterializationId: "run-1",
-   advancedAt: new Date("2024-06-01T00:00:00Z"),
-   createdAt: new Date("2024-05-01T00:00:00Z"),
+   extensions: { advancedBy: "run-1" },
 };
 
 /**
@@ -109,21 +109,16 @@ function target(
    });
 }
 
-function context(
-   ledger: Partial<IncrementalRunContext["ledger"]> = {},
-): IncrementalRunContext {
+/** A run whose bound manifest records `recorded` for its table, with no echo. */
+function context(recorded: object = LEDGER): IncrementalRunContext {
    return {
       environmentId: "env",
       packageName: "pkg",
       materializationId: "run",
-      forceRefresh: false,
+      reseed: false,
       now: NOW,
       declarations: {},
-      ledger: {
-         getIncrementalLedgerEntry: async () => LEDGER,
-         deleteIncrementalLedgerEntry: async () => undefined,
-         ...ledger,
-      },
+      boundLedger: new Map([[recordedTableKey(LINEAGE), recorded]]),
    } as unknown as IncrementalRunContext;
 }
 
@@ -147,35 +142,62 @@ describe("incremental refresh fallback reasons", () => {
          { step, reason },
       );
 
-   it("seeds with ledger_unreadable when the ledger cannot be read", async () => {
-      const step = await planSourceRefresh({
-         context: context({
-            getIncrementalLedgerEntry: async () => {
-               throw new Error("connection reset");
-            },
+   // D2: no per-process store. A run with no echo reads the bound
+   // manifest's boundary; an echo, even empty, is the whole ledger.
+   it("plans a delta from the bound manifest's boundary when the caller echoes no ledger, and seeds with no_boundary when it records none", async () => {
+      expect(
+         await planSourceRefresh({
+            context: context(),
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
          }),
-         lineage: LINEAGE,
-         target: target(),
-         columns: COLUMNS,
-      });
-      expect(step).toMatchObject({
-         mode: "seed",
-         reasonCode: "ledger_unreadable",
-      });
-      expect(step.mode === "seed" && step.reason).toContain("connection reset");
+      ).toMatchObject({ mode: "delta" });
+      expect(
+         await planSourceRefresh({
+            context: { ...context(), boundLedger: new Map() },
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("reads an echoed ledger whole: a table it omits seeds even when the bound manifest records a boundary, and one it names plans a delta", async () => {
+      const echoing = (entries: [string, object][]) =>
+         ({
+            ...context(),
+            callerLedger: new Map(entries),
+         }) as unknown as IncrementalRunContext;
+      expect(
+         await planSourceRefresh({
+            context: echoing([]),
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+      expect(
+         await planSourceRefresh({
+            context: echoing([[recordedTableKey(LINEAGE), LEDGER]]),
+            lineage: LINEAGE,
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "delta" });
    });
 
    it("seeds with ledger_entry_malformed when the caller's entry for the table was dropped", async () => {
-      const caller = (forceRefresh = false) =>
+      const caller = (reseed = false) =>
          ({
             ...context(),
-            forceRefresh,
+            reseed,
             callerLedger: new Map(),
-            malformedCallerLedger: new Map([
-               [
-                  "analytics.daily",
-                  "'strategy' must be 'merge' or 'range_replace'",
-               ],
+            malformedCallerLedger: indexDroppedLedger([
+               {
+                  physicalTableName: "analytics.daily",
+                  defect: "'strategy' must be 'merge' or 'range_replace'",
+               },
             ]),
          }) as unknown as IncrementalRunContext;
       const step = await planSourceRefresh({
@@ -232,6 +254,65 @@ describe("incremental refresh fallback reasons", () => {
       ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
    });
 
+   it("seeds with lineage_changed, and does not fail the run, when the caller's stale entry was dropped", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it was measured under a different definition",
+               reasonCode: "lineage_changed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({
+         mode: "seed",
+         reasonCode: "lineage_changed",
+      });
+      expect(step.mode === "seed" && step.reason).toContain(
+         "was stale (it was measured under a different definition)",
+      );
+      // The same table on another connection sent no entry: its first build.
+      expect(
+         await planSourceRefresh({
+            context: caller,
+            lineage: { ...LINEAGE, connectionName: "other" },
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with table_renamed, and does not fail the run, when the caller's entry named another table of its source", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it names a table this run's instructions do not build",
+               reasonCode: "table_renamed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({ mode: "seed", reasonCode: "table_renamed" });
+   });
+
    it("seeds with plan_error when the delta cannot be planned", async () => {
       const failing: DeltaTarget = {
          ...target(),
@@ -259,12 +340,10 @@ describe("incremental refresh fallback reasons", () => {
       };
       const step = await planSourceRefresh({
          context: context({
-            getIncrementalLedgerEntry: async () => ({
-               ...LEDGER,
-               coveredThroughValue: "10",
-               coveredThroughType: "number",
-               watermarkDimension: "seq",
-            }),
+            ...LEDGER,
+            coveredThroughValue: "10",
+            coveredThroughType: "number",
+            watermarkDimension: "seq",
          }),
          lineage: numeric,
          target: target(numeric, {
@@ -436,26 +515,20 @@ describe("incremental refresh fallback reasons", () => {
             strategy: "merge",
          } as unknown as typeof LINEAGE;
          const noted: [string, string][] = [];
-         const upserted: unknown[] = [];
          const probes: string[] = [];
          const ctx = {
-            ...context({
-               upsertIncrementalLedgerEntry: async (e: unknown) => {
-                  upserted.push(e);
-                  return e as never;
-               },
-            }),
+            ...context(),
             noteIncrementalCheck: (
                id: string,
                f: { check: string; outcome: string },
             ) => noted.push([id, `${f.check}:${f.outcome}`]),
          };
-         const bound = await advanceLedgerAfterSeed({
+         const bound = await boundaryAfterSeed({
             context: ctx,
             lineage: merge,
             quotedTablePath: `"analytics"."daily"`,
             dialect: "postgres",
-            runner: async (sql) => {
+            runner: async (sql: string) => {
                probes.push(sql);
                if (sql.includes("HAVING COUNT(*) > 1")) {
                   return { rows: [...repeatedRows] };
@@ -470,7 +543,6 @@ describe("incremental refresh fallback reasons", () => {
             ["sid", unique ? "merge_key:passed" : "merge_key:not_unique"],
          ]);
          expect(bound === undefined).toBe(!unique);
-         expect(upserted.length).toBe(unique ? 1 : 0);
          expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual(
             unique ? {} : { mergeKeyNotUnique: { mergeKeys: ["id"] } },
          );
@@ -517,7 +589,7 @@ describe("incremental refresh fallback reasons", () => {
       });
       // ...then the rebuild's check fails, so whether it repeats is unknown,
       // as the warning, now check-failed, says.
-      await advanceLedgerAfterSeed({
+      await boundaryAfterSeed({
          context: ctx,
          lineage: merge,
          quotedTablePath: `"analytics"."daily"`,
@@ -597,15 +669,9 @@ describe("incremental refresh fallback reasons", () => {
          strategy: "merge",
       } as unknown as typeof LINEAGE;
       const noted: unknown[] = [];
-      const upserted: unknown[] = [];
-      const bound = await advanceLedgerAfterSeed({
+      const bound = await boundaryAfterSeed({
          context: {
-            ...context({
-               upsertIncrementalLedgerEntry: async (e: unknown) => {
-                  upserted.push(e);
-                  return e as never;
-               },
-            }),
+            ...context(),
             noteIncrementalCheck: (id: string, f: unknown) =>
                noted.push([id, f]),
          },
@@ -623,7 +689,6 @@ describe("incremental refresh fallback reasons", () => {
          },
       });
       expect(bound).toBeUndefined();
-      expect(upserted).toEqual([]);
       expect(noted).toEqual([
          ["sid", { check: "merge_key", outcome: "failed", errorCode: "42883" }],
       ]);
@@ -669,8 +734,6 @@ describe("incremental refresh fallback reasons", () => {
             strategy: "merge",
          } as unknown as typeof LINEAGE;
          const noted: [string, string][] = [];
-         const upserted: unknown[] = [];
-         const deleted: unknown[] = [];
          const probes: string[] = [];
          const snowflake = warehouseDeltaTarget({
             dialect: "snowflake",
@@ -689,15 +752,7 @@ describe("incremental refresh fallback reasons", () => {
          });
          const applied = await applyIncrementalStep({
             context: {
-               ...context({
-                  upsertIncrementalLedgerEntry: async (e: unknown) => {
-                     upserted.push(e);
-                     return e as never;
-                  },
-                  deleteIncrementalLedgerEntry: async (...a: unknown[]) => {
-                     deleted.push(a);
-                  },
-               }),
+               ...context(),
                noteIncrementalCheck: (
                   id: string,
                   f: { check: string; outcome: string },
@@ -721,8 +776,6 @@ describe("incremental refresh fallback reasons", () => {
          );
          expect(applied).toMatchObject({ applied: true, refresh: "delta" });
          expect(applied.coveredThrough?.value).toBe(covered);
-         expect(upserted.length).toBe(covered ? 1 : 0);
-         expect(deleted.length).toBe(covered ? 0 : 1);
          expect(noted[0]).toEqual(["sid", `merge_key:${outcome}`]);
       },
    );
@@ -730,14 +783,6 @@ describe("incremental refresh fallback reasons", () => {
 
 describe("the rule a recorded mark names", () => {
    const quiet: SqlRunner = async () => ({ rows: [] });
-   const recording = (upserted: unknown[], recorded: object = LEDGER) =>
-      context({
-         getIncrementalLedgerEntry: async () => recorded as never,
-         upsertIncrementalLedgerEntry: async (e: unknown) => {
-            upserted.push(e);
-            return e as never;
-         },
-      });
    const skipped = async (recorded: object) => {
       const numeric = {
          ...LINEAGE,
@@ -751,7 +796,7 @@ describe("the rule a recorded mark names", () => {
          watermarkDimension: "seq",
       };
       const step = await planSourceRefresh({
-         context: recording([], ledger),
+         context: context(ledger),
          lineage: numeric,
          target: target(numeric, {
             frontierFails: true,
@@ -760,7 +805,7 @@ describe("the rule a recorded mark names", () => {
          columns: ["seq", "region", "revenue"],
       });
       return applyIncrementalStep({
-         context: recording([], ledger),
+         context: context(ledger),
          lineage: numeric,
          step,
          target: target(numeric),
@@ -769,9 +814,8 @@ describe("the rule a recorded mark names", () => {
    };
 
    it("records a date mark's rule with the boundary a delta advances to", async () => {
-      const upserted: Record<string, unknown>[] = [];
       const applied = await applyIncrementalStep({
-         context: recording(upserted),
+         context: context(),
          lineage: LINEAGE,
          step: {
             mode: "delta",
@@ -787,19 +831,22 @@ describe("the rule a recorded mark names", () => {
          refresh: "delta",
          markRule: "zoneless_clock_minus_12h",
       });
-      expect(upserted[0]?.markRule).toBe("zoneless_clock_minus_12h");
    });
 
    it("records the rule with the boundary a rebuild reads", async () => {
-      const upserted: Record<string, unknown>[] = [];
-      await advanceLedgerAfterSeed({
-         context: recording(upserted),
+      const bound = await boundaryAfterSeed({
+         context: context(),
          lineage: LINEAGE,
          quotedTablePath: `"analytics"."daily"`,
          dialect: "postgres",
          runner: async () => ({ rows: [{ watermark_max: "2024-06-30" }] }),
       });
-      expect(upserted[0]?.markRule).toBe("zoneless_clock_minus_12h");
+      const recorded = ledgerFields(
+         LINEAGE,
+         bound,
+         markRule(bound!.malloyType),
+      ) as { ledger: { markRule: string } };
+      expect(recorded.ledger.markRule).toBe("zoneless_clock_minus_12h");
    });
 
    it("reports the rule of the boundary a refresh that applies nothing keeps", async () => {

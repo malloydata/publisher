@@ -11,7 +11,7 @@ are reused (`ROLLBACK`, `DISCARD ALL` and the connection's setup between callers
 login per statement, logins go through a token bucket of 5 a second per database, and statements
 are admitted by lane (`query`, `metadata`, `build`) so catalog reads cannot take every session from
 queries. See the design in [#2456](https://github.com/malloydata/publisher/pull/2456) and
-[docs/connections.md](https://github.com/malloydata/publisher/blob/main/docs/connections.md#sizing-the-session-budget).
+[docs/connections.md](https://github.com/malloydata/publisher/blob/main/docs/connections.md#sizing-database-sessions).
 
 What changes for an operator:
 

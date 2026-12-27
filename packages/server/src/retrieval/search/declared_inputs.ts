@@ -30,7 +30,7 @@ import {
 import { sourceContextKey } from "../model/package_entities";
 
 /** What {@link checkDeclaredInputs} found. */
-export interface DeclaredInputs {
+interface DeclaredInputs {
    /** The refusal's text when a given is declared by no source in scope. */
    refusal?: string;
    /** A warning naming the filter_params no source in scope declares. */

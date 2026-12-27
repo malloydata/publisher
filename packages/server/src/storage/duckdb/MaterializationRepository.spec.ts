@@ -7,7 +7,9 @@ import {
    DuplicateActiveMaterializationError,
    MaterializationRepository,
 } from "./MaterializationRepository";
-import { initializeSchema } from "./schema";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import { Client } from "pg";
+import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 
 // Capture the SQL + params of reads (all) and writes (run) without touching a
 // real DuckDB.
@@ -22,6 +24,7 @@ function fakeRepo() {
       run: async (sql: string, params: unknown[]) => {
          runCalls.push({ sql, params });
       },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(db),
    } as unknown as DuckDBConnection;
    return { repo: new MaterializationRepository(db), calls, runCalls };
 }
@@ -51,20 +54,20 @@ describe("MaterializationRepository list bounds", () => {
 describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () => {
    const ENV_ID = "env-sched";
    const PKG = "pkg-a";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshRepo(): Promise<{
-      db: DuckDBConnection;
+      db: CatalogDriver;
       repo: MaterializationRepository;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       // materializations.environment_id is a FK to environments(id).
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
@@ -85,7 +88,7 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
    // stores metadata NULL; `null` stores a trigger-less object; a string stores
    // that trigger.
    async function insertRun(
-      db: DuckDBConnection,
+      db: CatalogDriver,
       id: string,
       createdAt: string,
       trigger: string | null | undefined,
@@ -96,11 +99,13 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
             : JSON.stringify(
                  trigger === null ? { note: "manual" } : { trigger },
               );
+      // The trigger column beside it, as every release from 0.26.2 writes
+      // it; it alone is read (#2852).
       await db.run(
          `INSERT INTO materializations
-            (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at)
-          VALUES (?, ?, ?, 'MANIFEST_FILE_READY', NULL, ?, NULL, ?, ?)`,
-         [id, ENV_ID, PKG, metadata, createdAt, createdAt],
+            (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, trigger)
+          VALUES (?, ?, ?, 'MANIFEST_FILE_READY', NULL, ?, NULL, ?, ?, ?)`,
+         [id, ENV_ID, PKG, metadata, createdAt, createdAt, trigger ?? null],
       );
    }
 
@@ -171,13 +176,18 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
 // in the warehouse). #901's best-effort drop-before-teardown lives ABOVE these
 // methods, so adding it completes the design and leaves this test green.
 describe("MaterializationRepository cascade deletes are records-only", () => {
-   it("deleteByEnvironmentId issues a single DELETE and no DDL", async () => {
+   it("deleteByEnvironmentId deletes the runs, their targets and the generation marks, and issues no DDL", async () => {
       const { repo, runCalls } = fakeRepo();
       await repo.deleteByEnvironmentId("env-1");
-      expect(runCalls.length).toBe(1);
-      expect(runCalls[0].sql).toContain("DELETE FROM materializations");
-      expect(runCalls[0].sql).not.toContain("DROP");
-      expect(runCalls[0].params).toEqual(["env-1"]);
+      expect(runCalls.map((c) => c.sql)).toEqual([
+         "DELETE FROM materialization_targets WHERE environment_id = ?",
+         "DELETE FROM stored_generation_marks WHERE environment_id = ?",
+         "DELETE FROM materializations WHERE environment_id = ?",
+      ]);
+      for (const call of runCalls) {
+         expect(call.sql).not.toContain("DROP");
+         expect(call.params).toEqual(["env-1"]);
+      }
    });
 });
 
@@ -187,17 +197,17 @@ describe("MaterializationRepository cascade deletes are records-only", () => {
 describe("MaterializationRepository versions (real DuckDB)", () => {
    const ENV_ID = "env-v";
    const PKG = "pkg-v";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshRepo(): Promise<MaterializationRepository> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
           VALUES (?, 'v-env', '/tmp/v-env', now(), now())`,
@@ -205,6 +215,102 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
       );
       return new MaterializationRepository(db);
    }
+
+   it("raises a generation mark with the record naming it, never lowers it, and keeps it past the record's delete", async () => {
+      const repo = await freshRepo();
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      const written = (generation: number) => ({
+         writes: [
+            {
+               sourceEntityId: "addr-1",
+               physicalTableName: "t1",
+               connectionName: "wh",
+               generation,
+            },
+         ],
+      });
+      await repo.update(run.id, { metadata: written(5) });
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([
+         { address: "addr-1", generation: 5 },
+      ]);
+      // A later record naming a lower generation leaves the mark.
+      await repo.update(run.id, { metadata: written(3) });
+      await repo.deleteById(run.id);
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([
+         { address: "addr-1", generation: 5 },
+      ]);
+      expect(await repo.generationMarks(ENV_ID, "other")).toEqual([]);
+      await repo.deleteByEnvironmentId(ENV_ID);
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([]);
+   });
+
+   it("raises every mark a record names in one statement, inside the record's transaction", async () => {
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const { db } = catalog;
+      const inTransaction: string[] = [];
+      const counting = new Proxy(db, {
+         get(target, key) {
+            if (key === "transaction") {
+               return <T>(fn: (tx: CatalogQueries) => Promise<T>) =>
+                  target.transaction((tx) =>
+                     fn({
+                        run: (sql, params) => {
+                           inTransaction.push(sql);
+                           return tx.run(sql, params);
+                        },
+                        all: (sql, params) => tx.all(sql, params),
+                        get: (sql, params) => tx.get(sql, params),
+                     }),
+                  );
+            }
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+         },
+      });
+      await db.run(
+         `INSERT INTO environments (id, name, path, created_at, updated_at)
+          VALUES (?, 'v-env', '/tmp/v-env', now(), now())`,
+         [ENV_ID],
+      );
+      const repo = new MaterializationRepository(counting);
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      const record = (generationOf: (i: number) => number) => ({
+         metadata: {
+            writes: Array.from({ length: 200 }, (_, i) => ({
+               sourceEntityId: `addr-${i}`,
+               physicalTableName: `t${i}`,
+               connectionName: "wh",
+               generation: generationOf(i),
+            })),
+         },
+      });
+      await repo.update(
+         run.id,
+         record(() => 5),
+      );
+      // One mark lower, one higher, the rest as they were.
+      inTransaction.length = 0;
+      await repo.update(
+         run.id,
+         record((i) => (i === 0 ? 3 : i === 1 ? 9 : 5)),
+      );
+      expect(
+         inTransaction.filter((sql) => sql.includes("stored_generation_marks")),
+      ).toHaveLength(1);
+      const marks = new Map(
+         (await repo.generationMarks(ENV_ID, PKG)).map((m) => [
+            m.address,
+            m.generation,
+         ]),
+      );
+      expect(marks.size).toBe(200);
+      expect([
+         marks.get("addr-0"),
+         marks.get("addr-1"),
+         marks.get("addr-2"),
+      ]).toEqual([5, 9, 5]);
+   });
 
    it("records the version a run built, and null for a package with none", async () => {
       const repo = await freshRepo();
@@ -293,20 +399,20 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
 describe("MaterializationRepository edges (real DuckDB)", () => {
    const ENV_ID = "env-e";
    const PKG = "pkg-e";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
    });
 
    async function freshDb(): Promise<{
-      db: DuckDBConnection;
+      db: CatalogDriver;
       repo: MaterializationRepository;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       await db.run(
          `INSERT INTO environments (id, name, path, created_at, updated_at)
           VALUES (?, 'e-env', '/tmp/e-env', now(), now())`,
@@ -411,4 +517,99 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
          DuplicateActiveMaterializationError,
       );
    });
+});
+
+describe("MaterializationRepository.updateFrom while latest (both backends)", () => {
+   const ENV_ID = "env-l";
+   const PKG = "pkg-l";
+   const dbs: { close: () => Promise<void> }[] = [];
+
+   afterEach(async () => {
+      while (dbs.length) await dbs.pop()!.close();
+   });
+
+   /** A package whose `latest` is `latest`, and a run of 1.0.0 at its commit. */
+   async function committing(latest: string | null) {
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
+      await db.run(
+         `INSERT INTO environments (id, name, path, created_at, updated_at)
+          VALUES (?, 'l-env', '/tmp/l-env', now(), now())`,
+         [ENV_ID],
+      );
+      await db.run(
+         `INSERT INTO packages (id, environment_id, name, manifest_path, latest_version, created_at, updated_at)
+          VALUES ('p-l', ?, ?, '/tmp/l-env/pkg', ?, now(), now())`,
+         [ENV_ID, PKG, latest],
+      );
+      const repo = new MaterializationRepository(db);
+      const run = await repo.create(ENV_ID, PKG, "MANIFEST_ROWS_READY", null, {
+         version: "1.0.0",
+      });
+      return { db, repo, run };
+   }
+
+   const commit = (repo: MaterializationRepository, id: string) =>
+      repo.updateFrom(
+         id,
+         { status: "MANIFEST_FILE_READY" },
+         ["MANIFEST_ROWS_READY"],
+         "1.0.0",
+      );
+
+   it("writes while the package's latest is the run's version, or unset", async () => {
+      for (const latest of ["1.0.0", null]) {
+         const { repo, run } = await committing(latest);
+         expect((await commit(repo, run.id))?.status).toBe(
+            "MANIFEST_FILE_READY",
+         );
+      }
+   });
+
+   it("writes nothing once latest has moved off the run's version", async () => {
+      const { repo, run } = await committing("2.0.0");
+      expect(await commit(repo, run.id)).toBeNull();
+      expect((await repo.getById(run.id))?.status).toBe("MANIFEST_ROWS_READY");
+   });
+
+   it.skipIf(SPEC_BACKEND !== "postgres")(
+      "on Postgres, waits for a move of latest not yet committed, and writes nothing once it commits",
+      async () => {
+         const { db, repo, run } = await committing("1.0.0");
+         const schema = (await db.get<{ schema: string }>(
+            "SELECT current_schema() AS schema",
+         ))!.schema;
+         const mover = new Client({
+            connectionString: process.env.PUBLISHER_TEST_POSTGRES_URL,
+         });
+         await mover.connect();
+         try {
+            await mover.query(`SET search_path TO "${schema}"`);
+            let settled = false;
+            // A failed expectation before the COMMIT leaves the move to
+            // mover.end(), which ends its session and so rolls it back.
+            await mover.query("BEGIN TRANSACTION");
+            await mover.query(
+               "UPDATE packages SET latest_version = '2.0.0' WHERE environment_id = $1 AND name = $2",
+               [ENV_ID, PKG],
+            );
+            const writing = commit(repo, run.id).finally(() => {
+               settled = true;
+            });
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            // Held by the move's row lock, not answered from the value
+            // before it.
+            expect(settled).toBe(false);
+            await mover.query("COMMIT");
+            expect(await writing).toBeNull();
+         } finally {
+            await mover.end();
+         }
+         expect((await repo.getById(run.id))?.status).toBe(
+            "MANIFEST_ROWS_READY",
+         );
+      },
+   );
 });

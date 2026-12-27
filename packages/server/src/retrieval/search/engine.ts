@@ -38,7 +38,7 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { LlmMeter } from "../llm/llm_calls";
@@ -63,7 +63,7 @@ import {
    fcjVectorProgressOf,
    kickFcjBuild,
 } from "../index/engine_state";
-import type { AccessIdentity } from "../../service/access_record";
+import type { AccessIdentity } from "../../service/governance/access_record";
 import type { FcjIndex } from "../index/index_build";
 import type { RetrievalRegistry } from "../registry";
 import { FCJ_RESULT_TTL_MS, type HeldResult } from "./held_results";
@@ -77,11 +77,8 @@ import { groupBySource, type Grouped } from "./group";
 import { rerank, rerankBounds, type Reranked } from "./rerank";
 import { format } from "./format";
 import { fieldOf } from "./fields";
-import {
-   recordGetContextBox,
-   type GetContextBox,
-} from "../../get_context_metrics";
-import { DEFAULT_LLM_TIMEOUT_MS } from "../defaults";
+import { recordGetContextBox, type GetContextBox } from "./get_context_metrics";
+import { DEFAULT_LLM_TIMEOUT_MS } from "../../settings/registry/retrieval_defaults";
 
 export type TraceMode = "none" | "summary" | "full";
 
@@ -315,7 +312,7 @@ function unansweredResult(args: FcjQueryArgs, warning: string): SearchResult {
 }
 
 /** The hits' part of the full trace. */
-export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
+function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
    return hits.map((r) => ({
       target_index: r.target.index,
       target_type: r.target.type,
@@ -343,6 +340,36 @@ export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
          };
       }),
    }));
+}
+
+/**
+ * The full trace's `indexed` block: for each node search offered, once, the
+ * text its keyword index and embeddings were built from (its derived text
+ * and generated questions), the sentences of its doc that were filed as
+ * rules, and who filed them. A rule is shown to the judge and not searched,
+ * except a first sentence the rules split files there, which is searched too
+ * (doc_parts.ts, splitDocByRules).
+ */
+function indexedTrace(index: FcjIndex, hits: readonly Hits[]) {
+   const keys = [
+      ...new Set(hits.flatMap((r) => r.candidates.map((c) => c.key))),
+   ];
+   return keys.flatMap((key) => {
+      const node = index.catalog.nodes.get(key);
+      if (!node) return [];
+      const parts = index.parts.get(key);
+      const questions = index.questions.get(key) ?? [];
+      return [
+         {
+            id: node.id,
+            key,
+            text: index.derived.get(key) ?? "",
+            ...(questions.length > 0 ? { questions } : {}),
+            ...(parts?.by ? { doc_split_by: parts.by } : {}),
+            ...(parts?.rules.length ? { doc_rules: parts.rules } : {}),
+         },
+      ];
+   });
 }
 
 /** A box's row: timed from `started`, recorded in the histogram. */
@@ -728,6 +755,7 @@ function fullTrace(t: {
    const name = (s: string) => index.catalog.sources.get(s)?.name ?? s;
    return {
       search: hitsTrace(index, hits),
+      indexed: indexedTrace(index, hits),
       group: {
          kept: grouped.sources.map((g) => ({
             source: name(g.source),

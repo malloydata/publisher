@@ -7,24 +7,24 @@
  * the package-load worker pool, the way a real load and reload run.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { PackageLoadPool } from "../../src/package_load/package_load_pool";
+import { PackageLoadPool } from "../../src/service/package/load/package_load_pool";
 import { expectRefused } from "../../src/test_helpers/expect_refused";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Model, ModelPolicy } from "../../src/service/model";
-import { Package } from "../../src/service/package";
+import { Model, ModelPolicy } from "../../src/service/package/model";
+import { Package } from "../../src/service/package/package";
 import { attachedCells } from "../../src/test_helpers/attached_cells";
 import {
    artifactNoteLine,
    docNotesAboveArtifact,
    isArtifactNoteText,
-} from "../../src/service/notebook";
+} from "../../src/service/reports/notebook";
 import {
    carriesArtifactTag,
    isReportEligiblePath,
    readReportTagOfText,
-} from "../../src/service/report";
+} from "../../src/service/reports/report";
 import {
    duckdbMalloyConfig,
    usePackageLoadPool,

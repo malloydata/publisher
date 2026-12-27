@@ -8,7 +8,7 @@
  * name. Pure.
  */
 
-import { createHash } from "crypto";
+import { sha256Bytes } from "../../address/digest";
 
 /**
  * A set of source IDs as a walk may read it: membership only.
@@ -49,9 +49,8 @@ export function queryKey(query: unknown): string {
       const known = queryKeys.get(query);
       if (known !== undefined) return known;
    }
-   const key = createHash("sha256")
-      .update(JSON.stringify(query) ?? "")
-      .digest("base64");
+   // Its own JSON, kept: a per-process memo key over the IR as Malloy built it.
+   const key = sha256Bytes(JSON.stringify(query) ?? "").toString("base64");
    if (held) queryKeys.set(query, key);
    return key;
 }

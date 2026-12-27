@@ -76,3 +76,9 @@ runs:
         USERPROFILE: ${{ runner.os == 'Windows' && env.WINDOWS_USERPROFILE || '' }}
       run: bun run build
       shell: bash
+
+    # Where the test steps write their JUnit files (`bun test` does not create
+    # the directory); the test-report action reads them back.
+    - name: Make the JUnit directory
+      run: mkdir -p "$RUNNER_TEMP/junit"
+      shell: bash

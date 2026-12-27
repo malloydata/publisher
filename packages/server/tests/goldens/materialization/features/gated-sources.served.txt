@@ -45,7 +45,7 @@ source: by_lock is orders_raw extend {
 
 #(access_filter) region = $REGION
 #(materialize)
-source: gated_mat is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb')::gated_mat__served extend {
+source: gated_mat is duckdb.virtual('1194f349a460bf5449e2f98f85d78e2e0b15627ebf0edd4a1c81aaa918283149')::gated_mat__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id
@@ -61,7 +61,7 @@ source: gated_mat is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324
 
 #(authorize) 'admin' = $ROLE
 #(materialize)
-source: locked_mat is duckdb.virtual('eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb')::locked_mat__served extend {
+source: locked_mat is duckdb.virtual('6a3db7d11d658930e8501ef2a78f5c573747731f63c7a6c25e9cce76a4b15af7')::locked_mat__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

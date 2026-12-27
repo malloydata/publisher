@@ -5,7 +5,18 @@
 // Choose what a release run does, and plan it.
 //
 //   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir> \
-//        [--skip-gates] [--version <x.y.z>] [--actor <login>]
+//        [--skip-gates] [--version <x.y.z>] [--commit <sha>] [--actor <login>]
+//
+// --commit is a repository admin's choice of the commit to release, in place
+// of the newest one whose marks pass: a patch's ledger names the commit its
+// gates passed on, so main may move on during the patch's window. It must be
+// on main's first-parent line since the last release and carry every gate
+// mark, and it is refused otherwise (chooseCandidate). With --skip-gates the
+// marks are not required. The notes count only up to that commit.
+//
+// The one commit off main it takes is an older line's, when main holds an entry
+// for the --version given: older-line.mjs has every condition. Without that
+// entry nothing here differs.
 //
 // --version is a repository admin's choice of the Publisher version, in place
 // of the one the changes compute (overrideProblems checks it). It never
@@ -43,7 +54,8 @@
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
 // `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`, `latest`,
-// `computed_version` (the version an override replaced, or empty), and for a
+// `computed_version` (the version an override replaced, or empty), `older_line`
+// (true for an older line's release), `head` (the branch it is on), and for a
 // resume `digest` (the staged image) and `draft_id`.
 
 import { execFileSync } from "node:child_process";
@@ -67,6 +79,12 @@ import {
   planWithAuthors,
   writePlan,
 } from "./next-release.mjs";
+import {
+  distTagOf,
+  olderLineEntry,
+  olderLineFacts,
+  releaseProblems,
+} from "./older-line.mjs";
 import { LINES } from "./paths.mjs";
 import {
   checkTarballs,
@@ -76,6 +94,7 @@ import {
   verifyRecord,
 } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
+import { NOTE } from "./unavailable-macs.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -113,6 +132,51 @@ export async function newestPassing(shas, marksOf, gates = GATES) {
   return null;
 }
 
+/**
+ * The commit a run releases. With `commit` (an admin's choice, a full or
+ * abbreviated sha), exactly that commit: it has to be one of `shas` (main's
+ * first-parent line since the last release) and, unless `skipGates`, carry
+ * every gate mark. Otherwise the newest of `shas` under the usual rules.
+ * Throws a message naming the problem, so the run fails rather than
+ * releasing something else.
+ */
+export async function chooseCandidate({
+  shas,
+  marksOf,
+  commit = null,
+  skipGates = false,
+  gates = GATES,
+}) {
+  if (!commit) {
+    return skipGates ? (shas[0] ?? null) : newestPassing(shas, marksOf, gates);
+  }
+  if (!/^[0-9a-f]{7,40}$/i.test(commit)) {
+    throw new Error(`commit "${commit}" is not a git sha`);
+  }
+  const matches = shas.filter((s) => s.startsWith(commit.toLowerCase()));
+  if (matches.length > 1) {
+    throw new Error(`commit ${commit} is ambiguous; give the full sha`);
+  }
+  const sha = matches[0];
+  if (!sha) {
+    throw new Error(
+      `commit ${commit} is not on main's first-parent line since the last release`,
+    );
+  }
+  if (!skipGates && !passed(await marksOf(sha), gates)) {
+    throw new Error(
+      `commit ${commit} does not carry a passing ${gates.join(", ")}; gate it with release-gates.yml first`,
+    );
+  }
+  return sha;
+}
+
+/** What a commit's marks say of Macs its gate run went without, or null. */
+export function macsNote(latest) {
+  const said = latest.get("publisher/cross-platform")?.description ?? "";
+  return said.includes(NOTE) ? said : null;
+}
+
 /** A plan's shape for destinations(), from a release's tags alone. */
 export function releasesOfTags(tags) {
   const releases = tags.map((tag) => {
@@ -124,14 +188,15 @@ export function releasesOfTags(tags) {
 
 /**
  * Where a release goes: npm dist-tag, the Publisher version (the image's
- * tags follow from it, forward.mjs), GitHub's latest flag.
+ * tags follow from it, forward.mjs), GitHub's latest flag. An older line's
+ * release (`olderLine`, the line) takes a dist-tag of its own and no latest.
  */
-export function destinations(plan) {
+export function destinations(plan, olderLine = null) {
   const publisher = plan.releases.find((r) => r.line === "publisher");
   return {
-    dist_tag: "latest",
+    dist_tag: olderLine ? distTagOf(olderLine) : "latest",
     publisher_version: publisher?.version ?? "",
-    latest: String(plan.primary?.line === "publisher"),
+    latest: String(!olderLine && plan.primary?.line === "publisher"),
   };
 }
 
@@ -197,7 +262,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const skipGates = process.argv.includes("--skip-gates");
   const actor = option("actor");
   const version = option("version") || null;
-  const head = git("rev-parse", "origin/main");
+  const commit = option("commit") || null;
+  let headRef = "origin/main";
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
   const tags = new Set(git("tag", "--list").split("\n").filter(Boolean));
@@ -205,7 +271,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     releases,
     marksOf: async (sha) => latestByContext(await readStatuses(sha), creator),
   });
-  const { resume, stale } = reconcile(releases, {
+  let { resume, stale } = reconcile(releases, {
     tagExists: (tag) => tags.has(tag),
     firstTagOf: (tag) => localRecord(tag)?.tags[0] ?? null,
     finished,
@@ -231,8 +297,62 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
 
   // A chosen version is checked before this run changes anything. A resumed
-  // release keeps the version its record holds.
-  if (version) {
+  // release keeps the version its record holds. A named commit cannot apply to
+  // a resume either: the record's commit is the one finished.
+  if (commit && resume) {
+    const recorded = localRecord(resume.tag)?.sha ?? "";
+    if (!recorded.startsWith(commit.toLowerCase())) {
+      console.error(
+        `::error title=Release commit::${resume.tag} is tagged and not finished at ${recorded.slice(0, 7)}; it is finished before any other is released, so commit ${commit} cannot be used now`,
+      );
+      process.exit(1);
+    }
+  }
+  const older = version ? olderLineEntry(version) : null;
+  if (older) {
+    const tag = `v${older.version}`;
+    const marks = latestByContext(await readStatuses(older.commit), creator);
+    const facts = await olderLineFacts(older);
+    // finishedTags counts a tag older than main's newest release as finished,
+    // so whether this one is comes from its own record and mark.
+    const tagged = localRecord(tag);
+    const done = marks.get("publisher/release");
+    const finishing =
+      tagged && !(done?.state === "success" && done.description === tag)
+        ? releases.find((r) => r.author === RELEASE_BOT && r.tag === tag)
+        : null;
+    const problems = releaseProblems(older, {
+      commit,
+      permission: (
+        await request(
+          "GET",
+          `/repos/${repo()}/collaborators/${actor}/permission`,
+        )
+      ).permission,
+      skipGates,
+      marks,
+      facts,
+      releases: releases.filter((r) => !stale.includes(r)).map((r) => r.tag),
+      onNpm,
+      resuming: Boolean(finishing),
+    });
+    if (finishing && tagged.sha !== older.commit) {
+      problems.push(`${tag} is tagged on ${tagged.sha}, not ${older.commit}`);
+    }
+    if (resume && resume.tag !== tag) {
+      problems.push(
+        `${resume.tag} is tagged and not finished; it is finished first`,
+      );
+    }
+    if (problems.length) {
+      for (const problem of problems) {
+        console.error(`::error title=Older line::${problem}`);
+      }
+      process.exit(1);
+    }
+    resume = finishing ?? null;
+    headRef = `origin/release/${older.line}`;
+  } else if (version) {
     const problems = resume
       ? [resumeConflict(localRecord(resume.tag)?.tags ?? [resume.tag], version)]
       : overrideProblems({
@@ -271,6 +391,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   }
 
+  const head = git("rev-parse", headRef);
+  const line = older?.line ?? null;
+  const from = { older_line: Boolean(older), head: headRef };
   if (resume) {
     console.error(`${resume.tag} was tagged but not finished; finishing it`);
     const { record, problems } = verifyRecord(resume.tag, head);
@@ -316,7 +439,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       digest: record.digest,
       draft_id: resume.id,
       computed_version: record.override?.computed ?? "",
-      ...destinations(releasesOfTags(record.tags)),
+      ...destinations(releasesOfTags(record.tags), line),
+      ...from,
     });
   } else {
     const newest = lastRelease(PUBLISHER_LINE, { ref: head });
@@ -329,15 +453,30 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     )
       .split("\n")
       .filter(Boolean);
-    const candidate = skipGates
-      ? (shas[0] ?? null)
-      : await newestPassing(shas, async (sha) =>
-          latestByContext(await readStatuses(sha), creator),
-        );
+    const marksOf = async (sha) =>
+      latestByContext(await readStatuses(sha), creator);
+    const candidate = older
+      ? older.commit
+      : await chooseCandidate({
+          shas,
+          commit,
+          skipGates,
+          marksOf,
+        }).catch((err) => {
+          console.error(`::error title=Release commit::${err.message}`);
+          process.exit(1);
+        });
+    const macs =
+      candidate && !skipGates ? macsNote(await marksOf(candidate)) : null;
+    if (macs) {
+      console.error(
+        `::warning title=Release commit::${candidate.slice(0, 7)}: publisher/cross-platform is ${macs}`,
+      );
+    }
     let plan = null;
     if (!candidate) {
       console.error(
-        `No commit on main since ${newest.tag} carries a passing ${GATES.join(" and ")}; nothing to release.`,
+        `No commit on main since ${newest.tag} carries a passing ${GATES.join(", ")}; nothing to release.`,
       );
     } else {
       plan = await planWithAuthors(
@@ -345,7 +484,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           ref: candidate,
           fallbackVersion: npmLatest,
           finished: (tag) => finished.has(tag),
-          version,
+          ...(older ? { olderLine: version } : { version }),
         }),
       );
       if (!plan.releases.length) {
@@ -374,8 +513,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         digest: "",
         draft_id: "",
         computed_version: plan.override?.computed ?? "",
-        ...destinations(plan),
+        ...destinations(plan, line),
+        ...from,
       });
+    } else if (commit) {
+      console.error(
+        `::error title=Release commit::commit ${commit} was asked for, and it ships nothing new`,
+      );
+      process.exit(1);
     } else if (version) {
       console.error(
         `::error title=Release version::version ${version} was asked for, and there is nothing to release`,

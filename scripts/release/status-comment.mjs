@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // The release-status comment: one comment per merged PR, kept up to date with
-// its canary and, later, the release that includes it.
+// the release that includes it, and its canary when a maintainer builds one.
 //
 //   status-comment.mjs queued       --prs <n,n,...>
 //   status-comment.mjs published    --prs <n,n,...> --package <name> --version <v>
@@ -11,7 +11,7 @@
 //   status-comment.mjs not-shipped  --prs <n,n,...>
 //   status-comment.mjs released     --prs <n,n,...> --release <tag> --release-url <url>
 //
-// A push writes `queued` (or `not-shipped`) on the PRs it carries; the hourly
+// A push writes `queued` (or `not-shipped`) on the PRs it carries; an on-demand
 // canary then writes `published` (or `failed`) on every shipping PR since the
 // canary before it, and a release only adds its released line.
 
@@ -32,7 +32,7 @@ export function canaryText(
 ) {
   switch (state) {
     case "queued":
-      return "⏳ The next canary contains this PR. Canaries publish hourly when `main` has moved.";
+      return "⏳ The next release contains this PR. A canary of `main` is built on demand.";
     case "published":
       return [
         `📦 Canary: \`${version}\``,
@@ -49,7 +49,7 @@ export function canaryText(
       ].join("\n");
     case "failed":
       return [
-        `⚠️ The canary containing this PR did not publish ([run](${runUrl})). The next hourly run tries again.`,
+        `⚠️ The canary containing this PR did not publish ([run](${runUrl})). Re-run it, or dispatch another canary.`,
         "",
         "Every canary built after this merge contains the change: `npm view @malloy-publisher/server@canary version` shows the newest.",
       ].join("\n");

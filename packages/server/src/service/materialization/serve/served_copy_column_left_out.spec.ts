@@ -190,7 +190,7 @@ async function structOf(
    prepared: unknown,
 ): Promise<{ struct: unknown; modelDef: unknown }> {
    const { preparedQueryView, resolveStructRefSource } = await import(
-      "../../governance/ir/prepared_query"
+      "../../model/ir/prepared_query"
    );
    const view = preparedQueryView(prepared);
    return {

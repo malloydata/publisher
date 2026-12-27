@@ -13,6 +13,10 @@
  *   outside BIGINT's range is lost;
  * - an infinite date or timestamp, which a build cannot stage.
  *
+ * A `TIMESTAMPTZ_NS` is cut to the microsecond and not checked: DuckDB 2.0
+ * reads a Parquet file's UTC nanoseconds as one, where 1.x cut them as it
+ * read them (ducklake_column_types.ts).
+ *
  * Each such column is read as the type the copy stores (`TRY_CAST`: a value
  * it cannot hold reads NULL, and its check fails the build), and each
  * column and kind adds a check, 0 on a flagged row and 1 otherwise, with a
@@ -21,23 +25,26 @@
  */
 
 import type { components } from "../../../api";
-import { type DuckdbType, parseDuckdbType } from "../../extracts/duckdb_type";
+import { type DuckdbType, parseDuckdbType } from "../domain/duckdb_type";
+import { ducklakeColumnValue } from "../ducklake_column_types";
 import {
    castHead,
    type ExtractDescribedColumn,
 } from "../../extracts/extract_types";
-import { identifier } from "../../malloy_text";
-import { duckdbLiteral, quoteIdentifier } from "../../quoting";
+import { identifier } from "../../core/malloy_text";
+import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type { PlannedExtract } from "../domain/extract_generation";
-import { extractTargetFormOf } from "../domain/extract_generation";
 import { subselectFor } from "../subselect";
+import {
+   BIGINT_MAX,
+   BIGINT_MIN,
+   checkColumn,
+   lostAt,
+   precisionLost,
+} from "./origin_read_checks";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
-
-/** BIGINT's range. */
-const BIGINT_MAX = "9223372036854775807";
-const BIGINT_MIN = "-9223372036854775808";
 
 /** The DuckDB types that can hold an infinite value. */
 const INFINITE = new Set([
@@ -84,7 +91,12 @@ const NARROWED: readonly Narrowed[] = [
       why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
    },
    {
-      lost: (e, name) => (INFINITE.has(name) ? `isinf(${e})` : undefined),
+      lost: (e, name) =>
+         name === "TIMESTAMPTZ_NS"
+            ? `isinf(CAST(${e} AS TIMESTAMP WITH TIME ZONE))`
+            : INFINITE.has(name)
+              ? `isinf(${e})`
+              : undefined,
       says: "that is infinite; the extract stores finite dates and timestamps",
       why: "an extract must hold every value exactly, and a build stages only finite dates and timestamps",
    },
@@ -127,9 +139,9 @@ function loses(
    }
 }
 
-/** The `i`th check column, and its witness, named by position. */
-const checkOf = (i: number) => `__publisher_precision_${i}`;
-const witnessOf = (i: number) => `__publisher_witness_${i}`;
+/** The `i`th check column, and its witness. */
+const checkOf = (i: number) => checkColumn("precision", i);
+const witnessOf = (i: number) => checkColumn("witness", i);
 
 /**
  * `planned`'s read from a DuckDB origin whose columns are `described` at
@@ -179,8 +191,11 @@ export function duckdbOriginRead(
          // A flagged row's value is never staged (an infinite date would
          // not even read back): it reads NULL, and its check fails the
          // build. TRY_CAST, for a value the type cannot hold all the same.
+         const value =
+            ducklakeColumnValue(`__o.${q}`, c.originType, "INTEGER") ??
+            `__o.${q}`;
          return flags && c.duckdbType !== undefined
-            ? `CASE WHEN ${flags.join(" OR ")} THEN NULL ELSE TRY_CAST(__o.${q} AS ${c.duckdbType}) END AS ${q}`
+            ? `CASE WHEN ${flags.join(" OR ")} THEN NULL ELSE TRY_CAST(${value} AS ${c.duckdbType}) END AS ${q}`
             : `__o.${q}`;
       })
       .join(", ");
@@ -197,8 +212,6 @@ export function duckdbOriginRead(
          ];
       })
       .join(", ");
-   const label = planned.label ?? planned.queryName;
-   const target = extractTargetFormOf(planned);
    return {
       wrap: (sql) => {
          const nested = subselectFor(planned.originDialect)(sql, "__o");
@@ -210,41 +223,20 @@ export function duckdbOriginRead(
       ),
       findings: (row) =>
          watched.flatMap((w, i): ExtractFinding[] => {
-            if (Number(row[checkOf(i)]) !== 0 || row[checkOf(i)] === null) {
-               return [];
-            }
-            const value = row[witnessOf(i)];
+            if (!lostAt(row[checkOf(i)])) return [];
             const cast = w.top ? w.kind.cast : undefined;
             return [
-               {
-                  code: "extract-precision-lost",
-                  severity: "error",
-                  location: {
-                     file: planned.modelPath,
-                     line: planned.line,
-                     ...target,
-                     column: w.column.name,
-                  },
-                  message: `${label}.${w.column.name} holds ${String(value)} on ${planned.originConnection}, a ${w.column.originType} ${w.kind.says}`,
+               precisionLost(planned, {
+                  column: w.column.name,
+                  value: row[witnessOf(i)],
+                  what: `a ${w.column.originType} ${w.kind.says}`,
                   why: w.kind.why,
                   // No edit casts a member inside a list or a struct.
-                  fix: cast
-                     ? [
-                          {
-                             requiresConfirmation: true,
-                             note: cast.note,
-                             edits: [
-                                {
-                                   kind: "set_query_column",
-                                   ...target,
-                                   column: w.column.name,
-                                   expression: `${castHead(identifier(w.column.name))}::${cast.type}`,
-                                },
-                             ],
-                          },
-                       ]
-                     : [],
-               },
+                  fix: cast && {
+                     note: cast.note,
+                     expression: `${castHead(identifier(w.column.name))}::${cast.type}`,
+                  },
+               }),
             ];
          }),
    };

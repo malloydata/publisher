@@ -5,7 +5,7 @@
 // Used by build_fixtures.ts (a release writes a fixture store) and
 // downgrade.ts (this checkout writes, the previous release opens). What a store holds, on every release:
 //
-//   config  env/project `cfg`: package `cfgpkg` (a #@ persist source over a
+//   config  env/project `cfg`: package `cfgpkg` (a #(materialize) source over a
 //           package CSV) and Postgres connection `cfgpg`
 //   API     env/project `apienv` created over REST with Postgres connection
 //           `apipg`, and package `apipkg` published into it over REST

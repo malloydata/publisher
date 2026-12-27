@@ -88,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "order_summary@<pkg>/persist_warn_test.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "order_summary"
         },
@@ -120,7 +121,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "fe3ccaa32921132a9eeda4f81bedc33ab70b928054177ea9c7f95732b70eaff9",
+        "sourceEntityId": "540d453962c37844bc5cd6731ed8c6094f4d6f4d6c13430ccb5c857d5201d567",
         "sourceID": "order_summary@<pkg>/persist_warn_test.malloy",
         "sql": "sha256:60a8e1c6e23dcd29",
         "upstreamSchemas": [

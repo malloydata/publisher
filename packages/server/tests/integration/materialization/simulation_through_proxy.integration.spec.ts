@@ -40,7 +40,7 @@ setDefaultTimeout(300_000);
 const MODEL = `##! experimental.persistence
 source: orders is warehouse.table('public.orders')
 
-#@ persist
+#(materialize)
 source: by_region is orders -> { group_by: region; aggregate: total is amount.sum() }
 `;
 

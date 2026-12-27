@@ -5,8 +5,8 @@
 -- ==== source daily_r
 -- sourceID: daily_r@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 795f45fa66eea903bdfe67664522fbeb875ef94ed68b499f85d7e46fc9c8557f
--- compiler key: 795f45fa66eea903bdfe67664522fbeb875ef94ed68b499f85d7e46fc9c8557f (the sourceEntityId)
+-- sourceEntityId: 04387742fe7ebd38280cbdd8414e290ecd5100512e986cb0089f9242f308e86c
+-- compiler key: 795f45fa66eea903bdfe67664522fbeb875ef94ed68b499f85d7e46fc9c8557f
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

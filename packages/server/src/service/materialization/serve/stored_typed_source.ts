@@ -13,7 +13,7 @@
  * Pure.
  */
 
-import { identifier, stringLiteral } from "../../malloy_text";
+import { identifier, stringLiteral } from "../../core/malloy_text";
 import type { Binding } from "../domain/binding";
 import { timeframeRestatements, typeDeclaration } from "./served_copy";
 import { canonicalStoredSchema } from "../stored_column_types";

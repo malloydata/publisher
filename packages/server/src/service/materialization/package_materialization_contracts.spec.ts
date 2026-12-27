@@ -34,7 +34,7 @@ function facade(): PackageMaterialization {
 describe("a snapshot's contracts", () => {
    it("hold each served database table's contract, parsed, and none for a table without one", async () => {
       const m = facade();
-      await m.applyLoadBuildPlan(okWorkerPlan(makePlanOutcome({})));
+      await m.plan.load(okWorkerPlan(makePlanOutcome({})));
       (
          m as unknown as { binding: { databaseEntries: FreshnessManifest } }
       ).binding.databaseEntries = {
@@ -43,7 +43,7 @@ describe("a snapshot's contracts", () => {
             contract: contractFor(),
          },
       };
-      const snapshot = m.snapshot();
+      const snapshot = m.binding.snapshot();
       const contract = snapshot.contracts?.get("build-orders");
       expect(contract?.v).toBe(1);
       expect(snapshot.contracts?.has("nothing")).toBe(false);

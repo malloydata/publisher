@@ -23,6 +23,8 @@ import {
 import {
    lazyCounter,
    lazyHistogram,
+   lazyInstrument,
+   publisherMeter,
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { components } from "./api";
@@ -74,6 +76,7 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-invalid",
    "persist-unparseable",
    "persist-unknown-key",
+   "persist-retired",
    "persist-retired-key",
    "persist-view-invalid",
    "persist-view-unparseable",
@@ -96,6 +99,23 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-retired-key",
    "preaggregate-retired",
    "materialization-near-miss",
+   // A note its reader cannot read as written (annotation decision D1).
+   "classification-unparseable",
+   "classification-multi-declaration",
+   "secure-bad-value",
+   "dbmeta-bad-value",
+   "materialize-multi-declaration",
+   "rollup-multi-declaration",
+   "column-bad-value",
+   "extract-bad-value",
+   "materialize-bad-value",
+   "persist-bad-value",
+   "rollup-bad-value",
+   "given-control-bad-value",
+   "given-control-misplaced",
+   "drill-misplaced",
+   "artifact-misplaced",
+   "givens-misplaced",
    // A note on an owned route where it does not attach, written before a
    // field statement, or that does not parse (annotation_placement.ts).
    "access-filter-invalid",
@@ -113,6 +133,7 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unknown-key",
    "index-retired-key",
    "markdown-invalid",
+   "markdown-misplaced",
    "secure-invalid",
    "annotation-walk-incomplete",
    "column-unparseable",
@@ -124,11 +145,15 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   // A retired description spelling on a given: `#(doc)` is the one.
+   "description-deprecated",
    "dbt-retired",
    "ingest-retired",
    "given-control-unknown-key",
    "dashboard-unknown-key",
    "drill-unknown-key",
+   // A model file's `## freshness`, no longer read (freshness v1).
+   "freshness-key-unknown",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",
@@ -139,7 +164,6 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-not-built",
    "materialization-table-collision",
    // Advisories, which build.
-   "deprecated-persist-keys",
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",
    "materialize-extension-full-refresh",
@@ -149,6 +173,9 @@ export const ANNOTATION_FINDING_CODES = [
    "deprecated-filters",
    "deprecated-filter",
    "annotation-near-miss",
+   "annotation-access-near-miss",
+   "annotation-rule-in-text",
+   "agent-hidden-deprecated",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
    "annotation-old-key-form",
@@ -229,23 +256,40 @@ export const FAILURE_CLASSES = [
 ] as const;
 export type FailureClass = (typeof FAILURE_CLASSES)[number];
 
-/** Why an incremental refresh seeded or skipped (the step counter's `reason`). */
+/**
+ * Why an incremental refresh seeded or skipped (the step counter's `reason`):
+ * one vocabulary for both mechanisms, a stored table's and an extract's
+ * ({@link INCREMENTAL_STEP_MECHANISMS}). A value one mechanism never reaches
+ * is simply never counted under it.
+ */
 export const INCREMENTAL_STEP_REASONS = [
    // Seeds.
    "forced",
    "no_boundary",
    "lineage_changed",
+   // A boundary recorded under a stored address from before the text
+   // address (publisher-stored/1): every incremental reseeds once at
+   // 0.28.0. The same values as before, by R4: a host must not read it as a
+   // change of data (re-embedding an index over it, say).
+   "address_scheme_changed",
    "table_renamed",
    "merge_unsupported",
    "table_unreadable",
    "table_emptied",
    "shape_mismatch",
-   "ledger_unreadable",
    "ledger_entry_malformed",
-   // A recorded boundary on a table the run's pre-run read did not hold to
-   // its contract (a seed whose run never committed, a destination left).
-   "ledger_unheld",
+   // The table's build stamp names a newer build than the one its recorded
+   // boundary describes: a reseed or a delta landed whose manifest the
+   // ledger never received.
+   "table_rebuilt_since_ledger",
+   // An upstream column's type is not the one the table's last full build
+   // read, or nothing records what that build read (a table built before
+   // 0.30.0 whose entry could not say).
+   "upstream_types_changed",
+   "upstream_types_unrecorded",
+   // The delta could not be planned.
    "plan_error",
+   // A merge's delta held one `merge_key=` value twice, so it was rolled back.
    "merge_key_not_unique",
    // An incremental extension that could not prove it last read its
    // incremental parent's immediately prior table, so it rebuilds.
@@ -253,11 +297,25 @@ export const INCREMENTAL_STEP_REASONS = [
    // An incremental extension on another watermark than its incremental
    // parent's, rebuilt whenever the parent's table changed.
    "upstream_watermark_differs",
+   // An extract's base generation is no longer its table's head (a newer
+   // snapshot, a rollback), so a delta has nothing it may extend.
+   "head_mismatch",
+   // An extract's base generation's snapshot, or its table, is gone.
+   "base_snapshot_missing",
    // Skips.
    "frontier_unreadable",
    "not_advanced",
 ] as const;
 export type IncrementalStepReason = (typeof INCREMENTAL_STEP_REASONS)[number];
+
+/**
+ * Which mechanism an incremental step refreshed (the step counter's
+ * `mechanism`): a stored table (`#(materialize)`, `#@ persist`) or an
+ * extract (`#(extract)`).
+ */
+export const INCREMENTAL_STEP_MECHANISMS = ["stored", "extract"] as const;
+export type IncrementalStepMechanism =
+   (typeof INCREMENTAL_STEP_MECHANISMS)[number];
 
 /** Bucket boundaries of the build-duration histogram, in milliseconds. */
 export const BUILD_DURATION_BUCKETS_MS = [
@@ -356,7 +414,8 @@ export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
  * `reclaim`, Publisher dropped a table on its own (a failed run's tables, a
- * table a readable name replaced, an archived or deleted version's tables);
+ * table a readable name replaced, an archived or deleted version's tables,
+ * a superseded extract generation);
  * `caller`, a caller dropped a package's materialized table
  * (`drop-materialized-table`, or `drop-storage-materialized-table` for an
  * extract's generation), after Publisher's checks passed.
@@ -434,15 +493,17 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). A finding with more than one code is counted once under each. Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
-   'Refreshes of a source declared refresh="incremental". Labels: step ' +
-      "('delta'|'seed'|'skip'), reason ('none' on a delta; for seed/skip a " +
-      "bounded reason code, IncrementalStepReasonCode). A 'seed' is a full rebuild the delta path " +
-      "declined, so a rising seed rate means the feature is not engaging — and " +
-      "the reason label says why without a log dive.",
+   'Refreshes of a stored table or extract declared refresh="incremental". ' +
+      "Labels: mechanism ('stored'|'extract'), step ('delta'|'seed'|'skip'), " +
+      "reason ('none' on a delta; for seed/skip a bounded reason code, " +
+      "IncrementalStepReason, one vocabulary for both mechanisms). A 'seed' " +
+      "is a full rebuild the delta path declined, so a rising seed rate means " +
+      "the feature is not engaging — and the reason label says why without a " +
+      "log dive.",
 );
 const buildPlanComputeDuration = lazyHistogram(
    "publisher_materialization_build_plan_compute_duration_ms",
@@ -477,7 +538,8 @@ const servedCopyBindCounter = lazyCounter(
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
       "'missing_table'; 'unquotable_name'; 'connection_mismatch' when the " +
-      "table was built on another connection than its sources read). The " +
+      "table was built on another connection than its sources read; " +
+      "'address_moved' when its entry's builtAddress is not its key). The " +
       "served copy's own outcomes " +
       "are publisher_served_copy_outcome_total.",
 );
@@ -532,20 +594,28 @@ const dropTablesCounter = lazyCounter(
       "extract's generation, or a table an older release recorded there), " +
       "occasion ('reclaim' when Publisher dropped it on its own: " +
       "a table a readable name replaced, an archived " +
-      "or deleted version's tables; 'caller' when a caller dropped a " +
+      "or deleted version's tables, a superseded extract generation; 'caller' when a caller dropped a " +
       "package's materialized table through " +
       "DELETE .../materializedTables/{tableName}).",
 );
 const scheduledFireCounter = lazyCounter(
    "publisher_materialization_scheduled_fires_total",
    "Standalone-scheduler attempts to fire a package's materialization.schedule. " +
-      "Label: outcome ('fired'|'conflict'|'error').",
+      "Label: outcome ('fired': a run started; 'retried': a run started " +
+      "that retries the occurrence's failed run; 'held': the occurrence " +
+      "waits, once per hold, for the run in its slot or for the scheduler's " +
+      "runs in flight to drop under materialization.schedulerMaxRuns; " +
+      "'conflict': refused because a host owns the package, or a table " +
+      "another run writes; 'error': the create failed).",
 );
 const schedulerFireSkippedCounter = lazyCounter(
    "publisher_materialization_scheduler_fires_skipped_total",
-   "Standalone-scheduler fires skipped because the schedule's previous fire " +
-      "was still running when it came due again. A run of skips for one " +
-      "schedule means its fire is stuck; other schedules are not affected.",
+   "Standalone-scheduler fires skipped because the schedule came due again " +
+      "while its previous fire's create was still running (a version " +
+      "compiles first), not its run: a run that holds the slot is counted " +
+      "'held' on publisher_materialization_scheduled_fires_total. A run of " +
+      "skips for one schedule means its fire is stuck; other schedules are " +
+      "not affected.",
 );
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
@@ -654,25 +724,29 @@ const uncheckedUpstreamReadCounter = lazyCounter(
 );
 
 /**
- * Record a standalone-scheduler fire attempt. `fired` = a SCHEDULER run started;
- * `conflict` = a materialization was already active (this occurrence coalesces
- * into it); `error` = the fire failed unexpectedly.
+ * Record a standalone-scheduler fire attempt. `fired` = a SCHEDULER run
+ * started; `retried` = one started that retries the occurrence's failed run;
+ * `held` = the occurrence waits behind a run in its slot, or the cap on runs
+ * in flight (once per hold); `conflict` = refused by a conflict that names
+ * no run (a host owns it, a table another run writes); `error` = the create
+ * failed.
  */
 export function recordScheduledFire(
-   outcome: "fired" | "conflict" | "error",
+   outcome: "fired" | "retried" | "held" | "conflict" | "error",
 ): void {
    scheduledFireCounter().add(1, { outcome });
 }
 
 /**
  * Why a query an extract would answer was refused at serve time: its
- * extract's state (`awaiting_build`, `refused`, the 409s; `expired` is
- * retired: an extract past its bound answers `SOURCE_REFUSED`), what
+ * extract's state (`awaiting_build`, `refused`, `expired`, the 409s: an
+ * extract past its bound answers `SOURCE_REFUSED`), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
  * destination catalog that could not be read (`catalog_unreadable`, a 503).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
+   "expired",
    "refused",
    "refinement",
    "timezone",
@@ -697,6 +771,59 @@ export function recordExtractRefusal(reason: ExtractRefusalReason): void {
 /** Record a due standalone-scheduler fire skipped while its previous fire ran. */
 export function recordSchedulerFireSkipped(): void {
    schedulerFireSkippedCounter().add(1);
+}
+
+/**
+ * The states `publisher_materialization_schedules` counts schedules in, as
+ * a package's `materializationSchedule.state` reports each: `armed`, `due`,
+ * `held` (behind a run in its slot, or the cap on runs in flight), `stuck`
+ * (held through two of its cron's instants by one run that has not
+ * settled), `disarmed` (declared, and not fired by this server); and
+ * `failing`, beside them, its last three fires or more failed in a row.
+ * Fixed, so the gauge's cardinality is bounded.
+ */
+export const SCHEDULE_STATES = [
+   "armed",
+   "due",
+   "held",
+   "stuck",
+   "disarmed",
+   "failing",
+] as const;
+export type ScheduleStateLabel = (typeof SCHEDULE_STATES)[number];
+
+let observedSchedules: (() => Record<ScheduleStateLabel, number>) | null = null;
+
+const schedulesGauge = lazyInstrument(() => {
+   const gauge = publisherMeter().createObservableGauge(
+      "publisher_materialization_schedules",
+      {
+         description:
+            "Standalone-scheduler schedules in each state, every state reported, 0 when none is in it; the states a package's materializationSchedule.state reports, and failing beside them. Label: state ('armed'; 'due'; 'held': waiting for the run in its slot, or for the cap on runs in flight; 'stuck': held through two of its cron's instants by one run that has not settled; the run is not stopped; 'disarmed': declared and not fired by this server; 'failing': its last 3 fires or more failed in a row; it keeps firing on its cron).",
+      },
+   );
+   gauge.addCallback((result) => {
+      if (!observedSchedules) return;
+      let counts: Record<ScheduleStateLabel, number>;
+      try {
+         counts = observedSchedules();
+      } catch {
+         // A scrape must not fail on this gauge; it reports nothing this time.
+         return;
+      }
+      for (const state of SCHEDULE_STATES) {
+         result.observe(counts[state] ?? 0, { state });
+      }
+   });
+   return gauge;
+});
+
+/** `publisher_materialization_schedules`, read from `count` at each scrape. */
+export function observeSchedules(
+   count: () => Record<ScheduleStateLabel, number>,
+): void {
+   observedSchedules = count;
+   schedulesGauge();
 }
 
 /** Record the outcome and duration of a materialization build. */
@@ -778,20 +905,26 @@ export function recordBuildReadBytes(
 
 /**
  * Count the coded annotation findings of one package accepted for serving,
- * one increment per finding: `code` is the warning's code, `severity` its
- * severity (`error` or `warn`). An `error` count can only come from a package
+ * one increment per finding and code: `code` is the warning's code, or each
+ * of its `codes` when it has more than one, and `severity` its severity (`error` or `warn`). An `error` count can only come from a package
  * published before its refusal existed, since publish refuses an invalid
  * finding before the package is served.
  */
 export function recordAnnotationFindings(
-   warnings: ReadonlyArray<{ code?: string; severity?: string }>,
+   warnings: ReadonlyArray<{
+      code?: string;
+      codes?: readonly string[];
+      severity?: string;
+   }>,
 ): void {
-   for (const { code, severity } of warnings) {
+   for (const { code, codes, severity } of warnings) {
       if (!code) continue;
-      annotationFindingsCounter().add(1, {
-         code: closedLabel(ANNOTATION_FINDING_CODES, code),
-         severity: severity === "error" ? "error" : "warn",
-      });
+      for (const each of codes ?? [code]) {
+         annotationFindingsCounter().add(1, {
+            code: closedLabel(ANNOTATION_FINDING_CODES, each),
+            severity: severity === "error" ? "error" : "warn",
+         });
+      }
    }
 }
 
@@ -801,15 +934,21 @@ export function recordAnnotationFindings(
  * refresh but keeps seeding is being rebuilt in full every run, which is correct
  * but costs exactly what the declaration was meant to save. The `reason` label
  * (seed/skip only) is the bounded code for why; the free-text specifics stay in
- * the accompanying warn log.
+ * the accompanying warn log. An extract's steps are counted beside a stored
+ * table's, told apart by `mechanism`.
  */
 export function recordIncrementalStep(
    step: "delta" | "seed" | "skip",
    reason?: IncrementalStepReason,
+   mechanism: IncrementalStepMechanism = "stored",
 ): void {
    // `none` on a delta, as build_total's failure_class is `none` unless
-   // failed: every series carries both labels.
-   incrementalStepCounter().add(1, { step, reason: reason ?? "none" });
+   // failed: every series carries every label.
+   incrementalStepCounter().add(1, {
+      mechanism,
+      step,
+      reason: reason ?? "none",
+   });
 }
 
 /**
@@ -1157,6 +1296,7 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
+      "'model_refused'|" +
       "'address_shared_across_connections'|" +
       "'upstream_address_shared_across_connections', else 'other').",
 );

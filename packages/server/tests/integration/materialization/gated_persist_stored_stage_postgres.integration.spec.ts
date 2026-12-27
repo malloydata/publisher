@@ -22,7 +22,7 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
- * A database `#@ persist` source with its own row filter over a column its
+ * A database `#(materialize)` source with its own row filter over a column its
  * own query stage computes (`tenant is concat(category, '-x')`, filtered by
  * `tenant in $GROUPS`), through a real server on a real Postgres: the shape
  * 0.15.0 answered live, with nothing in the path report, while 0.14.0 served
@@ -54,7 +54,7 @@ source: raw_ci is pg.table('public.orders_ci')
 
 // The regression: an own row filter over a column the stage computes.
 #(access_filter) tenant in $GROUPS
-#@ persist
+#(materialize)
 source: gated_orders is raw_orders -> {
   group_by:
     category
@@ -73,7 +73,7 @@ source: live_orders is raw_orders -> {
 
 // The same shape over a case-insensitive column: the stored tenant keeps it.
 #(access_filter) tenant in $GROUPS
-#@ persist
+#(materialize)
 source: gated_ci is raw_ci -> {
   group_by:
     category
@@ -90,7 +90,7 @@ source: live_ci is raw_ci -> {
 }
 
 // A stage computed when the table is read: over a stored base.
-#@ persist
+#(materialize)
 source: base_ci is raw_ci -> { group_by: category; aggregate: n is count() }
 
 #(access_filter) tenant in $GROUPS
@@ -122,7 +122,7 @@ interface QueryAnswer {
 }
 
 describe.skipIf(!url)(
-   "a gated database #@ persist over a column its own stage computes, on Postgres",
+   "a gated database #(materialize) over a column its own stage computes, on Postgres",
    () => {
       const db = `gps_${Math.random().toString(36).slice(2, 8)}`;
       let admin: PostgresConnection;

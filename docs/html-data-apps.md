@@ -101,7 +101,7 @@ cat > /tmp/publisher-demo/publisher.config.json <<'JSON'
 JSON
 
 PUBLISHER_ROOT=/tmp/publisher-demo \
-  bun run packages/server/src/server.ts --watch-env demo
+  bun run packages/server/src/boot/server.ts --watch-env demo
 ```
 
 Open `http://localhost:4000/environments/demo/packages/html-data-app/`. Edit a
@@ -219,7 +219,12 @@ The third argument, `opts`, is optional:
 **Versions.** A page opened
 at `…/index.html?versionId=1.2.0` pins every query it makes to its own package
 to version 1.2.0, once a read of the package confirms it has that version;
-otherwise the page queries `latest`. A query that sets `opts.package` to
+when the package answers that it has no such version (`400` or `404`), the page
+queries `latest`, and so it does, with a console warning, when the read is refused
+(another `4xx`, such as a gateway's `403`). A read that fails without an answer (a
+`5xx`, a `408` or `429`, a network error) is retried twice, and if it still fails the
+query rejects with an error rather than run against `latest`; the next query asks
+again. A query that sets `opts.package` to
 another package gets that package's `latest`, and `opts.versionId` pins a
 single query. Only the URL pins: the page's own
 relative requests (`./app.js`, a stylesheet's `url()`) carry no query string,
@@ -355,8 +360,8 @@ check the browser console first -- it names `frame-ancestors`.
 ## Live reload
 
 When the server runs with `--watch-env <env>` (or `PUBLISHER_WATCH_ENVIRONMENTS=<env>`),
-Publisher mounts that environment's local-directory packages in place and watches
-them. Editing a `.malloy` file recompiles the package and refreshes every open page;
+Publisher serves that environment's local-directory packages from their source
+directories, where they are, and watches them. Editing a `.malloy` file recompiles the package and refreshes every open page;
 editing a file under `public/` refreshes only the open pages that loaded it, so a page
 keeps its filters when some other file in `public/` changes. The runtime subscribes to a
 server-sent-events stream and reloads the page when a change concerns it; this is automatic for any

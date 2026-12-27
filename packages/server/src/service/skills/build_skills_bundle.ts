@@ -20,7 +20,6 @@
  * packages/server/.prettierrc, so prettier leaves the file byte-identical;
  * change it only alongside that setting.
  */
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { parseFrontmatter } from "./frontmatter";
@@ -31,6 +30,7 @@ import {
    isInlineMarkdown,
 } from "./skill_files";
 import { compareText } from "../../compare_text";
+import { sha256Hex } from "../address/digest";
 
 export interface SkillEntry {
    name: string;
@@ -99,7 +99,7 @@ function bundleSkill(skillDir: string, dirName: string): BundledSkill {
    for (const relative of buildTimeSkillFiles(skillDir)) {
       const bytes = fs.readFileSync(path.join(skillDir, relative));
       files[relative] = {
-         digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+         digest: `sha256:${sha256Hex(bytes)}`,
          size: bytes.length,
       };
       const text = isInlineMarkdown(relative) ? decodeText(bytes) : undefined;

@@ -3,7 +3,7 @@
 
 /**
  * One freshness model: `freshness.window=` and `freshness.fallback=` mean the
- * same thing on `#@ persist`, `#(materialize)` and `#(rollup)`, built in
+ * same thing on `#(materialize)`, `#(materialize)` and `#(rollup)`, built in
  * the source's own database by a standalone run. End to end through a real
  * Environment and MaterializationService:
  *
@@ -33,11 +33,11 @@ import {
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
@@ -66,7 +66,7 @@ source: raw is duckdb.sql("""
   SELECT * FROM (VALUES ('a', 1.0), ('a', 2.0), ('b', 4.0)) AS t(cat, amt)
 """)
 
-#@ persist ${fresh}
+#(materialize) ${fresh}
 source: daily is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
 #(materialize) ${fresh}
@@ -372,6 +372,7 @@ describe("one freshness model for every mechanism, on a standalone server", () =
             sourceEntityId: s.sourceEntityId,
             materializedTableId: `host-${s.name}`,
             physicalTableName: `host_${s.name.replace(/[^A-Za-z0-9_]/g, "_")}`,
+            generation: 1,
             realization: "COPY",
          })),
       });

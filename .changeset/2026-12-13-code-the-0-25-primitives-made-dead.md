@@ -20,4 +20,4 @@ Also in this change:
 - A `BuildInstructions.ledger` entry with an empty or non-string `storageDestinationName` answers `400 BUILD_INSTRUCTIONS_INVALID`, as any value of that retired field does, where it was dropped as malformed.
 - A `PATCH` of a versioned package that echoes a non-empty `storageServeBindings` answers `400`; an empty list is still ignored.
 - The SDK and CLI no longer read the `SCHEDULER` and `ON_DEMAND` trigger spellings servers before 0.15 wrote; the SDK no longer marks a measure with the retired `#(preaggregate)` or `#@ preaggregate` as a rollup.
-- Unchanged on the wire: an extract that cannot answer still answers `409 SOURCE_REFUSED` with the same finding codes, `extract` and `detail.legacyReason`, now as the one `SourceRefusedError`.
+- Unchanged on the wire: an extract that cannot answer still answers `409 SOURCE_REFUSED` with the same finding codes and `extract`, now as the one `SourceRefusedError`.

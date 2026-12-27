@@ -299,10 +299,10 @@ describe("R4: lock-only gates on rollups", () => {
 
    it("governs a served answer on the author's source, gates and decision equal to live's", async () => {
       const { unrecordedAudit } = await import(
-         "../../../src/service/access_record"
+         "../../../src/service/governance/access_record"
       );
       const { QueryPrivileges } = await import(
-         "../../../src/service/model_query_request"
+         "../../../src/service/query/model_query_request"
       );
       const governed = async (malloy: string, givens: Givens) => {
          const audit = unrecordedAudit();
@@ -473,7 +473,7 @@ source: kids is duckdb.table('kids_raw') extend {
   measure: kid_amt is v.sum()
 }
 
-#@ persist
+#(materialize)
 source: parent is duckdb.table('orders_raw') extend {
   primary_key: id
   join_many: kids on kids.pid = id

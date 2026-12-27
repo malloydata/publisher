@@ -55,7 +55,7 @@ source: q is a -> { group_by: k }
    it("refuses a stored source the model keeps unexported, and builds the rest", async () => {
       const { c } = await packages.plan({
          "a.malloy": `##! experimental { persistence }
-#@ persist name="ex_hidden"
+#(materialize) name="ex_hidden"
 source: hidden is duckdb.sql("SELECT 1 AS k") -> { select: k }
 #(materialize) name="ex_a"
 source: a is duckdb.sql("SELECT 1 AS k, 2 AS v") -> { select: k, v }

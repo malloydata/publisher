@@ -224,8 +224,8 @@ describe("bundledPackages and cycloneDx", () => {
          path.join(root, "node_modules/@ws/pkg"),
          "junction",
       );
-      fs.mkdirSync(path.join(root, "src"));
-      fs.writeFileSync(path.join(root, "src/server.ts"), "");
+      fs.mkdirSync(path.join(root, "src/boot"), { recursive: true });
+      fs.writeFileSync(path.join(root, "src/boot/server.ts"), "");
       return root;
    }
    const INPUTS = [
@@ -236,7 +236,7 @@ describe("bundledPackages and cycloneDx", () => {
       "node_modules/c/index.js",
       "node_modules/c-alias/index.js",
       "node_modules/@ws/pkg/i.js",
-      "src/server.ts",
+      "src/boot/server.ts",
    ];
    const EXPECTED = [
       { name: "@s/b", version: "2.0.0" },
@@ -483,7 +483,7 @@ describe("EXTERNALS", () => {
 
    it("no external entry the server imports reaches a package that is never shipped", async () => {
       const specifiers = externalSpecifiers();
-      expect(specifiers.has("@malloydata/db-duckdb")).toBe(true);
+      expect(specifiers.has("@malloydata/db-bigquery")).toBe(true);
       const reached = await Promise.all(
          [...specifiers].map(async ([specifier, importer]) => ({
             specifier,

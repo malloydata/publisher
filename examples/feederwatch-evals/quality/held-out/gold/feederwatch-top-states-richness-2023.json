@@ -51,5 +51,2322 @@
   "note": "agree on name, value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:38:17Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "3205149a8f0a2b15",
+  "query": "run: observations -> { where: season = 2023 and (country = 'US' or country = 'CA') group_by: state_province aggregate: species_richness order_by: species_richness desc limit: 5 }\n-> { select: `name` is `state_province`, `value` is `species_richness`; order_by: `value` desc }",
+  "costUsd": 0.6236994,
+  "verdict": "confirmed",
+  "why": "The query counts distinct full species over valid rows for season 2023 and US/CA codes, as the definitions require. Recounting by date range instead of the season field gives the same top five and values, with no tie at fifth place (CA-ON 104, US-NM 103).",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: state_province aggregate: species_richness, raw_codes is count(species_code), n is count(), d1 is observation_date.min(), d2 is observation_date.max(), no_species is count() { where: species.species_code is null } order_by: species_richness desc, state_province limit: 12 }",
+    "shows": "The top 12 for season 2023 run from 2023-11-01 to 2024-04-29 with no observation missing a species match, and sixth place is US-NM at 103, so there is no tie at the cut.",
+    "rows": [
+     {
+      "state_province": "US-TX",
+      "species_richness": 143,
+      "raw_codes": 157,
+      "n": 84030,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-CA",
+      "species_richness": 134,
+      "raw_codes": 146,
+      "n": 99320,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-FL",
+      "species_richness": 112,
+      "raw_codes": 124,
+      "n": 44347,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-AZ",
+      "species_richness": 110,
+      "raw_codes": 121,
+      "n": 24449,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "CA-ON",
+      "species_richness": 104,
+      "raw_codes": 119,
+      "n": 184147,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-NM",
+      "species_richness": 103,
+      "raw_codes": 111,
+      "n": 19211,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-NC",
+      "species_richness": 100,
+      "raw_codes": 108,
+      "n": 86836,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "CA-BC",
+      "species_richness": 96,
+      "raw_codes": 109,
+      "n": 45747,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-SC",
+      "species_richness": 95,
+      "raw_codes": 103,
+      "n": 30276,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-GA",
+      "species_richness": 93,
+      "raw_codes": 99,
+      "n": 45803,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-CO",
+      "species_richness": 92,
+      "raw_codes": 104,
+      "n": 59665,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     },
+     {
+      "state_province": "US-VA",
+      "species_richness": 92,
+      "raw_codes": 100,
+      "n": 161189,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "no_species": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-11-01 and observation_date < @2024-05-01 and species.species_level_code is not null group_by: state_province, lvl is species.species_level_code aggregate: n is count() } -> { group_by: state_province aggregate: species_rows is count(), obs is n.sum() order_by: species_rows desc, state_province limit: 8 }",
+    "shows": "Filtering on observation dates from November 2023 to April 2024 and counting one row per state and full species gives the same values: TX 143, CA 134, FL 112, AZ 110, ON 104.",
+    "rows": [
+     {
+      "state_province": "US-TX",
+      "species_rows": 143,
+      "obs": 83930
+     },
+     {
+      "state_province": "US-CA",
+      "species_rows": 134,
+      "obs": 99220
+     },
+     {
+      "state_province": "US-FL",
+      "species_rows": 112,
+      "obs": 44343
+     },
+     {
+      "state_province": "US-AZ",
+      "species_rows": 110,
+      "obs": 24412
+     },
+     {
+      "state_province": "CA-ON",
+      "species_rows": 104,
+      "obs": 184114
+     },
+     {
+      "state_province": "US-NM",
+      "species_rows": 103,
+      "obs": 19206
+     },
+     {
+      "state_province": "US-NC",
+      "species_rows": 100,
+      "obs": 86092
+     },
+     {
+      "state_province": "CA-BC",
+      "species_rows": 96,
+      "obs": 45739
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species.species_level_code != species_code group_by: species_code, species.common_name, lvl is species.species_level_code aggregate: n is count() order_by: n desc, species_code limit: 150 }",
+    "shows": "Every code whose species-level code differs from its own is either a subspecies group or domestic type mapped to a parent species, or a hybrid, slash or sp. entry mapped to null.",
+    "rows": [
+     {
+      "species_code": "y00033",
+      "common_name": "Carolina/Black-capped Chickadee",
+      "lvl": null,
+      "n": 13451
+     },
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "lvl": "rocpig",
+      "n": 7973
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "lvl": "daejun",
+      "n": 2553
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "lvl": "daejun",
+      "n": 1977
+     },
+     {
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "lvl": "norfli",
+      "n": 628
+     },
+     {
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "lvl": "daejun",
+      "n": 455
+     },
+     {
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "lvl": "daejun",
+      "n": 311
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "lvl": "norfli",
+      "n": 301
+     },
+     {
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "lvl": null,
+      "n": 266
+     },
+     {
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "lvl": "yerwar",
+      "n": 234
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "lvl": "mallar3",
+      "n": 230
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "lvl": "yerwar",
+      "n": 206
+     },
+     {
+      "species_code": "musduc3",
+      "common_name": "Muscovy Duck (Domestic type)",
+      "lvl": "musduc",
+      "n": 138
+     },
+     {
+      "species_code": "foxsp2",
+      "common_name": "Fox Sparrow (Sooty)",
+      "lvl": "foxspa",
+      "n": 98
+     },
+     {
+      "species_code": "y00327",
+      "common_name": "Tufted/Black-crested Titmouse",
+      "lvl": null,
+      "n": 96
+     },
+     {
+      "species_code": "scrjay",
+      "common_name": "Aphelocoma sp.",
+      "lvl": null,
+      "n": 78
+     },
+     {
+      "species_code": "rebjun1",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "lvl": "daejun",
+      "n": 61
+     },
+     {
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "lvl": "grbher3",
+      "n": 57
+     },
+     {
+      "species_code": "rosfin",
+      "common_name": "rosy-finch sp.",
+      "lvl": null,
+      "n": 57
+     },
+     {
+      "species_code": "redpol",
+      "common_name": "Common/Hoary Redpoll",
+      "lvl": null,
+      "n": 40
+     },
+     {
+      "species_code": "foxsp1",
+      "common_name": "Fox Sparrow (Red)",
+      "lvl": "foxspa",
+      "n": 37
+     },
+     {
+      "species_code": "erthaw1",
+      "common_name": "Red-tailed Hawk (borealis)",
+      "lvl": "rethaw",
+      "n": 34
+     },
+     {
+      "species_code": "hummin",
+      "common_name": "hummingbird sp.",
+      "lvl": null,
+      "n": 34
+     },
+     {
+      "species_code": "reshaw4",
+      "common_name": "Red-shouldered Hawk (elegans)",
+      "lvl": "reshaw",
+      "n": 34
+     },
+     {
+      "species_code": "rxyfli",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "lvl": "norfli",
+      "n": 34
+     },
+     {
+      "species_code": "reshaw5",
+      "common_name": "Red-shouldered Hawk (lineatus Group)",
+      "lvl": "reshaw",
+      "n": 23
+     },
+     {
+      "species_code": "rewbla1",
+      "common_name": "Red-winged Blackbird (Red-winged)",
+      "lvl": "rewbla",
+      "n": 22
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "lvl": null,
+      "n": 22
+     },
+     {
+      "species_code": "blackb",
+      "common_name": "blackbird sp.",
+      "lvl": null,
+      "n": 19
+     },
+     {
+      "species_code": "grwher",
+      "common_name": "Great Blue Heron (Great White)",
+      "lvl": "grbher3",
+      "n": 15
+     },
+     {
+      "species_code": "palwar4",
+      "common_name": "Palm Warbler (Yellow)",
+      "lvl": "palwar",
+      "n": 15
+     },
+     {
+      "species_code": "greegr2",
+      "common_name": "Great Egret (American)",
+      "lvl": "greegr",
+      "n": 14
+     },
+     {
+      "species_code": "wrthaw1",
+      "common_name": "Red-tailed Hawk (calurus/alascensis)",
+      "lvl": "rethaw",
+      "n": 11
+     },
+     {
+      "species_code": "whwjun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "lvl": "daejun",
+      "n": 10
+     },
+     {
+      "species_code": "x00051",
+      "common_name": "Western x Glaucous-winged Gull (hybrid)",
+      "lvl": null,
+      "n": 8
+     },
+     {
+      "species_code": "y00600",
+      "common_name": "Mallard/American Black Duck",
+      "lvl": null,
+      "n": 7
+     },
+     {
+      "species_code": "crecar1",
+      "common_name": "Crested Caracara (Northern)",
+      "lvl": "y00678",
+      "n": 6
+     },
+     {
+      "species_code": "y00338",
+      "common_name": "House/Purple Finch",
+      "lvl": null,
+      "n": 6
+     },
+     {
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "lvl": "norcar",
+      "n": 5
+     },
+     {
+      "species_code": "reshaw2",
+      "common_name": "Red-shouldered Hawk (extimus)",
+      "lvl": "reshaw",
+      "n": 5
+     },
+     {
+      "species_code": "amekes1",
+      "common_name": "American Kestrel (Northern)",
+      "lvl": "amekes",
+      "n": 4
+     },
+     {
+      "species_code": "amhgul1",
+      "common_name": "Herring Gull (American)",
+      "lvl": "hergul",
+      "n": 4
+     },
+     {
+      "species_code": "categr",
+      "common_name": "Western/Eastern Cattle Egret",
+      "lvl": null,
+      "n": 4
+     },
+     {
+      "species_code": "orcwar1",
+      "common_name": "Orange-crowned Warbler (celata)",
+      "lvl": "orcwar",
+      "n": 4
+     },
+     {
+      "species_code": "pramer1",
+      "common_name": "Merlin (Prairie)",
+      "lvl": "merlin",
+      "n": 4
+     },
+     {
+      "species_code": "selasp",
+      "common_name": "Selasphorus sp.",
+      "lvl": null,
+      "n": 4
+     },
+     {
+      "species_code": "blkmer1",
+      "common_name": "Merlin (Black)",
+      "lvl": "merlin",
+      "n": 3
+     },
+     {
+      "species_code": "dove1",
+      "common_name": "pigeon/dove sp.",
+      "lvl": null,
+      "n": 2
+     },
+     {
+      "species_code": "eastow1",
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "lvl": "eastow",
+      "n": 2
+     },
+     {
+      "species_code": "foxsp3",
+      "common_name": "Fox Sparrow (Slate-colored)",
+      "lvl": "foxspa",
+      "n": 2
+     },
+     {
+      "species_code": "hawk",
+      "common_name": "hawk sp.",
+      "lvl": null,
+      "n": 2
+     },
+     {
+      "species_code": "amerob1",
+      "common_name": "American Robin (migratorius Group)",
+      "lvl": "amerob",
+      "n": 1
+     },
+     {
+      "species_code": "daejun1",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "lvl": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "monpar1",
+      "common_name": "Monk Parakeet (Monk)",
+      "lvl": "monpar",
+      "n": 1
+     },
+     {
+      "species_code": "norhar",
+      "common_name": "Hen/Northern Harrier",
+      "lvl": null,
+      "n": 1
+     },
+     {
+      "species_code": "palwar3",
+      "common_name": "Palm Warbler (Western)",
+      "lvl": "palwar",
+      "n": 1
+     },
+     {
+      "species_code": "sancra5",
+      "common_name": "Sandhill Crane (pratensis)",
+      "lvl": "sancra",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and state_province = \"CA-ON\" group_by: lvl is species.species_level_code, species_code, species.common_name aggregate: n is count() order_by: lvl, species_code limit: 200 }",
+    "shows": "Ontario's 119 codes reduce to 104 full species: 7 are sp., slash or hybrid entries and 8 are extra forms of species already counted.",
+    "rows": [
+     {
+      "lvl": "ambduc",
+      "species_code": "ambduc",
+      "common_name": "American Black Duck",
+      "n": 10
+     },
+     {
+      "lvl": "amecro",
+      "species_code": "amecro",
+      "common_name": "American Crow",
+      "n": 3325
+     },
+     {
+      "lvl": "amegfi",
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "n": 13428
+     },
+     {
+      "lvl": "amekes",
+      "species_code": "amekes",
+      "common_name": "American Kestrel",
+      "n": 13
+     },
+     {
+      "lvl": "amerob",
+      "species_code": "amerob",
+      "common_name": "American Robin",
+      "n": 4566
+     },
+     {
+      "lvl": "amtspa",
+      "species_code": "amtspa",
+      "common_name": "American Tree Sparrow",
+      "n": 3288
+     },
+     {
+      "lvl": "baleag",
+      "species_code": "baleag",
+      "common_name": "Bald Eagle",
+      "n": 35
+     },
+     {
+      "lvl": "balori",
+      "species_code": "balori",
+      "common_name": "Baltimore Oriole",
+      "n": 1
+     },
+     {
+      "lvl": "bkbmag1",
+      "species_code": "bkbmag1",
+      "common_name": "Black-billed Magpie",
+      "n": 50
+     },
+     {
+      "lvl": "bkcchi",
+      "species_code": "bkcchi",
+      "common_name": "Black-capped Chickadee",
+      "n": 16943
+     },
+     {
+      "lvl": "blujay",
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "n": 13651
+     },
+     {
+      "lvl": "bnhcow",
+      "species_code": "bnhcow",
+      "common_name": "Brown-headed Cowbird",
+      "n": 1414
+     },
+     {
+      "lvl": "bohwax",
+      "species_code": "bohwax",
+      "common_name": "Bohemian Waxwing",
+      "n": 84
+     },
+     {
+      "lvl": "borchi2",
+      "species_code": "borchi2",
+      "common_name": "Boreal Chickadee",
+      "n": 87
+     },
+     {
+      "lvl": "brdowl",
+      "species_code": "brdowl",
+      "common_name": "Barred Owl",
+      "n": 21
+     },
+     {
+      "lvl": "brncre",
+      "species_code": "brncre",
+      "common_name": "Brown Creeper",
+      "n": 288
+     },
+     {
+      "lvl": "brnthr",
+      "species_code": "brnthr",
+      "common_name": "Brown Thrasher",
+      "n": 4
+     },
+     {
+      "lvl": "buffle",
+      "species_code": "buffle",
+      "common_name": "Bufflehead",
+      "n": 10
+     },
+     {
+      "lvl": "buhvir",
+      "species_code": "buhvir",
+      "common_name": "Blue-headed Vireo",
+      "n": 1
+     },
+     {
+      "lvl": "cangoo",
+      "species_code": "cangoo",
+      "common_name": "Canada Goose",
+      "n": 164
+     },
+     {
+      "lvl": "carwre",
+      "species_code": "carwre",
+      "common_name": "Carolina Wren",
+      "n": 593
+     },
+     {
+      "lvl": "cedwax",
+      "species_code": "cedwax",
+      "common_name": "Cedar Waxwing",
+      "n": 254
+     },
+     {
+      "lvl": "chispa",
+      "species_code": "chispa",
+      "common_name": "Chipping Sparrow",
+      "n": 635
+     },
+     {
+      "lvl": "comgol",
+      "species_code": "comgol",
+      "common_name": "Common Goldeneye",
+      "n": 7
+     },
+     {
+      "lvl": "comgra",
+      "species_code": "comgra",
+      "common_name": "Common Grackle",
+      "n": 3784
+     },
+     {
+      "lvl": "comloo",
+      "species_code": "comloo",
+      "common_name": "Common Loon",
+      "n": 1
+     },
+     {
+      "lvl": "commer",
+      "species_code": "commer",
+      "common_name": "Common Merganser",
+      "n": 20
+     },
+     {
+      "lvl": "comrav",
+      "species_code": "comrav",
+      "common_name": "Common Raven",
+      "n": 558
+     },
+     {
+      "lvl": "comred",
+      "species_code": "comred",
+      "common_name": "Common Redpoll",
+      "n": 771
+     },
+     {
+      "lvl": "coohaw",
+      "species_code": "coohaw",
+      "common_name": "Cooper's Hawk",
+      "n": 984
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "n": 15838
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "n": 156
+     },
+     {
+      "lvl": "dickci",
+      "species_code": "dickci",
+      "common_name": "Dickcissel",
+      "n": 8
+     },
+     {
+      "lvl": "dowwoo",
+      "species_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "n": 13390
+     },
+     {
+      "lvl": "easblu",
+      "species_code": "easblu",
+      "common_name": "Eastern Bluebird",
+      "n": 82
+     },
+     {
+      "lvl": "easowl1",
+      "species_code": "easowl1",
+      "common_name": "Eastern Screech-Owl",
+      "n": 48
+     },
+     {
+      "lvl": "easpho",
+      "species_code": "easpho",
+      "common_name": "Eastern Phoebe",
+      "n": 3
+     },
+     {
+      "lvl": "eastow",
+      "species_code": "eastow",
+      "common_name": "Eastern Towhee",
+      "n": 22
+     },
+     {
+      "lvl": "eastow",
+      "species_code": "eastow1",
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "n": 1
+     },
+     {
+      "lvl": "eursta",
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "n": 5146
+     },
+     {
+      "lvl": "evegro",
+      "species_code": "evegro",
+      "common_name": "Evening Grosbeak",
+      "n": 511
+     },
+     {
+      "lvl": "fiespa",
+      "species_code": "fiespa",
+      "common_name": "Field Sparrow",
+      "n": 1
+     },
+     {
+      "lvl": "foxspa",
+      "species_code": "foxspa",
+      "common_name": "Fox Sparrow",
+      "n": 159
+     },
+     {
+      "lvl": "gnwtea",
+      "species_code": "gnwtea",
+      "common_name": "Green-winged Teal",
+      "n": 2
+     },
+     {
+      "lvl": "gockin",
+      "species_code": "gockin",
+      "common_name": "Golden-crowned Kinglet",
+      "n": 6
+     },
+     {
+      "lvl": "grbher3",
+      "species_code": "grbher3",
+      "common_name": "Great Blue Heron",
+      "n": 15
+     },
+     {
+      "lvl": "grhowl",
+      "species_code": "grhowl",
+      "common_name": "Great Horned Owl",
+      "n": 5
+     },
+     {
+      "lvl": "grycat",
+      "species_code": "grycat",
+      "common_name": "Gray Catbird",
+      "n": 5
+     },
+     {
+      "lvl": "gryjay",
+      "species_code": "gryjay",
+      "common_name": "Canada Jay",
+      "n": 329
+     },
+     {
+      "lvl": "grypar",
+      "species_code": "grypar",
+      "common_name": "Gray Partridge",
+      "n": 1
+     },
+     {
+      "lvl": "haiwoo",
+      "species_code": "haiwoo",
+      "common_name": "Hairy Woodpecker",
+      "n": 7372
+     },
+     {
+      "lvl": "hergul",
+      "species_code": "hergul",
+      "common_name": "Herring Gull",
+      "n": 31
+     },
+     {
+      "lvl": "herthr",
+      "species_code": "herthr",
+      "common_name": "Hermit Thrush",
+      "n": 6
+     },
+     {
+      "lvl": "hoared",
+      "species_code": "hoared",
+      "common_name": "Hoary Redpoll",
+      "n": 66
+     },
+     {
+      "lvl": "houfin",
+      "species_code": "houfin",
+      "common_name": "House Finch",
+      "n": 7735
+     },
+     {
+      "lvl": "houspa",
+      "species_code": "houspa",
+      "common_name": "House Sparrow",
+      "n": 7663
+     },
+     {
+      "lvl": "indbun",
+      "species_code": "indbun",
+      "common_name": "Indigo Bunting",
+      "n": 5
+     },
+     {
+      "lvl": "killde",
+      "species_code": "killde",
+      "common_name": "Killdeer",
+      "n": 16
+     },
+     {
+      "lvl": "larspa",
+      "species_code": "larspa",
+      "common_name": "Lark Sparrow",
+      "n": 1
+     },
+     {
+      "lvl": "mallar3",
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "n": 33
+     },
+     {
+      "lvl": "mallar3",
+      "species_code": "mallar3",
+      "common_name": "Mallard",
+      "n": 250
+     },
+     {
+      "lvl": "merlin",
+      "species_code": "merlin",
+      "common_name": "Merlin",
+      "n": 4
+     },
+     {
+      "lvl": "merlin",
+      "species_code": "pramer1",
+      "common_name": "Merlin (Prairie)",
+      "n": 1
+     },
+     {
+      "lvl": "moudov",
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "n": 13310
+     },
+     {
+      "lvl": "norcar",
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "n": 13355
+     },
+     {
+      "lvl": "norfli",
+      "species_code": "norfli",
+      "common_name": "Northern Flicker",
+      "n": 526
+     },
+     {
+      "lvl": "norfli",
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "n": 13
+     },
+     {
+      "lvl": "norgos",
+      "species_code": "norgos",
+      "common_name": "American Goshawk",
+      "n": 1
+     },
+     {
+      "lvl": "norhar2",
+      "species_code": "norhar2",
+      "common_name": "Northern Harrier",
+      "n": 5
+     },
+     {
+      "lvl": "normoc",
+      "species_code": "normoc",
+      "common_name": "Northern Mockingbird",
+      "n": 19
+     },
+     {
+      "lvl": "norshr4",
+      "species_code": "norshr4",
+      "common_name": "Northern Shrike",
+      "n": 49
+     },
+     {
+      "lvl": "pilwoo",
+      "species_code": "pilwoo",
+      "common_name": "Pileated Woodpecker",
+      "n": 836
+     },
+     {
+      "lvl": "pingro",
+      "species_code": "pingro",
+      "common_name": "Pine Grosbeak",
+      "n": 542
+     },
+     {
+      "lvl": "pinsis",
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "n": 1480
+     },
+     {
+      "lvl": "pinwar",
+      "species_code": "pinwar",
+      "common_name": "Pine Warbler",
+      "n": 3
+     },
+     {
+      "lvl": "purfin",
+      "species_code": "purfin",
+      "common_name": "Purple Finch",
+      "n": 2121
+     },
+     {
+      "lvl": "rebmer",
+      "species_code": "rebmer",
+      "common_name": "Red-breasted Merganser",
+      "n": 1
+     },
+     {
+      "lvl": "rebnut",
+      "species_code": "rebnut",
+      "common_name": "Red-breasted Nuthatch",
+      "n": 4795
+     },
+     {
+      "lvl": "rebwoo",
+      "species_code": "rebwoo",
+      "common_name": "Red-bellied Woodpecker",
+      "n": 5015
+     },
+     {
+      "lvl": "redcro",
+      "species_code": "redcro",
+      "common_name": "Red Crossbill",
+      "n": 22
+     },
+     {
+      "lvl": "reshaw",
+      "species_code": "reshaw5",
+      "common_name": "Red-shouldered Hawk (lineatus Group)",
+      "n": 2
+     },
+     {
+      "lvl": "rethaw",
+      "species_code": "erthaw1",
+      "common_name": "Red-tailed Hawk (borealis)",
+      "n": 18
+     },
+     {
+      "lvl": "rethaw",
+      "species_code": "rethaw",
+      "common_name": "Red-tailed Hawk",
+      "n": 144
+     },
+     {
+      "lvl": "rewbla",
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "n": 3514
+     },
+     {
+      "lvl": "rewbla",
+      "species_code": "rewbla1",
+      "common_name": "Red-winged Blackbird (Red-winged)",
+      "n": 7
+     },
+     {
+      "lvl": "ribgul",
+      "species_code": "ribgul",
+      "common_name": "Ring-billed Gull",
+      "n": 14
+     },
+     {
+      "lvl": "robgro",
+      "species_code": "robgro",
+      "common_name": "Rose-breasted Grosbeak",
+      "n": 61
+     },
+     {
+      "lvl": "rocpig",
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "n": 1325
+     },
+     {
+      "lvl": "rolhaw",
+      "species_code": "rolhaw",
+      "common_name": "Rough-legged Hawk",
+      "n": 1
+     },
+     {
+      "lvl": "rthhum",
+      "species_code": "rthhum",
+      "common_name": "Ruby-throated Hummingbird",
+      "n": 5
+     },
+     {
+      "lvl": "ruckin",
+      "species_code": "ruckin",
+      "common_name": "Ruby-crowned Kinglet",
+      "n": 1
+     },
+     {
+      "lvl": "rufgro",
+      "species_code": "rufgro",
+      "common_name": "Ruffed Grouse",
+      "n": 323
+     },
+     {
+      "lvl": "rusbla",
+      "species_code": "rusbla",
+      "common_name": "Rusty Blackbird",
+      "n": 18
+     },
+     {
+      "lvl": "shshaw",
+      "species_code": "shshaw",
+      "common_name": "Sharp-shinned Hawk",
+      "n": 352
+     },
+     {
+      "lvl": "shtgro",
+      "species_code": "shtgro",
+      "common_name": "Sharp-tailed Grouse",
+      "n": 5
+     },
+     {
+      "lvl": "snobun",
+      "species_code": "snobun",
+      "common_name": "Snow Bunting",
+      "n": 34
+     },
+     {
+      "lvl": "sonspa",
+      "species_code": "sonspa",
+      "common_name": "Song Sparrow",
+      "n": 1733
+     },
+     {
+      "lvl": "sprgro",
+      "species_code": "sprgro",
+      "common_name": "Spruce Grouse",
+      "n": 1
+     },
+     {
+      "lvl": "treswa",
+      "species_code": "treswa",
+      "common_name": "Tree Swallow",
+      "n": 34
+     },
+     {
+      "lvl": "tuftit",
+      "species_code": "tuftit",
+      "common_name": "Tufted Titmouse",
+      "n": 240
+     },
+     {
+      "lvl": "turvul",
+      "species_code": "turvul",
+      "common_name": "Turkey Vulture",
+      "n": 42
+     },
+     {
+      "lvl": "varthr",
+      "species_code": "varthr",
+      "common_name": "Varied Thrush",
+      "n": 1
+     },
+     {
+      "lvl": "vesspa",
+      "species_code": "vesspa",
+      "common_name": "Vesper Sparrow",
+      "n": 1
+     },
+     {
+      "lvl": "whbnut",
+      "species_code": "whbnut",
+      "common_name": "White-breasted Nuthatch",
+      "n": 7738
+     },
+     {
+      "lvl": "whcspa",
+      "species_code": "whcspa",
+      "common_name": "White-crowned Sparrow",
+      "n": 389
+     },
+     {
+      "lvl": "whtspa",
+      "species_code": "whtspa",
+      "common_name": "White-throated Sparrow",
+      "n": 1474
+     },
+     {
+      "lvl": "wiltur",
+      "species_code": "wiltur",
+      "common_name": "Wild Turkey",
+      "n": 573
+     },
+     {
+      "lvl": "winwre3",
+      "species_code": "winwre3",
+      "common_name": "Winter Wren",
+      "n": 1
+     },
+     {
+      "lvl": "wooduc",
+      "species_code": "wooduc",
+      "common_name": "Wood Duck",
+      "n": 13
+     },
+     {
+      "lvl": "yebsap",
+      "species_code": "yebsap",
+      "common_name": "Yellow-bellied Sapsucker",
+      "n": 37
+     },
+     {
+      "lvl": "yerwar",
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "n": 18
+     },
+     {
+      "lvl": "yerwar",
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "n": 1
+     },
+     {
+      "lvl": null,
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "n": 17
+     },
+     {
+      "lvl": null,
+      "species_code": "blackb",
+      "common_name": "blackbird sp.",
+      "n": 1
+     },
+     {
+      "lvl": null,
+      "species_code": "dove1",
+      "common_name": "pigeon/dove sp.",
+      "n": 2
+     },
+     {
+      "lvl": null,
+      "species_code": "norhar",
+      "common_name": "Hen/Northern Harrier",
+      "n": 1
+     },
+     {
+      "lvl": null,
+      "species_code": "redpol",
+      "common_name": "Common/Hoary Redpoll",
+      "n": 1
+     },
+     {
+      "lvl": null,
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "n": 4
+     },
+     {
+      "lvl": null,
+      "species_code": "y00600",
+      "common_name": "Mallard/American Black Duck",
+      "n": 7
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and state_province = \"US-NM\" group_by: lvl is species.species_level_code, species_code, species.common_name aggregate: n is count() order_by: lvl, species_code limit: 200 }",
+    "shows": "New Mexico's 111 codes reduce to 103 full species, with only two uncounted sp. entries, so it stays below Ontario.",
+    "rows": [
+     {
+      "lvl": "acowoo",
+      "species_code": "acowoo",
+      "common_name": "Acorn Woodpecker",
+      "n": 114
+     },
+     {
+      "lvl": "amecro",
+      "species_code": "amecro",
+      "common_name": "American Crow",
+      "n": 346
+     },
+     {
+      "lvl": "amegfi",
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "n": 184
+     },
+     {
+      "lvl": "amekes",
+      "species_code": "amekes",
+      "common_name": "American Kestrel",
+      "n": 6
+     },
+     {
+      "lvl": "amerob",
+      "species_code": "amerob",
+      "common_name": "American Robin",
+      "n": 576
+     },
+     {
+      "lvl": "amtspa",
+      "species_code": "amtspa",
+      "common_name": "American Tree Sparrow",
+      "n": 1
+     },
+     {
+      "lvl": "barswa",
+      "species_code": "barswa",
+      "common_name": "Barn Swallow",
+      "n": 1
+     },
+     {
+      "lvl": "bewwre",
+      "species_code": "bewwre",
+      "common_name": "Bewick's Wren",
+      "n": 203
+     },
+     {
+      "lvl": "bkbmag1",
+      "species_code": "bkbmag1",
+      "common_name": "Black-billed Magpie",
+      "n": 208
+     },
+     {
+      "lvl": "bkcchi",
+      "species_code": "bkcchi",
+      "common_name": "Black-capped Chickadee",
+      "n": 128
+     },
+     {
+      "lvl": "bkchum",
+      "species_code": "bkchum",
+      "common_name": "Black-chinned Hummingbird",
+      "n": 88
+     },
+     {
+      "lvl": "bktspa",
+      "species_code": "bktspa",
+      "common_name": "Black-throated Sparrow",
+      "n": 44
+     },
+     {
+      "lvl": "blujay",
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "n": 2
+     },
+     {
+      "lvl": "bnhcow",
+      "species_code": "bnhcow",
+      "common_name": "Brown-headed Cowbird",
+      "n": 8
+     },
+     {
+      "lvl": "brebla",
+      "species_code": "brebla",
+      "common_name": "Brewer's Blackbird",
+      "n": 6
+     },
+     {
+      "lvl": "britit",
+      "species_code": "britit",
+      "common_name": "Bridled Titmouse",
+      "n": 51
+     },
+     {
+      "lvl": "brncre",
+      "species_code": "brncre",
+      "common_name": "Brown Creeper",
+      "n": 23
+     },
+     {
+      "lvl": "brthum",
+      "species_code": "brthum",
+      "common_name": "Broad-tailed Hummingbird",
+      "n": 36
+     },
+     {
+      "lvl": "bushti",
+      "species_code": "bushti",
+      "common_name": "Bushtit",
+      "n": 625
+     },
+     {
+      "lvl": "cacwre",
+      "species_code": "cacwre",
+      "common_name": "Cactus Wren",
+      "n": 14
+     },
+     {
+      "lvl": "cantow",
+      "species_code": "cantow",
+      "common_name": "Canyon Towhee",
+      "n": 728
+     },
+     {
+      "lvl": "canwre",
+      "species_code": "canwre",
+      "common_name": "Canyon Wren",
+      "n": 2
+     },
+     {
+      "lvl": "casfin",
+      "species_code": "casfin",
+      "common_name": "Cassin's Finch",
+      "n": 406
+     },
+     {
+      "lvl": "cedwax",
+      "species_code": "cedwax",
+      "common_name": "Cedar Waxwing",
+      "n": 19
+     },
+     {
+      "lvl": "chirav",
+      "species_code": "chirav",
+      "common_name": "Chihuahuan Raven",
+      "n": 10
+     },
+     {
+      "lvl": "chispa",
+      "species_code": "chispa",
+      "common_name": "Chipping Sparrow",
+      "n": 99
+     },
+     {
+      "lvl": "clanut",
+      "species_code": "clanut",
+      "common_name": "Clark's Nutcracker",
+      "n": 7
+     },
+     {
+      "lvl": "comgra",
+      "species_code": "comgra",
+      "common_name": "Common Grackle",
+      "n": 1
+     },
+     {
+      "lvl": "comrav",
+      "species_code": "comrav",
+      "common_name": "Common Raven",
+      "n": 220
+     },
+     {
+      "lvl": "coohaw",
+      "species_code": "coohaw",
+      "common_name": "Cooper's Hawk",
+      "n": 125
+     },
+     {
+      "lvl": "crithr",
+      "species_code": "crithr",
+      "common_name": "Crissal Thrasher",
+      "n": 8
+     },
+     {
+      "lvl": "cubthr",
+      "species_code": "cubthr",
+      "common_name": "Curve-billed Thrasher",
+      "n": 555
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "n": 1250
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "n": 62
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "n": 65
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "n": 61
+     },
+     {
+      "lvl": "daejun",
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "n": 40
+     },
+     {
+      "lvl": "dowwoo",
+      "species_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "n": 198
+     },
+     {
+      "lvl": "eucdov",
+      "species_code": "eucdov",
+      "common_name": "Eurasian Collared-Dove",
+      "n": 439
+     },
+     {
+      "lvl": "eursta",
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "n": 175
+     },
+     {
+      "lvl": "evegro",
+      "species_code": "evegro",
+      "common_name": "Evening Grosbeak",
+      "n": 156
+     },
+     {
+      "lvl": "foxspa",
+      "species_code": "foxspa",
+      "common_name": "Fox Sparrow",
+      "n": 4
+     },
+     {
+      "lvl": "gamqua",
+      "species_code": "gamqua",
+      "common_name": "Gambel's Quail",
+      "n": 152
+     },
+     {
+      "lvl": "gnttow",
+      "species_code": "gnttow",
+      "common_name": "Green-tailed Towhee",
+      "n": 23
+     },
+     {
+      "lvl": "grbher3",
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "n": 1
+     },
+     {
+      "lvl": "greroa",
+      "species_code": "greroa",
+      "common_name": "Greater Roadrunner",
+      "n": 92
+     },
+     {
+      "lvl": "grhowl",
+      "species_code": "grhowl",
+      "common_name": "Great Horned Owl",
+      "n": 1
+     },
+     {
+      "lvl": "grtgra",
+      "species_code": "grtgra",
+      "common_name": "Great-tailed Grackle",
+      "n": 47
+     },
+     {
+      "lvl": "grycat",
+      "species_code": "grycat",
+      "common_name": "Gray Catbird",
+      "n": 1
+     },
+     {
+      "lvl": "gryjay",
+      "species_code": "gryjay",
+      "common_name": "Canada Jay",
+      "n": 6
+     },
+     {
+      "lvl": "haiwoo",
+      "species_code": "haiwoo",
+      "common_name": "Hairy Woodpecker",
+      "n": 226
+     },
+     {
+      "lvl": "harspa",
+      "species_code": "harspa",
+      "common_name": "Harris's Sparrow",
+      "n": 2
+     },
+     {
+      "lvl": "herthr",
+      "species_code": "herthr",
+      "common_name": "Hermit Thrush",
+      "n": 23
+     },
+     {
+      "lvl": "houfin",
+      "species_code": "houfin",
+      "common_name": "House Finch",
+      "n": 1566
+     },
+     {
+      "lvl": "houspa",
+      "species_code": "houspa",
+      "common_name": "House Sparrow",
+      "n": 632
+     },
+     {
+      "lvl": "houwre",
+      "species_code": "houwre",
+      "common_name": "House Wren",
+      "n": 2
+     },
+     {
+      "lvl": "incdov",
+      "species_code": "incdov",
+      "common_name": "Inca Dove",
+      "n": 33
+     },
+     {
+      "lvl": "juntit1",
+      "species_code": "juntit1",
+      "common_name": "Juniper Titmouse",
+      "n": 188
+     },
+     {
+      "lvl": "labwoo",
+      "species_code": "labwoo",
+      "common_name": "Ladder-backed Woodpecker",
+      "n": 486
+     },
+     {
+      "lvl": "lesgol",
+      "species_code": "lesgol",
+      "common_name": "Lesser Goldfinch",
+      "n": 513
+     },
+     {
+      "lvl": "lewwoo",
+      "species_code": "lewwoo",
+      "common_name": "Lewis's Woodpecker",
+      "n": 15
+     },
+     {
+      "lvl": "linspa",
+      "species_code": "linspa",
+      "common_name": "Lincoln's Sparrow",
+      "n": 15
+     },
+     {
+      "lvl": "logshr",
+      "species_code": "logshr",
+      "common_name": "Loggerhead Shrike",
+      "n": 1
+     },
+     {
+      "lvl": "mallar3",
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "n": 2
+     },
+     {
+      "lvl": "mexjay4",
+      "species_code": "mexjay4",
+      "common_name": "Mexican Jay",
+      "n": 1
+     },
+     {
+      "lvl": "moublu",
+      "species_code": "moublu",
+      "common_name": "Mountain Bluebird",
+      "n": 55
+     },
+     {
+      "lvl": "mouchi",
+      "species_code": "mouchi",
+      "common_name": "Mountain Chickadee",
+      "n": 655
+     },
+     {
+      "lvl": "moudov",
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "n": 358
+     },
+     {
+      "lvl": "norfli",
+      "species_code": "norfli",
+      "common_name": "Northern Flicker",
+      "n": 555
+     },
+     {
+      "lvl": "norfli",
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "n": 22
+     },
+     {
+      "lvl": "norhar2",
+      "species_code": "norhar2",
+      "common_name": "Northern Harrier",
+      "n": 1
+     },
+     {
+      "lvl": "normoc",
+      "species_code": "normoc",
+      "common_name": "Northern Mockingbird",
+      "n": 31
+     },
+     {
+      "lvl": "orcwar",
+      "species_code": "orcwar",
+      "common_name": "Orange-crowned Warbler",
+      "n": 3
+     },
+     {
+      "lvl": "phaino",
+      "species_code": "phaino",
+      "common_name": "Phainopepla",
+      "n": 17
+     },
+     {
+      "lvl": "pinjay",
+      "species_code": "pinjay",
+      "common_name": "Pinyon Jay",
+      "n": 92
+     },
+     {
+      "lvl": "pinsis",
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "n": 551
+     },
+     {
+      "lvl": "purfin",
+      "species_code": "purfin",
+      "common_name": "Purple Finch",
+      "n": 6
+     },
+     {
+      "lvl": "pygnut",
+      "species_code": "pygnut",
+      "common_name": "Pygmy Nuthatch",
+      "n": 98
+     },
+     {
+      "lvl": "pyrrhu",
+      "species_code": "pyrrhu",
+      "common_name": "Pyrrhuloxia",
+      "n": 25
+     },
+     {
+      "lvl": "rebnut",
+      "species_code": "rebnut",
+      "common_name": "Red-breasted Nuthatch",
+      "n": 121
+     },
+     {
+      "lvl": "redcro",
+      "species_code": "redcro",
+      "common_name": "Red Crossbill",
+      "n": 1
+     },
+     {
+      "lvl": "rensap",
+      "species_code": "rensap",
+      "common_name": "Red-naped Sapsucker",
+      "n": 19
+     },
+     {
+      "lvl": "rethaw",
+      "species_code": "rethaw",
+      "common_name": "Red-tailed Hawk",
+      "n": 15
+     },
+     {
+      "lvl": "rewbla",
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "n": 232
+     },
+     {
+      "lvl": "rocpig",
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "n": 262
+     },
+     {
+      "lvl": "rocwre",
+      "species_code": "rocwre",
+      "common_name": "Rock Wren",
+      "n": 2
+     },
+     {
+      "lvl": "ruckin",
+      "species_code": "ruckin",
+      "common_name": "Ruby-crowned Kinglet",
+      "n": 68
+     },
+     {
+      "lvl": "rucspa",
+      "species_code": "rucspa",
+      "common_name": "Rufous-crowned Sparrow",
+      "n": 3
+     },
+     {
+      "lvl": "sagthr",
+      "species_code": "sagthr",
+      "common_name": "Sage Thrasher",
+      "n": 8
+     },
+     {
+      "lvl": "sancra",
+      "species_code": "sancra",
+      "common_name": "Sandhill Crane",
+      "n": 7
+     },
+     {
+      "lvl": "saypho",
+      "species_code": "saypho",
+      "common_name": "Say's Phoebe",
+      "n": 54
+     },
+     {
+      "lvl": "scaqua",
+      "species_code": "scaqua",
+      "common_name": "Scaled Quail",
+      "n": 120
+     },
+     {
+      "lvl": "shshaw",
+      "species_code": "shshaw",
+      "common_name": "Sharp-shinned Hawk",
+      "n": 38
+     },
+     {
+      "lvl": "sonspa",
+      "species_code": "sonspa",
+      "common_name": "Song Sparrow",
+      "n": 38
+     },
+     {
+      "lvl": "spotow",
+      "species_code": "spotow",
+      "common_name": "Spotted Towhee",
+      "n": 972
+     },
+     {
+      "lvl": "stejay",
+      "species_code": "stejay",
+      "common_name": "Steller's Jay",
+      "n": 118
+     },
+     {
+      "lvl": "towsol",
+      "species_code": "towsol",
+      "common_name": "Townsend's Solitaire",
+      "n": 58
+     },
+     {
+      "lvl": "verdin",
+      "species_code": "verdin",
+      "common_name": "Verdin",
+      "n": 15
+     },
+     {
+      "lvl": "wesblu",
+      "species_code": "wesblu",
+      "common_name": "Western Bluebird",
+      "n": 220
+     },
+     {
+      "lvl": "wesmea",
+      "species_code": "wesmea",
+      "common_name": "Western Meadowlark",
+      "n": 10
+     },
+     {
+      "lvl": "wesowl1",
+      "species_code": "wesowl1",
+      "common_name": "Western Screech-Owl",
+      "n": 12
+     },
+     {
+      "lvl": "whbnut",
+      "species_code": "whbnut",
+      "common_name": "White-breasted Nuthatch",
+      "n": 352
+     },
+     {
+      "lvl": "whcspa",
+      "species_code": "whcspa",
+      "common_name": "White-crowned Sparrow",
+      "n": 730
+     },
+     {
+      "lvl": "whtspa",
+      "species_code": "whtspa",
+      "common_name": "White-throated Sparrow",
+      "n": 41
+     },
+     {
+      "lvl": "whwdov",
+      "species_code": "whwdov",
+      "common_name": "White-winged Dove",
+      "n": 859
+     },
+     {
+      "lvl": "wilsap",
+      "species_code": "wilsap",
+      "common_name": "Williamson's Sapsucker",
+      "n": 22
+     },
+     {
+      "lvl": "wooscj2",
+      "species_code": "wooscj2",
+      "common_name": "Woodhouse's Scrub-Jay",
+      "n": 838
+     },
+     {
+      "lvl": "yerwar",
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "n": 16
+     },
+     {
+      "lvl": "yerwar",
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "n": 164
+     },
+     {
+      "lvl": null,
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "n": 2
+     },
+     {
+      "lvl": null,
+      "species_code": "rosfin",
+      "common_name": "rosy-finch sp.",
+      "n": 3
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: country, state_province aggregate: n is count(), species_richness order_by: country, state_province limit: 100 }",
+    "shows": "All state codes in the season are listed: the only ones outside US and CA are PM- (19) and XX- (36), and no other state or province reaches 104.",
+    "rows": [
+     {
+      "country": "CA",
+      "state_province": "CA-AB",
+      "n": 16263,
+      "species_richness": 65
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-BC",
+      "n": 45747,
+      "species_richness": 96
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-MB",
+      "n": 12258,
+      "species_richness": 68
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NB",
+      "n": 6799,
+      "species_richness": 64
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NL",
+      "n": 2017,
+      "species_richness": 34
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NS",
+      "n": 12374,
+      "species_richness": 69
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-NT",
+      "n": 171,
+      "species_richness": 16
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-ON",
+      "n": 184147,
+      "species_richness": 104
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-PE",
+      "n": 1894,
+      "species_richness": 33
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-QC",
+      "n": 36676,
+      "species_richness": 69
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-SK",
+      "n": 5501,
+      "species_richness": 51
+     },
+     {
+      "country": "CA",
+      "state_province": "CA-YT",
+      "n": 1212,
+      "species_richness": 26
+     },
+     {
+      "country": "PM",
+      "state_province": "PM-",
+      "n": 157,
+      "species_richness": 19
+     },
+     {
+      "country": "US",
+      "state_province": "US-AK",
+      "n": 5546,
+      "species_richness": 43
+     },
+     {
+      "country": "US",
+      "state_province": "US-AL",
+      "n": 14644,
+      "species_richness": 84
+     },
+     {
+      "country": "US",
+      "state_province": "US-AR",
+      "n": 9927,
+      "species_richness": 74
+     },
+     {
+      "country": "US",
+      "state_province": "US-AZ",
+      "n": 24449,
+      "species_richness": 110
+     },
+     {
+      "country": "US",
+      "state_province": "US-CA",
+      "n": 99320,
+      "species_richness": 134
+     },
+     {
+      "country": "US",
+      "state_province": "US-CO",
+      "n": 59665,
+      "species_richness": 92
+     },
+     {
+      "country": "US",
+      "state_province": "US-CT",
+      "n": 57861,
+      "species_richness": 76
+     },
+     {
+      "country": "US",
+      "state_province": "US-DC",
+      "n": 2332,
+      "species_richness": 48
+     },
+     {
+      "country": "US",
+      "state_province": "US-DE",
+      "n": 10946,
+      "species_richness": 68
+     },
+     {
+      "country": "US",
+      "state_province": "US-FL",
+      "n": 44347,
+      "species_richness": 112
+     },
+     {
+      "country": "US",
+      "state_province": "US-GA",
+      "n": 45803,
+      "species_richness": 93
+     },
+     {
+      "country": "US",
+      "state_province": "US-HI",
+      "n": 275,
+      "species_richness": 14
+     },
+     {
+      "country": "US",
+      "state_province": "US-IA",
+      "n": 15312,
+      "species_richness": 60
+     },
+     {
+      "country": "US",
+      "state_province": "US-ID",
+      "n": 10204,
+      "species_richness": 68
+     },
+     {
+      "country": "US",
+      "state_province": "US-IL",
+      "n": 59498,
+      "species_richness": 71
+     },
+     {
+      "country": "US",
+      "state_province": "US-IN",
+      "n": 45721,
+      "species_richness": 77
+     },
+     {
+      "country": "US",
+      "state_province": "US-KS",
+      "n": 14611,
+      "species_richness": 71
+     },
+     {
+      "country": "US",
+      "state_province": "US-KY",
+      "n": 17008,
+      "species_richness": 70
+     },
+     {
+      "country": "US",
+      "state_province": "US-LA",
+      "n": 4533,
+      "species_richness": 74
+     },
+     {
+      "country": "US",
+      "state_province": "US-MA",
+      "n": 101044,
+      "species_richness": 80
+     },
+     {
+      "country": "US",
+      "state_province": "US-MD",
+      "n": 70773,
+      "species_richness": 78
+     },
+     {
+      "country": "US",
+      "state_province": "US-ME",
+      "n": 44991,
+      "species_richness": 68
+     },
+     {
+      "country": "US",
+      "state_province": "US-MI",
+      "n": 87474,
+      "species_richness": 75
+     },
+     {
+      "country": "US",
+      "state_province": "US-MN",
+      "n": 65304,
+      "species_richness": 66
+     },
+     {
+      "country": "US",
+      "state_province": "US-MO",
+      "n": 39874,
+      "species_richness": 74
+     },
+     {
+      "country": "US",
+      "state_province": "US-MS",
+      "n": 3738,
+      "species_richness": 66
+     },
+     {
+      "country": "US",
+      "state_province": "US-MT",
+      "n": 10501,
+      "species_richness": 65
+     },
+     {
+      "country": "US",
+      "state_province": "US-NC",
+      "n": 86836,
+      "species_richness": 100
+     },
+     {
+      "country": "US",
+      "state_province": "US-ND",
+      "n": 1662,
+      "species_richness": 40
+     },
+     {
+      "country": "US",
+      "state_province": "US-NE",
+      "n": 8882,
+      "species_richness": 53
+     },
+     {
+      "country": "US",
+      "state_province": "US-NH",
+      "n": 26436,
+      "species_richness": 66
+     },
+     {
+      "country": "US",
+      "state_province": "US-NJ",
+      "n": 67944,
+      "species_richness": 83
+     },
+     {
+      "country": "US",
+      "state_province": "US-NM",
+      "n": 19211,
+      "species_richness": 103
+     },
+     {
+      "country": "US",
+      "state_province": "US-NV",
+      "n": 4292,
+      "species_richness": 61
+     },
+     {
+      "country": "US",
+      "state_province": "US-NY",
+      "n": 205459,
+      "species_richness": 88
+     },
+     {
+      "country": "US",
+      "state_province": "US-OH",
+      "n": 107956,
+      "species_richness": 74
+     },
+     {
+      "country": "US",
+      "state_province": "US-OK",
+      "n": 5293,
+      "species_richness": 75
+     },
+     {
+      "country": "US",
+      "state_province": "US-OR",
+      "n": 66803,
+      "species_richness": 88
+     },
+     {
+      "country": "US",
+      "state_province": "US-PA",
+      "n": 157780,
+      "species_richness": 83
+     },
+     {
+      "country": "US",
+      "state_province": "US-RI",
+      "n": 9035,
+      "species_richness": 56
+     },
+     {
+      "country": "US",
+      "state_province": "US-SC",
+      "n": 30276,
+      "species_richness": 95
+     },
+     {
+      "country": "US",
+      "state_province": "US-SD",
+      "n": 4289,
+      "species_richness": 48
+     },
+     {
+      "country": "US",
+      "state_province": "US-TN",
+      "n": 37019,
+      "species_richness": 82
+     },
+     {
+      "country": "US",
+      "state_province": "US-TX",
+      "n": 84030,
+      "species_richness": 143
+     },
+     {
+      "country": "US",
+      "state_province": "US-UT",
+      "n": 7333,
+      "species_richness": 52
+     },
+     {
+      "country": "US",
+      "state_province": "US-VA",
+      "n": 161189,
+      "species_richness": 92
+     },
+     {
+      "country": "US",
+      "state_province": "US-VT",
+      "n": 21695,
+      "species_richness": 61
+     },
+     {
+      "country": "US",
+      "state_province": "US-WA",
+      "n": 79674,
+      "species_richness": 86
+     },
+     {
+      "country": "US",
+      "state_province": "US-WI",
+      "n": 65757,
+      "species_richness": 73
+     },
+     {
+      "country": "US",
+      "state_province": "US-WV",
+      "n": 12944,
+      "species_richness": 71
+     },
+     {
+      "country": "US",
+      "state_province": "US-WY",
+      "n": 2842,
+      "species_richness": 50
+     },
+     {
+      "country": "XX",
+      "state_province": "XX-",
+      "n": 812,
+      "species_richness": 36
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#@ persist` refinement refused at plan (it inherits its base's
+ * A `#(materialize)` refinement refused at plan (it inherits its base's
  * `#(access_filter)`, so its own table would hold every caller's rows) has
  * no table of its own, but the served copy reads it through its base's
  * table, by name, with the base's gate applied. Its serve verdict says so,

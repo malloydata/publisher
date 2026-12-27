@@ -6,7 +6,7 @@
                                 [--sample 20] [--seed 1] [--rubric rubric.md]
                                 [--mcp-url URL --mcp-server NAME]
                                 [--model opus] [--parallel 4] [--facts-only]
-                                [--ledger <run-dir>/events.jsonl]
+                                [--findings <run-dir>]
 
 skill:eval-transcript-review is the procedure. This script draws the sample,
 works out each transcript's facts (transcript_facts.py), spawns one reviewer
@@ -18,7 +18,7 @@ agent per transcript, and writes:
                         what the reviewers cost (`costUsd`)
   <out>/summary.md      the same, for a person: worst examples per group
 
-No answer key is read. A review asks how the agent behaved, not whether its
+No golden is read. A review asks how the agent behaved, not whether its
 number was right, so a sample of real traffic needs nothing but its
 transcripts. With `--mcp-url` the reviewer can call get_context and
 execute_query on the package the transcript used, to re-run a query or to look
@@ -30,15 +30,16 @@ THE REVIEWER'S FENCE
 It reads; it never edits, never runs a shell, and has no other MCP server
 (agent_harness's fence: `--strict-mcp-config`, ALWAYS_BLOCKED, plus Edit,
 Write, Bash, Grep and Glob here). Its only file is a copy of the transcript
-in a scratch folder, so nothing it can open holds an answer key.
+in a scratch folder, so nothing it can open holds a golden.
 
 `--facts-only` writes facts.jsonl and a facts summary with no agent at all,
 which is how to look over thousands of transcripts in seconds.
 
-`--ledger` appends one `issue` event per failed check and owner group (not
-`platform`), with `diagnosedBy: eval-transcript-review`, so the conductor's
-improve step (skill:eval-improve) can pick model findings up the same way it
-picks up eval-diagnose's.
+`--findings <run-dir>` writes one open `issue` event per failed check and owner
+group (not `platform`), with `diagnosedBy: eval-transcript-review`, into the
+run's findings.jsonl (ledger.replace_findings, replacing what an earlier review
+wrote), so the conductor's improve step (skill:eval-improve) picks model
+findings up the same way it picks up eval-diagnose's.
 """
 from __future__ import annotations
 
@@ -61,10 +62,13 @@ sys.path.insert(0, str(SKILLS / "eval-loop" / "scripts"))
 sys.path.insert(0, str(SKILLS / "eval-answer" / "scripts"))
 import transcript_facts  # noqa: E402
 from agent_harness import AgentResult  # noqa: E402
+from boxes import diagnose_rules  # noqa: E402
 
 DEFAULT_RUBRIC = HERE.parent / "rubric.md"
 RESULTS = ("pass", "fail", "na")
-OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "platform")
+# The owners a review may name, and the one it reports without filing
+# (boxes/diagnose_rules.py).
+OWNERS = diagnose_rules.REVIEW_OWNERS
 # A rendered call result is cut here in the prompt; the reviewer reads the
 # whole transcript file when it needs more.
 RESULT_CAP = 1500
@@ -150,8 +154,8 @@ def render_transcript(events: list[dict[str, Any]]) -> str:
 
 
 PROMPT = """You are reviewing how an analytics agent behaved in one chat transcript.
-Follow skill:eval-transcript-review (read its SKILL.md first). You have no answer
-key and must not look for one: judge behaviour, not whether the number is right.
+Follow skill:eval-transcript-review (read its SKILL.md first). You have no golden
+and must not look for one: judge behaviour, not whether the number is right.
 
 The question: {question}
 
@@ -245,7 +249,9 @@ def spawn_reviewer(a: argparse.Namespace) -> Reviewer:
 
     def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
         return agent_harness.spawn_agent(
-            prompt, skills=["eval-transcript-review"],
+            # The rubric is in the prompt, so the default rubric.md is not
+            # installed beside it (agent_harness.ROLE_FILES).
+            prompt, skills=[], files=agent_harness.role_files("reviewer"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=a.mcp_url, mcp_server=a.mcp_server, tools=tools, blocked=blocked,
             add_dirs=[workdir], turns=a.turns, timeout=a.timeout)
@@ -363,10 +369,11 @@ def summary_md(s: dict[str, Any], fs: dict[str, Any]) -> str:
 
 
 def ledger_issues(s: dict[str, Any]) -> list[dict[str, Any]]:
-    from ledger import event  # noqa: PLC0415
+    """One open issue per failed check and owner group, with its status."""
+    from ledger import event, now  # noqa: PLC0415
     out = []
     for g in s["failures"]:
-        if g["owner"] in ("platform", "unknown"):
+        if g["owner"] in (*diagnose_rules.REPORTED_ONLY, "unknown"):
             continue
         ex = g["examples"][0] if g["examples"] else {}
         out.append(event(
@@ -377,7 +384,11 @@ def ledger_issues(s: dict[str, Any]) -> list[dict[str, Any]]:
             diagnosis=clip(f"{g['count']} reviewed transcripts failed the {g['check']} check. "
                            f"First example: {ex.get('reason', '')}", 600),
             evidence=[{"transcript": e["transcript"], "evidence": e["evidence"]} for e in g["examples"]],
-            diagnosedBy="eval-transcript-review"))
+            subject=g["check"], diagnosedBy="eval-transcript-review",
+            # Judged from transcripts, never probed (diagnose_rules.unprobed
+            # would say the same of a diagnosis with no probe).
+            sufficiency="unknown"))
+        out.append(event("issue_status", issue_id=out[-1]["issue_id"], status="open", at=now()))
     return out
 
 
@@ -397,7 +408,8 @@ def main(argv: list[str], reviewer: Reviewer | None = None) -> int:
     ap.add_argument("--turns", type=int, default=20)
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--facts-only", action="store_true")
-    ap.add_argument("--ledger", type=pathlib.Path)
+    ap.add_argument("--findings", type=pathlib.Path, metavar="RUN_DIR",
+                    help="the run folder whose findings.jsonl gets the issues")
     a = ap.parse_args(argv)
 
     paths = gather(a.run, a.transcripts)
@@ -447,10 +459,13 @@ def main(argv: list[str], reviewer: Reviewer | None = None) -> int:
     s = summarize(reviews, ids)
     (a.out / "summary.json").write_text(json.dumps({**s, "facts": fs, "rubric": str(rubric_path)}, indent=1) + "\n")
     (a.out / "summary.md").write_text(summary_md(s, fs))
-    if a.ledger:
-        with a.ledger.open("a") as f:
-            for e in ledger_issues(s):
-                f.write(json.dumps(e) + "\n")
+    if a.findings:
+        import ledger  # noqa: PLC0415
+        mine = {e["issue_id"] for e in ledger.read_findings(a.findings)
+                if e.get("diagnosedBy") == "eval-transcript-review"}
+        ledger.replace_findings(
+            a.findings, keep=lambda e: e.get("issue_id") not in mine
+            and e.get("diagnosedBy") != "eval-transcript-review", new=ledger_issues(s))
     print((a.out / "summary.md").read_text())
     print(f"cost ${s['costUsd']:.2f}")
     return 0

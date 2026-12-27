@@ -1,9 +1,10 @@
 /* The optimize history app's own forms, on the kit's tokens: never a colour of its own. */
 
-/* Facts under a page's title: label and value pairs in one ruled row. */
+/* Facts under a page's title: label and value pairs in one ruled row. A 12px label is --muted, not --faint,
+   which is under 4.5:1 on paper in the light themes. */
 .facts { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 14px 0 0; padding: 0; }
 .facts div { min-width: 0; }
-.facts dt { font-size: 12px; color: var(--faint); margin: 0; }
+.facts dt { font-size: 12px; color: var(--muted); margin: 0; }
 .facts dd { margin: 2px 0 0; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .asked { margin: 12px 0 0; padding-left: 12px; border-left: 2px solid var(--rule-strong); color: var(--body); max-width: 80ch; }
 
@@ -40,7 +41,7 @@
 
 /* Chips that filter the table under them. */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; align-items: center; }
-.chips__label { font-size: 12px; color: var(--faint); margin-right: 4px; }
+.chips__label { font-size: 12px; color: var(--muted); margin-right: 4px; }
 .chip { height: 28px; padding: 0 11px; border-radius: 14px; border: 1px solid var(--rule-strong); background: transparent; color: var(--body); font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .chip:hover { background: var(--hover); color: var(--ink); }
 .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
@@ -48,7 +49,7 @@
 
 /* A pass rate with its 95% range: a mark on a 0 to 100% track, the range as a bar behind it. */
 .rates { display: grid; gap: 10px 22px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
-.rate__name { font-size: 12px; color: var(--faint); }
+.rate__name { font-size: 12px; color: var(--muted); }
 .rate__value { font-size: 15px; color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
 .rate__value span { color: var(--muted); font-weight: 400; font-size: 13px; }
 .rate__track { position: relative; height: 10px; margin: 7px 0 2px; background: var(--hover); border-radius: 5px; }
@@ -56,7 +57,7 @@
 .rate__mark { position: absolute; top: -2px; width: 3px; height: 14px; margin-left: -1px; background: var(--accent); border-radius: 2px; }
 
 /* The lead: two figures side by side, each over its trend. */
-.lead2 { display: grid; gap: 28px 40px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.lead2 { display: grid; gap: 28px 40px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
 .lead2__say { margin: 8px 0 12px; color: var(--body); max-width: 60ch; }
 .lead2 .figure { --figure-size: 52px; }
 .lead2 .asked { margin: 0 0 16px; }
@@ -118,7 +119,7 @@
 .hist__n { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 /* A key: the right answer and the two queries that derived it, side by side. */
-.pair { display: grid; gap: 14px 24px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); margin-top: 6px; }
+.pair { display: grid; gap: 14px 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); margin-top: 6px; }
 .pair > div { min-width: 0; }
 .pair h4, .key h4 { margin: 0; font-size: 13px; font-weight: 500; color: var(--ink); }
 .more { margin: 14px 0 0; }
@@ -322,6 +323,7 @@
   .ring__middle { position: static; transform: none; width: auto; text-align: left; margin-top: 10px; }
 }
 .how__examples { margin: 14px 0 0; }
+.how__loops { margin: 22px 0 0; font-size: 15px; color: var(--body); }
 .how__head { margin: 30px 0 0; font-size: 17px; }
 .glossary--how { margin-top: 8px; }
 .how__start { margin: 18px 0 0; font-size: 17px; font-weight: 600; }
@@ -331,28 +333,43 @@ dfn.term { font-style: inherit; text-decoration: underline dotted var(--muted); 
 dfn.term:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: max-content; max-width: 34ch; padding: 6px 9px; border-radius: 6px; background: var(--ink); color: var(--surface); font-size: 12.5px; font-weight: 400; line-height: 1.4; text-transform: none; letter-spacing: 0; white-space: normal; }
 
-/* The four groups of scored answers: one colour each, the same everywhere, always beside the group's words. Each
+/* The six groups of answers with a verdict: one colour each, the same everywhere, always beside the group's words. Each
    colour is at least 4.5:1 against the surface and the page in both modes (words.test.mjs checks). */
 :root {
   --grp-found_right: #2c6a28;
   --grp-found_wrong: #8a4f00;
+  --grp-found_neither: #6b4fa0;
   --grp-missed_right: #2457a8;
   --grp-missed_wrong: #b02a1b;
+  --grp-missed_neither: #5c5c57;
+  --grp-nothing_right: #3f6f6a;
+  --grp-nothing_wrong: #8f3a5b;
+  --grp-nothing_neither: #77736a;
   --grp-on: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="terminal"]:not([data-mode="light"]) {
     --grp-found_right: #8fc87f;
     --grp-found_wrong: #e3b25a;
+    --grp-found_neither: #c4a8f0;
     --grp-missed_right: #8fb6f2;
     --grp-missed_wrong: #f2937f;
+    --grp-missed_neither: #b9b9b1;
+    --grp-nothing_right: #8cc9c1;
+    --grp-nothing_wrong: #eea3bf;
+    --grp-nothing_neither: #c9c5ba;
     --grp-on: #111110;
   }
 }
 .grp--found_right { --grp: var(--grp-found_right); }
 .grp--found_wrong { --grp: var(--grp-found_wrong); }
+.grp--found_neither { --grp: var(--grp-found_neither); }
 .grp--missed_right { --grp: var(--grp-missed_right); }
 .grp--missed_wrong { --grp: var(--grp-missed_wrong); }
+.grp--missed_neither { --grp: var(--grp-missed_neither); }
+.grp--nothing_right { --grp: var(--grp-nothing_right); }
+.grp--nothing_wrong { --grp: var(--grp-nothing_wrong); }
+.grp--nothing_neither { --grp: var(--grp-nothing_neither); }
 .grp { color: var(--grp); font-weight: 500; white-space: normal; }
 .grp__mark { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--grp); margin-right: 6px; vertical-align: -1px; }
 .grp-legend { margin: 6px 0 10px; font-size: 13px; color: var(--muted); }
@@ -369,7 +386,7 @@ dfn.term:focus-visible::after { content: attr(data-plain); position: absolute; l
 /* The right answer, said as a value a person reads. */
 .right__value { margin: 6px 0 4px; font-size: 22px; font-weight: 500; color: var(--ink); }
 .right__value--text { font-size: 15px; font-weight: 400; }
-.pair--answer { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px 40px; }
+.pair--answer { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 18px 40px; }
 .pair--answer pre.text { max-height: 420px; overflow: auto; }
 /* What the answer needed: one row a thing, the found mark first. */
 .needs { list-style: none; margin: 6px 0 0; padding: 0; }
@@ -478,3 +495,14 @@ code.qline { font-size: 12.5px; white-space: normal; overflow-wrap: anywhere; }
    Links, buttons and chart points keep theirs. */
 main:focus, main:focus-visible, #main:focus, #main:focus-visible, [role="main"]:focus-visible { outline: none; }
 .kicker--runs { margin-top: 28px; }
+
+/* How it works: the parts of a run a ring's steps fall into, under the ring. */
+.ring__phases { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--rule); list-style: none; font-size: 13px; color: var(--muted); }
+.ring__phases li { margin: 2px 0; }
+.ring__phases strong { color: var(--ink); font-weight: 600; }
+/* A run's timeline in the parts of the run. */
+.timeline-phase + .timeline-phase { margin-top: 14px; }
+.timeline-phase__name { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.timeline-phase__say { font-weight: 400; color: var(--muted); }
+/* The line that stands in for a card with nothing to show. */
+.cards__notes:empty { display: none; }

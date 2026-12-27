@@ -11,7 +11,7 @@
 // one full rebuild per incremental source.
 
 import { logger } from "../../logger";
-import { hasRows, primaryKey } from "./guards";
+import { hasRows, primaryKey } from "./introspect";
 import type { Migration } from "./migration";
 
 export const incrementalLedgerByTable: Migration = {

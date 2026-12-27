@@ -106,7 +106,10 @@ The governor counts itself stuck when all of these hold for `memory.stuckReadine
 (`PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS`, default 10 minutes):
 
 - back-pressure is active;
-- native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
+- native memory outweighs the heap. The rule looks at the main thread's heap alone: RSS less that heap
+  (`publisher_memory_native_bytes` plus `publisher_load_worker_heap_used_bytes`) is more than that heap
+  (`publisher_heap_used_bytes` less `publisher_load_worker_heap_used_bytes`). So the package-load
+  workers' heaps count as native here, though `publisher_memory_native_bytes` leaves them out;
 - no work is in flight at any sample: a query, until its handler ends the response or settles (even
   after its client went away), a package load, dry run, build-plan
   re-derivation, container check or read, manifest bind, a version's table reclaim, an environment
@@ -190,7 +193,9 @@ it. Either way the fix is usually the `location` in `publisher.config.json`, or 
 `publisher.json` in the package directory.
 
 A probe can ask the same question: `GET /health/readiness?strict=true` answers `503`, naming each
-entry's environment and package (the causes stay on `/status`), while anything is in `loadErrors`,
+entry's environment and package (the causes stay on `/status`; with
+[listener tokens](security-posture.md#bearer-token-authentication) set, only a request with a valid token
+gets the names), while anything is in `loadErrors`,
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 
@@ -203,7 +208,9 @@ of the package's location and the waits for the package's lock and for a package
 against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
 manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
 packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
-its job, such a load's fetch and lock wait are not bounded. The first load of a published version is the exception: every request and query
+its job, such a load's fetch and lock wait are not bounded. A rebind that compiles nothing (a manifest
+naming the tables the models already compile over, with other schemas or freshness) takes no worker,
+so it counts from its own start. The first load of a published version is the exception: every request and query
 needing that version shares it, and it counts from its own start, so restoring its files and its waits
 for the files lock and for a worker count against it. A request that runs out of time waiting on it
 answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
@@ -218,10 +225,12 @@ At either bound the load is cancelled: the git clone is killed and an S3 request
 job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
 Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
 connection fails first) leaves that statement running on its session until it finishes. Nothing is
-committed, so a package that was serving keeps serving what it served before, with one exception: a
-publish of a version this server already holds with a new `manifestLocation` records the location
-before the version loads, and a load that then runs out of time leaves it recorded (the 504's message
-says so).
+committed, so a package that was serving keeps serving what it served before, with two exceptions,
+each of which the 504's message names. A publish of a version this server already holds with a new
+`manifestLocation` records the location before the version loads, and a load that then runs out of
+time leaves it recorded. And a published version's first load, with no stored contract, stores the
+input contract it captured before it returns, so a deadline that refuses it after that leaves the
+contract stored (it is the one the next load would capture).
 
 Some work is not cancelled, and is only no longer waited on, or still waited on:
 
@@ -236,10 +245,21 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
   read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
   waited on at its next phase check, so the answer can overshoot the deadline by that one step.
 
-None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+None of these commits anything (the recorded `manifestLocation` and the stored input contract above
+are the two exceptions). Every
+load commits just before its copy serves, after its manifest bind: a reload from the location an
+unversioned package was installed from whose bind is cancelled, or runs past the deadline, puts the
+previous tree back and the previous copy serves on. If putting the tree back fails, which is logged,
+the package stops serving until the next start finishes putting it back (from `.restoring/`, see
+[local-state.md](local-state.md)). A published version's same-version publish with a new manifest
+location is the exception named above: it records the location before it binds. A bind that simply fails (a manifest that cannot be fetched or read) is not
+a cancel: the new copy installs and serves live. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
-`loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
+`loadErrors`, with `codes: ["package-load-timeout"]`. That entry refuses nothing: a reload that only
+ran out of time found nothing wrong with the files, so a standalone build of the package still runs
+(a build answers 409 only after a reload that refused the files, and a timeout after one keeps that
+refusal). A publish, a reload or an MCP `reload_package`
 whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
 of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
 only stops the request's wait, and the first load runs on. A report write whose reload runs out of
@@ -277,15 +297,16 @@ text. Each such reload reruns the read, so it can crash the instance again.
 
 #### A connection Publisher cannot recover
 
-Some dead instances cannot be freed, so Publisher keeps them (abandons them) for the life of the process:
+A dead instance whose native state is unknown cannot be freed safely, so Publisher keeps it (abandons it) for
+the life of the process: one whose handle failed to disconnect (or a fresh connection Publisher opened on it to
+probe or read it), or whose own close failed.
 
-- one that attached a catalog: DuckLake, Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`, or a
-  MotherDuck open. DuckDB 1.5.5 never frees an instance that died in a statement on a DuckLake it attached, and
-  closing one with a transaction open aborts the process (a DuckLake's always, a Postgres's once its server
-  connection has died). Publisher cannot tell which statement touched a catalog, so it abandons every such death;
-- one whose handle failed to disconnect, or whose own close failed.
-
-A plain `duckdb` file with no catalog recovers in-process, even with a transaction open. An abandoned instance
+Every other dead instance is closed and its connection recovers in-process, even with a transaction open: a plain
+`duckdb` file reopens with its committed rows, and an instance that attached a catalog (DuckLake, Postgres,
+BigQuery, Snowflake, any `ATTACH` in `setupSQL`, or a MotherDuck open) is closed too, its catalog's transaction
+rolled back as it disconnects. On DuckDB 1.5, Publisher abandoned every death of an instance that
+attached a catalog, because DuckDB 1.5.5 never freed one that died in a statement on a DuckLake and closing one
+with a transaction open aborted the process; DuckDB 2.0 fixed both (duckdb/duckdb#26869). An abandoned instance
 costs its connection, never the process:
 
 - A file-backed `duckdb` connection whose instance was abandoned is down: its file is never opened twice.
@@ -295,11 +316,12 @@ costs its connection, never the process:
 - A connection whose own setup step crashed DuckDB (an `ATTACH` in `attachedDatabases`, a `setupSQL` statement,
   a DuckLake attach, a package sandbox's session setup) is not in this list: its configuration is the fault, so a
   restart usually reruns the crash. It answers `424` with `reason: CONNECTION_SETUP_CRASHED` instead, and is latched under
-  that connection's own config so no request builds another instance to crash (each would be abandoned). Only an
+  that connection's own config so no request builds another instance to crash. Only an
   edit of that connection or a restart clears it, not an unrelated edit. A restart helps only when the cause was outside the
   configuration (a file the setup reads, say): restart Publisher once that is fixed. It is never in `/status` `unrecoverable` and never
-  fails the strict probe. A file connection whose `ATTACH` crashed also keeps its file refused until a restart, as
-  the first item says, and a lookup of the edited connection that meets that file is listed like any refused file.
+  fails the strict probe. A file connection whose `ATTACH` crashed gets its file back
+  once the dead instance closes. Only if that instance was abandoned does the file stay refused until a restart, as
+  the first item says, and then a lookup of the edited connection that meets that file is listed like any refused file.
 - An in-memory connection (`ducklake`, MotherDuck) whose instance was abandoned is replaced on the next lookup,
   while the process holds no more than four abandoned instances. Past that cap, one whose instance dies is held
   down. Editing its config so it opens under new settings makes it a different connection, which opens fresh.
@@ -316,9 +338,8 @@ reverting an edit lists it again. An entry held only because its dead instance w
 instance closes. The entry clears at the connection's
 first lookup after the edit, not at the edit itself: until then it stays listed and the strict probe keeps failing.
 
-Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fatal query from down on a server.
-And the cap is process-wide and counts every abandon, a file's included: past it, any in-memory catalog
-connection whose instance dies stays down. Past the cap with no connection held down (a late failed close, say),
+The cap is process-wide and counts every abandon, a file's included: past it, an in-memory connection whose
+instance is abandoned at its death stays down. Past the cap with no connection held down (a late failed close, say),
 nothing is listed and no probe fails; `publisher_duckdb_abandoned_instances` shows the leak. The same holds for a
 scope nothing live owns (a deleted environment, a connection or destination the config no longer names, a package
 version that is no longer loaded until it loads again, a connection test, a build session's work directory, a
@@ -326,9 +347,7 @@ connection built outside any scope): it is in neither the list nor the probe, th
 and the gauge counts its memory.
 
 The cap holds connections down; it does not bound memory. An abandoned instance is never closed, so DuckDB never
-frees its buffer pool: each keeps up to its `memory_limit` until a restart. The in-memory catalog instances measured
-held about 50 MiB of buffer pool each when they died; file-backed and pooled-destination instances were not
-measured. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
+frees its buffer pool: each keeps up to its `memory_limit` until a restart. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
 keeps rising past the cap. Left unset, `memory_limit` is derived from the memory ceiling (half of it, split across
 `duckdb.memoryBudgetInstances`); under `off` it is about 80% of the container's memory for each instance. Alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
 kept until a restart.
@@ -371,7 +390,7 @@ and never carry a DuckDB message:
 | Code | Meaning |
 | --- | --- |
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
-| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
+| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `failed_disconnect` or `failed_close`. |
 | `store_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_instance_unrecoverable` instead. |
 | `duckdb_instance_unrecoverable` | A connection is down, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits, which its close ends), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
 | `duckdb_connection_setup_crashed` | A connection's own setup step (an attached database, its `setupSQL`, a DuckLake attach, a package sandbox's session setup) crashed DuckDB (`fatalType`, and the `owner`, `root`, `connection` and `kind` that say which connection to fix), once per config: it answers `424` `CONNECTION_SETUP_CRASHED` until that connection is edited or the server restarts. Not in `/status` `unrecoverable`; a restart usually reruns it. |
@@ -379,10 +398,30 @@ and never carry a DuckDB message:
 | `duckdb_fatal_probe` | A fatal error that is not DuckDB's invalidated text is being confirmed with a `SELECT 1` on a fresh connection to the instance (`instance`, `fatalType`). At `warn`. |
 | `duckdb_fatal_survived` | The probe found the instance alive, so the statement's error stays its own and nothing is replaced (`instance`, `fatalType`, and `probeErrorCode` when the probe failed). At `warn`. |
 | `destination_session_join_killed_instance` | A storage destination session's join statement killed the pool's DuckDB instance, once per destination (`connection`, `instance`, `fatalType`); no session of that destination joins again. |
-| `duckdb_stream_drain_incomplete` | A stream read short did not finish closing its DuckDB result within its bound (`instance`), so the result is left to the garbage collector and its instance's file can stay open until then. At `warn`. |
 | `duckdb_parser_invalidated` | The SQL parser's DuckDB instance was invalidated by a fatal error (`fatalType`) and is being reset. At `warn`. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |
+
+## Process roles
+
+`role` (`PUBLISHER_ROLE`, `--role`, or `role` in the config) says what one process is, so a deployment can split
+the work across processes with different reach:
+
+- `serve` (the default) runs the main API, MCP and the Console.
+- `build` is a build host that serves no query. It runs the main API, but answers only the host-driven routes
+  listed under [Process roles](configuration.md#process-roles) and refuses every other with `403`
+  `ROLE_NOT_SERVING`. It mounts neither MCP nor the Console, so give it no MCP port to expose: a
+  `PUBLISHER_MCP_PORT` that is set is not bound, and the startup log says so. Set `adminApiEnabled: false` on a build
+  process, which withholds the admin API. A build process never holds the admin API's catalog credential: it
+  refuses to start with `PUBLISHER_ADMIN_CATALOG_DATABASE` set, whatever the admin port or `adminApiEnabled`. It still
+  holds the database writer role the environment push hands it, which its builds commit with.
+- `admin` runs only the admin API, for the process that holds the catalog credential
+  ([ducklake.md](ducklake.md), "Running it on its own").
+
+`servingApiEnabled` is deprecated. `servingApiEnabled: false`, as a file key, `PUBLISHER_SERVING_API_ENABLED` or
+`--no-serving-api-enabled`, is read as `role: admin` with a warning: replace it with `role: admin`. A `true` only
+warns; delete it. Given beside a `role` it disagrees with (`false` with `serve` or `build`, or `true` with
+`admin`), it fails startup, naming both. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.26.3, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.
 
 ## Checking packages in CI
 
@@ -490,8 +529,8 @@ docker run -d \
 - `:0.N`: the newest release of a line, which never crosses into a breaking release (while
   Publisher is pre-1.0, a new `0.N` is a breaking release).
 - `:latest`: the newest release.
-- `:canary`, and an exact `0.N.M-canary.<time>.g<hash>` per build: `main` as it stands, rebuilt at most
-  hourly, the same version as the npm `canary`. For trying a change before it is released, not for production.
+- `:canary`, and an exact `0.N.M-canary.<time>.g<hash>` per build: `main` as it stands, built on demand by a maintainer
+  (`gh workflow run release.yml -f task=canary`), the same version as the npm `canary`. For trying a change before it is released, not for production.
 
 [RELEASING.md](../RELEASING.md) describes the channels and when each moves. Images are signed; its
 Permissions section shows how to verify one. The old `*-dev` tags (e.g. `:0.0.198-dev`) are frozen at

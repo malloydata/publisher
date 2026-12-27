@@ -2,7 +2,7 @@
  *
  * Rows are cases; each arm of the run gets a verdict pill and a row of dots
  * for the entities the golden answer depends on (did get_context deliver them).
- * Opening a row shows the reference answer as a table, then per arm: the
+ * Opening a row shows the golden as a table, then per arm: the
  * judge's reasoning, an effort line (turns, calls, errors, seconds, dollars),
  * and the attempt as a TIMELINE -- every get_context and execute_query with
  * its input and what came back, the prose between them, the final answer.
@@ -13,10 +13,13 @@
  *
  * Aggregate tables live in run_report.malloy, which Publisher renders. This
  * file holds no scoring logic; everything comes from eval_run.malloy. That
- * includes classifying a verdict: the `outcome` column is decided once, in
- * flip_table.outcome, and travels through the CSV. This file used to keep its
- * own `undecided()` and the Malloy kept a third copy, which is how the package
- * and the acceptance check came to disagree about what a flip was.
+ * includes classifying a verdict: the `outcome` column is decided once, by
+ * Score's rule (score_rules.outcome), and travels through the CSV. This file
+ * used to keep its own `undecided()` and the Malloy kept a third copy, which is
+ * how the package and the acceptance check came to disagree about what a flip
+ * was. The words for a try's outcome and for how a wrong answer was wrong come
+ * the same way (`try_outcome_words`, `wrong_tag_words`): Score's lists, written
+ * by build_run_package.py, never typed here.
  */
 
 const MODEL = 'eval_run.malloy';
@@ -24,9 +27,8 @@ const MODEL = 'eval_run.malloy';
 const MODES = [
   ['all',       'All',           () => true],
   ['failures',  'Failures',      r => r.arms.some(a => a.outcome === 'fail')],
-  // "Undecided" is the honest name: near_match means the judge found the
-  // answer defensibly different, needs_human means it would not commit. Neither
-  // is a pass or a fail, and neither moves an acceptance check.
+  // "Undecided": needs_human means the judge would not commit. It is neither
+  // a pass nor a fail, and it does not move an acceptance check.
   ['undecided', 'Undecided',     r => r.arms.some(a => a.outcome === 'neither')],
   ['different', 'Disagreements', r => r.arms.length > 1 &&
       new Set(r.arms.filter(a => a.outcome !== 'neither')
@@ -49,8 +51,9 @@ const pct = x => x == null ? '—' : (100 * x).toFixed(0) + '%';
 const num = (x, d = 0) => x == null ? '—' : Number(x).toLocaleString(undefined,
   { maximumFractionDigits: d });
 const usd = x => x == null ? '—' : '$' + Number(x).toFixed(2);
-const verdictLabel = { match: 'correct', near_match: 'partly', no_match: 'wrong',
-                       needs_human: 'needs human' };
+/* A verdict with no outcome of its own (left for a person). A try that has an
+   outcome is labelled with Score's words for it, which arrive with the row. */
+const verdictLabel = { match: 'correct', no_match: 'wrong', needs_human: 'needs human' };
 /* Two per-case labels nothing on screen explained. Both come from the SET, not
    from the run: they describe the question, not how it went. */
 const COVERAGE_HELP = {
@@ -99,9 +102,10 @@ function writeUrl() {
 
 /* ---------------------------------------------------------------- render bits */
 
-function pill(v) {
+function pill(v, a) {
   if (!v) return '<span class="pill none">—</span>';
-  return `<span class="pill ${esc(v)}">${esc(verdictLabel[v] || v.replace('_', ' '))}</span>`;
+  const tag = a && a.wrong_tag_words ? ` title="${esc(a.wrong_tag_words)}"` : '';
+  return `<span class="pill ${esc(v)}"${tag}>${esc((a && a.try_outcome_words) || verdictLabel[v] || v.replace('_', ' '))}</span>`;
 }
 
 /* The entities this answer needed, one dot each, and the count in front.
@@ -265,7 +269,7 @@ function renderList() {
   el.innerHTML = rows.map(r => {
     const cells = state.arms.map(arm => {
       const a = r.arms.find(x => x.arm === arm) || {};
-      return `<span class="armcell" title="${esc(arm)}">${dots(a.required)}${pill(a.verdict)}</span>`;
+      return `<span class="armcell" title="${esc(arm)}">${dots(a.required)}${pill(a.verdict, a)}</span>`;
     }).join('');
     return `<button type="button" class="case${state.open === r.qid ? ' on' : ''}" data-case="${esc(r.qid)}"
         aria-haspopup="dialog" title="Open this case">
@@ -386,7 +390,6 @@ function paintDrawerShell() {
 
 const VERDICT_SENTENCE = {
   match: 'The judge marked this answer <b>correct</b>',
-  near_match: 'The judge marked this answer <b>partly right</b>: defensibly different from the key, so it counts as neither a pass nor a fail',
   no_match: 'The judge marked this answer <b>wrong</b>',
   needs_human: 'The judge <b>would not decide</b> this one; a person needs to',
 };
@@ -397,11 +400,12 @@ function paintDrawer() {
   const d = detail.find(x => x.arm === drawer.arm) || detail[0];
   const mine = steps.filter(s => s.arm === d.arm);
   document.getElementById('p-verdict').innerHTML = `<div class="verdict ${esc(d.verdict || 'none')}">
-      ${pill(d.verdict)}<span>${VERDICT_SENTENCE[d.verdict] || 'No verdict recorded'}${
+      ${pill(d.verdict, d)}<span>${VERDICT_SENTENCE[d.verdict] || 'No verdict recorded'}${
+        d.wrong_tag_words ? ` (${esc(d.wrong_tag_words)})` : ''}${
         d.confidence != null ? `, ${esc(d.confidence)}/10 confident.` : '.'}</span></div>`;
   document.getElementById('p-tabs').innerHTML =
     (detail.length > 1 ? `<span class="armtabs">${detail.map(x =>
-      `<button role="tab" data-arm="${esc(x.arm)}" aria-selected="${x.arm === d.arm}">${esc(x.arm)} ${pill(x.verdict)}</button>`).join('')}</span>` : '') +
+      `<button role="tab" data-arm="${esc(x.arm)}" aria-selected="${x.arm === d.arm}">${esc(x.arm)} ${pill(x.verdict, x)}</button>`).join('')}</span>` : '') +
     `<button role="tab" data-tab="summary" aria-selected="${drawer.tab === 'summary'}">Summary</button>
      <button role="tab" data-tab="steps" aria-selected="${drawer.tab === 'steps'}">Step by step <span class="mute">${mine.length}</span></button>`;
   document.querySelectorAll('#p-tabs [data-tab]').forEach(b => b.addEventListener('click', () => { drawer.tab = b.dataset.tab; paintDrawer(); }));
@@ -436,8 +440,8 @@ function summaryTab(d, mine) {
   let h = '';
   // Flags first: each one changes what the rest of the panel means.
   const flags = [];
-  if (truthy(d.contaminated)) flags.push(`<b>Contaminated.</b> The agent saw something it should not have (such as the answer key), so this attempt is not a measurement.`);
-  if (d.gold_status && d.gold_status !== 'verified') flags.push(`<b>The answer key is ${esc(d.gold_status)}.</b> It has not been confirmed two ways, so a mismatch may be the key's fault.`);
+  if (truthy(d.contaminated)) flags.push(`<b>Contaminated.</b> The agent saw something it should not have (such as the golden), so this attempt is not a measurement.`);
+  if (d.judge_doubt && d.judge_doubt !== 'verified') flags.push(`<b>The golden is ${esc(d.judge_doubt)}.</b> It has not been confirmed two ways, so a mismatch may be the golden's fault.`);
   if (d.must_not_use_hits) flags.push(`<b>Vetoed by a script.</b> The final query used <span class="mono">${esc(d.must_not_use_hits)}</span>, which this question forbids, so it scored wrong whatever the judge thought. The judge itself said <b>${esc(d.judge_verdict || 'nothing')}</b>. If the field is fine and only its use is wrong, the rule should be prose instead, and this is a false failure.`);
   if (flags.length) h += `<div class="flags">${flags.map(f => `<div class="flag">${f}</div>`).join('')}</div>`;
 
@@ -447,7 +451,7 @@ function summaryTab(d, mine) {
   // place the miss by. Beside a diagnosis that did place it, it reads as a
   // contradiction, so the diagnosis wins.
   const wtf = groups.length && d.where_to_fix === 'coverage not measured' ? '' : d.where_to_fix;
-  h += sec('Why the judge decided this', 'The judge compared the agent\'s answer with the answer key, using the rubric at the bottom of this panel.',
+  h += sec('Why the judge decided this', 'The judge compared the agent\'s answer with the golden, using the rubric at the bottom of this panel.',
     `<p class="judge">${esc(d.judge_reasoning || 'No reasoning recorded.')}</p>${
       wtf || groups.length ? `<div class="fixline">${wtf ? `<div><span class="k">Where the failure lives</span><span class="chip">${esc(wtf)}</span>${
         d.why ? ` <span class="mute">${esc(d.why)}</span>` : ''}</div>` : ''}${
@@ -455,9 +459,9 @@ function summaryTab(d, mine) {
 
   // 2. The two answers, side by side.
   const agentRows = predictionBlock(d.prediction);
-  h += sec('The answer key, and what the agent\'s query returns',
+  h += sec('The golden, and what the agent\'s query returns',
     'Left: the correct answer, worked out from the raw data. Right: the agent\'s final query, <b>run again by the harness</b>, so you see what the query really returns rather than what the agent wrote about it. The judge saw both.',
-    `<div class="vs"><div><div class="k">Answer key</div>${goldenBlock(d)}</div>
+    `<div class="vs"><div><div class="k">Golden</div>${goldenBlock(d)}</div>
       <div><div class="k">Agent's query, re-run</div>${agentRows || '<div class="box mute">Not re-run: the agent submitted no final query, so the judge scored its prose alone.</div>'}</div></div>${
       d.final_query ? `<details class="sub"><summary><span class="caret">&#9654;</span>The agent's final query</summary><pre>${esc(d.final_query)}</pre></details>` : ''}`);
 
@@ -577,14 +581,14 @@ function splitFor(arm) {
   for (const r of state.rows) {
     const a = r.arms.find(x => x.arm === arm);
     if (!a) continue;
-    // A score against a key established wrong is in the attempts but not in
+    // A score against a golden established wrong is in the attempts but not in
     // `passed`, so it gets its own part rather than hiding under correct/wrong.
-    const p = a.counts != null && !truthy(a.counts) ? add('unscored', 'unscored', 'not scored · answer key is wrong', null)
+    const p = a.counts != null && !truthy(a.counts) ? add('unscored', 'unscored', 'not scored · golden is wrong', null)
       : a.outcome === 'pass' ? add('pass', 'pass', 'correct', null)
       : a.outcome === 'fail' ? add('fail:' + (a.where_to_fix || ''), 'fail',
           'wrong · ' + (a.where_to_fix || 'not attributed'),
           a.where_to_fix ? { wtf: a.where_to_fix } : { mode: 'failures' })
-      : add('neither', 'neither', 'undecided (partly or needs human)', { mode: 'undecided' });
+      : add('neither', 'neither', 'undecided (needs human)', { mode: 'undecided' });
     p.qids.push(r.qid);
   }
   const order = { pass: 0, fail: 1, neither: 2, unscored: 3 };
@@ -615,7 +619,7 @@ function renderHeroes() {
       ? `<button class="${p.cls}${segActive(p.filter) ? ' on' : ''}" style="flex:${p.n}" data-arm="${si}" data-part="${i}"
           title="${esc(p.label)}: ${p.n} of ${total}. Click to list them." aria-label="${esc(p.label)}, ${p.n} cases"></button>`
       : `<button class="${p.cls}" style="flex:${p.n}" tabindex="-1" title="${esc(p.label)}: ${p.n} of ${total}" aria-hidden="true"></button>`).join('');
-    const legend = parts.map((p, i) => `<li><i style="background:var(--${p.cls === 'neither' ? 'near' : p.cls === 'unscored' ? 'soft' : p.cls})"></i><b>${p.n}</b><span>${
+    const legend = parts.map((p, i) => `<li><i style="background:var(--${p.cls === 'neither' ? 'unsure' : p.cls === 'unscored' ? 'soft' : p.cls})"></i><b>${p.n}</b><span>${
       p.filter ? `<button data-arm="${si}" data-part="${i}">${esc(p.label)}</button>` : esc(p.label)}${
       p.cls === 'fail' ? ` <span class="why mono">${p.qids.map(q => esc(short(q))).join(', ')}</span>` : ''}</span></li>`).join('');
     return `<div class="hero">

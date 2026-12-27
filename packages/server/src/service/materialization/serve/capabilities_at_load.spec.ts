@@ -13,9 +13,9 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
-import { Model } from "../../model";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
+import { Model } from "../../package/model";
 import { stringCapabilitiesOf } from "./source_capability";
 
 const MODEL = `##! experimental.persistence

@@ -97,8 +97,24 @@ export function usePrivateFile(args: {
             const file = listed.data.find((model) => model.path === path);
             if (file?.isHidden !== true) return { state: "public" };
             const [published, own] = await Promise.all([
-               apiClients.models.getModel(env, pkg, PUBLISHED_FILE, versionId),
-               apiClients.models.getModel(env, pkg, path, versionId, true),
+               apiClients.models.getModel(
+                  env,
+                  pkg,
+                  PUBLISHED_FILE,
+                  versionId,
+                  undefined,
+                  undefined,
+                  ["sourceInfos"],
+               ),
+               apiClients.models.getModel(
+                  env,
+                  pkg,
+                  path,
+                  versionId,
+                  true,
+                  undefined,
+                  ["sourceInfos"],
+               ),
             ]);
             return {
                state: "private",

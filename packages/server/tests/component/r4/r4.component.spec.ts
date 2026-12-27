@@ -21,9 +21,8 @@ import {
 } from "./harness";
 
 /**
- * The #7098 fixture, served after the v1 cutover: no serve shape exists, so
- * every stored answer is the served copy's (or a leg's). Every answer must
- * equal live.
+ * The #7098 fixture: no serve shape exists, so every stored answer is the
+ * served copy's (or a leg's). Every answer must equal live.
  */
 for (const mode of ["cutover"] as const) {
    const servedCopy = true;
@@ -72,7 +71,7 @@ for (const mode of ["cutover"] as const) {
                   "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist
+#(materialize)
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -84,6 +83,7 @@ source: daily_ext is daily extend {
 }
 `,
                },
+               materialize: true,
                seedSql: [
                   `CREATE TABLE orders AS SELECT * FROM (VALUES
                (1, DATE '2026-01-01', 'east', 100.5),
@@ -150,13 +150,13 @@ source: daily_ext is daily extend {
        ) AS t(seg_id, flight_id, miles)`,
          ];
          const model = `##! experimental.persistence
-#@ persist
+#(materialize)
 source: segs is duckdb.table('segments') -> { select: * } extend {
   primary_key: seg_id
   measure: seg_count is count()
 }
 
-#@ persist
+#(materialize)
 source: flights is duckdb.table('flights') -> { select: * } extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -174,6 +174,7 @@ source: flights is duckdb.table('flights') -> { select: * } extend {
             fixture = await buildScenario({
                files: { "m.malloy": model },
                seedSql,
+               materialize: true,
             });
          });
 
@@ -443,7 +444,7 @@ source: account_usage is accounts extend { join_many: u is usage on u.account_id
          const model = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist
+#(materialize)
 source: typed is ev -> {
   select:
     id, amt, ts, tz, d,
@@ -521,18 +522,17 @@ source: typed is ev -> {
             name: "a number the warehouse returned as text",
             malloy:
                "run: typed -> { group_by: amount_text; aggregate: n is count() }",
-            expectLive: true,
          };
 
-         // The table holds what the warehouse returned: the serve side must not
-         // serve a column no declaration reads back as live answers it, and
-         // must still serve the rest.
+         // Each column is read back as the type Malloy declares, so every
+         // query is served from the table, equal to live.
          describe("as the warehouse returned them", () => {
             let fixture: R4Fixture;
             beforeAll(async () => {
                fixture = await buildScenario({
                   files: { "m.malloy": model },
                   seedSql,
+                  materialize: true,
                });
             });
 
@@ -542,7 +542,7 @@ source: typed is ev -> {
                });
             }
 
-            it("answers the text-typed number live", async () => {
+            it("serves the text-typed number from its table, equal to live", async () => {
                await expectServedMatchesLive(fixture, numberAsText);
             });
 
@@ -569,48 +569,9 @@ source: typed is ev -> {
 source: ev is duckdb.table('ev')
 `;
          const other = `
-#@ persist
+#(materialize)
 source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() }
 `;
-
-         describe("a refinement over a column no declaration reads back", () => {
-            let fixture: R4Fixture;
-            beforeAll(async () => {
-               fixture = await buildScenario({
-                  files: {
-                     "m.malloy":
-                        header +
-                        `
-#@ persist
-source: typed2 is ev -> {
-  select: id, d, d_next is d + 1 month, amount_text is sql_number("CAST(\${amt} AS VARCHAR)")
-} extend {
-  dimension: next_month is d_next.month
-  dimension: amount_twice is amount_text * 2
-}
-` +
-                        other,
-                  },
-                  seedSql,
-               });
-            });
-
-            it("withholds only that source, which answers live", async () => {
-               await expectServedMatchesLive(fixture, {
-                  name: "the source with the mistyped column",
-                  malloy:
-                     "run: typed2 -> { group_by: next_month; aggregate: n is count() }",
-                  expectLive: true,
-               });
-            });
-
-            it("keeps serving every other source from its table, whole", async () => {
-               await expectServedMatchesLive(fixture, {
-                  name: "another stored source in the same model",
-                  malloy: "run: other -> { group_by: id; aggregate: total }",
-               });
-            });
-         });
 
          describe("a refinement over a date the warehouse returned as a timestamp", () => {
             let fixture: R4Fixture;
@@ -620,7 +581,7 @@ source: typed2 is ev -> {
                      "m.malloy":
                         header +
                         `
-#@ persist
+#(materialize)
 source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
   dimension: next_month is d_next.month
 }
@@ -628,6 +589,7 @@ source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
                         other,
                   },
                   seedSql,
+                  materialize: true,
                });
             });
 
@@ -655,7 +617,7 @@ source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
                      "m.malloy":
                         header +
                         `
-#@ persist
+#(materialize)
 source: tok is ev -> {
   timezone: 'Asia/Tokyo'
   select: id, amt, day_of is sql_date("\${tz}")
@@ -663,22 +625,23 @@ source: tok is ev -> {
 `,
                   },
                   seedSql,
+                  materialize: true,
                });
             });
 
-            it("is stored as the warehouse returned it, not as a date", () => {
-               const types = Object.fromEntries(
-                  fixture.bindings[0].schema.map((c) => [c.name, c.type]),
+            it("is stored as the warehouse returned it, not as a date", async () => {
+               const stored = await fixture.storedSQL(
+                  (t) =>
+                     `SELECT DISTINCT typeof(day_of) AS type FROM ${t("tok")}`,
                );
-               expect(types.day_of).toBe("TIMESTAMP WITH TIME ZONE");
+               expect(stored).toEqual([{ type: "TIMESTAMP WITH TIME ZONE" }]);
             });
 
-            it("answers a query reading it live, equal to live", async () => {
+            it("serves a query reading it from its table, equal to live", async () => {
                await expectServedMatchesLive(fixture, {
                   name: "the instant's date",
                   malloy:
                      "run: tok -> { group_by: day_of; aggregate: n is count() }",
-                  expectLive: true,
                });
             });
 
@@ -692,9 +655,9 @@ source: tok is ev -> {
       });
 
       // Sources built on a bound source whose table holds the warehouse's types: a
-      // join into it, and a source extending it, are served from it. A source
-      // extending it that names a column no declaration reads back takes that one
-      // base live, and nothing else.
+      // join into it, and a source extending it, are served from it, and so is
+      // the base when a source extending it names a column the warehouse
+      // returned as another type.
       describe("R4: sources built on a mistyped stored source", () => {
          const seedSql = [
             `CREATE TABLE ev AS SELECT * FROM (VALUES
@@ -706,12 +669,12 @@ source: tok is ev -> {
          const header = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist
+#(materialize)
 source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() }
 source: other_ext is other extend { dimension: big is amt > 10 }
 `;
          const typed = (extra: string) => `
-#@ persist
+#(materialize)
 source: typed is ev -> {
   select: id, amt, d, d_next is d + 1 month, flag is sql_boolean("CASE WHEN \${id} > 1 THEN 1 ELSE 0 END")${extra}
 }
@@ -730,6 +693,7 @@ source: other_join is other extend { join_one: typed on typed.id = id }
 `,
                   },
                   seedSql,
+                  materialize: true,
                });
             });
 
@@ -770,15 +734,15 @@ source: other_join is other extend { join_one: typed on typed.id = id }
 `,
                   },
                   seedSql,
+                  materialize: true,
                });
             });
 
-            it("answers the base's queries live, even those not reading the column", async () => {
+            it("serves the base's queries from its table, equal to live", async () => {
                await expectServedMatchesLive(fixture, {
                   name: "the base, over a boolean returned as an integer",
                   malloy:
                      "run: typed -> { where: flag; aggregate: n is count() }",
-                  expectLive: true,
                });
             });
 

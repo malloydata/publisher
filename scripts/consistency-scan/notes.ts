@@ -73,14 +73,27 @@ export async function openCheckout(checkout: string) {
         path.resolve(checkout, "node_modules/@malloydata/malloy/dist/index.js")
       ),
   );
-  const load = (module: string) => import(path.join(server, "src", module));
+  // A module's path in the checkout: the first that exists, so a checkout
+  // from before the server's reorganisation (0.28.2) still scans.
+  const load = (...modules: string[]) => {
+    const found =
+      modules.find((m) => fs.existsSync(path.join(server, "src", m))) ??
+      modules[0];
+    return import(path.join(server, "src", found));
+  };
   const [reader, nearMiss, notebook, authorize, motly, freshness, declaration] =
     await Promise.all([
-      load("service/annotation_reader.ts"),
-      load("service/annotation_near_miss.ts"),
+      load(
+        "service/core/annotations/annotation_reader.ts",
+        "service/annotation_reader.ts",
+      ),
+      load(
+        "service/model/annotation_near_miss.ts",
+        "service/annotation_near_miss.ts",
+      ),
       load("service/deprecated/malloynb.ts"),
-      load("service/authorize.ts"),
-      load("service/motly.ts"),
+      load("service/governance/authorize.ts", "service/authorize.ts"),
+      load("service/core/annotations/motly.ts", "service/motly.ts"),
       load("service/materialization/domain/freshness.ts"),
       load("service/materialization/plan/declaration.ts"),
     ]);

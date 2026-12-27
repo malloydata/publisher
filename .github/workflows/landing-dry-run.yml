@@ -1,0 +1,89 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The landing dry run: on each push to a release branch (release/<minor> or a
+# patch line's release/<x.y.z>), what the landing into main would meet at the
+# new tip, so a problem surfaces at the merge that caused it, not at the
+# landing (docs/release-process.md, "The landing dry run").
+#
+# It runs no gate and no suite. scripts/release/landing-report.mjs --dry-run
+# reads the branch's open landing PR, if any, whether the tip merges into main
+# cleanly, the markers, and the branch CI's own runs and the release gates'
+# record at the tip, as they stand: it reruns none, waits for none, and never
+# dispatches the gates (the report says when they have not run on the tip).
+# The report goes to the job summary. The job fails only for what blocks the
+# landing now: a conflict with main or an error checking it (exit 1), or a
+# report that did not run.
+# Exit 3, gaps to close before the landing or items flagged for the
+# maintainer, passes.
+#
+# Advisory: no ruleset requires it, and the branch watcher and
+# merge-when-green.mjs leave its check out (branch-watch.mjs IGNORED). One
+# group per branch, never cancelling a started run (a release branch's runs
+# are never cancelled, docs/release-process.md "What runs where"): a newer
+# push replaces only a run still waiting.
+
+name: Landing dry run
+
+on:
+  push:
+    branches: ["release/[0-9]*"]
+
+permissions: {}
+
+concurrency:
+  group: landing-dry-run-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Landing dry run
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run the landing report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # The report reads origin/release/<line>: hold it at the commit this
+          # run was started for, whatever has been pushed since.
+          git update-ref "refs/remotes/origin/$GITHUB_REF_NAME" "$GITHUB_SHA"
+          line="${GITHUB_REF_NAME#release/}"
+          out="$RUNNER_TEMP/landing-report.md"
+          err="$RUNNER_TEMP/landing-report.err"
+          # The runner's bash runs with -e: capture the exit, do not stop on it.
+          code=0
+          node scripts/release/landing-report.mjs "$line" --dry-run \
+            --skip-run "$GITHUB_RUN_ID" >"$out" 2>"$err" || code=$?
+          {
+            echo "## Landing dry run: \`$GITHUB_REF_NAME\` at \`${GITHUB_SHA:0:10}\`"
+            echo
+            echo '```'
+            cat "$err"
+            echo '```'
+            echo
+            cat "$out"
+          } >>"$GITHUB_STEP_SUMMARY"
+          cat "$err" >&2
+          # 0: nothing to do; 3: gaps or flagged items, read the summary.
+          # 1: a conflict with main, an error checking it, or a crash; 2: a usage error.
+          case "$code" in
+            0 | 3) exit 0 ;;
+            1) echo "::error::$(head -n 1 "$err")" ;;
+            *) echo "::error::the landing report did not run (exit $code)" ;;
+          esac
+          exit 1

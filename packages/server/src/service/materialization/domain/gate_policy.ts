@@ -23,15 +23,13 @@
  * whose gate set it cannot prove is denied, so a wrong row is a denial, never
  * a leak.
  *
- * Pure, and read under no switch. The policy once took a gated-sources switch
- * that let a gated source's stored tables answer past its gate beyond own-gate
- * keeping. It was never on in a deployment and is gone, and its on path is not
- * safe to bring back as it stood: a security review found rollups and
- * persisted views over a source with an inherited row filter skip that
- * filter's bind proof. Bringing it back needs that fixed first, and the
- * review's other preconditions met: the view leg refuses a gate field computed
- * through a join, such a table requires a freshness window with live fallback,
- * a destination overlapping a connection fails the load, and CI runs with it.
+ * Pure, and read under no switch. A gated source's stored tables never answer
+ * past its gate beyond own-gate keeping: rollups and persisted views over a
+ * source with an inherited row filter would skip that filter's bind proof.
+ * Allowing it needs that fixed first, and a security review's other
+ * preconditions met: the view leg refuses a gate field computed through a
+ * join, such a table requires a freshness window with live fallback, a
+ * destination overlapping a connection fails the load, and CI runs with it.
  *
  * Frozen until the security review: no new leg, tier or kind
  * may keep its gates, nor a row be loosened, without that review's sign-off.

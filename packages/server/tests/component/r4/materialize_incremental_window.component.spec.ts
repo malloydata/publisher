@@ -4,7 +4,7 @@
 /**
  * An incremental `#(materialize)` source whose query computes a window
  * field (`calculate:`) is refused alone (`incremental_unsupported`) and
- * answered live, as an incremental `#@ persist` source is: a delta
+ * answered live, as an incremental `#(materialize)` source is: a delta
  * recomputes only the rows in its range, so a window that reaches outside
  * it would leave stored rows holding values later data changes.
  */

@@ -6,7 +6,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
-import { sqlReadsTable } from "../../compile_facts";
+import { sqlReadsTable } from "../../model/compile_facts";
 import type { DerivedSourceDef } from "../text/author_model";
 import { planSourceIds } from "../domain/source_aliases";
 
@@ -33,7 +33,7 @@ describe("optsOutOfPersist", () => {
       expect(withNote("#@ - persist")).toBe(false);
       expect(withNote("#@- persist")).toBe(false);
       expect(withNote("#@ -persisted")).toBe(false);
-      expect(withNote("#@ persist")).toBe(false);
+      expect(withNote("#(materialize)")).toBe(false);
    });
 });
 

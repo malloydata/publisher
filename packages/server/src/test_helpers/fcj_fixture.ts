@@ -29,7 +29,7 @@ import type { PackageIndex } from "../retrieval/model/types";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
    type PackageRetrievalSettings,
-} from "../service/package_retrieval_settings";
+} from "../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../retrieval/model/package_entities";
 import {
    buildCatalog,
@@ -257,8 +257,8 @@ export async function openTempDb(
    };
 }
 
-export const FCJ_ENVIRONMENT = "env";
-export const FCJ_PACKAGE = "fixture";
+const FCJ_ENVIRONMENT = "env";
+const FCJ_PACKAGE = "fixture";
 
 export interface FcjFixture {
    /** The Package stand-in, with the `retrieval` settings the caller gave (the defaults by default). */

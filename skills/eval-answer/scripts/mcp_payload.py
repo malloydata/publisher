@@ -203,11 +203,11 @@ def search_targets(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
     with no text; `target_shapes` keeps the type and loses the text. Neither
     can be compared target by target against a golden's `searchTargets`, and
     both lose `example_values`. This keeps the three fields a golden target
-    names, in the request's own order, so `score_targets.py` can pair each
-    golden target with what the agent actually asked for.
+    names, in the request's own order, so a reader sees what the agent
+    actually asked for, target by target.
 
-    `example_values` is kept when the host's get_context accepts it.
-    Publisher's does not, so on Publisher it is only ever absent.
+    `example_values` is kept: Publisher's get_context takes them on a
+    `dimension` target.
     """
     out: list[dict[str, Any]] = []
     for t in tool_input.get("search_targets") or []:

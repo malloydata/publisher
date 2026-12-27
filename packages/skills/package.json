@@ -11,6 +11,7 @@
    },
    "exports": {
       ".": {
+         "malloy-publisher-source": "./src/index.ts",
          "types": "./dist/index.d.ts",
          "default": "./dist/index.js"
       },
@@ -45,7 +46,8 @@
       "typecheck": "bunx tsc --noEmit",
       "lint": "bunx eslint ./src ./scripts --fix",
       "format": "bunx prettier --write --parser typescript '{src,scripts}/**/*.ts'",
-      "test": "bun run copy-skills && bun test ./src"
+      "test": "bun run copy-skills && bun test ./src",
+      "test:drift": "bun test ./src/manifest.spec.ts"
    },
    "dependencies": {
       "yaml": "^2.9.1"

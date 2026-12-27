@@ -12,7 +12,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
-import { classificationFindingsBySource } from "../../../src/service/classification_findings";
+import { classificationFindingsBySource } from "../../../src/service/governance/classification_findings";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    PackageMaterialization,

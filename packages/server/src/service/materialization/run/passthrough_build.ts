@@ -18,8 +18,8 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
-import type { FederatedSourceType } from "../../dialects";
-import type { QueryMetadata } from "../../query_metadata";
+import type { FederatedSourceType } from "../../connections/types";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { BuildReadCost } from "./build_read_cost";
 import {
    postgresNumericColumns,
@@ -31,6 +31,7 @@ import {
    tagSnowflakeSession,
 } from "./passthrough/snowflake";
 import {
+   detachBigQuerySource,
    prepareBigQueryRead,
    splitBigQueryRead,
    trackBigQueryBuildJobs,
@@ -109,6 +110,13 @@ interface PassthroughBuild {
    /** Undo what the session holds for the build before it is released. */
    release?(session: DuckDBConnection, handle: string): Promise<void>;
    /**
+    * Run right after the CREATE that read the source, in its transaction,
+    * once nothing more reads through `handle`: what the build reads of the
+    * session's catalog after it (its column contract's `duckdb_tables()`)
+    * then never reaches the source.
+    */
+   afterCreate?(session: DuckDBConnection, handle: string): Promise<void>;
+   /**
     * Track the warehouse jobs the session's reads start, and cancel them when
     * `signal` aborts; the returned function stops tracking and waits for a
     * cancel in progress.
@@ -159,6 +167,7 @@ const PASSTHROUGH_BUILDS: Readonly<
    bigquery: {
       prepareRead: prepareBigQueryRead,
       splitRead: splitBigQueryRead,
+      afterCreate: detachBigQuerySource,
       trackJobs: (session, signal, handle, connection, deps) =>
          trackBigQueryBuildJobs(
             session,
@@ -190,10 +199,9 @@ const PASSTHROUGH_BUILDS: Readonly<
          ),
       keepsWarehouseTypes: true,
    },
-   // An extract origin only (no `storage=` build reads it): read as written.
+   // An extract origin only: read as written.
    mysql: {
       prepareRead: readAsWritten,
-      windowRows: false,
    },
 });
 

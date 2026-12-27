@@ -6,7 +6,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TableNotFoundError } from "../../../errors";
 import { readColumnCollations, readTableStats } from "./table_metadata_read";
-import { TOO_MANY_FIELD_PATHS } from "../../dialects/types";
+import { TOO_MANY_FIELD_PATHS } from "../../connections/types/types";
 import { bigqueryTableGetColumns } from "../domain/collation";
 import { defaultCollationRead, tableStatsRead } from "./warehouse_sql";
 

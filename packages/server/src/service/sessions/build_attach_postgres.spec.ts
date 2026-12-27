@@ -1,32 +1,49 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Against a real Postgres: a build's DuckDB attach reserves 1 session of its
-// database from the build lane, so as many federated builds run at once on
-// one database as that lane's ceiling, and a build that scans through its
+// Against a real Postgres: a build's DuckDB attach reserves its session, and
+// a slot for the build's own statement, from the `build` pool of the
+// connection it reads, so as many federated builds run at once on one
+// connection as that pool holds pairs, and a build that scans through its
 // attach while its own statements run on the database never waits on
-// itself.
+// itself. Each build runs in its environment, as an extract build does, so its
+// attach reserves from the pool of its environment's connection of that
+// name, and builds in two environments never share one.
 //
 // Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create and
 // drop databases on.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "pg";
 import { installSettings } from "../../test_helpers/settings_env";
-import { EnvironmentPooledPostgresConnection } from "../connection";
-import { federateSourceForPassthrough } from "../dialects";
-import { POSTGRES } from "../dialects/postgres";
+import { EnvironmentPooledPostgresConnection } from "../connections/connection";
+import { federateSourceForPassthrough } from "../connections/types";
+import { POSTGRES } from "../connections/types/postgres";
 import { releaseAttachReservations } from "./duckdb_attach";
-import { runInternalSQL, runInternalStatement } from "../duckdb_lockdown";
+import {
+   runInternalSQL,
+   runInternalStatement,
+} from "../duckdb/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
    wrapPassthrough,
 } from "../materialization/run/materialization_build_session";
 import { sessionBroker } from "./instance";
-import { laneLimits } from "./lanes";
 import { withSessionScope } from "./scope";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ROWS = 200_000;
+/** The environment a build runs in, unless it names another. */
+const ENV = "examples";
+
+/** A build's session scope, as the materialization service opens it. */
+function buildScope(environment = ENV) {
+   return {
+      lane: "build" as const,
+      path: "build",
+      reservations: new Map(),
+      environment,
+   };
+}
 
 function rowsOf(result: unknown): Record<string, unknown>[] {
    if (Array.isArray(result)) return result as Record<string, unknown>[];
@@ -66,9 +83,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          `CREATE TABLE public.big AS SELECT g AS id, md5(g::text) AS v FROM generate_series(1, ${ROWS}) g`,
       );
       await seed.end();
-      // A cap of 10: the build lane's ceiling is 3.
+      // A build pool of 4: two federated builds at once.
       restoreSettings = installSettings({
-         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "4" },
       }).restore;
    });
 
@@ -96,73 +113,73 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
    async function build(
       name: string,
       gate: () => Promise<void>,
+      environment = ENV,
    ): Promise<{ copied: number; own: number; pool: string }> {
+      // The source connection itself, so its statement runs under the
+      // attach's reservation in that connection's build pool.
       const own = new EnvironmentPooledPostgresConnection({
-         name: `own_${name}`,
+         name: "src",
          connectionString: at,
+         sessions: { environment },
       });
-      return withSessionScope(
-         { lane: "build", path: "build", reservations: new Map() },
-         async () => {
-            const { session, dispose } = createIsolatedBuildSession(name);
-            let close: (() => Promise<void>) | undefined;
-            try {
-               const federated = await federateSourceForPassthrough(
+      return withSessionScope(buildScope(environment), async () => {
+         const { session, dispose } = createIsolatedBuildSession(name);
+         let close: (() => Promise<void>) | undefined;
+         try {
+            const federated = await federateSourceForPassthrough(
+               session,
+               "postgres",
+               { name: "src", postgresConnection: { connectionString: at } },
+            );
+            close = federated.close;
+            await gate();
+            const [, counted] = await Promise.all([
+               runInternalStatement(
                   session,
-                  "postgres",
-                  { name: "src", postgresConnection: { connectionString: at } },
-               );
-               close = federated.close;
-               await gate();
-               const [, counted] = await Promise.all([
-                  runInternalStatement(
-                     session,
-                     `CREATE TABLE copied AS ${wrapPassthrough(
-                        "postgres",
-                        federated.handle,
-                        "SELECT id, v FROM public.big",
-                     )}`,
-                  ),
-                  own.runSQL(
-                     "SELECT row_to_json(t) AS row FROM (SELECT count(*)::int AS n FROM public.big) t",
-                  ),
-               ]);
-               // A second scan straight off the attached table, which DuckDB
-               // would read with several connections if its pool let it.
-               await runInternalStatement(
+                  `CREATE TABLE copied AS ${wrapPassthrough(
+                     "postgres",
+                     federated.handle,
+                     "SELECT id, v FROM public.big",
+                  )}`,
+               ),
+               own.runSQL(
+                  "SELECT row_to_json(t) AS row FROM (SELECT count(*)::int AS n FROM public.big) t",
+               ),
+            ]);
+            // A second scan straight off the attached table, which DuckDB
+            // would read with several connections if its pool let it.
+            await runInternalStatement(
+               session,
+               `INSERT INTO copied SELECT id, v FROM "${federated.handle}".public.big`,
+            );
+            const copied = rowsOf(
+               await runInternalSQL(
                   session,
-                  `INSERT INTO copied SELECT id, v FROM "${federated.handle}".public.big`,
-               );
-               const copied = rowsOf(
-                  await runInternalSQL(
-                     session,
-                     "SELECT count(*)::INTEGER AS n FROM copied",
-                  ),
-               )[0].n as number;
-               // DuckDB's own pool for the attach, as it reports it: the
-               // physical bound the reservation stands for.
-               const [settings] = rowsOf(
-                  await runInternalSQL(
-                     session,
-                     `FROM postgres_configure_pool(catalog_name = '${federated.handle}')`,
-                  ),
-               );
-               return {
-                  copied,
-                  own: (counted.rows[0] as { n: number }).n,
-                  pool: `${String(settings.max_connections)}/${String(settings.acquire_mode)}`,
-               };
-            } finally {
-               await close?.();
-               await dispose();
-               await own.close();
-            }
-         },
-      );
+                  "SELECT count(*)::INTEGER AS n FROM copied",
+               ),
+            )[0].n as number;
+            // DuckDB's own pool for the attach, as it reports it: the
+            // physical bound the reservation stands for.
+            const [settings] = rowsOf(
+               await runInternalSQL(
+                  session,
+                  `FROM postgres_configure_pool(catalog_name = '${federated.handle}')`,
+               ),
+            );
+            return {
+               copied,
+               own: (counted.rows[0] as { n: number }).n,
+               pool: `${String(settings.max_connections)}/${String(settings.acquire_mode)}`,
+            };
+         } finally {
+            await close?.();
+            await dispose();
+            await own.close();
+         }
+      });
    }
 
-   it("reserves one session, so two builds on one database both run at once at a build ceiling of 3", async () => {
-      expect(laneLimits(10).ceiling.build).toBe(3);
+   it("holds two build-pool slots each, so two builds on one connection both run at once at a build pool of 4", async () => {
       let arrived = 0;
       let release!: () => void;
       const both = new Promise<void>((resolve) => {
@@ -175,7 +192,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
             heldAtOnce = Math.max(
                ...sessionBroker()
                   .gauges()
-                  .map((g) => g.inUse.build),
+                  .flatMap((g) => g.pools)
+                  .filter((p) => p.class === "build")
+                  .map((p) => p.inUse),
             );
             release();
          }
@@ -196,8 +215,71 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
          release();
          await Promise.allSettled(runs);
       }
-      // Both attaches held their reservation together: 1 session each.
-      expect(heldAtOnce).toBe(2);
+      // Both attaches held their reservation together: 2 slots each, the
+      // attach's session and its own statement's.
+      expect(heldAtOnce).toBe(4);
+      for (const result of results) {
+         expect(result).toEqual({
+            copied: 2 * ROWS,
+            own: ROWS,
+            pool: "1/wait",
+         });
+      }
+   });
+
+   it("runs builds in two environments whose connections share a name at once, each in its own environment's pool", async () => {
+      // A build pool of 2: one federated build fills it, so two builds at
+      // once fit only in pools of their own.
+      const restore = installSettings({
+         env: { PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "2" },
+      }).restore;
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      let held: { environment?: string; inUse: number }[] = [];
+      const gate = async () => {
+         arrived += 1;
+         if (arrived === 2) {
+            held = sessionBroker()
+               .connectionStatus()
+               .filter((c) => c.connection === "src")
+               .map((c) => ({
+                  environment: c.environment,
+                  inUse: c.sessions.build.inUse,
+               }));
+            release();
+         }
+         await both;
+      };
+      const runs = [
+         build("east", gate, "east"),
+         build("west", gate, "west"),
+      ].map((run) =>
+         run.catch((error: unknown) => {
+            release();
+            throw error;
+         }),
+      );
+      let results: { copied: number; own: number; pool: string }[];
+      try {
+         results = await within(120_000, Promise.all(runs));
+      } finally {
+         release();
+         await Promise.allSettled(runs);
+         restore();
+      }
+      // Each build's attach and own statement in its environment's `src`,
+      // and no connection outside an environment.
+      expect(
+         held.sort((a, b) =>
+            String(a.environment).localeCompare(String(b.environment)),
+         ),
+      ).toEqual([
+         { environment: "east", inUse: 2 },
+         { environment: "west", inUse: 2 },
+      ]);
       for (const result of results) {
          expect(result).toEqual({
             copied: 2 * ROWS,
@@ -218,8 +300,10 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       }
       expect(result).toEqual({ copied: 2 * ROWS, own: ROWS, pool: "1/wait" });
       // Everything given back.
-      for (const g of sessionBroker().gauges()) {
-         expect(g.inUse.build).toBe(0);
+      for (const p of sessionBroker()
+         .gauges()
+         .flatMap((g) => g.pools)) {
+         if (p.class === "build") expect(p.inUse).toBe(0);
       }
    });
 
@@ -229,7 +313,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
             0,
             ...sessionBroker()
                .gauges()
-               .map((g) => g.inUse.query),
+               .flatMap((g) => g.pools)
+               .filter((p) => p.class === "query")
+               .map((p) => p.inUse),
          );
       for (const detachFails of [false, true]) {
          const { session, dispose } = createIsolatedBuildSession(
@@ -275,71 +361,65 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
    });
 
    it("detaches a build's attach whose cap failed before giving its session back", async () => {
-      await withSessionScope(
-         { lane: "build", path: "build", reservations: new Map() },
-         async () => {
-            const { session, dispose } = createIsolatedBuildSession("fedcap");
-            const run = session.runSQL.bind(session);
-            (session as { runSQL: typeof run }).runSQL = ((
-               sql: string,
-               ...rest: unknown[]
-            ) =>
-               sql.includes("postgres_configure_pool")
-                  ? Promise.reject(new Error("cap refused"))
-                  : (run as (...a: unknown[]) => ReturnType<typeof run>)(
-                       sql,
-                       ...rest,
-                    )) as typeof run;
-            try {
-               const err = await federateSourceForPassthrough(
+      await withSessionScope(buildScope(), async () => {
+         const { session, dispose } = createIsolatedBuildSession("fedcap");
+         const run = session.runSQL.bind(session);
+         (session as { runSQL: typeof run }).runSQL = ((
+            sql: string,
+            ...rest: unknown[]
+         ) =>
+            sql.includes("postgres_configure_pool")
+               ? Promise.reject(new Error("cap refused"))
+               : (run as (...a: unknown[]) => ReturnType<typeof run>)(
+                    sql,
+                    ...rest,
+                 )) as typeof run;
+         try {
+            const err = await federateSourceForPassthrough(
+               session,
+               "postgres",
+               { name: "src", postgresConnection: { connectionString: at } },
+            ).catch((e: Error) => e);
+            expect(err).toBeInstanceOf(Error);
+            const attached = rowsOf(
+               await runInternalSQL(
                   session,
-                  "postgres",
-                  { name: "src", postgresConnection: { connectionString: at } },
-               ).catch((e: Error) => e);
-               expect(err).toBeInstanceOf(Error);
-               const attached = rowsOf(
-                  await runInternalSQL(
-                     session,
-                     "SELECT count(*)::INTEGER AS n FROM duckdb_databases() WHERE type = 'postgres'",
-                  ),
-               )[0].n;
-               expect(attached).toBe(0);
-            } finally {
-               await dispose();
-            }
-         },
-      );
+                  "SELECT count(*)::INTEGER AS n FROM duckdb_databases() WHERE type = 'postgres'",
+               ),
+            )[0].n;
+            expect(attached).toBe(0);
+         } finally {
+            await dispose();
+         }
+      });
    });
 
-   it("holds a build's attach to its source connection's sessionLimit", async () => {
-      await withSessionScope(
-         { lane: "build", path: "build", reservations: new Map() },
-         async () => {
-            const { session, dispose } = createIsolatedBuildSession("limited");
-            let close: (() => Promise<void>) | undefined;
-            try {
-               const federated = await federateSourceForPassthrough(
-                  session,
-                  "postgres",
-                  {
-                     name: "src_limited",
-                     postgresConnection: { connectionString: at },
-                     // The least a federated build runs at.
-                     sessionLimit: 4,
-                  },
-               );
-               close = federated.close;
-               const cap = sessionBroker()
-                  .status()
-                  .find((d) =>
-                     d.connections.some((c) => c.connection === "src_limited"),
-                  )?.cap;
-               expect(cap).toBe(4);
-            } finally {
-               await close?.();
-               await dispose();
-            }
-         },
-      );
+   it("reserves from its source connection's own build pool, reported under that connection", async () => {
+      await withSessionScope(buildScope(), async () => {
+         const { session, dispose } = createIsolatedBuildSession("pooled");
+         let close: (() => Promise<void>) | undefined;
+         try {
+            const federated = await federateSourceForPassthrough(
+               session,
+               "postgres",
+               {
+                  name: "src_pooled",
+                  postgresConnection: { connectionString: at },
+               },
+            );
+            close = federated.close;
+            const pools = sessionBroker()
+               .connectionStatus()
+               .filter((c) => c.connection === "src_pooled");
+            expect(pools.map((c) => c.environment)).toEqual([ENV]);
+            expect(pools[0].sessions.build).toMatchObject({
+               inUse: 2,
+               size: 4,
+            });
+         } finally {
+            await close?.();
+            await dispose();
+         }
+      });
    });
 });

@@ -1,37 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"mid\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "other.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chsh_other_mid\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "mid"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "report.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chsh_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "report.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chsh_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -46,7 +15,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/chsh/report.malloy": [],
-          "rollup@<hammer>/chsh/report.malloy": []
+          "rollup@<hammer>/chsh/report.malloy": [
+            "daily@<hammer>/chsh/report.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/chsh/report.malloy",
@@ -77,7 +48,6 @@
         "persist": {
           "name": "chsh_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/chsh/report.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -109,7 +79,6 @@
         "persist": {
           "name": "chsh_other_mid"
         },
-        "persistSynonym": true,
         "sourceID": "mid@<hammer>/chsh/other.malloy",
         "sourceName": "mid",
         "storedColumns": [
@@ -126,6 +95,39 @@
       },
       "rollup@<hammer>/chsh/report.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/chsh/report.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 13
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/chsh/report.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/chsh/report.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -136,7 +138,6 @@
         "persist": {
           "name": "chsh_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/chsh/report.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -192,7 +193,9 @@
               "sourceID": "daily@<hammer>/chsh/report.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/chsh/report.malloy"
+              ],
               "sourceID": "rollup@<hammer>/chsh/report.malloy"
             }
           ]
@@ -204,6 +207,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/chsh/report.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chsh_daily"
         },
@@ -232,11 +236,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e",
+        "sourceEntityId": "3d0ffae57ee6463adb68f0a1baa249d747d1d02cacc4cbc5d97539e1cfb826d4",
         "sourceID": "daily@<hammer>/chsh/report.malloy",
-        "sql": "sha256:9d203a753d7632e0"
+        "sql": "sha256:080aa962ffdb1a0d"
       },
       "mid@<hammer>/chsh/other.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chsh_other_mid"
         },
@@ -265,11 +270,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a",
+        "sourceEntityId": "5daa5590c8e3e2bcc4f8d16617655ecb73efce37276cfd04822d1e300bd971ad",
         "sourceID": "mid@<hammer>/chsh/other.malloy",
-        "sql": "sha256:b658c4e1ea3b11cf"
+        "sql": "sha256:3278fa74a3db55e1"
       },
       "rollup@<hammer>/chsh/report.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chsh_rollup"
         },
@@ -294,9 +300,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c",
+        "sourceEntityId": "c0be4ff8721f7a9b909c6746690272787bf0a3709c10142fb6aa3cb2b6d14652",
         "sourceID": "rollup@<hammer>/chsh/report.malloy",
-        "sql": "sha256:92864589a7c8f98e"
+        "sql": "sha256:9cc319cb8277d438"
       }
     }
   }

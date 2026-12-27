@@ -2,26 +2,6 @@
   "internal": {
     "annotationFindings": [
       {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"alpha\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "coe.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "alpha"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"beta\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "coe.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"coe_dup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "beta"
-      },
-      {
         "code": "materialization-table-collision",
         "message": "#(materialize) on source \"alpha\" is invalid: its name= `coe_dup` is a table on connection \"orders_pg\", which \"beta\" (coe.malloy) also writes, so each build would overwrite the other and one source would read the other's rows; give each source a distinct name=.",
         "model": "coe.malloy",

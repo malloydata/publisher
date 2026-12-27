@@ -12,7 +12,7 @@
 
 import type { Connection, PersistSource } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import { currentSessionScope } from "../../sessions/scope";
+import { currentSessionScope, withSessionScope } from "../../sessions/scope";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { DatabaseTier } from "./database_build_strategy";
 import {
@@ -23,7 +23,7 @@ import {
    type IncrementalLineage,
    type RecordedBoundary,
 } from "./incremental_apply";
-import { advanceLedgerAfterSeed } from "./incremental_build";
+import { boundaryAfterSeed } from "./incremental_build";
 import type { DatabaseBuildRequest } from "./tier";
 
 type Call = { sql: string; signal: AbortSignal | undefined };
@@ -177,6 +177,61 @@ describe("which statements carry the run's signal", () => {
    });
 });
 
+describe("a stop's wait-only abort (#2786)", () => {
+   it("reaches the statements before the swap, and none from the swap on", async () => {
+      const run = new AbortController();
+      const calls: { sql: string; waitSignal: AbortSignal | undefined }[] = [];
+      const connection = {
+         dialectName: "duckdb",
+         runSQL: async (sql: string) => {
+            calls.push({ sql, waitSignal: currentSessionScope()?.waitSignal });
+            // The staging table's one column, as its contract reads it.
+            if (sql.startsWith("DESCRIBE"))
+               return {
+                  rows: [{ column_name: "one", column_type: "INTEGER" }],
+               };
+            if (sql.includes("duckdb_tables()"))
+               return {
+                  rows: [{ sql: "CREATE TABLE s(one INTEGER);", dc: "" }],
+               };
+            return { rows: [] };
+         },
+      } as unknown as Connection;
+      const request = {
+         persistSource: {
+            name: "s",
+            connectionName: "wh",
+            dialectName: "duckdb",
+         } as unknown as PersistSource,
+         instruction: {
+            sourceEntityId: "00000000-0000-0000-0000-000000000001",
+            physicalTableName: "s",
+         },
+         connection,
+         manifest: { update: () => {} },
+         buildSQL: "SELECT 1 AS one",
+         runOptions: {},
+         upstreamReuse: {},
+         signal: run.signal,
+      } as unknown as DatabaseBuildRequest;
+      await withSessionScope({ waitSignal: run.signal }, () =>
+         (
+            new DatabaseTier() as unknown as {
+               buildInFull(r: DatabaseBuildRequest): Promise<unknown>;
+            }
+         ).buildInFull(request),
+      ).catch(() => undefined);
+      const swap = calls.findIndex((c) => /RENAME/i.test(c.sql));
+      expect(swap).toBeGreaterThan(0);
+      expect(calls.slice(0, swap).map((c) => c.waitSignal)).toEqual(
+         calls.slice(0, swap).map(() => run.signal),
+      );
+      expect(calls.slice(swap).map((c) => c.waitSignal)).toEqual(
+         calls.slice(swap).map(() => undefined),
+      );
+   });
+});
+
 function lateRows(
    runner: (sql: string) => Promise<{ rows: unknown[] }>,
    signal: AbortSignal,
@@ -234,7 +289,7 @@ describe("the reads after a seed finish, so the boundary is kept", () => {
    it("records it when the run is stopped during them, under no signal", async () => {
       const run = new AbortController();
       const { calls, runner } = recording(PLANNER_ROWS, () => run.abort());
-      const bound = await advanceLedgerAfterSeed({
+      const bound = await boundaryAfterSeed({
          context: {
             callerLedger: new Map(),
             now: new Date("2026-03-01T00:00:00Z"),

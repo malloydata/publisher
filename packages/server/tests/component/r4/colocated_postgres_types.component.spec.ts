@@ -9,7 +9,7 @@
  * same table, each built in Postgres beside it (database tier):
  *
  * - a database `#(materialize)` over the table;
- * - a `#@ persist` `-> { select: * }` over it.
+ * - a `#(materialize)` `-> { select: * }` over it.
  *
  * Every query is answered live before the build and served after it, through
  * the real production path (Environment, Package, MaterializationService's
@@ -30,14 +30,14 @@
  *   database's default TimeZone is not UTC, and the zoned timestamp is also
  *   truncated in query time zones other than UTC, so a read that took a
  *   wall-clock value in the wrong zone shows.
- * - A database `#@ persist` over a JSONB column was never served, and its
+ * - A database `#(materialize)` over a JSONB column was never served, and its
  *   path report gave no reason: no stored type spells `jsonb`, so the
  *   table's columns left it out and the served copy left the source as
  *   written (`fields_not_carried`). The column is now left out per query:
  *   a query reading it answers live (`MISSING_FIELD`, naming `jsonb`), and
  *   every other query is served.
  *
- * - The database `#@ persist` answered `select: *` (whose arrays the served
+ * - The database `#(materialize)` answered `select: *` (whose arrays the served
  *   copy leaves out) live with no reason in its path report, where the
  *   `#(materialize)` one reported `NOT_SERVED`: the served copy's decline
  *   named no table. It now names the table `NOT_SERVED`, with the columns
@@ -57,11 +57,11 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import * as path from "path";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { Environment } from "../../../src/service/environment";
-import { parsePackageName } from "../../../src/service/identity";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { Environment } from "../../../src/service/environment/environment";
+import { parsePackageName } from "../../../src/service/core/identity";
 import type { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
@@ -151,10 +151,10 @@ source: mat is pg.table('public.t_no_ts') extend { primary_key: id }
 source: mat_ts is pg.table('public.t') extend { primary_key: id }
 `,
    "per.malloy": `##! experimental.persistence
-#@ persist name="g3_per"
+#(materialize) name="g3_per"
 source: per is pg.table('public.t_no_jb') -> { select: * }
 
-#@ persist name="g3_per_jb"
+#(materialize) name="g3_per_jb"
 source: per_jb is pg.table('public.t') -> { select: * }
 `,
 };
@@ -528,7 +528,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(rest.filter((r) => !r.endsWith(": materialized"))).toEqual([]);
       });
 
-      it("answers select: * on each #@ persist live, naming its table NOT_SERVED and the columns its result would lack", () => {
+      it("answers select: * on each #(materialize) live, naming its table NOT_SERVED and the columns its result would lack", () => {
          for (const name of ["per", "per_jb"]) {
             const s = SOURCES.find((x) => x.source === name)!;
             const star = answers(

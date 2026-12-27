@@ -19,7 +19,10 @@
 
 import { describe, test } from "bun:test";
 import assert from "node:assert";
-import { compileFixture, extractFixture } from "./test_support";
+import {
+   compileFixture,
+   extractFixture,
+} from "../../test_helpers/entities_support";
 
 // `report_id::number` is the required (no-default) parameter; `channel` is an
 // #(index) dimension on that parameterized source.

@@ -14,11 +14,11 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../package_load/package_load_pool";
-import type { EnvironmentStore } from "../../service/environment_store";
-import { Package } from "../../service/package";
+} from "../../service/package/load/package_load_pool";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
+import { Package } from "../../service/package/package";
 import { registerExecuteQueryTool } from "./execute_query_tool";
-import { QuerySlots } from "../../query_concurrency";
+import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";
 
 const FIXTURE_DIR = path.resolve(

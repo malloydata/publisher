@@ -12,7 +12,7 @@
 
 import { expect, test } from "bun:test";
 import { toApiEntities } from "./to_api";
-import { compileFixture } from "./test_support";
+import { compileFixture } from "../../test_helpers/entities_support";
 
 const ORDERS_CSV =
    "order_id,channel_name,region,rep_id,tenant_id,amount\n1,web,us,1,t1,5\n2,store,eu,2,t2,7\n";
@@ -106,3 +106,20 @@ for (const [name, c] of Object.entries(CASES)) {
       expect(api).toMatchSnapshot();
    }, 120_000);
 }
+
+// Removed in 0.27.0: always false since 0.23.0, and gone even where a model
+// still carries `##(agent-hidden)`.
+test("a source's entities carry no agentHidden", async () => {
+   const results = await compileFixture(
+      {
+         "orders.csv": ORDERS_CSV,
+         "reps.csv": REPS_CSV,
+         ...CASES.surface.files,
+      },
+      CASES.surface.manifest,
+   );
+   const sources = toApiEntities(results).flatMap((m) => m.sources ?? []);
+   expect(sources.length).toBeGreaterThan(0);
+   for (const source of sources)
+      expect(source).not.toHaveProperty("agentHidden");
+}, 120_000);

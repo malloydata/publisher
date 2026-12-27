@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/az/az.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "az_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d24a1083213eacd69fbf83c57029a874fd551dc5007847bbfbf5248880e05bc7",
+        "sourceEntityId": "16a8169ce6a7198a198658c4592b6bc63c89b4c8d2da9d9fac513971bd3a0245",
         "sourceID": "daily@<hammer>/az/az.malloy",
         "sql": "sha256:1bd988c46d2b96a9"
       }

@@ -12,62 +12,80 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
-import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import {
+   MODEL_READ_INCLUDES,
+   type ModelReadInclude,
+} from "../controller/model.controller";
 import {
    liveReloadEventData,
    type WatchedChange,
 } from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
-import { readBypassAuthorize } from "../authorize_bypass_header";
-import type { AppServices } from "../app_services";
-import { accessIdentityOf } from "../service/access_record";
-import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
-import { BadRequestError, ServiceUnavailableError } from "../errors";
-import { setFilterDeprecationHeaders } from "../filter_deprecation";
+import { readBypassAuthorize } from "./authorize_bypass_header";
+import { isStatusRedacted } from "../listener_auth";
+import type { AppServices } from "./app_services";
+import { accessIdentityOf } from "../service/governance/access_record";
+import {
+   loadFindingsAnswer,
+   setPackagePatchDeprecationHeaders,
+} from "../controller/package.controller";
+import {
+   AdmissionRefusedError,
+   BadRequestError,
+   ServiceUnavailableError,
+} from "../errors";
+import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
-import { timeReportRead } from "../report_metrics";
+import { timeReportRead } from "../service/reports/report_metrics";
 import {
    includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
+   includeHiddenParam,
    createBodyWithVersionId,
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
+   assertNoEnvironmentReload,
    limitParam,
    offsetParam,
    versionRefOf,
-} from "../route_params";
-import { processStorageDestinationsOrThrow } from "../service/connection_config";
-import { refuseListedDestinationSchema } from "../service/destination_overlap";
+} from "./route_params";
+import { processStorageDestinationsOrThrow } from "../service/connections/connection_config";
+import { refuseListedDestinationSchema } from "../service/connections/destination_overlap";
 import {
    apiRoute,
    disconnectSignal,
-   legacyErrorBody,
    logRefusal,
-   recordGateRefusal,
    sendRouteError,
    wildcardParam,
-   markDeprecated,
 } from "./json_route";
-import { registerStorageDestinationRoutes } from "./storage_destinations";
 import { reportWriteRoute } from "./report_write";
 import { registerVersionRoutes } from "./versions";
 import {
    parseEnvironmentName,
    parsePackageRef,
    VersionRef,
-} from "../service/identity";
-import { requestTimeoutMs } from "../query_request_timeout";
+} from "../service/core/identity";
+import { requestTimeoutMs } from "../service/query/query_request_timeout";
+import { isRestIncludeHiddenFilesAndSources } from "../config";
+import { assertTestSeam } from "../test_seam";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
 const MAX_SSE_CONNECTIONS = 1000;
+let maxSseConnections = MAX_SSE_CONNECTIONS;
+
+/** Lower the live-reload stream cap, so a spec can reach it; undefined restores it. */
+export function setMaxSseConnectionsForTests(max: number | undefined): void {
+   assertTestSeam("setMaxSseConnectionsForTests");
+   maxSseConnections = max ?? MAX_SSE_CONNECTIONS;
+}
 
 export function registerApiRoutes(
    app: express.Express,
@@ -78,28 +96,35 @@ export function registerApiRoutes(
    const pkg = `${env}/packages/:packageName`;
 
    registerStatusAndThemeRoutes(app, apiPrefix, c);
-   registerWatchModeRoutes(app, apiPrefix, pkg, c);
+   registerPackageEventRoutes(app, pkg, c);
    registerEnvironmentRoutes(app, apiPrefix, env, c);
    registerConnectionRoutes(app, apiPrefix, env, pkg, c);
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
    registerQueryRoutes(app, pkg, c);
    registerMaterializationRoutes(app, pkg, c);
-   // Deprecated: the admin API's catalog resources replace them.
-   registerStorageDestinationRoutes(
-      app,
-      apiPrefix,
-      c.storageDestinationController,
-   );
 }
 
 function registerStatusAndThemeRoutes(
    app: express.Express,
    apiPrefix: string,
-   { environmentStore, themeStore, themeController }: AppServices,
+   {
+      environmentStore,
+      themeStore,
+      themeController,
+      watchModeController,
+   }: AppServices,
 ): void {
    app.get(
       `${apiPrefix}/status`,
-      apiRoute(async (req) => {
+      apiRoute(async (req, res) => {
+         // With listener tokens set, a caller that sent none gets only the
+         // state, marked so it never reads as an empty worker.
+         if (isStatusRedacted(res)) {
+            return {
+               operationalState: environmentStore.operationalState(),
+               redacted: true,
+            };
+         }
          // Packages still loading for the first time are listed only on request:
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.
@@ -113,7 +138,14 @@ function registerStatusAndThemeRoutes(
          const theme = themeStore.isReady()
             ? await themeStore.get()
             : undefined;
-         return { ...status, theme: theme ?? {} };
+         // The Console's answer to "is this environment watched": absent
+         // when nothing is.
+         const watch = watchModeController.current();
+         return {
+            ...status,
+            theme: theme ?? {},
+            ...(watch.enabled && { watchedEnvironment: watch.environmentName }),
+         };
       }),
    );
 
@@ -141,34 +173,11 @@ function registerStatusAndThemeRoutes(
    );
 }
 
-function registerWatchModeRoutes(
+function registerPackageEventRoutes(
    app: express.Express,
-   apiPrefix: string,
    pkg: string,
    { environmentStore, watchModeController }: AppServices,
 ): void {
-   // Deprecated here: the admin API serves watch mode, an operator's control.
-   // These keep their `{ error }` failure body and empty success body.
-   const watchRoute = (run: (req: express.Request) => Promise<unknown>) =>
-      apiRoute(run, { errorBody: legacyErrorBody });
-   app.get(
-      `${apiPrefix}/watch-mode/status`,
-      markDeprecated,
-      watchRoute(async () => watchModeController.current()),
-   );
-   app.post(
-      `${apiPrefix}/watch-mode/start`,
-      markDeprecated,
-      watchRoute(async (req) => {
-         await watchModeController.watch(req.body.environmentName ?? "");
-      }),
-   );
-   app.post(
-      `${apiPrefix}/watch-mode/stop`,
-      markDeprecated,
-      watchRoute(() => watchModeController.unwatch()),
-   );
-
    // Live-reload SSE for in-package HTML dashboards. It never starts watch
    // mode, so an arbitrary fetch cannot mutate global watch state; it reports
    // the env's watch state in a `mode` event and fans out change events. Names
@@ -196,8 +205,8 @@ function registerWatchModeRoutes(
          return;
       }
 
-      if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         const full = new ServiceUnavailableError(
+      if (sseConnectionCount >= maxSseConnections) {
+         const full = new AdmissionRefusedError(
             "Too many live-reload connections; try again shortly.",
          );
          sendRouteError(res, full, logRefusal(req, full));
@@ -254,7 +263,7 @@ function registerEnvironmentRoutes(
       apiRoute((req) => {
          assertNoCollectionReload(
             req,
-            `${apiPrefix}/environments/{environmentName}`,
+            `${apiPrefix}/environments/{environmentName}/packages/{packageName}`,
          );
          return environmentStore.listEnvironments();
       }),
@@ -278,26 +287,20 @@ function registerEnvironmentRoutes(
             destinations,
          );
          const environment = await environmentStore.addEnvironment(req.body);
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
    app.get(
       env,
-      apiRoute(async (req, res) => {
-         const reload = booleanParam(req, "reload");
-         if (reload) {
-            // Deprecated: re-reads the config file's environment block. No
-            // client calls it, v1 has no environment reload, and removal waits
-            // on this count reading zero (#1540).
-            res.set("Deprecation", "true");
-            recordDeprecatedUsage("environment_reload");
-         }
+      apiRoute(async (req) => {
+         // 0.27.0 removed the environment reload: `reload=true` is refused,
+         // never answered 200 as though it reloaded.
+         assertNoEnvironmentReload(req);
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.environmentName),
-            reload,
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -310,7 +313,7 @@ function registerEnvironmentRoutes(
             req.params.environmentName,
             req.body ?? {},
          );
-         return environment.serialize();
+         return environmentStore.serializeEnvironment(environment);
       }),
    );
 
@@ -564,7 +567,7 @@ function registerConnectionRoutes(
 /**
  * The `givens` query parameter, a JSON object the trusted tier sets for the
  * caller, so a model read can omit sources the caller cannot enter (see
- * service/discovery_lock.ts). `undefined` when absent.
+ * service/governance/discovery_lock.ts). `undefined` when absent.
  */
 function givensParam(
    req: express.Request,
@@ -664,6 +667,9 @@ function registerPackageRoutes(
             return {
                ...(await environment.describePackage(added)),
                ...added.inputsAnswer(),
+               // What the load refused, so a host tells "some files refused"
+               // from "nothing servable" (docs/inputs.md, §4, §5).
+               ...loadFindingsAnswer(added),
             };
          },
          { cancelOnDisconnect: true },
@@ -682,6 +688,7 @@ function registerPackageRoutes(
             const strict = booleanParam(req, "strict");
             const contractLocation = requestContractLocation(
                req.query.contractLocation,
+               req.query.contractHash,
             );
             const get = () =>
                strict || contractLocation
@@ -737,9 +744,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/models`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return modelController.listModels(
             req.params.environmentName,
@@ -750,13 +757,21 @@ function registerPackageRoutes(
    );
    app.get(
       `${pkg}/models/*?`,
-      apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+      apiRoute(async (req, res) => {
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          const givens = givensParam(req);
-         return modelController.getModel(
+         // Absent: every part, as a read has always been answered; empty
+         // (`include=`): no larger part; else the parts it lists.
+         const include =
+            req.query.include === undefined
+               ? undefined
+               : req.query.include === ""
+                 ? new Set<ModelReadInclude>()
+                 : includeParam(req, MODEL_READ_INCLUDES);
+         const model = await modelController.getModel(
             req.params.environmentName,
             req.params.packageName,
             wildcardParam(req),
@@ -764,8 +779,15 @@ function registerPackageRoutes(
                includeHiddenFilesAndSources,
                versionId: versionRefOf(req),
                ...(givens ? { givens } : {}),
+               ...(include ? { include } : {}),
             },
          );
+         // A conditional read (v1's rule): Express tags the body (`ETag`) and
+         // answers a matching `If-None-Match` 304 with no body; this has a
+         // client or cache ask again before reusing it, since the model under
+         // one version can change with a reload.
+         res.setHeader("Cache-Control", "private, no-cache");
+         return model;
       }),
    );
 
@@ -819,9 +841,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/entities`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return packageController.getPackageEntities(
             req.params.environmentName,
@@ -955,44 +977,62 @@ function registerQueryRoutes(
          accessIdentityOf(req.headers),
          error,
       );
+   // Admission is the use case's: the query slot is taken once the model
+   // resolves, as MCP takes it, so a request that names no model answers its
+   // 404 (or its 400) even at the cap, and a resolve holds no slot.
    app.post(
       `${pkg}/models/*?/query`,
-      querySlots.middleware,
-      querySlots.guard(async (req: express.Request, res: express.Response) => {
-         let includeHiddenFilesAndSources: boolean;
-         let timeoutMs: number | undefined;
+      async (
+         req: express.Request,
+         res: express.Response,
+         next: express.NextFunction,
+      ) => {
          try {
-            includeHiddenFilesAndSources =
-               optionalBooleanParam(req, "includeHiddenFilesAndSources") ??
-               false;
-            timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
+            await answerModelQuery(req, res);
          } catch (error) {
-            await recordRefusal(req, error as Error);
-            sendRouteError(
-               res,
-               error as Error,
-               logRefusal(req, error as Error),
-            );
-            return;
+            // As Express does for a handler that throws, not an unhandled
+            // rejection.
+            next(error);
          }
+      },
+   );
 
-         // A client that goes away (a superseded dashboard tile, a closed tab)
-         // cancels its query: the concurrency slot is released on `close`, so
-         // the query must not keep running past it.
-         const disconnected = new AbortController();
-         res.on("close", () => {
-            if (!res.writableFinished)
-               disconnected.abort(new Error("client disconnected"));
-         });
+   async function answerModelQuery(
+      req: express.Request,
+      res: express.Response,
+   ): Promise<void> {
+      let includeHiddenFilesAndSources: boolean;
+      let timeoutMs: number | undefined;
+      try {
+         includeHiddenFilesAndSources = includeHiddenParam(
+            req,
+            isRestIncludeHiddenFilesAndSources(),
+         );
+         timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
+      } catch (error) {
+         await recordRefusal(req, error as Error);
+         sendRouteError(res, error as Error, logRefusal(req, error as Error));
+         return;
+      }
 
-         try {
-            const filterParams = (req.body.filterParams ??
-               req.body.sourceFilters) as
-               | Record<string, string | string[]>
-               | undefined;
-            const bypassFilters =
-               req.body.bypassFilters === true ? true : undefined;
-            const result = await queryController.getQuery({
+      // A client that goes away (a superseded dashboard tile, a closed tab)
+      // cancels its query, and its slot comes back once the cancelled
+      // query settles.
+      const disconnected = new AbortController();
+      res.on("close", () => {
+         if (!res.writableFinished)
+            disconnected.abort(new Error("client disconnected"));
+      });
+
+      try {
+         const filterParams = (req.body.filterParams ??
+            req.body.sourceFilters) as
+            | Record<string, string | string[]>
+            | undefined;
+         const bypassFilters =
+            req.body.bypassFilters === true ? true : undefined;
+         const result = await queryController.getQuery(
+            {
                environmentName: req.params.environmentName,
                packageName: req.params.packageName,
                modelPath: wildcardParam(req),
@@ -1017,25 +1057,23 @@ function registerQueryRoutes(
                // For the access record: who the gateway says is asking, and the
                // trace this request belongs to. See docs/access-record.md.
                identity: accessIdentityOf(req.headers),
-            });
-            setFilterDeprecationHeaders(res, { filterParams, bypassFilters });
-            res.status(200).json(result);
-         } catch (error) {
-            // Nobody is waiting for the answer: not worth a log line. Ended
-            // all the same, so the query stops counting as running.
-            if (disconnected.signal.aborted) {
-               res.end();
-               return;
-            }
-            sendRouteError(
-               res,
-               error as Error,
-               logRefusal(req, error as Error),
-            );
+            },
+            // The registered route pattern, not the concrete URL, keeps the
+            // rejection counter's label cardinality bounded.
+            { querySlotLabel: req.route?.path ?? req.path },
+         );
+         setFilterDeprecationHeaders(res, { filterParams, bypassFilters });
+         res.status(200).json(result);
+      } catch (error) {
+         // Nobody is waiting for the answer: not worth a log line. Ended
+         // all the same, so the response is not left open.
+         if (disconnected.signal.aborted) {
+            res.end();
+            return;
          }
-      }),
-      recordGateRefusal(recordRefusal),
-   );
+         sendRouteError(res, error as Error, logRefusal(req, error as Error));
+      }
+   }
 
    app.get(
       `${pkg}/databases`,

@@ -17,5 +17,672 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:59Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "709b07ddb0451c20",
+  "query": "run: observations -> { where: season = 2020 and (country = 'US' or country = 'CA'); group_by: state_province; aggregate: checklist_count; having: checklist_count >= 5000 } -> { aggregate: state_province_count is count() }\n-> { select: `value` is `state_province_count` }",
+  "costUsd": 0.24832159999999998,
+  "verdict": "confirmed",
+  "why": "Exactly 20 US and Canadian codes have 5,000 or more distinct valid checklists in season 2020. The lowest that qualifies is US-CT at 5,181 and the next below is CA-QC at 4,954, and recounting at one row per checklist gives the same 20. Quebec is close to the cutoff, but the stated definitions settle that only valid rows count and that XX- is not a province.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2020; group_by: state_province, country; aggregate: checklist_count, n is count(), obs is count(species_code); order_by: checklist_count desc; limit: 100 }",
+    "shows": "Listing every code for season 2020 with no country filter shows 20 at or above 5,000 (17 or more US states plus CA-ON and CA-BC, down to US-CT at 5,181), CA-QC next at 4,954, and XX- and PM- far below at 93 and 21.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "country": "CA",
+      "checklist_count": 25567,
+      "n": 235082,
+      "obs": 139
+     },
+     {
+      "state_province": "US-NY",
+      "country": "US",
+      "checklist_count": 21421,
+      "n": 251115,
+      "obs": 109
+     },
+     {
+      "state_province": "US-PA",
+      "country": "US",
+      "checklist_count": 14180,
+      "n": 184764,
+      "obs": 99
+     },
+     {
+      "state_province": "US-VA",
+      "country": "US",
+      "checklist_count": 12817,
+      "n": 183547,
+      "obs": 120
+     },
+     {
+      "state_province": "US-CA",
+      "country": "US",
+      "checklist_count": 10349,
+      "n": 121911,
+      "obs": 168
+     },
+     {
+      "state_province": "US-MA",
+      "country": "US",
+      "checklist_count": 9603,
+      "n": 120459,
+      "obs": 88
+     },
+     {
+      "state_province": "US-TX",
+      "country": "US",
+      "checklist_count": 9476,
+      "n": 112564,
+      "obs": 197
+     },
+     {
+      "state_province": "US-OH",
+      "country": "US",
+      "checklist_count": 8693,
+      "n": 111411,
+      "obs": 92
+     },
+     {
+      "state_province": "US-MI",
+      "country": "US",
+      "checklist_count": 7554,
+      "n": 89281,
+      "obs": 92
+     },
+     {
+      "state_province": "US-MN",
+      "country": "US",
+      "checklist_count": 6971,
+      "n": 63413,
+      "obs": 89
+     },
+     {
+      "state_province": "US-NJ",
+      "country": "US",
+      "checklist_count": 6751,
+      "n": 87644,
+      "obs": 96
+     },
+     {
+      "state_province": "US-WA",
+      "country": "US",
+      "checklist_count": 6582,
+      "n": 76793,
+      "obs": 103
+     },
+     {
+      "state_province": "US-CO",
+      "country": "US",
+      "checklist_count": 6473,
+      "n": 61132,
+      "obs": 102
+     },
+     {
+      "state_province": "US-WI",
+      "country": "US",
+      "checklist_count": 6371,
+      "n": 66737,
+      "obs": 87
+     },
+     {
+      "state_province": "US-NC",
+      "country": "US",
+      "checklist_count": 6285,
+      "n": 100263,
+      "obs": 118
+     },
+     {
+      "state_province": "US-MD",
+      "country": "US",
+      "checklist_count": 6198,
+      "n": 85478,
+      "obs": 95
+     },
+     {
+      "state_province": "CA-BC",
+      "country": "CA",
+      "checklist_count": 6141,
+      "n": 60578,
+      "obs": 121
+     },
+     {
+      "state_province": "US-IL",
+      "country": "US",
+      "checklist_count": 5923,
+      "n": 64684,
+      "obs": 93
+     },
+     {
+      "state_province": "US-OR",
+      "country": "US",
+      "checklist_count": 5336,
+      "n": 66850,
+      "obs": 101
+     },
+     {
+      "state_province": "US-CT",
+      "country": "US",
+      "checklist_count": 5181,
+      "n": 69981,
+      "obs": 84
+     },
+     {
+      "state_province": "CA-QC",
+      "country": "CA",
+      "checklist_count": 4954,
+      "n": 40280,
+      "obs": 79
+     },
+     {
+      "state_province": "US-ME",
+      "country": "US",
+      "checklist_count": 4298,
+      "n": 47364,
+      "obs": 89
+     },
+     {
+      "state_province": "US-FL",
+      "country": "US",
+      "checklist_count": 3751,
+      "n": 39122,
+      "obs": 141
+     },
+     {
+      "state_province": "US-IN",
+      "country": "US",
+      "checklist_count": 3616,
+      "n": 49120,
+      "obs": 81
+     },
+     {
+      "state_province": "US-MO",
+      "country": "US",
+      "checklist_count": 3456,
+      "n": 45404,
+      "obs": 91
+     },
+     {
+      "state_province": "US-NH",
+      "country": "US",
+      "checklist_count": 3185,
+      "n": 35577,
+      "obs": 70
+     },
+     {
+      "state_province": "CA-AB",
+      "country": "CA",
+      "checklist_count": 3030,
+      "n": 20313,
+      "obs": 70
+     },
+     {
+      "state_province": "US-GA",
+      "country": "US",
+      "checklist_count": 3030,
+      "n": 46640,
+      "obs": 109
+     },
+     {
+      "state_province": "US-TN",
+      "country": "US",
+      "checklist_count": 2712,
+      "n": 39163,
+      "obs": 92
+     },
+     {
+      "state_province": "US-VT",
+      "country": "US",
+      "checklist_count": 2597,
+      "n": 27175,
+      "obs": 71
+     },
+     {
+      "state_province": "US-SC",
+      "country": "US",
+      "checklist_count": 2373,
+      "n": 34346,
+      "obs": 117
+     },
+     {
+      "state_province": "US-AZ",
+      "country": "US",
+      "checklist_count": 2208,
+      "n": 28014,
+      "obs": 152
+     },
+     {
+      "state_province": "US-NM",
+      "country": "US",
+      "checklist_count": 2084,
+      "n": 24662,
+      "obs": 115
+     },
+     {
+      "state_province": "US-IA",
+      "country": "US",
+      "checklist_count": 1768,
+      "n": 18364,
+      "obs": 72
+     },
+     {
+      "state_province": "CA-MB",
+      "country": "CA",
+      "checklist_count": 1734,
+      "n": 11405,
+      "obs": 86
+     },
+     {
+      "state_province": "US-MT",
+      "country": "US",
+      "checklist_count": 1498,
+      "n": 12923,
+      "obs": 83
+     },
+     {
+      "state_province": "US-KY",
+      "country": "US",
+      "checklist_count": 1490,
+      "n": 19864,
+      "obs": 81
+     },
+     {
+      "state_province": "CA-NS",
+      "country": "CA",
+      "checklist_count": 1435,
+      "n": 13885,
+      "obs": 83
+     },
+     {
+      "state_province": "US-KS",
+      "country": "US",
+      "checklist_count": 1363,
+      "n": 18001,
+      "obs": 83
+     },
+     {
+      "state_province": "US-ID",
+      "country": "US",
+      "checklist_count": 1304,
+      "n": 10672,
+      "obs": 82
+     },
+     {
+      "state_province": "US-WV",
+      "country": "US",
+      "checklist_count": 1103,
+      "n": 15697,
+      "obs": 73
+     },
+     {
+      "state_province": "US-DE",
+      "country": "US",
+      "checklist_count": 1101,
+      "n": 14922,
+      "obs": 78
+     },
+     {
+      "state_province": "US-AL",
+      "country": "US",
+      "checklist_count": 1068,
+      "n": 14657,
+      "obs": 92
+     },
+     {
+      "state_province": "CA-SK",
+      "country": "CA",
+      "checklist_count": 1060,
+      "n": 5844,
+      "obs": 53
+     },
+     {
+      "state_province": "US-AK",
+      "country": "US",
+      "checklist_count": 935,
+      "n": 5821,
+      "obs": 47
+     },
+     {
+      "state_province": "US-RI",
+      "country": "US",
+      "checklist_count": 920,
+      "n": 12080,
+      "obs": 69
+     },
+     {
+      "state_province": "US-NE",
+      "country": "US",
+      "checklist_count": 870,
+      "n": 10155,
+      "obs": 59
+     },
+     {
+      "state_province": "US-UT",
+      "country": "US",
+      "checklist_count": 840,
+      "n": 8141,
+      "obs": 65
+     },
+     {
+      "state_province": "CA-NB",
+      "country": "CA",
+      "checklist_count": 799,
+      "n": 7769,
+      "obs": 78
+     },
+     {
+      "state_province": "US-AR",
+      "country": "US",
+      "checklist_count": 687,
+      "n": 9872,
+      "obs": 74
+     },
+     {
+      "state_province": "US-OK",
+      "country": "US",
+      "checklist_count": 678,
+      "n": 8428,
+      "obs": 83
+     },
+     {
+      "state_province": "US-SD",
+      "country": "US",
+      "checklist_count": 508,
+      "n": 5155,
+      "obs": 54
+     },
+     {
+      "state_province": "US-NV",
+      "country": "US",
+      "checklist_count": 504,
+      "n": 5081,
+      "obs": 83
+     },
+     {
+      "state_province": "US-WY",
+      "country": "US",
+      "checklist_count": 496,
+      "n": 3484,
+      "obs": 54
+     },
+     {
+      "state_province": "US-LA",
+      "country": "US",
+      "checklist_count": 438,
+      "n": 5367,
+      "obs": 87
+     },
+     {
+      "state_province": "CA-PE",
+      "country": "CA",
+      "checklist_count": 298,
+      "n": 2095,
+      "obs": 34
+     },
+     {
+      "state_province": "US-MS",
+      "country": "US",
+      "checklist_count": 239,
+      "n": 3343,
+      "obs": 66
+     },
+     {
+      "state_province": "CA-NL",
+      "country": "CA",
+      "checklist_count": 216,
+      "n": 1156,
+      "obs": 34
+     },
+     {
+      "state_province": "US-DC",
+      "country": "US",
+      "checklist_count": 211,
+      "n": 2364,
+      "obs": 52
+     },
+     {
+      "state_province": "US-ND",
+      "country": "US",
+      "checklist_count": 185,
+      "n": 1480,
+      "obs": 39
+     },
+     {
+      "state_province": "XX-",
+      "country": "XX",
+      "checklist_count": 93,
+      "n": 838,
+      "obs": 40
+     },
+     {
+      "state_province": "CA-YT",
+      "country": "CA",
+      "checklist_count": 88,
+      "n": 629,
+      "obs": 28
+     },
+     {
+      "state_province": "US-HI",
+      "country": "US",
+      "checklist_count": 26,
+      "n": 223,
+      "obs": 15
+     },
+     {
+      "state_province": "CA-NT",
+      "country": "CA",
+      "checklist_count": 25,
+      "n": 128,
+      "obs": 16
+     },
+     {
+      "state_province": "PM-",
+      "country": "PM",
+      "checklist_count": 21,
+      "n": 271,
+      "obs": 28
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, season_label; aggregate: checklist_count, n is count(), first_day is min(observation_date), last_day is max(observation_date); order_by: season; limit: 150 }",
+    "shows": "Season 2020 is labelled 2020-21 and its observations run from 2020-11-07 to 2021-04-30, so the filter picks the season asked about.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "checklist_count": 253167,
+      "n": 2940981,
+      "first_day": "2020-11-07T00:00:00.000Z",
+      "last_day": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "checklist_count": 234659,
+      "n": 2635275,
+      "first_day": "2021-11-12T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "checklist_count": 249604,
+      "n": 2842952,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "checklist_count": 233750,
+      "n": 2566366,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2020; group_by: state_province; aggregate: c is count(), ids is count(checklist_id), site_days is count(concat(site_id, \"|\", observation_date::string)); having: c > 3500; order_by: c desc; limit: 100 }",
+    "shows": "In the one-row-per-checklist source, the same 20 codes reach 5,000 with identical counts, and counting distinct site-and-date pairs instead still leaves the same 20 (US-CT 5,180, CA-QC 4,953), so repeated rows or duplicate checklists do not inflate the answer.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "c": 25567,
+      "ids": 25567,
+      "site_days": 25544
+     },
+     {
+      "state_province": "US-NY",
+      "c": 21421,
+      "ids": 21421,
+      "site_days": 21411
+     },
+     {
+      "state_province": "US-PA",
+      "c": 14180,
+      "ids": 14180,
+      "site_days": 14171
+     },
+     {
+      "state_province": "US-VA",
+      "c": 12817,
+      "ids": 12817,
+      "site_days": 12813
+     },
+     {
+      "state_province": "US-CA",
+      "c": 10349,
+      "ids": 10349,
+      "site_days": 10340
+     },
+     {
+      "state_province": "US-MA",
+      "c": 9603,
+      "ids": 9603,
+      "site_days": 9595
+     },
+     {
+      "state_province": "US-TX",
+      "c": 9476,
+      "ids": 9476,
+      "site_days": 9460
+     },
+     {
+      "state_province": "US-OH",
+      "c": 8693,
+      "ids": 8693,
+      "site_days": 8687
+     },
+     {
+      "state_province": "US-MI",
+      "c": 7554,
+      "ids": 7554,
+      "site_days": 7549
+     },
+     {
+      "state_province": "US-MN",
+      "c": 6971,
+      "ids": 6971,
+      "site_days": 6962
+     },
+     {
+      "state_province": "US-NJ",
+      "c": 6751,
+      "ids": 6751,
+      "site_days": 6748
+     },
+     {
+      "state_province": "US-WA",
+      "c": 6582,
+      "ids": 6582,
+      "site_days": 6573
+     },
+     {
+      "state_province": "US-CO",
+      "c": 6473,
+      "ids": 6473,
+      "site_days": 6469
+     },
+     {
+      "state_province": "US-WI",
+      "c": 6371,
+      "ids": 6371,
+      "site_days": 6368
+     },
+     {
+      "state_province": "US-NC",
+      "c": 6285,
+      "ids": 6285,
+      "site_days": 6283
+     },
+     {
+      "state_province": "US-MD",
+      "c": 6198,
+      "ids": 6198,
+      "site_days": 6195
+     },
+     {
+      "state_province": "CA-BC",
+      "c": 6141,
+      "ids": 6141,
+      "site_days": 6126
+     },
+     {
+      "state_province": "US-IL",
+      "c": 5923,
+      "ids": 5923,
+      "site_days": 5918
+     },
+     {
+      "state_province": "US-OR",
+      "c": 5336,
+      "ids": 5336,
+      "site_days": 5332
+     },
+     {
+      "state_province": "US-CT",
+      "c": 5181,
+      "ids": 5181,
+      "site_days": 5180
+     },
+     {
+      "state_province": "CA-QC",
+      "c": 4954,
+      "ids": 4954,
+      "site_days": 4953
+     },
+     {
+      "state_province": "US-ME",
+      "c": 4298,
+      "ids": 4298,
+      "site_days": 4297
+     },
+     {
+      "state_province": "US-FL",
+      "c": 3751,
+      "ids": 3751,
+      "site_days": 3747
+     },
+     {
+      "state_province": "US-IN",
+      "c": 3616,
+      "ids": 3616,
+      "site_days": 3614
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

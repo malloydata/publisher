@@ -17,5 +17,180 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:38:17Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "f37c37db738f71e0",
+  "query": "run: observations -> { where: season = 2023 and species.common_name = 'Barred Owl'; aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.2175058,
+  "verdict": "confirmed",
+  "why": "Barred Owl has one species code (brdowl) in the model. Its valid rows in season 2023 are 544 rows on 544 distinct checklists, all with positive counts and dated 2023-11-01 to 2024-04-29, so there is no double counting, missed spelling or date leakage.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: species -> { where: common_name ~ '%arred%Owl%' or common_name ~ '%owl sp%' or latin_name ~ 'Strix%'; group_by: species_code, common_name, latin_name, species_level_code; aggregate: n is count(); order_by: species_code }",
+    "shows": "Exactly one species entry is Barred Owl (brdowl, one row); there are no subspecies entries, and the only other name containing Barred Owl is a separate Spotted x Barred hybrid.",
+    "rows": [
+     {
+      "species_code": "brdowl",
+      "common_name": "Barred Owl",
+      "latin_name": "Strix varia",
+      "species_level_code": "brdowl",
+      "n": 1
+     },
+     {
+      "species_code": "grgowl",
+      "common_name": "Great Gray Owl",
+      "latin_name": "Strix nebulosa",
+      "species_level_code": "grgowl",
+      "n": 1
+     },
+     {
+      "species_code": "motowl",
+      "common_name": "Mottled Owl",
+      "latin_name": "Strix virgata",
+      "species_level_code": "motowl",
+      "n": 1
+     },
+     {
+      "species_code": "owl1",
+      "common_name": "owl sp.",
+      "latin_name": "Strigiformes sp.",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "screec1",
+      "common_name": "screech-owl sp.",
+      "latin_name": "Megascops sp.",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "spoowl",
+      "common_name": "Spotted Owl",
+      "latin_name": "Strix occidentalis",
+      "species_level_code": "spoowl",
+      "n": 1
+     },
+     {
+      "species_code": "x00439",
+      "common_name": "Spotted x Barred Owl (hybrid)",
+      "latin_name": "Strix occidentalis x varia",
+      "species_level_code": null,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and (species.common_name ~ '%Barred%Owl%' or species.latin_name ~ 'Strix%' or species_code ~ 'brdowl%'); group_by: species_code, species.common_name, species.species_level_code; aggregate: row_n is count(), checklist_count, birds_counted, zero_n is count() { where: bird_count = 0 or bird_count is null }, first_d is min(observation_date), last_d is max(observation_date); order_by: species_code }",
+    "shows": "In season 2023 brdowl has 544 rows on 544 distinct checklists, no zero or null counts, dates from 2023-11-01 to 2024-04-29, and no hybrid or variant rows.",
+    "rows": [
+     {
+      "species_code": "brdowl",
+      "common_name": "Barred Owl",
+      "species_level_code": "brdowl",
+      "row_n": 544,
+      "checklist_count": 544,
+      "birds_counted": 616,
+      "zero_n": 0,
+      "first_d": "2023-11-01T00:00:00.000Z",
+      "last_d": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-01 and observation_date < @2024-07-01 and species.species_level_code = 'brdowl'; group_by: season, m is observation_date.month; aggregate: row_n is count(), checklist_count; order_by: season, m }",
+    "shows": "Selecting by calendar date and species-level code instead of season and name gives monthly checklist counts of 79, 75, 83, 110, 105 and 92, which add up to 544, all in season 2023.",
+    "rows": [
+     {
+      "season": 2023,
+      "m": "2023-11-01T00:00:00.000Z",
+      "row_n": 79,
+      "checklist_count": 79
+     },
+     {
+      "season": 2023,
+      "m": "2023-12-01T00:00:00.000Z",
+      "row_n": 75,
+      "checklist_count": 75
+     },
+     {
+      "season": 2023,
+      "m": "2024-01-01T00:00:00.000Z",
+      "row_n": 83,
+      "checklist_count": 83
+     },
+     {
+      "season": 2023,
+      "m": "2024-02-01T00:00:00.000Z",
+      "row_n": 110,
+      "checklist_count": 110
+     },
+     {
+      "season": 2023,
+      "m": "2024-03-01T00:00:00.000Z",
+      "row_n": 105,
+      "checklist_count": 105
+     },
+     {
+      "season": 2023,
+      "m": "2024-04-01T00:00:00.000Z",
+      "row_n": 92,
+      "checklist_count": 92
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season >= 2020; group_by: season; aggregate: total is checklist_count, owl_rows is count() { where: species.species_level_code = 'brdowl' }, owl_lists is count(checklist_id) { where: species.species_level_code = 'brdowl' }, unmatched is count() { where: species.species_code is null }, first_d is min(observation_date), last_d is max(observation_date); order_by: season }",
+    "shows": "No season 2023 observation lacks a species match, the season's dates run November 2023 to April 2024, and 544 is in line with the 602 to 666 of the three prior seasons.",
+    "rows": [
+     {
+      "season": 2020,
+      "total": 253167,
+      "owl_rows": 632,
+      "owl_lists": 632,
+      "unmatched": 0,
+      "first_d": "2020-11-07T00:00:00.000Z",
+      "last_d": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "total": 234659,
+      "owl_rows": 602,
+      "owl_lists": 602,
+      "unmatched": 0,
+      "first_d": "2021-11-12T00:00:00.000Z",
+      "last_d": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "total": 249604,
+      "owl_rows": 666,
+      "owl_lists": 666,
+      "unmatched": 0,
+      "first_d": "2022-11-01T00:00:00.000Z",
+      "last_d": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "total": 233750,
+      "owl_rows": 544,
+      "owl_lists": 544,
+      "unmatched": 0,
+      "first_d": "2023-11-01T00:00:00.000Z",
+      "last_d": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

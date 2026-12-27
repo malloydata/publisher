@@ -25,8 +25,8 @@ import { plannedSources } from "./addressing";
 import {
    createGateClassificationDeps,
    type GateClassificationDeps,
-} from "../../gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../given";
+} from "../../governance/gate_classification";
+import { malloyGivensToApi, type MalloyGiven } from "../../governance/given";
 import { assertDatabasePersistNotAuthorizeGated } from "./materialization_eligibility";
 
 const ROOT = "file:///gate-classify/";
@@ -66,7 +66,7 @@ async function compileModel(model: string): Promise<{
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const deps = createGateClassificationDeps(
-      givens.map(malloyGivenToApi),
+      malloyGivensToApi(givens),
       "m.malloy",
    );
    return { modelDef: compiled._modelDef, materializer, deps, sources };

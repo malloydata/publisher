@@ -65,5 +65,199 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:34:27Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "c6abbb8b2b60cae1",
+  "query": "run: observations -> { where: species.common_name = 'American Goldfinch' and season = 2022 group_by: observation_month is observation_date.month aggregate: birds_counted order_by: observation_month }\n-> { select: `name` is substr(cast(`observation_month`::date as string), 1, 7), `value` is `birds_counted`; order_by: `name` }",
+  "costUsd": 0.273428,
+  "verdict": "confirmed",
+  "why": "Filtering on the species code without the species join gives the same six monthly totals. They sum to the 740,272 season total, with no nulls, no species-checklist duplicates and no join fan-out. The season filter covers exactly 1 Nov 2022 to 29 Apr 2023, valid rows only.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: species_code = \"amegfi\" and observation_date >= @2022-10-01 and observation_date < @2023-06-01 group_by: season, m is observation_date.month aggregate: birds is bird_count.sum(), n is count(), checklists is count(checklist_id), nulls is count() { where: bird_count is null }, mx is bird_count.max(), mn is bird_count.min(), first_day is observation_date.min(), last_day is observation_date.max() order_by: m }",
+    "shows": "Filtering by code amegfi and by calendar dates from October 2022 to May 2023 gives the same six monthly totals, all in season 2022, with one row per checklist, no null counts and a highest single count of 430.",
+    "rows": [
+     {
+      "season": 2022,
+      "m": "2022-11-01T00:00:00.000Z",
+      "birds": 99141,
+      "n": 20230,
+      "checklists": 20230,
+      "nulls": 0,
+      "mx": 86,
+      "mn": 1,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2022-11-30T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "m": "2022-12-01T00:00:00.000Z",
+      "birds": 134315,
+      "n": 22942,
+      "checklists": 22942,
+      "nulls": 0,
+      "mx": 430,
+      "mn": 1,
+      "first_day": "2022-12-01T00:00:00.000Z",
+      "last_day": "2022-12-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "m": "2023-01-01T00:00:00.000Z",
+      "birds": 156341,
+      "n": 23325,
+      "checklists": 23325,
+      "nulls": 0,
+      "mx": 220,
+      "mn": 1,
+      "first_day": "2023-01-01T00:00:00.000Z",
+      "last_day": "2023-01-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "m": "2023-02-01T00:00:00.000Z",
+      "birds": 144843,
+      "n": 20341,
+      "checklists": 20341,
+      "nulls": 0,
+      "mx": 200,
+      "mn": 1,
+      "first_day": "2023-02-01T00:00:00.000Z",
+      "last_day": "2023-02-28T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "m": "2023-03-01T00:00:00.000Z",
+      "birds": 116301,
+      "n": 18963,
+      "checklists": 18963,
+      "nulls": 0,
+      "mx": 120,
+      "mn": 1,
+      "first_day": "2023-03-01T00:00:00.000Z",
+      "last_day": "2023-03-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "m": "2023-04-01T00:00:00.000Z",
+      "birds": 89331,
+      "n": 18644,
+      "checklists": 18644,
+      "nulls": 0,
+      "mx": 146,
+      "mn": 1,
+      "first_day": "2023-04-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022 and species_code = \"amegfi\" group_by: site_id, observation_date, bird_count aggregate: n is count(), c is count(checklist_id) } -> { group_by: n, c aggregate: grps is count(), birds is bird_count.sum() order_by: n }",
+    "shows": "Only 44 pairs of checklists share a site, date and count (184 birds if each pair were counted once), so possible duplicate submissions are negligible, and the model counts each checklist.",
+    "rows": [
+     {
+      "n": 1,
+      "c": 1,
+      "grps": 124357,
+      "birds": 739904
+     },
+     {
+      "n": 2,
+      "c": 2,
+      "grps": 44,
+      "birds": 184
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ \"%oldfinch%\" or species_level_code = \"amegfi\" or latin_name ~ \"Spinus tristis%\" group_by: species_code, common_name, latin_name, species_level_code aggregate: n is count() }",
+    "shows": "American Goldfinch is one species code, amegfi, with no subspecies or alternate codes that the name filter would miss.",
+    "rows": [
+     {
+      "species_code": "eurgol",
+      "common_name": "European Goldfinch",
+      "latin_name": "Carduelis carduelis",
+      "species_level_code": "eurgol",
+      "n": 1
+     },
+     {
+      "species_code": "lawgol",
+      "common_name": "Lawrence's Goldfinch",
+      "latin_name": "Spinus lawrencei",
+      "species_level_code": "lawgol",
+      "n": 1
+     },
+     {
+      "species_code": "lesgol",
+      "common_name": "Lesser Goldfinch",
+      "latin_name": "Spinus psaltria",
+      "species_level_code": "lesgol",
+      "n": 1
+     },
+     {
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "latin_name": "Spinus tristis",
+      "species_level_code": "amegfi",
+      "n": 1
+     },
+     {
+      "species_code": "goldfi",
+      "common_name": "new world goldfinch sp.",
+      "latin_name": "Spinus sp. (goldfinch sp.)",
+      "species_level_code": null,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022 and (species.common_name ~ \"%oldfinch%\" or species.species_level_code = \"amegfi\" or species_code = \"amegfi\") group_by: species_code, joined_name is species.common_name, season_label aggregate: n is count(), checklists is count(checklist_id), birds is bird_count.sum() }",
+    "shows": "For season 2022-23, amegfi has 124,445 rows on 124,445 checklists and 740,272 birds, which equals the sum of the six monthly values, so the species join neither drops nor repeats rows.",
+    "rows": [
+     {
+      "species_code": "amegfi",
+      "joined_name": "American Goldfinch",
+      "season_label": "2022-23",
+      "n": 124445,
+      "checklists": 124445,
+      "birds": 740272
+     },
+     {
+      "species_code": "lesgol",
+      "joined_name": "Lesser Goldfinch",
+      "season_label": "2022-23",
+      "n": 12592,
+      "checklists": 12592,
+      "birds": 71104
+     },
+     {
+      "species_code": "lawgol",
+      "joined_name": "Lawrence's Goldfinch",
+      "season_label": "2022-23",
+      "n": 41,
+      "checklists": 41,
+      "birds": 99
+     },
+     {
+      "species_code": "eurgol",
+      "joined_name": "European Goldfinch",
+      "season_label": "2022-23",
+      "n": 8,
+      "checklists": 8,
+      "birds": 39
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

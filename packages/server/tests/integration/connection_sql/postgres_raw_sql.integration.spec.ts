@@ -356,7 +356,7 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
    const cancelledRecords = () =>
       server
          .stdout()
-         .split("\n")
+         .split(/\r?\n/)
          .filter(
             (line) =>
                line.includes("Access record") &&

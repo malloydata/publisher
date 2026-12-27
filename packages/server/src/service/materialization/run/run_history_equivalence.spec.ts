@@ -13,11 +13,11 @@ import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository
 import { initializeSchema } from "../../../storage/duckdb/schema";
 import {
    type ServingReader,
-   runStoreBindingResolverFor,
    SUPERSEDED_TABLES_KEY,
    WRITES_TABLES_KEY,
-} from "../../versions/materialization_scope";
-import { readRunHistory } from "../../versions/run_history";
+} from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
+import { readRunHistory } from "./run_history";
 import { TableClaims } from "./table_claims";
 
 const ENV = "env-1";
@@ -194,7 +194,6 @@ describe("callers that fold run history", () => {
       const pkg = await repo.createPackage({
          environmentId: ENV,
          name: "pkg",
-         manifestPath: "/env/pkg",
       });
       await repo.deletePackage(pkg.id);
       await same("package deleted");

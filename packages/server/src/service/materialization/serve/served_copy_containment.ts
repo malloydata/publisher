@@ -25,7 +25,7 @@
 
 import { MalloyError } from "@malloydata/malloy";
 import { offsetOf } from "../text/malloy_lexer";
-import { overlayKey } from "../../overlay_key";
+import { overlayKey } from "../../core/overlay_key";
 import type { ServedCopySpan } from "./served_copy";
 
 interface ProblemLike {

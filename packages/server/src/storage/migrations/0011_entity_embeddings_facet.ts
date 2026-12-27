@@ -6,7 +6,7 @@
 // recreated: wiping this cache only costs re-embedding.
 
 import { logger } from "../../logger";
-import { hasRows, tableColumns } from "./guards";
+import { hasRows, tableColumns } from "./introspect";
 import type { Migration } from "./migration";
 
 export const entityEmbeddingsFacet: Migration = {

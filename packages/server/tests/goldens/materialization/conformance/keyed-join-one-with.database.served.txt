@@ -17,8 +17,8 @@ type: cust__served is {
 
 import "raw.malloy"
 
-#@ persist name="cust"
-source: cust is duckdb.virtual('d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e')::cust__served extend {
+#(materialize) name="cust"
+source: cust is duckdb.virtual('c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49')::cust__served extend {
   private rename:
     id__stored is id
   dimension:
@@ -26,8 +26,8 @@ source: cust is duckdb.virtual('d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc3
   primary_key: id
 }
 
-#@ persist name="order_facts"
-source: order_facts is duckdb.virtual('f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee')::order_facts__served extend {
+#(materialize) name="order_facts"
+source: order_facts is duckdb.virtual('01846f231cd7576e830535b2a2bc4aabbe9cccee10027938269e90348ab197b2')::order_facts__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

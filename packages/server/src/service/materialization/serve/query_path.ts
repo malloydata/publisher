@@ -29,13 +29,15 @@
  * on real compiled queries.
  */
 
-import { parseSourceID } from "../../source_identity";
-import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
+import { verdictReasonFacts } from "./serve_verdict";
+import { fieldAt, isAggregateExpression } from "../../model/ir/fields";
+import { parseSourceID } from "../../core/source_identity";
+import { recordedTimezoneOf } from "../../model/ir/compiled_model";
 import type { components } from "../../../api";
-import type { ConsideredVariant } from "../../query_router";
+import type { ConsideredVariant } from "../../query/query_router";
 import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
-import { forEachFieldPath } from "../../governance/ir/array_query";
+import { forEachFieldPath } from "../../model/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
@@ -318,6 +320,11 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       storageAnswered,
    );
    const { considered, skipped, markUsed, skip } = tally;
+   // A table the served copy read (its decision names the table) is built,
+   // whatever the catalog this report reads says: it is never NOT_BUILT.
+   const servedCopyRead = (t: TableState) =>
+      t.tableId !== undefined &&
+      storageDecision?.tableIds?.includes(t.tableId) === true;
 
    // Database `#@ persist`: Malloy substitutes the bound table into whatever
    // runnable answered, unless a stored variant replaced the source.
@@ -328,7 +335,13 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       // table did not answer, and is named rather than dropped.
       let gateNamed = false;
       for (const t of tables) {
-         if (t.kind !== "materialized" || t.unbuilt || t.binding) continue;
+         if (
+            t.kind !== "materialized" ||
+            (t.unbuilt && !servedCopyRead(t)) ||
+            t.binding
+         ) {
+            continue;
+         }
          if (t.stale) {
             skip(t, "STALE");
          } else if (!answered && readByRun(input, t)) {
@@ -344,13 +357,15 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
          } else if (
             storageDecision !== undefined &&
             (storageDecision.code === "served_copy_column_left_out" ||
+               storageDecision.code === "served_copy_other_arguments" ||
                declineOfCode(storageDecision.code)?.code === "served_copy") &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
             storageDecision.tableIds?.includes(t.tableId)
          ) {
             // The served copy read this table and declined the query for it
-            // (a stored column its type leaves out, or a read admission
+            // (a stored column its type leaves out, other arguments than the
+            // table's, or a read admission
             // declined: a scope, a filter or the result the table does not
             // compare as its source does): that is why it was not read.
             skip(
@@ -382,7 +397,9 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       }
    }
 
-   for (const t of tables) if (t.unbuilt) skip(t, "NOT_BUILT");
+   for (const t of tables) {
+      if (t.unbuilt && !servedCopyRead(t)) skip(t, "NOT_BUILT");
+   }
 
    // Stale is a fact of every table the answer read, not only the one
    // `servedBy` names: a joined side, or a second `%{}` embed.
@@ -949,34 +966,12 @@ function ownVerdictExplains(
    );
 }
 
-/**
- * A caller-safe sentence for a verdict reason. Never the package warning's own
- * text, which can carry a refusal's detail; that stays on the package's
- * warnings and its status.
- */
+/** A caller-safe sentence for a verdict reason ({@link verdictReasonFacts}). */
 function verdictWarningMessage(reason: string): string {
-   switch (reason) {
-      case "unreachable":
-         return "No source the package publishes reaches this table, so no query is answered from it.";
-      case "row_level_gate":
-         return "Every published entry point over this table carries a row-level gate it cannot keep yet, so its queries are answered live.";
-      case "refused":
-         return "The package refuses to serve this table, so its queries are answered live; the package's warnings say why.";
-      case "served_copy":
-         return "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.";
-      case "materialization_off":
-         return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
-      case "stale":
-         return "This table is past its freshness bound, so its queries are answered per its freshness fallback until a build refreshes it.";
-      case "connection_cannot_hold_table":
-         return "This table's connection cannot hold a table, so its queries are answered live.";
-      case "incompatible":
-         return "This table no longer matches the column contract its build recorded, so its queries are answered live until a build rebuilds it.";
-      case "contract_missing":
-         return "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.";
-      default:
-         return "This table carries a publish warning and serves live; the package's warnings say why.";
-   }
+   return (
+      verdictReasonFacts(reason)?.callerMessage ??
+      "This table carries a publish warning and serves live; the package's warnings say why."
+   );
 }
 
 /**
@@ -1333,7 +1328,7 @@ export function queryShapeOf(
       const at = (path: readonly string[]) => [...prefix, ...path].join(".");
       for (const f of s?.queryFields ?? []) {
          if (f.type === "fieldref" && f.path) {
-            const def = resolvePath(root, f.path);
+            const def = fieldAt<IrField>(root, f.path);
             if (def?.type === "turtle") {
                // A nested named view (`nest: by_category`): its own groups,
                // filters and measures are part of what the query reads. (Malloy
@@ -1348,11 +1343,16 @@ export function queryShapeOf(
                ]);
                continue;
             }
-            (isAggregate(def) ? measures : grouped).add(at(f.path));
+            (isAggregateExpression(def?.expressionType)
+               ? measures
+               : grouped
+            ).add(at(f.path));
          } else if (f.type === "turtle") {
             visitStage(f.pipeline?.[0], root, prefix);
          } else if (f.e !== undefined) {
-            const into = isAggregate(f) ? measures : grouped;
+            const into = isAggregateExpression(f.expressionType)
+               ? measures
+               : grouped;
             for (const path of fieldPathsIn(f.e)) into.add(at(path.split(".")));
          }
       }
@@ -1374,32 +1374,12 @@ export function queryShapeOf(
    };
 }
 
-function isAggregate(field: IrField | undefined): boolean {
-   const t = field?.expressionType;
-   return t === "aggregate" || t === "ungrouped_aggregate";
-}
-
 /** The struct a path of joins leads to (the root itself for an empty path). */
 function resolveStruct(
    root: { fields?: readonly IrField[] } | undefined,
    path: readonly string[],
 ): { fields?: readonly IrField[] } | undefined {
-   return path.length === 0 ? root : resolvePath(root, path);
-}
-
-/** The field a dotted path names, through the joins on the way. */
-function resolvePath(
-   source: { fields?: readonly IrField[] } | undefined,
-   path: readonly string[],
-): IrField | undefined {
-   let fields = source?.fields;
-   let found: IrField | undefined;
-   for (const name of path) {
-      found = fields?.find((f) => (f.as ?? f.name) === name);
-      if (!found) return undefined;
-      fields = found.fields;
-   }
-   return found;
+   return path.length === 0 ? root : fieldAt<IrField>(root, path);
 }
 
 /**

@@ -27,7 +27,7 @@ import {
    tryCompileMaterializeCompanion,
 } from "./materialize_compile";
 import { GeneratedFiles } from "../text/generated_files";
-import { modelDefOf } from "../../governance/ir/compiled_model";
+import { modelDefOf } from "../../model/ir/compiled_model";
 import { collectPlanDiagnostics } from "./plan_diagnostics";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { installSettings } from "../../../test_helpers/settings_env";

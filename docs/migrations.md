@@ -26,7 +26,8 @@ refusal means.
 5. Builds the schema the migrations declare in an empty in-memory database and compares the store with it:
    every declared table and column, with its type, nullability, default and constraints. A difference refuses
    the store: `PUBLISHER_STORE_SCHEMA_MISMATCH`, naming each one. What the store holds beyond the declaration
-   (a newer release's table or column, a relic no release reads) is left alone.
+   (a newer release's table or column, a relic no release reads) is left alone. A retired table (`RETIRED_TABLES`, see
+   [Dropping a table](#dropping-a-table)) the store lacks is not a difference.
 
 ```mermaid
 flowchart TD
@@ -53,8 +54,8 @@ plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_ST
 new for this release (a rollback), or one DuckDB cannot read, is then set aside under `<root>/.unusable/<time>/`
 (`publisher.db`, its `.wal` and the entries of `publisher_data/`), and the boot starts on an empty store. It
 logs why the store was unusable and where it was set aside (`store_recreated`), and counts
-`publisher_store_recreations_total{reason}`. The move is journalled, so a boot that stops partway is finished by
-the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
+`publisher_store_recreations_total{reason}`; `publisher_store_set_aside` is how many are there now. The move is
+journalled, so a boot that stops partway is finished by the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
 disagrees with the store, and recreating would hide a broken release. A store another process holds or has
 replaced is never set aside (`store_recreate_refused`), and the boot refuses. What was created through the API
 is gone from the running server, so a standalone server keeps `refuse` ([configuration.md](configuration.md)).
@@ -150,7 +151,7 @@ CREATE TABLE schema_migrations (
 ```
 
 `checksum` is the SHA-256 of the migration's file, `run` step included, followed by the text of each sibling
-module it imports other than `./migration` (today `guards.ts`), so an edit to the file, its `run` step, or a guard
+module it imports other than `./migration` (today `introspect.ts`), so an edit to the file, its `run` step, or a guard
 it calls changes it. CRLF is read as LF. The server does not hash its files at runtime: it ships as a Bun bundle,
 which rewrites a `run` step's source. It reads the committed `checksums.ts`, so the bundle carries each file's own
 hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
@@ -159,8 +160,11 @@ exits 1. `--rewrite <label>` replaces one, and is for a migration that has not s
 `--accept-previous <label>` is for a shipped migration rewritten on purpose (below).
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
 
-`guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
-function or a comment included, would refuse every store that applied them. A new helper goes in a new module.
+`introspect.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
+function or a comment included, would refuse every store that applied them. A new helper goes in a new module. (It
+replaced `guards.ts`, whose `sqlite_master` and `PRAGMA` reads Postgres lacks; those four migrations were rewritten
+under [Rewriting a shipped migration on purpose](#rewriting-a-shipped-migration-on-purpose), their earlier checksums
+accepted.)
 
 ### When a shipped migration is edited anyway
 
@@ -208,26 +212,26 @@ deliberate and the store is known to match this release. Typical cases: a `schem
 or a developer's store migrated by a copy of a migration that changed before it shipped. An edit to a migration
 that has shipped is not one of them: revert it instead (above).
 
-`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and this release's,
-in full:
+`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and the one this release
+records for it, in full:
 
 ```
 PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied 0002_environments_packages_connections with checksum
-hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
+hand-edited, and this release records 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
 ```
 
 1. **Back up the store**: copy `publisher.db`, and `publisher.db.wal` if there is one, next to it.
-2. **Set the row to this release's checksum** with the DuckDB CLI, which the Publisher image ships at
+2. **Set the row to the checksum the refusal names** with the DuckDB CLI, which the Publisher image ships at
    `/usr/local/bin/duckdb` (pinned to the server's DuckDB version). The version is the migration's number:
 
    ```bash
-   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
+   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<the checksum the refusal names>' WHERE version = 2"
    ```
 
    For a migration rewritten on purpose (one `MIGRATION_PREVIOUS_CHECKSUMS` in
-   `packages/server/src/storage/migrations/checksums.ts` lists), set the row to its original checksum, the first one
-   listed, not the refusal's "this release's copy": every release since the migration shipped knows the original,
-   so the store still opens after a rollback, while the release before the rewrite would refuse the new one.
+   `packages/server/src/storage/migrations/checksums.ts` lists), the refusal names its original checksum, the first
+   one listed, which is what every store records: every release since the migration shipped knows the original, so
+   the store still opens after a rollback, while the release before the rewrite would refuse the new one.
 
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
    same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
@@ -315,12 +319,36 @@ release tags by `generate_schema_history.ts` there.
    backfilled when you roll forward again, so code that reads a backfilled column must accept the value an older
    release leaves there (usually NULL), or the backfill must also happen where rows are written. 0016 is the
    example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
+
+   Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`store.backend=postgres`), so its
+   SQL must be portable.
 4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped: every store
    that applied it refuses to start (see [When a shipped migration is edited anyway](#when-a-shipped-migration-is-edited-anyway)).
-   `guards.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
+   `introspect.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
 5. Keep it idempotent if it touches a retrieval cache table (`RETRIEVAL_CACHE_TABLES` in `schema.ts`):
    `--initialize-storage` keeps those tables whose shape matches, drops the ledger with everything else, and runs
    every migration again over them.
+
+### Dropping a table
+
+A table an earlier migration creates stays declared by that migration forever, and the shape check of every
+release before 0.28.3 refuses a store that lacks a table it declares. So a table cannot be dropped in the same release that stops
+using it, not even by a migration marked `compatibleWithPrior: true`: the release before would refuse the store
+with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
+
+1. Remove every reader and writer, empty the table with a migration if its rows should not linger (it then
+   needs no clean-up on delete), and add it to `RETIRED_TABLES` in `src/storage/duckdb/schema_shape.ts`. The
+   shape check still checks a retired table that is present, and accepts a store that lacks one.
+2. In a release whose rollback floor holds step 1, drop it with a new migration (`DROP TABLE IF EXISTS`),
+   `compatibleWithPrior: true`, and take it out of `RETIRED_TABLES`.
+
+`entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
+and 0.32.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)). 0.28.3 is the first release
+with `RETIRED_TABLES`, so no release before it opens a store with the tables dropped.
+`catalog_nodes`, `catalog_edges` and `dimension_values` are at step 1 too: 0.29.0 stops writing them, 0035
+empties them, and 0.32.0 drops them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.28.x
+still writes them after a rollback, so 0.29.0 still deletes a package's rows from them while they exist, and
+no release before 0.29.0 opens a store with these dropped.
 
 ### What DuckDB will not do in place
 
@@ -332,6 +360,16 @@ The embedded store's engine sets three limits worth knowing before writing the S
   foreign key references ("Cannot alter entry … because there are entries that depend on it"). Most control
   tables have one, so such a change is expand/contract: create the new table, copy, switch the readers, and drop
   the old table a release later, with a guarded drop.
+- A column follows the same two steps. In release N, stop reading and writing it and add it to
+  `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
+  In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
+  index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
+  A retired column that is `NOT NULL` with no default must still be written while it exists, and must not
+  be named once N+1 has dropped it: N asks the store whether it has the column before each insert
+  (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
+  a shape difference the release before refuses. `packages.metadata`, `packages.manifest_path`,
+  `version_contracts.contracts_malloy`, `version_contracts.captured_at` and `versions.git_commit_sha` are retired in 0.29.0 and
+  dropped in 0.32.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.

@@ -132,11 +132,11 @@ is not the last word. On boot it prints
 `MCP server listening at ...`, and those two lines are the addresses it really bound.
 An unknown flag is accepted without a word of complaint, so a mistyped `--hostt` is
 dropped in silence and the bind falls back to Publisher's own `0.0.0.0` while the
-command still reads as loopback. `--host=127.0.0.1` fails in exactly that way and is
-the easier one to write by accident: Publisher reads `--host` and its address as two
-separate arguments, so the joined `=` form matches no flag it knows, is dropped
-without a word, and the bind falls back to `0.0.0.0`. It is the same log you scroll
-through hunting `EADDRINUSE`, so read the listening lines while you are in there.
+command still reads as loopback. A server before 0.27 drops the joined `--host=127.0.0.1`
+form in exactly that way, so write a space: it reads `--host` and its address as two
+arguments, matches no flag for the `=` form, and binds `0.0.0.0`. It is the same log
+you scroll through hunting `EADDRINUSE`, so read the listening lines while you are in
+there.
 
 One more restart trap: if a package is added to `publisher.config.json` after the
 server has booted once, a plain restart will not serve it. Publisher reads that file
@@ -189,7 +189,8 @@ the package and comes back 424 with the compile errors when it does not compile,
 when a load check refuses it (a field whose class is outside a source's `#(carries)`). Any other
 non-2xx is a failed check too, and its `message` says what went wrong: a 404 for a package
 name this server does not serve, a 503 for a package it could not load at all. This lists
-what the server has loaded:
+what the server serves, a package that did not load included (`lastCompile.result` is `failed`, or it has
+`lastReadFailure` and no `lastCompile`):
 
 ```bash
 curl -s http://localhost:{{port}}/api/v0/environments/{{envName}}/packages

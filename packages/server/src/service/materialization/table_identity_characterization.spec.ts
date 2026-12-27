@@ -30,7 +30,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { makeInstruction } from "../../test_helpers/materialization_test_fixtures";
-import { tableIdentity } from "../versions/materialization_scope";
+import { tableIdentity } from "./domain/serving_line";
 import { tableIdentityKey } from "./run/inline_uniqueness";
 import {
    instructedTable,

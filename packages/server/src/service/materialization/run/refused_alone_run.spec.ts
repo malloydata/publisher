@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import type {
    Materialization,
    ResourceRepository,
@@ -12,8 +12,8 @@ import type {
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { MaterializationService } from "./materialization_service";
 import { BuildPlanUnavailableError } from "../../../errors";
@@ -44,9 +44,9 @@ const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'a')) AS t(k, who)")`,
    // Valid, but a window field cannot be refreshed incrementally: refused alone.
-   '#@ persist refresh="incremental" watermark="k"',
+   '#(materialize) refresh="incremental" watermark="k"',
    "source: inc is base -> { group_by: k, who; calculate: prev is lag(k) }",
-   "#@ persist",
+   "#(materialize)",
    "source: summary is base -> { group_by: who; aggregate: n is count() }",
    "",
 ].join("\n");
@@ -153,11 +153,11 @@ describe("a run beside a source refused alone", () => {
       // which its reload refuses, so it serves the model from before.
       fs.writeFileSync(
          path.join(envPath, "pa", "model.malloy"),
-         MODEL.replace("#@ persist\n", '#@ persist nmae="t"\n'),
+         MODEL.replace("#(materialize)\n", '#(materialize) nmae="t"\n'),
       );
       await expect(
          env.getPackage(parsePackageName("pa"), true),
-      ).rejects.toThrow("[persist-unknown-key]");
+      ).rejects.toThrow("[materialize-unknown-key]");
       const err = await service
          .createMaterialization(ENV, "pa", {})
          .catch((e: unknown) => e);
@@ -171,7 +171,10 @@ describe("a run beside a source refused alone", () => {
       // declaration here, which the plan's findings alone do not carry).
       fs.writeFileSync(
          path.join(envPath, "pa", "model.malloy"),
-         MODEL.replace("#@ persist\n", '#@ persist refresh="incremental"\n'),
+         MODEL.replace(
+            "#(materialize)\n",
+            '#(materialize) refresh="incremental"\n',
+         ),
       );
       const run = await build();
       expect(run.status).toBe("FAILED");

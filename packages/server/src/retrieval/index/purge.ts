@@ -19,10 +19,8 @@ import {
 
 /**
  * Remove a deleted package's rows: the engine's tables (its catalog, LLM
- * output, vectors and stored values), the tables an earlier release's index
- * wrote (cached embeddings and keyphrases, which nothing reads or writes
- * now), and its source summaries. The stored values are warehouse data, so
- * they must not outlive the package.
+ * output, vectors and stored values) and its source summaries. The stored
+ * values are warehouse data, so they must not outlive the package.
  *
  * One transaction, so a failure leaves all of the rows or none. With `within`,
  * the caller's own transaction (the one deleting the package's row) carries
@@ -37,16 +35,6 @@ export async function deletePackageEmbeddings(
    const purge = async (tx: TransactionQueries) => {
       // First: these hold warehouse values, the rest only model text.
       await deleteEngineRowsIn(tx, environmentName, packageName);
-      await tx.run(
-         `DELETE FROM entity_embeddings
-          WHERE environment_name = ? AND package_name = ?`,
-         [environmentName, packageName],
-      );
-      await tx.run(
-         `DELETE FROM entity_keyphrases
-          WHERE environment_name = ? AND package_name = ?`,
-         [environmentName, packageName],
-      );
       await deletePackageSourceSummaries(tx, environmentName, packageName);
    };
    await (within ? purge(within) : db.transaction(purge));
@@ -60,12 +48,6 @@ export async function deleteEnvironmentEmbeddings(
 ): Promise<void> {
    const purge = async (tx: TransactionQueries) => {
       await deleteEngineRowsIn(tx, environmentName);
-      await tx.run(`DELETE FROM entity_embeddings WHERE environment_name = ?`, [
-         environmentName,
-      ]);
-      await tx.run(`DELETE FROM entity_keyphrases WHERE environment_name = ?`, [
-         environmentName,
-      ]);
       await deleteEnvironmentSourceSummaries(tx, environmentName);
    };
    await (within ? purge(within) : db.transaction(purge));

@@ -4,3 +4,7 @@ source: plain is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
   dimension: c is a
   measure: n is count()
 }
+
+// `#@ -persist` stays valid in 0.28.0: the scan never reports it.
+#@ -persist
+source: opted_out is plain extend {}

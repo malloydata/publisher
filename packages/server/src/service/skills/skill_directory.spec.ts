@@ -17,7 +17,7 @@ import { expectWarning } from "../../test_helpers/expect_warning";
 import {
    boundedDeclaration,
    computeSourceContentSha,
-} from "../package_revision";
+} from "../core/package_revision";
 import {
    DESCRIPTION,
    FILES,

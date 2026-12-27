@@ -12,7 +12,7 @@ export function threadCount(): number | undefined {
    }
    if (process.platform === "darwin") {
       const out = execFileSync("ps", ["-M", "-p", String(process.pid)]);
-      return out.toString().trim().split("\n").length - 1;
+      return out.toString().trim().split(/\r?\n/).length - 1;
    }
    return undefined;
 }

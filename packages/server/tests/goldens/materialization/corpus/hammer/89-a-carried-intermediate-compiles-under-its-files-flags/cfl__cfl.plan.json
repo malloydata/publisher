@@ -1,33 +1,14 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "cfl.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cfl_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "cfl.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"cfl_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cfl/cfl.malloy": [],
-          "rollup@<hammer>/cfl/cfl.malloy": []
+          "rollup@<hammer>/cfl/cfl.malloy": [
+            "daily@<hammer>/cfl/cfl.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/cfl/cfl.malloy",
@@ -62,7 +43,6 @@
         "persist": {
           "name": "cfl_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/cfl/cfl.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -83,6 +63,39 @@
       },
       "rollup@<hammer>/cfl/cfl.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 9
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/cfl/cfl.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 15
+                },
+                "start": {
+                  "character": 8,
+                  "line": 11
+                }
+              },
+              "url": "<hammer>/cfl/cfl.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/cfl/cfl.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -93,7 +106,6 @@
         "persist": {
           "name": "cfl_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/cfl/cfl.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -133,7 +145,9 @@
               "sourceID": "daily@<hammer>/cfl/cfl.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/cfl/cfl.malloy"
+              ],
               "sourceID": "rollup@<hammer>/cfl/cfl.malloy"
             }
           ]
@@ -145,6 +159,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/cfl/cfl.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cfl_daily"
         },
@@ -177,11 +192,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2ea78588915bc00b4efb8b94868a14ed503d2ea5d2ed0dedcd37042ca14f5ba5",
+        "sourceEntityId": "86d7ac54618efa799236b29be6d2f27d6c5d7a1c2b809aa7b3ad5d74bcbb794b",
         "sourceID": "daily@<hammer>/cfl/cfl.malloy",
-        "sql": "sha256:d9e6cc0541fe31ea"
+        "sql": "sha256:f8ea6a34cfc79bcc"
       },
       "rollup@<hammer>/cfl/cfl.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cfl_rollup"
         },
@@ -206,9 +222,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "198f637e0b29e9e18bec81e49117c69565ea81f82c50615107a9f02920d90db2",
+        "sourceEntityId": "ce478480c4fba2380bed9b2ad3dac5f9a41919b5a2ebed85ed65b5a62d835a81",
         "sourceID": "rollup@<hammer>/cfl/cfl.malloy",
-        "sql": "sha256:7bb39cf77d48a1b7"
+        "sql": "sha256:b51d752c4af5ff16"
       }
     }
   }

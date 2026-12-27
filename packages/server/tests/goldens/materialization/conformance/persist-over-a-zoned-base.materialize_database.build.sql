@@ -5,8 +5,8 @@
 -- ==== source inherits_zone
 -- sourceID: inherits_zone@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
--- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb (the sourceEntityId)
+-- sourceEntityId: 08a44ee852950bcb9e83f4585c37f38d854ca60ecdd4a5d93dff43ccf9266ccc
+-- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -31,8 +31,8 @@ FROM (
 -- ==== source sets_zone
 -- sourceID: sets_zone@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 7087a145c021bb3abb6d843089ba74ee113f6841371adbd448bc5ce0667f9cd1
--- compiler key: 7087a145c021bb3abb6d843089ba74ee113f6841371adbd448bc5ce0667f9cd1 (the sourceEntityId)
+-- sourceEntityId: 7f91dc37012a46ee0eb8863a894e0c55f483bda47b0518e78588507a52b20dca
+-- compiler key: 7087a145c021bb3abb6d843089ba74ee113f6841371adbd448bc5ce0667f9cd1
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

@@ -35,8 +35,12 @@
  */
 
 import type { SqlBuildSource } from "../../governance/governed_runnable";
-import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
-import { mkSourceID } from "../../source_identity";
+import {
+   buildSQL,
+   declaredBuild,
+   buildTargetsOf,
+} from "../../governance/build_statement";
+import { mkSourceID } from "../../core/source_identity";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -47,7 +51,7 @@ import { errorCodeOf } from "../../../error_code";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
-import { queryGivenUsageIds } from "../../governance/ir/prepared_query";
+import { queryGivenUsageIds } from "../../model/ir/prepared_query";
 import {
    companionFailure,
    companionOmissions,
@@ -65,8 +69,8 @@ import {
    rollupKeyCheckQuery,
    type JoinedKeyNeed,
    type ParentKeyNeed,
-   type RollupRefusal,
 } from "./rollup_plan";
+import type { RollupRefusal } from "./refusal";
 import {
    generateRollupBuildFile,
    packageRelativeSourceID,
@@ -75,10 +79,9 @@ import {
    rollupBuildCopyName,
    rollupBuildCopyText,
 } from "../text/read_text";
-import { overlayKey } from "../../overlay_key";
-import { ROLLUP_NOT_BUILT_CODE } from "../../annotation_reader";
+import { overlayKey } from "../../core/overlay_key";
 import type { PersistSource } from "@malloydata/malloy";
-import type { AnnotationsDef } from "../../annotations";
+import type { AnnotationsDef } from "../../core/annotations/annotations";
 import { plannedSources } from "./addressing";
 import { storedTablesRead } from "./over_stored_proof";
 import { SourceMap } from "../text/source_map";
@@ -92,8 +95,8 @@ import {
 import {
    argumentsOtherThanDefaults,
    type SourceJoin,
-} from "../../governance/ir/source_graph";
-import { keyTypeProblem } from "../../governance/ir/key_type";
+} from "../../model/ir/source_graph";
+import { keyTypeProblem } from "../../model/ir/key_type";
 import { capabilitiesOf } from "../domain/dialect";
 import { bigintKeySides } from "../domain/key_type_probe";
 import { keyTypeProbePipeline } from "../text/key_check_text";
@@ -106,7 +109,7 @@ import {
    type MaterializedBases,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
-import { modelDefOf } from "../../governance/ir/compiled_model";
+import { modelDefOf } from "../../model/ir/compiled_model";
 export type { MaterializedBases } from "./stored_base_copy";
 import type { RefusedReason } from "../domain/types";
 import { reachedUpstreams } from "./downstream_upstreams";
@@ -170,7 +173,7 @@ function overStoredBaseNotes(
          modelFile,
          materialized,
       );
-      if (!bases || "unusable" in bases) continue;
+      if (!Array.isArray(bases)) continue;
       stored.set(plan.baseDeclaredName, bases);
       rollups.add(mkSourceID(plan.rollupSourceName, companionHref));
    }
@@ -222,19 +225,20 @@ function rollupBuildCopies(
       for (const plan of of) {
          refused.push({
             plan,
-            outcome: "unservable",
-            code: ROLLUP_NOT_BUILT_CODE,
-            message: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
+            kind: "rollup",
+            reason: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
             sourceName: plan.baseSourceName,
-            refused: measureRefusalKey(
-               plan.baseSourceID,
-               plan.baseDeclaredName,
-               undefined,
-               // A given-reading `where:` the build copy could not leave
-               // out, as `#(materialize)` names it.
-               plan.readTimeTerms?.length ? "reads_given" : "hidden_field",
-               { grain: plan.grainDimensions },
-            ),
+            outcome: {
+               refused: measureRefusalKey(
+                  plan.baseSourceID,
+                  plan.baseDeclaredName,
+                  undefined,
+                  // A given-reading `where:` the build copy could not leave
+                  // out, as `#(materialize)` names it.
+                  plan.readTimeTerms?.length ? "reads_given" : "hidden_field",
+                  { grain: plan.grainDimensions },
+               ),
+            },
          });
       }
    }
@@ -287,17 +291,18 @@ function strictRollupRefusals(
       if (why === undefined || reason === undefined) continue;
       out.push({
          plan,
-         outcome: "unservable",
-         code: ROLLUP_NOT_BUILT_CODE,
-         message: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
+         kind: "rollup",
+         reason: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
          sourceName: plan.baseSourceName,
-         refused: measureRefusalKey(
-            plan.baseSourceID,
-            plan.baseDeclaredName,
-            undefined,
-            reason,
-            { grain: plan.grainDimensions },
-         ),
+         outcome: {
+            refused: measureRefusalKey(
+               plan.baseSourceID,
+               plan.baseDeclaredName,
+               undefined,
+               reason,
+               { grain: plan.grainDimensions },
+            ),
+         },
       });
    }
    return out;

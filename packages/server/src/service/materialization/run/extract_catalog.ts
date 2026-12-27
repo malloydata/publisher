@@ -10,12 +10,18 @@
  * generation that changed its table, read from the catalog's metadata.
  */
 
+import { newestFence, runFence } from "../domain/fence";
+import { FenceStaleError } from "../../../errors";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AsyncLocalStorage } from "async_hooks";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { duckdbIdentifier, quoteIdentifier, TablePath } from "../../quoting";
+import {
+   duckdbIdentifier,
+   quoteIdentifier,
+   TablePath,
+} from "../../core/quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
@@ -58,6 +64,7 @@ import {
 } from "./extract_origin_read";
 import { withDestinationSession } from "./materialization_build_session";
 import { readStoredTableFactsOn } from "./stored_table_facts";
+import { ownedTableMarkStatement } from "./table_ownership";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -342,21 +349,69 @@ export function withClaimCheck<T>(
 }
 
 /**
+ * Who writes a generation: the build's `nonce`, tagged on its commit, and the
+ * `owner`, marked on its table. Two strings of one kind, so they travel as one
+ * object that no call can pass swapped.
+ */
+export interface GenerationWriter {
+   nonce: string;
+   owner: string;
+}
+
+/**
+ * Under a host fence, refuse a claim a newer owner has overtaken:
+ * one of the address's commits carries a newer epoch than the run's, or a
+ * newer generation than this one (docs/design/stored-generations.md).
+ * Inside the claim's transaction, so the epoch read and this commit are one.
+ * An unfenced claim checks nothing, as before; over a fenced address it is
+ * only logged.
+ */
+function refuseStaleFence(
+   tagged: readonly TaggedSnapshot[],
+   address: string,
+   generation: number,
+   fence: number | undefined,
+): void {
+   const newest = newestFence(tagged);
+   if (fence === undefined) {
+      if (newest !== undefined) {
+         logger.warn(
+            "An unfenced extract build claimed a generation of an address a fenced run wrote",
+            { address, generation, newestFence: newest },
+         );
+      }
+      return;
+   }
+   if (newest !== undefined && newest > fence) {
+      throw new FenceStaleError(
+         `generation ${generation} of ${address} was not written: fence ${fence} is older than fence ${newest}, which a newer owner wrote it under`,
+         fence,
+         newest,
+      );
+   }
+   const newestGeneration = Math.max(0, ...tagged.map((t) => t.generation));
+   if (newestGeneration > generation) {
+      throw new FenceStaleError(
+         `generation ${generation} of ${address} was not written: it is not newer than generation ${newestGeneration}, already written`,
+         fence,
+      );
+   }
+}
+
+/**
  * In a build's transaction, before it commits: run the build's claim check
  * ({@link withClaimCheck}), refuse a generation already
- * written, rewrite the address's head table, so a concurrent build of the
- * address cannot also commit, and tag the commit with the generation it
- * writes and this build's `nonce`. Write-once is decided inside the commit,
- * not only before it.
+ * written, rewrite the address's head table (refusing one with no row) and
+ * mark it `owner`'s, so a concurrent build of the address cannot also commit,
+ * and tag the commit with the generation it writes and this build's `nonce`.
+ * Write-once is decided inside the commit, not only before it.
  */
 export async function claimGeneration(
    session: DuckDBConnection,
    site: Site,
    address: string,
    generation: number,
-   nonce: string,
-   /** A generated extract's decision digest, recorded in the tag. */
-   decision?: string,
+   writer: GenerationWriter,
    /** An incremental extract's boundary, recorded in the tag. */
    boundary?: string | null,
 ): Promise<void> {
@@ -367,20 +422,28 @@ export async function claimGeneration(
       [address],
    );
    refuseWritten(tags(tagged, generation), generation);
-   await session.runSQL(
-      claimHeadSql(
-         quoted(site.destinationName, site.schema, headTableName(address)),
-         generation,
-      ),
+   const fence = runFence();
+   refuseStaleFence(tagged, address, generation, fence);
+   const head = headTableName(address);
+   const claimed = await rowsOf(
+      session,
+      claimHeadSql(quoted(site.destinationName, site.schema, head), generation),
    );
+   // A head without its one row was written by hand: refuse rather than build over it.
+   if (Number(claimed[0]?.Count) !== 1) {
+      throw new ExtractBuildRefusedError(
+         `the head table of ${address} does not hold its one row: with no build of it running, drop ${head} with the admin API's table DELETE on an admin-only process (role: admin), which a serving process refuses with SCHEMA_IS_DESTINATION, and the next build recreates it`,
+      );
+   }
+   await session.runSQL(ownedTableMarkStatement(site, head, writer.owner));
    await session.runSQL(
       tagCommitSql(
          site.destinationName,
          address,
          generation,
-         nonce,
-         decision,
+         writer.nonce,
          boundary,
+         fence,
       ),
    );
 }
@@ -390,7 +453,7 @@ export async function claimGeneration(
  * generation that changed the table. Anything else, a read that fails
  * included, is {@link ExtractUnconfirmedError}: the commit may have landed.
  */
-export async function confirmedSnapshot(
+async function confirmedSnapshot(
    session: DuckDBConnection,
    site: Site,
    order: ExtractBuildOrder,
@@ -425,7 +488,7 @@ export async function confirmedSnapshot(
 }
 
 /** `order`'s table's row count at `snapshot`, best-effort: null when unread. */
-export async function rowCountOf(
+async function rowCountOf(
    session: DuckDBConnection,
    site: Site,
    order: ExtractBuildOrder,
@@ -486,7 +549,7 @@ export async function confirmedApart<T extends object>(
  * on the same session (stored_table_facts.ts): absent when unread, never a
  * failed build.
  */
-export async function confirmedWithFacts(
+async function confirmedWithFacts(
    session: DuckDBConnection,
    site: Site,
    order: ExtractBuildOrder,
@@ -673,7 +736,7 @@ export async function recordedBoundary(
 export function fullGenerationCommit(
    order: ExtractBuildOrder,
    site: Site,
-   nonce: string,
+   writer: GenerationWriter,
    read: ExtractOriginRead,
    /** When the generation's read started: its boundary's clock. */
    readStarted: Date = new Date(),
@@ -691,13 +754,15 @@ export function fullGenerationCommit(
                `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(column, STORAGE_DIALECT)}`,
             );
          }
+         await session.runSQL(
+            ownedTableMarkStatement(site, order.table, writer.owner),
+         );
          await claimGeneration(
             session,
             site,
             order.planned.address,
             order.generation,
-            nonce,
-            order.planned.decision,
+            writer,
             watermark
                ? await boundaryOf(session, target, watermark)
                : undefined,
@@ -708,7 +773,7 @@ export function fullGenerationCommit(
          state.committed = true;
       },
       settle: (error: unknown) =>
-         settleCommit(error, order, site, nonce, state),
+         settleCommit(error, order, site, writer.nonce, state),
       /** The written table's columns, less the read's added ones. */
       columns: (
          schema: readonly { name?: string; type?: string }[],

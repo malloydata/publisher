@@ -4,9 +4,9 @@
 import { describe, expect, it } from "bun:test";
 import {
    extractPhysicalName,
-   scrubPhysicalNames,
    type ExtractNameInput,
-} from "./extract_name";
+} from "../address/extract_name";
+import { scrubPhysicalNames } from "./extract_name";
 
 const BASE: ExtractNameInput = {
    environmentName: "prod",

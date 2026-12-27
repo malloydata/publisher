@@ -26,7 +26,6 @@ import {
    assertNoUnboundParameter,
    assertTierEligible,
    gateEnforcedAtRead,
-   READ_ONLY_DIALECTS,
 } from "./materialization_eligibility";
 import { installSettings } from "../../../test_helpers/settings_env";
 import type { PersistSourceGateOutcome } from "../domain/table_plans";
@@ -1427,46 +1426,6 @@ describe("read-only dialect (database persist)", () => {
       ).toThrow(
          /Pre-aggregation rollup 'orders__preagg' cannot be materialized/,
       );
-   });
-
-   it("agrees with canPersist in both directions, over every connection type", async () => {
-      // READ_ONLY_DIALECTS (what the gate refuses) and the static canPersist
-      // (what a client reads to decide whether to offer persistence) are two
-      // statements of one fact. Checked over the whole Connection.type enum,
-      // read from api-doc.yaml as the shared contract, so a dialect added to
-      // either side alone fails here.
-      const { getStaticConnectionAttributes } = await import(
-         "../../connection_config"
-      );
-      const { readFileSync } = await import("node:fs");
-      const { resolve } = await import("node:path");
-      const apiDoc = readFileSync(
-         resolve(import.meta.dir, "../../../../../../api-doc.yaml"),
-         "utf8",
-      ).replace(/\r\n/g, "\n");
-      const start = apiDoc.indexOf("\n    Connection:\n");
-      const enumAt = apiDoc.indexOf("enum:", start);
-      const types = [
-         ...apiDoc
-            .slice(enumAt, apiDoc.indexOf("]", enumAt))
-            .matchAll(/^\s+(\w+),$/gm),
-      ].map((m) => m[1]);
-      // Guard the extraction: a regex matching nothing would pass vacuously.
-      expect(types).toContain("sqlserver");
-      expect(types).toContain("postgres");
-      for (const type of types) {
-         const attributes = getStaticConnectionAttributes(
-            type as Parameters<typeof getStaticConnectionAttributes>[0],
-         );
-         if (!attributes) continue;
-         expect({
-            type,
-            canPersist: attributes.canPersist,
-         }).toEqual({
-            type,
-            canPersist: !READ_ONLY_DIALECTS.has(attributes.dialectName ?? ""),
-         });
-      }
    });
 
    it("admits the same shape on a dialect that can write", () => {

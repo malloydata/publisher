@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import type {
    Materialization,
    ResourceRepository,
@@ -17,8 +17,8 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
 import { TABLE_KEPT_CODE } from "../package_warnings";
 import { MaterializationService } from "./materialization_service";
 import { KEPT_TABLES_KEY, RENAMED_TABLES_KEY } from "./reclaimer";

@@ -17,5 +17,121 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:28:31Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "c43f65fe9de94d8e",
+  "query": "run: observations -> { where: season = 2023 aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.21330380000000002,
+  "verdict": "confirmed",
+  "why": "The query counts distinct checklist IDs on valid rows for season 2023, which is how the definitions say to read 2023-24. The count holds by date range, by month and at one row per checklist, with no null or malformed IDs.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season, season_label aggregate: first_day is min(observation_date), last_day is max(observation_date), checklists is count(checklist_id), n is count(), null_ids is count() { where: checklist_id is null } order_by: season }",
+    "shows": "Season 2023 is labelled 2023-24, runs from 2023-11-01 to 2024-04-29, and has 233,750 distinct checklists and no null checklist IDs.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "first_day": "2020-11-07T00:00:00.000Z",
+      "last_day": "2021-04-30T00:00:00.000Z",
+      "checklists": 253167,
+      "n": 2940981,
+      "null_ids": 0
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "first_day": "2021-11-12T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z",
+      "checklists": 234659,
+      "n": 2635275,
+      "null_ids": 0
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z",
+      "checklists": 249604,
+      "n": 2842952,
+      "null_ids": 0
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "checklists": 233750,
+      "n": 2566366,
+      "null_ids": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-11-01 and observation_date < @2024-05-01 group_by: m is observation_date.month aggregate: checklists is count(checklist_id) order_by: m }",
+    "shows": "Filtering by observation date from November 2023 to April 2024 instead of by season gives monthly distinct checklist counts that add up to exactly 233,750.",
+    "rows": [
+     {
+      "m": "2023-11-01T00:00:00.000Z",
+      "checklists": 41773
+     },
+     {
+      "m": "2023-12-01T00:00:00.000Z",
+      "checklists": 43292
+     },
+     {
+      "m": "2024-01-01T00:00:00.000Z",
+      "checklists": 43911
+     },
+     {
+      "m": "2024-02-01T00:00:00.000Z",
+      "checklists": 38521
+     },
+     {
+      "m": "2024-03-01T00:00:00.000Z",
+      "checklists": 37658
+     },
+     {
+      "m": "2024-04-01T00:00:00.000Z",
+      "checklists": 28595
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2023 aggregate: rows_n is count(), ids is count(checklist_id), site_days is count(concat(site_id, \"|\", observation_date::string)), null_id is count() { where: checklist_id is null }, zero_birds is count() { where: birds_on_checklist = 0 or birds_on_checklist is null } }",
+    "shows": "The one-row-per-checklist source has 233,750 rows and 233,750 distinct IDs for the season, so no checklist spans two sites or dates. Only about 350 share a site and date with another checklist, and those have their own submission IDs.",
+    "rows": [
+     {
+      "rows_n": 233750,
+      "ids": 233750,
+      "site_days": 233400,
+      "null_id": 0,
+      "zero_birds": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: prefix is substr(checklist_id, 1, 1), id_len is length(checklist_id) aggregate: checklists is count(checklist_id), trimmed is count(upper(trim(checklist_id))) }",
+    "shows": "Every checklist ID in the season has the same S-prefixed, 10-character format, and trimming and upper-casing leaves the count at 233,750, so no spelling variants inflate it.",
+    "rows": [
+     {
+      "prefix": "S",
+      "id_len": 10,
+      "checklists": 233750,
+      "trimmed": 233750
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

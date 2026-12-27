@@ -39,6 +39,7 @@ describe("a database build whose column contract does not read back", () => {
          instruction: {
             sourceEntityId: "abcdef1234567890",
             materializedTableId: "mt-1",
+            generation: 1,
             physicalTableName: "orders_v1",
             realization: "COPY",
          },
@@ -76,16 +77,21 @@ describe("a database build whose column contract does not read back", () => {
          "The column contract of the table orders_v1 could not be read back (its columns did not read",
       );
       expect(classifyBuildError(err)).toBe(true);
-      const sql = runSQL.getCalls().map((c) => c.args[0] as string);
-      expect(sql[0]).toBe('DROP TABLE IF EXISTS "orders_v1_abcdef123456"');
+      // Less the read of the session's catalogs that asks whether the
+      // staging table is in a DuckLake one (it is not: no rows).
+      const sql = runSQL
+         .getCalls()
+         .map((c) => c.args[0] as string)
+         .filter((s) => !s.includes("duckdb_databases()"));
+      expect(sql[0]).toBe('DROP TABLE IF EXISTS "orders_v1_abcdef12g001"');
       expect(sql[1]).toBe(
-         'CREATE TABLE "orders_v1_abcdef123456" AS (SELECT * FROM t)',
+         'CREATE TABLE "orders_v1_abcdef12g001" AS (SELECT * FROM t)',
       );
       // The capture read the staging table, not the served one.
-      expect(sql).toContain('DESCRIBE "orders_v1_abcdef123456"');
+      expect(sql).toContain('DESCRIBE "orders_v1_abcdef12g001"');
       // The staging table dropped; the served table never touched.
       expect(sql[sql.length - 1]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
       expect(sql.some((s) => /\bRENAME\b|"orders_v1";/.test(s))).toBe(false);
    });

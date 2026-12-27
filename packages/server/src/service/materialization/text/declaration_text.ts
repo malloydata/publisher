@@ -17,7 +17,7 @@
  */
 
 import { ParseUtil } from "@malloydata/malloy-tag";
-import { identifier, stringLiteral } from "../../malloy_text";
+import { identifier, stringLiteral } from "../../core/malloy_text";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
 import {
    lexAll,
@@ -25,7 +25,7 @@ import {
    statementHead,
    statementStarts,
    type Token,
-} from "../../malloy_lexer_core";
+} from "../../core/malloy_lexer_core";
 import { isName, offsetOf } from "./malloy_lexer";
 
 /** A zero-based Malloy range, as a compiled source's `location.range` carries. */
@@ -270,7 +270,7 @@ export function rewriteDimensions(
    if (!tokens) return undefined;
    const dropped = new Set<string>();
    const rewritten = new Set<string>();
-   const cuts: { start: number; end: number; insert?: string }[] = [];
+   const cuts: TextEdit[] = [];
    // A block's statements are its depth-1 tokens; its closing brace is not one.
    const level = tokens.filter((t) => t.depth === 1 && t.kind !== "close");
    const closes = tokens.filter((t) => t.kind === "close" && t.depth === 0);
@@ -348,6 +348,7 @@ export function rewriteDimensions(
          cuts.push({
             start: from,
             end: defs[defs.length - 1].exprEnd as number,
+            insert: "",
          });
          continue;
       }
@@ -364,15 +365,12 @@ export function rewriteDimensions(
             continue;
          }
          const end = keptBefore ? exprEnd : (def.afterComma ?? exprEnd);
-         cuts.push({ start: anchor, end });
+         cuts.push({ start: anchor, end, insert: "" });
          anchor = end;
       }
    }
-   let out = text;
-   for (const c of cuts.sort((a, b) => b.start - a.start)) {
-      out = out.slice(0, c.start) + (c.insert ?? "") + out.slice(c.end);
-   }
-   return { text: out, dropped, rewritten };
+   const out = applyEdits(text, cuts);
+   return out === undefined ? undefined : { text: out, dropped, rewritten };
 }
 
 /**
@@ -399,6 +397,44 @@ export function declaredBaseName(
    const t = base[0];
    if (t.kind === "word") return t.text;
    return t.text.startsWith("`") ? t.text.slice(1, -1) : undefined;
+}
+
+/**
+ * The source a query-shaped declaration's first stage reads, when its base
+ * is one name with only `extend { … }` blocks before the arrow
+ * (`<name> is <base> extend { … } -> { … }`): `<base>`. Undefined for any
+ * other shape.
+ */
+export function declaredStageBaseName(
+   text: string,
+   range: DeclarationRange,
+): string | undefined {
+   const start = offsetOf(text, range.start);
+   const end = offsetOf(text, range.end);
+   if (start < 0 || end < start) return undefined;
+   const tokens = topLevelTokens(text.slice(start, end));
+   if (!tokens) return undefined;
+   const isIndex = tokens.findIndex(
+      (t) => t.kind === "word" && t.text === "is",
+   );
+   const base = isIndex > 0 ? tokens[isIndex + 1] : undefined;
+   if (!base) return undefined;
+   let k = isIndex + 2;
+   while (
+      tokens[k]?.kind === "word" &&
+      tokens[k].text === "extend" &&
+      tokens[k + 1]?.text === "{" &&
+      tokens[k + 2]?.text === "}"
+   ) {
+      k += 3;
+   }
+   const arrow =
+      tokens[k]?.text === "-" &&
+      tokens[k + 1]?.text === ">" &&
+      tokens[k + 1].start === tokens[k].end;
+   if (!arrow) return undefined;
+   if (base.kind === "word") return base.text;
+   return base.text.startsWith("`") ? base.text.slice(1, -1) : undefined;
 }
 
 /** One definition of a `rename:` statement: `<name> is <from>`. */

@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/sk/sk.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "sk_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c5e7732b288d9b02b058e249304fdd35d887c8518be0b852bc37b7b91a6a756c",
+        "sourceEntityId": "227e81579f6c07ec62d9e78f9bbcd27258bd9257c40dfa556be321b2a4a74957",
         "sourceID": "daily@<hammer>/sk/sk.malloy",
         "sql": "sha256:5aa0285f17a6284a"
       }

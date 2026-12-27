@@ -129,6 +129,28 @@ describe("overStoredProven over a #(materialize) base", () => {
    });
 });
 
+describe("overStoredProven over a #@ persist base kept as it is", () => {
+   const kept = (sql: string, address = ROLLUP_ADDRESS) => ({
+      source: fakeSource({ name: "v", sourceEntityId: address, sql }),
+   });
+   const planned = fakeSource({
+      name: "v",
+      sourceEntityId: ROLLUP_ADDRESS,
+      sql: "SELECT cat FROM t",
+   });
+
+   it("holds for the same address, compiler key and build SQL", () => {
+      expect(overStoredProven(planned, kept("SELECT cat FROM t"))).toBe(true);
+   });
+
+   it("checks the build SQL itself, not only the address", () => {
+      // An address that hashes text can be equal over two SQL texts.
+      expect(overStoredProven(planned, kept("SELECT cat, x FROM t"))).toBe(
+         false,
+      );
+   });
+});
+
 describe("storedTablesRead", () => {
    const orders = fakeSource({
       name: "orders__mat",

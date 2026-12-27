@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily_r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_r\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily_r"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -49,7 +38,6 @@
         "persist": {
           "name": "daily_r"
         },
-        "persistSynonym": true,
         "sourceID": "daily_r@<pkg>/m.malloy",
         "sourceName": "daily_r",
         "storedColumns": [
@@ -80,15 +68,7 @@
       "daily_r@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"daily_r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"daily_r\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "daily_r"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -108,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "daily_r@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily_r"
         },
@@ -134,9 +115,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "610a61e5c5ec7535205405f43a14d7dc85aa4f8bde6e4f35f3cb2ba1073294e5",
+        "sourceEntityId": "04387742fe7ebd38280cbdd8414e290ecd5100512e986cb0089f9242f308e86c",
         "sourceID": "daily_r@<pkg>/m.malloy",
-        "sql": "sha256:c537fd21903f0755"
+        "sql": "sha256:1831ff34873e9660"
       }
     }
   }

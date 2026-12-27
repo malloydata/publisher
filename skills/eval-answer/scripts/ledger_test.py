@@ -2,8 +2,10 @@
 """Tests for ledger.py, the event contract. Stdlib only: python ledger_test.py"""
 from __future__ import annotations
 
+import ast
 import json
 import os
+import shutil
 import pathlib
 import sys
 import tempfile
@@ -64,10 +66,10 @@ class Contaminated(unittest.TestCase):
         with self.assertRaises(ValueError):
             ledger.event("score", **score, contaminated="false")
 
-    def test_is_contaminated_reads_both_shapes(self):
-        # The bug in one assertion: "false" must NOT read as contaminated.
-        self.assertFalse(ledger.is_contaminated({"contaminated": "false"}))
-        self.assertTrue(ledger.is_contaminated({"contaminated": "true"}))
+    def test_is_contaminated_reads_a_bool_and_refuses_a_string(self):
+        # An old run's string is converted, never read: "false" read as a bool is True.
+        with self.assertRaisesRegex(ValueError, "got 'false'. Fix: start a new run"):
+            ledger.is_contaminated({"contaminated": "false"})
         self.assertFalse(ledger.is_contaminated({"contaminated": False}))
         self.assertTrue(ledger.is_contaminated({"contaminated": True}))
 
@@ -87,14 +89,13 @@ class StoredRuns(unittest.TestCase):
             "".join(json.dumps(e) + "\n" for e in events))
         return d
 
-    def test_a_legacy_string_on_disk_warns_rather_than_erroring(self):
-        # The ledger is append-only: runs written before the fix must still
-        # validate, or every historical run becomes unreadable.
+    def test_a_string_on_disk_is_an_error(self):
+        # An old run's "false" string is refused, never read as contaminated:
+        # nothing of an older run is converted.
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
                             "contaminated": "false"}])
-        errors, warnings = ledger.validate_run(d)
-        self.assertEqual(errors, [])
-        self.assertTrue(any("legacy shape" in w for w in warnings), warnings)
+        errors, _ = ledger.validate_run(d)
+        self.assertIn("events.jsonl:1: attempt: contaminated='false'; expected bool or \"unknown\"", errors)
 
     def test_a_bool_on_disk_is_clean(self):
         d = self._run_dir([{"kind": "attempt", **ATTEMPT,
@@ -219,11 +220,45 @@ class WriteContract(unittest.TestCase):
                          cache_write_tokens=900000)
         self.assertEqual(e["cache_write_tokens"], 900000)
 
+    def test_a_run_may_carry_the_search_index_it_answered_on(self):
+        # The runner keeps the index's state in run.json as `searchIndex`. A field
+        # the ledger does not know stops the run before a question is answered.
+        index = {"line": "semantic, whole", "counts": {"vectors": 281}}
+        self.assertEqual(ledger.run_config(**RUN, searchIndex=index)["searchIndex"], index)
+
     def test_run_config_requires_identity(self):
         with self.assertRaises(ValueError) as cm:
             ledger.run_config(**{k: v for k, v in RUN.items()
                                  if k != "answererModel"})
         self.assertIn("answererModel", str(cm.exception))
+
+
+class EveryWriterMatchesTheSchema(unittest.TestCase):
+    """A field a script writes and the schema lacks crashes that script after its agents were paid for. Read
+    from the source, so a write no test reaches is checked too."""
+
+    def test_every_event_and_run_field_written_is_in_the_schema(self):
+        skills = pathlib.Path(__file__).resolve().parents[2]
+        known = {k: v["required"] | v["optional"] for k, v in ledger.EVENTS.items()}
+        run = ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
+        seen, bad = 0, []
+        for f in sorted(skills.glob("eval-*/scripts/**/*.py")):
+            if f.name.endswith("_test.py"):
+                continue
+            for n in ast.walk(ast.parse(f.read_text())):
+                if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and getattr(n.func.value, "id", "") == "ledger"):
+                    continue
+                if n.func.attr == "event" and n.args and isinstance(n.args[0], ast.Constant):
+                    fields = known.get(n.args[0].value, set())
+                elif n.func.attr in ("update_run", "run_config"):
+                    fields = run
+                else:
+                    continue
+                seen += 1
+                bad += [f"{f.name}:{n.lineno} {k.arg}" for k in n.keywords if k.arg and k.arg not in fields]
+        self.assertGreater(seen, 10)
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":
@@ -237,7 +272,8 @@ class RunConfigFieldsTest(unittest.TestCase):
         import pathlib, re
         src = (pathlib.Path(__file__).resolve().parents[2]
                / "eval-loop/scripts/run_baseline.py").read_text().split("\n")
-        start = next(i for i, l in enumerate(src) if "run_config(" in l)
+        # The pins go through Pin's one writer (boxes/pin_rules.write_pins).
+        start = next(i for i, l in enumerate(src) if "write_pins(a.out, dict(" in l)
         keys, depth = set(), 0
         for j, l in enumerate(src[start:start + 200]):
             m = re.match(r"\s+([a-zA-Z_][a-zA-Z0-9_]*)=", l)
@@ -249,3 +285,40 @@ class RunConfigFieldsTest(unittest.TestCase):
         allowed = (ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
                    | getattr(ledger, "RUN_RECOMMENDED", set()))
         self.assertEqual(sorted(keys - allowed), [])
+
+
+class Findings(unittest.TestCase):
+    """Diagnose's findings live in the run's findings.jsonl, never in events.jsonl."""
+
+    def run_dir(self) -> pathlib.Path:
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "run.json").write_text(json.dumps({"runId": "r", "target": "t", "answererModel": "m",
+                                                "phase": "baseline", "started": "now"}))
+        (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "a", "sample": 1,
+                                                    "phase": "baseline", "verdict": "match",
+                                                    "reason": "ok"}) + "\n")
+        return d
+
+    def test_append_replace_and_read(self):
+        d = self.run_dir()
+        issue = ledger.event("issue", issue_id="r:c1", qids=["a"], primary_code="MISSING",
+                             component="get_context/model", owner="model", diagnosis="d")
+        ledger.append_findings(d, [issue, ledger.event("issue_status", issue_id="r:c1", status="open")])
+        ledger.replace_findings(d, keep=lambda e: e.get("kind") != "issue_status",
+                                new=[ledger.event("diagnoser", model="opus", cost_usd=1.5)])
+        self.assertEqual([e["kind"] for e in ledger.read_findings(d)], ["issue", "diagnoser"])
+        self.assertEqual(ledger.diagnoser(d)["cost_usd"], 1.5)
+        self.assertEqual(ledger.validate_run(d)[0], [])
+
+    def test_only_findings_go_in_the_file(self):
+        with self.assertRaisesRegex(ValueError, "not score"):
+            ledger.append_findings(self.run_dir(), [{"kind": "score"}])
+
+    def test_an_issue_in_events_jsonl_is_an_error(self):
+        d = self.run_dir()
+        with (d / "events.jsonl").open("a") as f:
+            f.write(json.dumps({"kind": "issue", "issue_id": "x"}) + "\n")
+        errors, _ = ledger.validate_run(d)
+        self.assertIn("events.jsonl:2: a issue event belongs in findings.jsonl "
+                      "(an older run's ledger is not converted: start a new run)", errors)

@@ -1,10 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod/v3";
-import { buildMalloyUri } from "./handler_utils";
+import { EnvironmentNotFoundError, PackageNotFoundError } from "../errors";
+import type { ErrorDetails } from "./error_messages";
+import { buildMalloyUri, classifyToolError } from "./handler_utils";
 import type { RequestExtra } from "./request_extra";
+import { toolInputSchema } from "./tool_schema";
 import { jsonToolError, type ToolResult } from "./tool_response";
 
 /** A package URL's path under `/mcp`, in the REST grammar: a plural collection, then the id. */
@@ -43,7 +46,7 @@ export const PACKAGE_OUT_OF_SCOPE = "PACKAGE_OUT_OF_SCOPE";
  *   handed the scope and filters its own answer.
  * - `hidden`: not offered on a package URL.
  */
-export type ScopeRule = "names" | "scopes" | "get_context" | "own" | "hidden";
+type ScopeRule = "names" | "scopes" | "get_context" | "own" | "hidden";
 
 /**
  * Every tool's rule. A tool with no entry is not offered on a package URL, so
@@ -156,7 +159,7 @@ const DESCRIPTION_NOTES: Record<string, string> = {
    names: `${ON}, environmentName and packageName left out mean that package, and a call naming another is refused.`,
    scopes: `${ON}, scopes left out mean that package, and scopes naming another are refused.`,
    get_context: `${ON}, a call with no scopes answers for that package, and scopes or environment naming another package are refused.`,
-   list_packages: `${ON}, it lists only that package, with \`loading: true\` while it loads for the first time.`,
+   list_packages: `${ON}, it lists only that package. Before its first load ends the list can be empty; get_status says whether it is loading.`,
    get_status: `${ON}, it reports only that package and its environment, and names the package in the environment's \`loading\` while it loads for the first time.`,
 };
 
@@ -165,11 +168,8 @@ const DESCRIPTION_NOTES: Record<string, string> = {
  * validates a call against the schema before the callback runs, so a field
  * left required would refuse the call before the hold could fill it in.
  */
-function loosened(
-   rule: ScopeRule,
-   inputSchema: z.ZodRawShape | undefined,
-): z.ZodRawShape | undefined {
-   if (inputSchema === undefined || !(rule in RULE_FIELDS)) return inputSchema;
+function loosened(rule: ScopeRule, inputSchema: z.ZodRawShape): z.ZodRawShape {
+   if (!(rule in RULE_FIELDS)) return inputSchema;
    const shape = { ...inputSchema };
    for (const field of RULE_FIELDS[rule as keyof typeof RULE_FIELDS]) {
       const type = shape[field];
@@ -236,7 +236,10 @@ export function holdToPackage(
    const register = server.registerTool.bind(server);
    server.registerTool = ((
       name: string,
-      config: { description?: string; inputSchema?: z.ZodRawShape },
+      config: {
+         description?: string;
+         inputSchema?: ReturnType<typeof toolInputSchema>;
+      },
       callback: Callback,
    ) => {
       const rule = TOOL_SCOPE_RULES[name];
@@ -255,7 +258,9 @@ export function holdToPackage(
          {
             ...config,
             description: noted(name, rule, config.description),
-            inputSchema: loosened(rule, config.inputSchema),
+            inputSchema:
+               config.inputSchema &&
+               toolInputSchema(loosened(rule, config.inputSchema.shape)),
          } as never,
          callback as never,
       );
@@ -313,7 +318,25 @@ export function inPackageScope(
    return pkg === undefined || pkg === scope.package;
 }
 
-/** The not-found message a package URL naming no served package answers `list_packages` and `get_status` with. */
-export function packageNotFoundContext(scope: PackageUrlScope): string {
-   return `package '${scope.package}' in environment '${scope.environment}'`;
+/** What a package URL naming no served package answers `list_packages` and `get_status` with: the answer any missing package, or an environment not served, gets. */
+export function packageNotFoundDetails(
+   scope: PackageUrlScope,
+   environmentServed: boolean,
+): ErrorDetails {
+   if (!environmentServed) {
+      return classifyToolError(
+         "environmentNotFound",
+         `environment '${scope.environment}'`,
+         new EnvironmentNotFoundError(
+            `Environment ${scope.environment} not found`,
+         ),
+      );
+   }
+   return classifyToolError(
+      "packageNotFound",
+      `package '${scope.package}' in environment '${scope.environment}'`,
+      new PackageNotFoundError(
+         `Package ${scope.package} not found in environment ${scope.environment}`,
+      ),
+   );
 }

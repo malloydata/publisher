@@ -1,11 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { describe, expect, it, spyOn } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import type { Model } from "../../src/service/model";
+import type { Model } from "../../src/service/package/model";
 import {
    createTempModel,
    loadTempPackage,
@@ -479,7 +479,7 @@ source: monthly_public is orders_monthly_only extend { measure: total is amount.
 import "public.malloy"
 `,
 };
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 async function withPackage(
    run: (model: Model) => Promise<void>,

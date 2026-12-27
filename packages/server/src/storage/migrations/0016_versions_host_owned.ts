@@ -23,7 +23,7 @@ export const versionsHostOwned: Migration = {
             WHERE m.environment_id = versions.environment_id
               AND m.package_name = versions.package_name
               AND m.version = versions.version_id
-              AND coalesce(json_extract_string(m.metadata, '$.mode'), '') = 'orchestrated'
+              AND coalesce(m.metadata->>'mode', '') = 'orchestrated'
          )
       ) WHERE host_owned IS NULL`,
    ],

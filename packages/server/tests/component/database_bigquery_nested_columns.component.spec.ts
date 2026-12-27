@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A database `#@ persist` table on BigQuery holding a list column (`v`,
+ * A database `#(materialize)` table on BigQuery holding a list column (`v`,
  * `ARRAY<STRING>`) and a record column (`r`, a STRUCT of two timestamps).
  * BigQuery stores both natively, so the served copy declares them and a query
  * reading either is answered from the table. That
@@ -29,9 +29,9 @@ import { BigQueryConnection } from "@malloydata/db-bigquery";
 import { bigqueryDryRunStandIn } from "../../src/test_helpers/bigquery_dry_run_stand_in";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import { Package } from "../../src/service/package";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { Package } from "../../src/service/package/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
@@ -117,7 +117,7 @@ function standInBigQuery(
 
 const MODEL = `##! experimental { persistence }
 
-#@ persist name="scratch.t"
+#(materialize) name="scratch.t"
 source: t is bq.sql("SELECT k, v, r FROM src") -> {
   select: k, v, r
 }
@@ -132,7 +132,7 @@ const DUCKDB_SELECT =
 // reads the table its manifest entry names.
 const DUCKDB_MODEL = `##! experimental { persistence }
 
-#@ persist name="main.t"
+#(materialize) name="main.t"
 source: t is duckdb.sql("${DUCKDB_SELECT}") -> {
   select: k, v, r
 }
@@ -282,11 +282,11 @@ describe("a BigQuery database table holding a list and a record column", () => {
    );
 
    for (const [spelling, model] of [
-      ["#@ persist", MODEL],
+      ["#(materialize)", MODEL],
       [
          "#(materialize)",
          MODEL.replace(
-            '#@ persist name="scratch.t"',
+            '#(materialize) name="scratch.t"',
             '#(materialize) name="scratch.t"',
          ),
       ],

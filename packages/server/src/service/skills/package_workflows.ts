@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
 import fs from "fs";
 import * as path from "path";
 import type { SkillCatalogEntry } from "./build_skills_bundle";
@@ -41,13 +40,14 @@ import {
    shasOf,
    UNREADABLE_DECLARATION,
    type ManifestDeclaration,
-} from "../package_revision";
+} from "../core/package_revision";
 import {
    confinedPackagePathSync,
    ImportOutsidePackageError,
 } from "../../utils";
 import { pathToFileURL } from "url";
 import { callerVisibleText } from "../../package_relative_text";
+import { sha256Hex } from "../address/digest";
 
 /** A package's root `skills/` folder, which is read only when a declared skill set is at or under it. */
 const PACKAGE_SKILLS_DIR = "skills";
@@ -70,8 +70,7 @@ function insidePackage(packageRoot: string, p: string): string | undefined {
    }
 }
 
-const sha256 = (data: string | Buffer) =>
-   createHash("sha256").update(data).digest("hex");
+const sha256 = (data: string | Buffer) => sha256Hex(data);
 
 type PackageWarning = components["schemas"]["PackageWarning"];
 type SkillSetFile = components["schemas"]["SkillSetFile"];
@@ -302,6 +301,8 @@ export interface ServedSkill {
    catalog: SkillCatalogEntry;
    /** Reads a path of `catalog.files`; never joins a caller's path onto the filesystem. */
    read(path: string): Promise<SkillFileRead>;
+   /** Text files the package publishes, with the same byte pins its reader uses. */
+   textResources?(): ReadonlyMap<string, { size: number; digest: string }>;
 }
 
 /** One listed file: its path is `<skill>/<path>`, relative to its skill set. */
@@ -1156,10 +1157,29 @@ export function packageSkill(
       f.relative_filepath.slice(read.dirName.length + 1);
    const binary = new Set(read.listed.filter((f) => f.binary).map(inSkill));
    const listedShas = new Map(read.listed.map((f) => [inSkill(f), f.sha256]));
+   let textResources:
+      | ReturnType<NonNullable<ServedSkill["textResources"]>>
+      | undefined;
    return {
       name: read.meta.name,
       description: read.meta.description,
       catalog: read.catalog,
+      textResources() {
+         return (textResources ??= new Map(
+            Object.entries(read.catalog.files)
+               .filter(([relative]) => !binary.has(relative))
+               .map(([relative, { size }]) => [
+                  relative,
+                  {
+                     size,
+                     digest:
+                        SHA_PREFIX +
+                        (listedShas.get(relative) ??
+                           sha256(texts.get(relative)!)),
+                  },
+               ]),
+         ));
+      },
       async read(relative) {
          const text = texts.get(relative);
          if (text !== undefined) return { text };
@@ -1779,6 +1799,7 @@ function readSkillSet(
    }
 
    // Every served file is in the catalog with its as-written sha, inline or listed.
+   // A documented preimage (docs/packages.md), kept: no scheme tag.
    const digest =
       SHA_PREFIX +
       canonicalSha({
@@ -2537,6 +2558,7 @@ function walkPackageWorkflows(
          },
          sets,
          shadowing,
+         // A documented preimage (docs/packages.md), kept: no scheme tag.
          definitionSha:
             SHA_PREFIX +
             canonicalSha({

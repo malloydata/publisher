@@ -14,7 +14,7 @@ import { BUILD_TIERS } from "../../materialization_metrics";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
 import { GATE_TIERS } from "./domain/gate_policy";
 import { isRollupOrigin, originOf, originOfTable } from "./domain/table_plans";
 import { STORED_TIERS, TIERS } from "./domain/vocabulary";
@@ -61,11 +61,15 @@ describe("the tier vocabulary", () => {
 });
 
 describe("the rollup vocabulary", () => {
-   it("produces rollup as a rollup's origin, and reads an input-only preaggregate as one", () => {
+   it("produces rollup as a rollup's origin, and no longer reads preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
-      expect(originOf("preaggregate")).toBe("rollup");
-      expect(originOf(undefined)).toBe("persist");
-      expect(isRollupOrigin("preaggregate")).toBe(true);
+      expect(originOf(undefined)).toBe("materialize");
+      // An entry a release before 0.28.0 stored with `persist` reads as
+      // `materialize`; null, as an absent origin, too.
+      expect(originOf("persist")).toBe("materialize");
+      expect(originOf(null)).toBe("materialize");
+      expect(originOf("rollup")).toBe("rollup");
+      expect(isRollupOrigin("preaggregate")).toBe(false);
       expect(isRollupOrigin("rollup")).toBe(true);
       expect(isRollupOrigin("persist")).toBe(false);
    });
@@ -75,16 +79,9 @@ describe("the rollup vocabulary", () => {
       expect(ROLLUP_INVALID_CODE).toBe("rollup-invalid");
    });
 
-   it("accepts preaggregate only on ManifestEntry.origin, as input, and lists it on no other origin", () => {
-      expect(enumOf("ManifestEntry", "origin")).toEqual([
-         "persist",
-         "materialize",
-         "view",
-         "query",
-         "rollup",
-         "preaggregate",
-      ]);
+   it("lists preaggregate on no origin, a manifest entry's included", () => {
       for (const schema of [
+         "ManifestEntry",
          "PersistSourcePlan",
          "RefusedSource",
          "QueryPathServer",
@@ -92,12 +89,21 @@ describe("the rollup vocabulary", () => {
          "QueryPathNearby",
       ]) {
          expect(enumOf(schema, "origin")).toEqual([
-            "persist",
             "materialize",
             "view",
             "query",
             "rollup",
          ]);
+      }
+   });
+
+   it("lists no freshness field on a manifest entry but its dataAsOf", () => {
+      const start = API_DOC.indexOf("\n    ManifestEntry:\n");
+      const body = API_DOC.slice(start + 1);
+      const block = body.slice(0, body.search(/\n {4}[A-Za-z]+:\n/));
+      expect(block).toContain("\n        dataAsOf:\n");
+      for (const retired of ["freshnessWindowSeconds", "freshnessFallback"]) {
+         expect(block).not.toContain(`\n        ${retired}:\n`);
       }
    });
 

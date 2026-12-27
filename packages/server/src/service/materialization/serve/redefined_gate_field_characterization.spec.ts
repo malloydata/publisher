@@ -27,10 +27,10 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../../package_load/package_load_pool";
+} from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { Package } from "../../package";
+import { Package } from "../../package/package";
 
 const DUMP = process.env.REDEFINED_GATE_FIELD_DUMP;
 

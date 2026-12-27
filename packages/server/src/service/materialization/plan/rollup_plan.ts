@@ -31,7 +31,7 @@
  *   it is imported.
  * - **Qualifying measures.** The measure grammar (rollup_measure_grammar.ts)
  *   over the measure's own text, checked against the compiled expression
- *   (governance/ir/measure_aggregates.ts): the leaves must be exactly the
+ *   (model/ir/measure_aggregates.ts): the leaves must be exactly the
  *   aggregates the compiler computes, or the measure is not stored. The text
  *   is read because the build re-emits each leaf as Malloy text, which the
  *   compiled IR cannot give back. A join-level aggregate is stored only when
@@ -71,17 +71,17 @@
  * on the serve side.
  *
  * Pure apart from the IR reads, which go through the source map (its join
- * readers are `governance/ir/source_graph.ts`'s single walk).
+ * readers are `model/ir/source_graph.ts`'s single walk).
  */
 
-import { mkSourceID, parseSourceID } from "../../source_identity";
-import { refusalKey } from "./refusal_key";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
+import { refusalKey, type RollupRefusal } from "./refusal";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
    primaryKeyOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type { DocumentLocation, ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
@@ -92,34 +92,35 @@ import {
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
 import { basePersistNamespace } from "./rollup_base";
-import { rowFilterOnComposite } from "../../composite_row_filter";
-import { collectEntryPointGates } from "../../gate_classification";
-import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
-import { createHash } from "node:crypto";
-import { ownLevelNotes, type AnnotationNote } from "../../annotations";
+import { rowFilterOnComposite } from "../../governance/composite_row_filter";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { rowFilterFieldsRedefined } from "../../governance/filter_binding_guard";
+import {
+   ownLevelNotes,
+   type AnnotationNote,
+} from "../../core/annotations/annotations";
 import {
    declaredFieldNotes,
    declaredNotes,
    type NotedSourceDef,
    type SourceScope,
-} from "../../governance/ir/declared_notes";
+} from "../../model/ir/declared_notes";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
-import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
+} from "../../governance/authorize_routes";
+import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
-   ROLLUP_NOT_BUILT_CODE,
+   ROLLUP_MULTI_DECLARATION_CODE,
    ROLLUP_RETIRED_KEY_CODE,
    noteOnlyDeletes,
    routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
    writesPath,
-   type PackageAnnotationFinding,
    type RefusalKey,
-} from "../../annotation_reader";
+} from "../../core/annotations/annotation_reader";
 import type { RefusedReason } from "../domain/types";
 import {
    boundInvocationReason,
@@ -127,8 +128,7 @@ import {
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
-import { emptyStorageOf, readNotes, readRouteIfAny } from "./declaration";
-import { Annotations } from "@malloydata/malloy";
+import { emptyStorageOf, readNotes } from "./declaration";
 import {
    maxShorterThanWindow,
    type DeclaredFreshness,
@@ -136,10 +136,8 @@ import {
 import {
    mergeRollupFreshness,
    readFreshnessGroup,
-   rollupSourceFreshness,
 } from "./freshness_declaration";
-import { tagFreshnessLayer } from "./plan_layers";
-import { malloyIdentifiers } from "../../query_text";
+import { malloyIdentifiers } from "../../core/query_text";
 import {
    classifyWhereTerms,
    currentTimeFields,
@@ -152,7 +150,7 @@ import { readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
-} from "../../governance/ir/measure_aggregates";
+} from "../../model/ir/measure_aggregates";
 import {
    decomposeMeasure,
    isMeasureRefusal,
@@ -183,9 +181,10 @@ import type { SourceMap, SourceNode } from "../text/source_map";
 import {
    filterJoinReads,
    joinedSourceReads,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import { fieldNotes } from "../text/field_notes";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
+import { sha256Hex, short } from "../../address/digest";
 
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
@@ -263,7 +262,7 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
  * rollup variant, so the tier check that refuses a gated build (the database
  * `authorize` refusal) does not apply to it. True only for a rollup
  * the rollup leg planned over a gated base, whose every gate the planner proved exact on
- * the rollup (table 1: each field a grain dimension, no gated join), at a
+ * the rollup (each field a grain dimension, no gated join), at a
  * placement the gate policy allows (`domain/gate_policy.ts`). The build plan,
  * the host-instructed build and the serve bind all ask this one question,
  * through `gateEnforcedAtRead`, so a rollup is never built that cannot be read,
@@ -283,20 +282,6 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
       ),
    });
 }
-
-/**
- * Why a declaration was not planned: an invalid one (`malformed`, which fails
- * the load), or a valid one refused alone with its refusal record.
- */
-export type RollupRefusal = {
-   code: string;
-   message: string;
-   /** The base source's name in the planning model. */
-   sourceName: string;
-   measure?: string;
-   /** Where the declaration is written, when it was read from a note. */
-   at?: DocumentLocation;
-} & ({ outcome: "malformed" } | { outcome: "unservable"; refused: RefusalKey });
 
 /**
  * The refusal record of a rollup declaration refused before its rollup is
@@ -466,9 +451,9 @@ function readDeclaration(
    const at = (notes.find((note) => !noteOnlyDeletes(note.text)) ?? notes[0])
       ?.at;
    const refuse = (code: string, why: string): RollupRefusal => ({
-      outcome: "malformed",
-      code,
-      message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
+      kind: "rollup",
+      outcome: { malformed: code },
+      reason: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
       measure,
       ...(at ? { at } : {}),
@@ -531,6 +516,15 @@ function readDeclaration(
          "has a grain=[…] that names nothing, or holds something other than quoted dimension names",
       );
    }
+   // A dimension listed twice stores nothing more.
+   const listed = (grain as string[]).map((g) => g.trim());
+   const twice = listed.find((g, i) => listed.indexOf(g) !== i);
+   if (twice !== undefined) {
+      return refuse(
+         ROLLUP_INVALID_CODE,
+         `lists "${twice}" twice in grain=[…]; list each dimension once`,
+      );
+   }
    if (emptyStorageOf(tag)) {
       return refuse(
          ROLLUP_INVALID_CODE,
@@ -572,12 +566,9 @@ function byCodepoint(a: string, b: string): number {
    return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A short digest, for names. */
+/** A short digest, for names: its own NUL framing, kept, since it names a table. */
 function digest(parts: readonly string[]): string {
-   return createHash("sha256")
-      .update(parts.join("\u0000"))
-      .digest("hex")
-      .slice(0, 8);
+   return short(sha256Hex(parts.join("\u0000")), 8);
 }
 
 /** How much of the grain goes in the readable part of the name. */
@@ -688,16 +679,15 @@ export function planSourceRollups(
    // declare different ones are malformed, and the rollup is not planned.
    // Every such conflict is reported here.
    const plans: RollupVariantPlan[] = [];
-   const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {
       const merged = mergeRollupFreshness(
          group.declarations.map((d) => d.freshness),
       );
       if ("conflict" in merged) {
          refused.push({
-            outcome: "malformed",
-            code: ROLLUP_INVALID_CODE,
-            message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
+            kind: "rollup",
+            outcome: { malformed: ROLLUP_INVALID_CODE },
+            reason: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
             sourceName,
          });
          continue;
@@ -707,23 +697,25 @@ export function planSourceRollups(
       const prefixes = new Set(group.declarations.map((d) => d.prefix ?? ""));
       if (prefixes.size > 1) {
          refused.push({
-            outcome: "malformed",
-            code: ROLLUP_INVALID_CODE,
-            message: `rollups of source "${sourceName}" name different tables (name=) on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same name=`,
+            kind: "rollup",
+            outcome: { malformed: ROLLUP_INVALID_CODE },
+            reason: `rollups of source "${sourceName}" name different tables (name=) on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same name=`,
             sourceName,
          });
          continue;
       }
-      const freshness = rollupSourceFreshness(merged.freshness, baseFreshness);
-      // The pair the table is held to, once its measures' declarations and
-      // its base's are merged: a max one declares under a window another
-      // gives would expire the table before it is ever stale.
+      // The rollup's own declaration only: one over a stored base follows
+      // that table (build_plan.ts), and none inherits its base's keys
+      // (docs/freshness.md, §3.5). A max one measure declares under a
+      // window another gives would expire the table before it is ever
+      // stale.
+      const freshness = merged.freshness;
       const shorter = maxShorterThanWindow(freshness?.window, freshness?.max);
       if (shorter !== undefined) {
          refused.push({
-            outcome: "malformed",
-            code: ROLLUP_INVALID_CODE,
-            message: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure or the base`,
+            kind: "rollup",
+            outcome: { malformed: ROLLUP_INVALID_CODE },
+            reason: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure`,
             sourceName,
          });
          continue;
@@ -738,27 +730,10 @@ export function planSourceRollups(
 }
 
 /**
- * The base's own source-level freshness: its `#@ persist` line's, else its
- * `#(materialize)` declaration's, field by field. A rollup inherits it under
- * its own (freshness_declaration.ts), so a rollup and its base go stale
- * together unless the rollup says otherwise.
- */
-function declaredBaseFreshness(def: SourceLike): DeclaredFreshness | undefined {
-   if (!def.annotations) return undefined;
-   const annotations = new Annotations(
-      def.annotations as ConstructorParameters<typeof Annotations>[0],
-   );
-   return rollupSourceFreshness(
-      tagFreshnessLayer(readRouteIfAny(annotations, "@")),
-      tagFreshnessLayer(readRouteIfAny(annotations, "materialize")),
-   );
-}
-
-/**
  * Every rollup declaration `def` writes, its `#(rollup)` notes, with a
  * refusal for a declaration on a field that is not a measure (malformed).
  */
-function rollupDeclarationsOf(
+export function rollupDeclarationsOf(
    map: SourceMap,
    def: SourceLike,
    sourceName: string,
@@ -783,10 +758,33 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
+      // Each grain once per measure: a second line at a grain already
+      // declared builds the same table again.
+      const grains = new Map<string, DocumentLocation | undefined>();
       for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
          const read = readDeclaration(declaration, name, sourceName);
-         if ("outcome" in read) refused.push(read);
-         else declarations.push(placed(read));
+         if ("outcome" in read) {
+            refused.push(read);
+            continue;
+         }
+         const at = (
+            declaration.find((note) => !noteOnlyDeletes(note.text)) ??
+            declaration[0]
+         )?.at;
+         // Two lines at one grain placed apart (`name=`) are two tables.
+         const grainKey = JSON.stringify([
+            read.grain,
+            read.namespace ?? "",
+            read.authorTableName ?? "",
+         ]);
+         if (grains.has(grainKey)) {
+            refused.push(
+               repeatedGrain(read, sourceName, at, grains.get(grainKey)),
+            );
+            continue;
+         }
+         grains.set(grainKey, at);
+         declarations.push(placed(read));
       }
    }
    // A source-level declaration names no measure.
@@ -796,6 +794,27 @@ function rollupDeclarationsOf(
       }
    }
    return { declarations, refused };
+}
+
+/** A second `#(rollup)` line on one measure at the grain of `first`. */
+function repeatedGrain(
+   repeated: Declaration,
+   sourceName: string,
+   at: DocumentLocation | undefined,
+   firstAt: DocumentLocation | undefined,
+): RollupRefusal {
+   const line = firstAt ? ` on line ${firstAt.range.start.line + 1}` : "";
+   return {
+      kind: "rollup",
+      outcome: { malformed: ROLLUP_MULTI_DECLARATION_CODE },
+      reason:
+         `#(rollup) on measure "${repeated.measure}" of source "${sourceName}" ` +
+         `repeats the grain [${repeated.grain.join(", ")}] declared${line}; ` +
+         `remove one of the two lines`,
+      sourceName,
+      measure: repeated.measure,
+      ...(at ? { at } : {}),
+   };
 }
 
 /**
@@ -809,15 +828,15 @@ function notAMeasure(
    const spelling = "#(rollup)";
    return field === undefined
       ? {
-           outcome: "malformed",
-           code: "rollup-not-a-measure",
-           message: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
+           kind: "rollup",
+           outcome: { malformed: "rollup-not-a-measure" },
+           reason: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
            sourceName,
         }
       : {
-           outcome: "malformed",
-           code: "rollup-not-a-measure",
-           message: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
+           kind: "rollup",
+           outcome: { malformed: "rollup-not-a-measure" },
+           reason: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
            sourceName,
            measure: field,
         };
@@ -986,18 +1005,19 @@ function rollupFactsOf(
       decl: Declaration,
       why: string,
    ): RollupRefusal => ({
-      outcome: "unservable",
-      code: ROLLUP_NOT_BUILT_CODE,
-      message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}" is not built, so the measure is served live: ${why}.`,
+      kind: "rollup",
+      reason: `#(rollup) on measure "${decl.measure}" of source "${sourceName}" is not built, so the measure is served live: ${why}.`,
       sourceName,
       measure: decl.measure,
-      refused: measureRefusalKey(
-         node.sourceID,
-         declaredName,
-         decl.measure,
-         reason,
-         decl,
-      ),
+      outcome: {
+         refused: measureRefusalKey(
+            node.sourceID,
+            declaredName,
+            decl.measure,
+            reason,
+            decl,
+         ),
+      },
    });
 
    return {
@@ -1059,9 +1079,9 @@ function declarationRefusal(
    const grainProblem = grainProblemOf(decl.grain, facts);
    if (grainProblem) {
       return {
-         outcome: "malformed",
-         code: "rollup-unknown-grain",
-         message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": ${grainProblem}`,
+         kind: "rollup",
+         outcome: { malformed: "rollup-unknown-grain" },
+         reason: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": ${grainProblem}`,
          sourceName,
          measure: decl.measure,
       };
@@ -1450,9 +1470,9 @@ function rollupMeasureOf(
    if (isMeasureRefusal(d)) {
       return d.kind === "not_mergeable"
          ? {
-              outcome: "malformed",
-              code: "rollup-not-mergeable",
-              message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": its partials cannot be merged (${d.detail}). Store sum, count, min and max measures, and derive the rest from them`,
+              kind: "rollup",
+              outcome: { malformed: "rollup-not-mergeable" },
+              reason: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": its partials cannot be merged (${d.detail}). Store sum, count, min and max measures, and derive the rest from them`,
               sourceName,
               measure: decl.measure,
            }
@@ -1472,9 +1492,9 @@ function rollupMeasureOf(
    );
    if (unstored !== undefined) {
       return {
-         outcome: "malformed",
-         code: "rollup-not-mergeable",
-         message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": it counts the distinct values of \`${unstored}\` (\`count(${unstored})\`), which its grain [${decl.grain.join(", ")}] does not store, so its partials cannot be merged. Put \`${unstored}\` in the grain to store it`,
+         kind: "rollup",
+         outcome: { malformed: "rollup-not-mergeable" },
+         reason: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": it counts the distinct values of \`${unstored}\` (\`count(${unstored})\`), which its grain [${decl.grain.join(", ")}] does not store, so its partials cannot be merged. Put \`${unstored}\` in the grain to store it`,
          sourceName,
          measure: decl.measure,
       };
@@ -1980,40 +2000,22 @@ export function rollupReadsGivenRefusal(
    source: { sourceID: string; name: string },
 ): RollupRefusal {
    return {
-      outcome: "unservable",
-      code: ROLLUP_NOT_BUILT_CODE,
-      message:
+      kind: "rollup",
+      reason:
          `${rollupLabel(plan)} is not built, so its measures ` +
          "are served live: its rows read a given, and a table holds one " +
          "value's rows.",
       sourceName: plan.baseSourceName,
       // A given read while the stored relation is built, as every other
       // mechanism names it.
-      refused: refusalKey(
-         source.sourceID,
-         source.name,
-         "reads_given",
-         "database",
-      ),
-   };
-}
-
-/** A refusal as a package finding. */
-export function rollupRefusalFinding(
-   refusal: RollupRefusal,
-   model: string,
-): PackageAnnotationFinding {
-   return {
-      route: ROLLUP_ROUTE,
-      outcome: refusal.outcome,
-      code: refusal.code,
-      message: refusal.message,
-      subject: refusal.measure
-         ? `${refusal.sourceName}.${refusal.measure}`
-         : refusal.sourceName,
-      model,
-      ...(refusal.at ? { at: refusal.at } : {}),
-      ...(refusal.outcome === "unservable" ? { refused: refusal.refused } : {}),
+      outcome: {
+         refused: refusalKey(
+            source.sourceID,
+            source.name,
+            "reads_given",
+            "database",
+         ),
+      },
    };
 }
 
@@ -2188,8 +2190,7 @@ export function joinOneKey(sourceID: string, keyColumn: string): string {
 
 /**
  * The join_ones declared in `map` keyed on one column of a declared source,
- * each as {@link joinOneKey}: the rollup key checks a run needs (known
- * limitation 29). A rollup whose base and grain no join_one names is never
+ * each as {@link joinOneKey}: the rollup key checks a run needs. A rollup whose base and grain no join_one names is never
  * read through a join_one, so its check would be a scan for nothing.
  */
 export function joinOneKeysOf(map: SourceMap): Set<string> {

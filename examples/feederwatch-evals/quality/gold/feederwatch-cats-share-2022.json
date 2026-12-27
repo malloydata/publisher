@@ -17,5 +17,108 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:13Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "01fa62d157ac1200",
+  "query": "run: observations -> { where: season = 2022\n aggregate: cat_checklist_share is checklist_count { where: sites.has_cats } / checklist_count }\n-> { select: `value` is `cat_checklist_share` }",
+  "costUsd": 0.2432464,
+  "verdict": "confirmed",
+  "why": "87,417 of the 249,604 distinct valid checklists in season 2022 (2022-23) came from sites that reported cats, which is 35.02%. The question says \"of all the checklists\", so the 37,325 with no cat answer belong in the denominator; the join duplicates nothing and the parts add up to the total.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: sites -> { where: season = 2022; group_by: site_id; aggregate: n is count(), yes is count() { where: has_cats }, no is count() { where: not has_cats } } -> { aggregate: site_total is count(), dup_sites is count() { where: n > 1 }, conflicting is count() { where: yes > 0 and no > 0 }, yes_sites is count() { where: yes > 0 }, no_sites is count() { where: no > 0 } }",
+    "shows": "No site has more than one description in season 2022, so the site join cannot double count or give conflicting cat answers.",
+    "rows": [
+     {
+      "site_total": 19347,
+      "dup_sites": 0,
+      "conflicting": 0,
+      "yes_sites": 7968,
+      "no_sites": 11379
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id; aggregate: c is count() { where: sites.has_cats }, n is count(), s is count(site_id), p is count(season) } -> { aggregate: total is count(), cats is count() { where: c > 0 }, mixed is count() { where: c > 0 and c < n }, multi_site is count() { where: s > 1 }, share is count() { where: c > 0 } / count() }",
+    "shows": "Rebuilt one row per checklist, 87,417 of 249,604 are from cat sites (0.35022), with no checklist mixed between cat and non-cat or spanning several sites.",
+    "rows": [
+     {
+      "total": 249604,
+      "cats": 87417,
+      "mixed": 0,
+      "multi_site": 0,
+      "share": 0.35022275284049936
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: cats_yes is sites.has_cats, no_site is sites.site_id is null; aggregate: checklist_count, n is count(), mn is observation_date.min(), mx is observation_date.max() }",
+    "shows": "Cats true (87,417), false (124,862), no site description (36,422) and blank cat answer (903) sum to 249,604, with dates from 2022-11-01 to 2023-04-29.",
+    "rows": [
+     {
+      "cats_yes": false,
+      "no_site": false,
+      "checklist_count": 124862,
+      "n": 1420160,
+      "mn": "2022-11-01T00:00:00.000Z",
+      "mx": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "cats_yes": true,
+      "no_site": false,
+      "checklist_count": 87417,
+      "n": 999830,
+      "mn": "2022-11-01T00:00:00.000Z",
+      "mx": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "cats_yes": null,
+      "no_site": true,
+      "checklist_count": 36422,
+      "n": 413068,
+      "mn": "2022-11-01T00:00:00.000Z",
+      "mx": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "cats_yes": null,
+      "no_site": false,
+      "checklist_count": 903,
+      "n": 9894,
+      "mn": "2022-11-01T00:00:00.000Z",
+      "mx": "2023-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-10-01 and observation_date < @2023-07-01; group_by: season, season_label; aggregate: checklist_count, cats is checklist_count { where: sites.has_cats }, unknown is checklist_count { where: sites.has_cats is null } }",
+    "shows": "Selecting by date instead of season gives the same 249,604 checklists and 87,417 cat checklists labelled 2022-23, plus one stray checklist labelled 2021-22.",
+    "rows": [
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "checklist_count": 249604,
+      "cats": 87417,
+      "unknown": 37325
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "checklist_count": 1,
+      "cats": 1,
+      "unknown": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

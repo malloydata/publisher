@@ -12,18 +12,33 @@ import {
 } from "./codeView";
 
 describe("codeViewRead", () => {
-   it("waits for the version listing and the watch status", () => {
+   it("waits for the version listing, the watch status and /status", () => {
       expect(
-         codeViewRead({ listed: false, writable: false, watched: true }),
+         codeViewRead({
+            listed: false,
+            writable: false,
+            watched: true,
+            accepted: true,
+         }),
       ).toEqual({ ready: false, includeHiddenFilesAndSources: false });
       expect(
-         codeViewRead({ listed: true, writable: true, watched: undefined }),
+         codeViewRead({
+            listed: true,
+            writable: true,
+            watched: undefined,
+            accepted: true,
+         }),
       ).toEqual({ ready: false, includeHiddenFilesAndSources: false });
    });
 
    it("reads hidden text only for an unversioned package in the watched environment", () => {
       expect(
-         codeViewRead({ listed: true, writable: true, watched: true }),
+         codeViewRead({
+            listed: true,
+            writable: true,
+            watched: true,
+            accepted: true,
+         }),
       ).toEqual({ ready: true, includeHiddenFilesAndSources: true });
    });
 
@@ -31,13 +46,43 @@ describe("codeViewRead", () => {
       // A package installed from a location by an earlier release has no
       // versions, but the server refuses to write it.
       expect(
-         codeViewRead({ listed: true, writable: true, watched: false }),
+         codeViewRead({
+            listed: true,
+            writable: true,
+            watched: false,
+            accepted: true,
+         }),
+      ).toEqual({ ready: true, includeHiddenFilesAndSources: false });
+   });
+
+   it("waits for /status, and never asks a server that refuses hidden text", () => {
+      expect(
+         codeViewRead({
+            listed: true,
+            writable: true,
+            watched: true,
+            accepted: undefined,
+         }),
+      ).toEqual({ ready: false, includeHiddenFilesAndSources: false });
+      // rest.includeHiddenFilesAndSources off: the server would answer 400.
+      expect(
+         codeViewRead({
+            listed: true,
+            writable: true,
+            watched: true,
+            accepted: false,
+         }),
       ).toEqual({ ready: true, includeHiddenFilesAndSources: false });
    });
 
    it("does not read hidden text for a published version or a failed listing", () => {
       expect(
-         codeViewRead({ listed: true, writable: false, watched: true }),
+         codeViewRead({
+            listed: true,
+            writable: false,
+            watched: true,
+            accepted: true,
+         }),
       ).toEqual({ ready: true, includeHiddenFilesAndSources: false });
    });
 });

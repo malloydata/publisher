@@ -11,8 +11,8 @@ const PKG = "mzn";
 const GENERATED = "__mat";
 
 /**
- * A run record without the caller's own `sourceNames`, which the first hook
- * deliberately sets to the generated name and the record echoes back.
+ * A run record without the caller's own `sourceNames`, which a record echoes
+ * back as the caller wrote it.
  */
 function withoutRequest(value: unknown): string {
    return JSON.stringify(value, (k, v) =>
@@ -20,26 +20,47 @@ function withoutRequest(value: unknown): string {
    );
 }
 
-/** A scoped run naming the generated build source selects nothing. */
+/**
+ * A run scoped by the generated build source's name is refused: the package
+ * does not declare it. Since #2441 (dcc4bb66f3) an undeclared `sourceNames`
+ * entry is a 400 naming it at creation, where it was accepted as a run that
+ * selected nothing. Either way, no run starts and no table is built.
+ */
 export async function scopedRunByGeneratedNameSelectsNothing(
    api: HookApi,
    assert: Assert,
 ): Promise<void> {
    const rest = await api.use();
-   const run = await rest.createMaterialization(PKG, {
-      sourceNames: ["mzn_orders__mat"],
-   });
-   const rec = await rest.pollMaterialization(PKG, run.id);
+   const before = (await rest.listMaterializations(PKG)).length;
+   const res = await fetch(
+      `${rest.baseUrl}/api/v0/environments/${rest.env}/packages/${PKG}/materializations`,
+      {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ sourceNames: ["mzn_orders__mat"] }),
+      },
+   );
+   const body = await res.text();
+   assert.eq(
+      "a run scoped by the generated name is refused with a 400",
+      res.status,
+      400,
+   );
+   assert.ok(
+      "the refusal names the undeclared source",
+      body.includes("does not declare") && body.includes("mzn_orders__mat"),
+      body.slice(0, 2000),
+   );
+   assert.eq(
+      "and no run starts",
+      (await rest.listMaterializations(PKG)).length,
+      before,
+   );
    const entries = await rest.latestManifestEntries(PKG).catch(() => ({}));
    assert.eq(
       "a run scoped by the generated name builds no table",
       Object.keys(entries).length,
       0,
-   );
-   assert.ok(
-      "and its record never names the generated source",
-      !withoutRequest(rec).includes(GENERATED),
-      withoutRequest(rec),
    );
 }
 

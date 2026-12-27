@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Q5: three rules in the drill metadata `API.util.wrapResult` writes are
+ * Q5: four rules in the drill metadata `API.util.wrapResult` writes are
  * wrong, so "the rows behind this value", built from the root's `drillable`
  * and each dimension's `drill_expression.code`, are the wrong rows:
  *
@@ -10,10 +10,12 @@
  * 2. a computed dimension declared in a joined source gets its declaration
  *    text (`created_at.year`) as its code, which reads the root's field;
  * 3. an unnamed time truncation gets the bare field (`created_at`) as its
- *    code, losing the truncation and, through a join, the join path.
+ *    code, losing the truncation and, through a join, the join path;
+ * 4. a column named like a keyword (`now`, `true`) gets its bare name as its
+ *    code, which reads as the keyword, not the column.
  *
  * Malloy issue: malloydata/malloy#3325.
- * When this fails, delete the three rules in Publisher's
+ * When this fails, delete the four rules in Publisher's
  * `drill_metadata.ts correctDrillMetadata`. The stored-column rule stays.
  */
 
@@ -41,6 +43,7 @@ source: orders is duckdb.sql("""
   view: by_month is { group_by: created_at.month; aggregate: order_count }
   view: staged is { group_by: region; aggregate: order_count } -> { select: region }
 }
+source: keywords is duckdb.sql("""select true as "true", TIMESTAMP '2021-01-01' as "now" """)
 `);
 
 async function drill(query: string) {
@@ -84,5 +87,13 @@ describe("Q5: drill metadata in a wrapped result", () => {
             )
          ).code("created_at"),
       ).toBe("created_at");
+   });
+
+   it("4. codes a column named like a keyword by its bare name", async () => {
+      const { code } = await drill(
+         "run: keywords -> { group_by: `true`, `now` }",
+      );
+      expect(code("true")).toBe("true");
+      expect(code("now")).toBe("now");
    });
 });

@@ -16,8 +16,8 @@
  * metric counts loads, not packages.
  */
 
-import { recordDeprecatedUsage } from "../../deprecated_usage_metrics";
-import type { ApiPackageWarning } from "../classification";
+import { recordDeprecatedUsage } from "../../deprecations/deprecated_usage_metrics";
+import type { ApiPackageWarning } from "../governance/classification";
 
 export type DeprecatedManifestKey = "explores" | "queryableSources" | "agents";
 
@@ -43,8 +43,8 @@ export function recordDeprecatedManifestKeys(
    for (const key of keys ?? []) recordDeprecatedUsage(FEATURE[key]);
 }
 
-export const PACKAGE_AGENTS_NOT_READ = "package-agents-not-read";
-export const PACKAGE_SKILLS_DIR_NOT_READ = "package-skills-dir-not-read";
+const PACKAGE_AGENTS_NOT_READ = "package-agents-not-read";
+const PACKAGE_SKILLS_DIR_NOT_READ = "package-skills-dir-not-read";
 
 /** The finding for a manifest that declares `agents` at any value; none when it does not. */
 export function agentsNotReadFindings(parsed: {

@@ -7,7 +7,7 @@
  * (extract_runner.ts):
  *
  * - a `#(materialize)` view over a reader, or inside one, is refused as
- *   `extract_reader_stored`, as a `#@ persist` view is;
+ *   `extract_reader_stored`, as a `#(materialize)` view is;
  * - a stored named query that calls a view target at its head is refused
  *   the same way, with the view target as the read; a persisted query
  *   refused after planning is warned under its own code, named as written;

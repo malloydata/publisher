@@ -17,5 +17,165 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:32:57Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "eb252c864d91c244",
+  "query": "run: observations -> { where: season = 2023 and species.species_level_code = 'rocpig'; aggregate: birds_counted }\n-> { select: `value` is `birds_counted` }",
+  "costUsd": 0.2691458,
+  "verdict": "confirmed",
+  "why": "The 53,297 total holds up. In season 2023 every Rock Pigeon row is coded 'rocpig1' (Feral Pigeon), which the model rolls up to 'rocpig'. No checklist repeats the species, no counts are null, and the November to April months add up to the total.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: species -> { where: common_name ~ '%Pigeon%' or common_name ~ '%Rock Dove%' or species_level_code ~ 'roc%pi%' or latin_name ~ 'Columba %'; group_by: species_code, common_name, latin_name, species_level_code; aggregate: species_code_count }",
+    "shows": "Only 'rocpig' and 'rocpig1' count as Rock Pigeon; each code appears once in the species list, so the join cannot double count, and the Rock/Band-tailed slash entry has no species-level code.",
+    "rows": [
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "latin_name": "Columba livia (Feral Pigeon)",
+      "species_level_code": "rocpig",
+      "species_code_count": 1
+     },
+     {
+      "species_code": "rebpig1",
+      "common_name": "Red-billed Pigeon",
+      "latin_name": "Patagioenas flavirostris",
+      "species_level_code": "rebpig1",
+      "species_code_count": 1
+     },
+     {
+      "species_code": "batpig1",
+      "common_name": "Band-tailed Pigeon",
+      "latin_name": "Patagioenas fasciata",
+      "species_level_code": "batpig1",
+      "species_code_count": 1
+     },
+     {
+      "species_code": "rocpig",
+      "common_name": "Rock Pigeon",
+      "latin_name": "Columba livia",
+      "species_level_code": "rocpig",
+      "species_code_count": 1
+     },
+     {
+      "species_code": "whcpig2",
+      "common_name": "White-crowned Pigeon",
+      "latin_name": "Patagioenas leucocephala",
+      "species_level_code": "whcpig2",
+      "species_code_count": 1
+     },
+     {
+      "species_code": "batpig2",
+      "common_name": "Band-tailed Pigeon (Northern)",
+      "latin_name": "Patagioenas fasciata [fasciata Group]",
+      "species_level_code": "batpig1",
+      "species_code_count": 1
+     },
+     {
+      "species_code": "y00319",
+      "common_name": "Rock/Band-tailed Pigeon",
+      "latin_name": "Columba livia/Patagioenas fasciata",
+      "species_level_code": null,
+      "species_code_count": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and (species_code ~ '%pig%' or species.common_name ~ '%Pigeon%'); group_by: species_code, species.common_name, species.species_level_code; aggregate: observation_count, birds_counted, checklist_count, null_n is count() { where: bird_count is null }, mx is bird_count.max(), mn is bird_count.min(), d1 is observation_date.min(), d2 is observation_date.max() }",
+    "shows": "Searching season 2023 by code and name finds Rock Pigeon only under 'rocpig1': 7,973 rows and 53,297 birds, with no null counts, a maximum of 85, and dates from 2023-11-01 to 2024-04-29.",
+    "rows": [
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "species_level_code": "rocpig",
+      "observation_count": 7973,
+      "birds_counted": 53297,
+      "checklist_count": 7973,
+      "null_n": 0,
+      "mx": 85,
+      "mn": 1,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "batpig1",
+      "common_name": "Band-tailed Pigeon",
+      "species_level_code": "batpig1",
+      "observation_count": 1536,
+      "birds_counted": 11597,
+      "checklist_count": 1536,
+      "null_n": 0,
+      "mx": 68,
+      "mn": 1,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code ~ 'rocpig%' and observation_date >= @2023-10-01 and observation_date < @2024-06-01; group_by: season, observation_month is observation_date.month; aggregate: observation_count, birds_counted }",
+    "shows": "Filtering by date instead of season, the months November 2023 to April 2024 (10,584 + 11,252 + 10,467 + 7,636 + 7,400 + 5,958) add up to 53,297, and all fall in season 2023.",
+    "rows": [
+     {
+      "season": 2023,
+      "observation_month": "2024-04-01T00:00:00.000Z",
+      "observation_count": 1286,
+      "birds_counted": 5958
+     },
+     {
+      "season": 2023,
+      "observation_month": "2024-03-01T00:00:00.000Z",
+      "observation_count": 1403,
+      "birds_counted": 7400
+     },
+     {
+      "season": 2023,
+      "observation_month": "2024-02-01T00:00:00.000Z",
+      "observation_count": 1200,
+      "birds_counted": 7636
+     },
+     {
+      "season": 2023,
+      "observation_month": "2024-01-01T00:00:00.000Z",
+      "observation_count": 1342,
+      "birds_counted": 10467
+     },
+     {
+      "season": 2023,
+      "observation_month": "2023-12-01T00:00:00.000Z",
+      "observation_count": 1407,
+      "birds_counted": 11252
+     },
+     {
+      "season": 2023,
+      "observation_month": "2023-11-01T00:00:00.000Z",
+      "observation_count": 1335,
+      "birds_counted": 10584
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species_code ~ 'rocpig%'; group_by: checklist_id; aggregate: n is count(), b is birds_counted, m is bird_count.max() } -> { group_by: n; aggregate: groups is count(), birds is b.sum(), birds_dedup is m.sum() }",
+    "shows": "Each of the 7,973 checklists has exactly one Rock Pigeon row, so no duplicate rows inflate the sum.",
+    "rows": [
+     {
+      "n": 1,
+      "groups": 7973,
+      "birds": 53297,
+      "birds_dedup": 53297
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -51,5 +51,579 @@
   "note": "agree on name, value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:38:40Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "d7f83269dec3a8ba",
+  "query": "run: observations -> { where: season = 2023 and species.common_name = 'Carolina Wren' and (country = 'US' or country = 'CA'); group_by: state_province; aggregate: birds_counted; order_by: birds_counted desc; limit: 5 }\n-> { select: `name` is `state_province`, `value` is `birds_counted`; order_by: `value` desc }",
+  "costUsd": 0.2797286,
+  "verdict": "confirmed",
+  "why": "The five states and their totals hold when I filter by species code instead of name and by calendar dates instead of season. There is no join fan-out, no null count, no outlier and no missed subspecies row, and same-site same-day repeats are too few to change the ranking.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 and species_code = \"carwre\"; group_by: state_province; aggregate: birds_counted, n is count(), checklists is count(checklist_id), mx is bird_count.max(), avg_n is bird_count.avg(), big is bird_count.sum() { where: bird_count > 8 }, sites_n is site_count; order_by: birds_counted desc, state_province }",
+    "shows": "Filtering on species code carwre gives the same top five, with US-NY sixth at 4,397 behind US-MD at 4,550; every state has one row per checklist and no single count is above 6.",
+    "rows": [
+     {
+      "state_province": "US-VA",
+      "birds_counted": 11430,
+      "n": 8233,
+      "checklists": 8233,
+      "mx": 5,
+      "avg_n": 1.3883153164095712,
+      "big": 0,
+      "sites_n": 801
+     },
+     {
+      "state_province": "US-PA",
+      "birds_counted": 6873,
+      "n": 5408,
+      "checklists": 5408,
+      "mx": 4,
+      "avg_n": 1.2708949704142012,
+      "big": 0,
+      "sites_n": 680
+     },
+     {
+      "state_province": "US-NC",
+      "birds_counted": 6757,
+      "n": 4694,
+      "checklists": 4694,
+      "mx": 6,
+      "avg_n": 1.4394972305070302,
+      "big": 0,
+      "sites_n": 422
+     },
+     {
+      "state_province": "US-TX",
+      "birds_counted": 4976,
+      "n": 3584,
+      "checklists": 3584,
+      "mx": 5,
+      "avg_n": 1.3883928571428572,
+      "big": 0,
+      "sites_n": 449
+     },
+     {
+      "state_province": "US-MD",
+      "birds_counted": 4550,
+      "n": 3471,
+      "checklists": 3471,
+      "mx": 4,
+      "avg_n": 1.3108614232209739,
+      "big": 0,
+      "sites_n": 353
+     },
+     {
+      "state_province": "US-NY",
+      "birds_counted": 4397,
+      "n": 3643,
+      "checklists": 3643,
+      "mx": 3,
+      "avg_n": 1.2069722755970353,
+      "big": 0,
+      "sites_n": 618
+     },
+     {
+      "state_province": "US-MA",
+      "birds_counted": 4260,
+      "n": 3319,
+      "checklists": 3319,
+      "mx": 3,
+      "avg_n": 1.2835191322687556,
+      "big": 0,
+      "sites_n": 452
+     },
+     {
+      "state_province": "US-GA",
+      "birds_counted": 3196,
+      "n": 2295,
+      "checklists": 2295,
+      "mx": 5,
+      "avg_n": 1.3925925925925926,
+      "big": 0,
+      "sites_n": 226
+     },
+     {
+      "state_province": "US-NJ",
+      "birds_counted": 3049,
+      "n": 2443,
+      "checklists": 2443,
+      "mx": 4,
+      "avg_n": 1.2480556692591076,
+      "big": 0,
+      "sites_n": 275
+     },
+     {
+      "state_province": "US-OH",
+      "birds_counted": 3032,
+      "n": 2410,
+      "checklists": 2410,
+      "mx": 4,
+      "avg_n": 1.258091286307054,
+      "big": 0,
+      "sites_n": 371
+     },
+     {
+      "state_province": "US-FL",
+      "birds_counted": 2770,
+      "n": 1935,
+      "checklists": 1935,
+      "mx": 5,
+      "avg_n": 1.4315245478036176,
+      "big": 0,
+      "sites_n": 214
+     },
+     {
+      "state_province": "US-TN",
+      "birds_counted": 2540,
+      "n": 1798,
+      "checklists": 1798,
+      "mx": 4,
+      "avg_n": 1.4126807563959956,
+      "big": 0,
+      "sites_n": 191
+     },
+     {
+      "state_province": "US-CT",
+      "birds_counted": 2487,
+      "n": 1978,
+      "checklists": 1978,
+      "mx": 4,
+      "avg_n": 1.2573306370070778,
+      "big": 0,
+      "sites_n": 253
+     },
+     {
+      "state_province": "US-SC",
+      "birds_counted": 2236,
+      "n": 1636,
+      "checklists": 1636,
+      "mx": 5,
+      "avg_n": 1.3667481662591687,
+      "big": 0,
+      "sites_n": 146
+     },
+     {
+      "state_province": "US-MO",
+      "birds_counted": 1434,
+      "n": 1187,
+      "checklists": 1187,
+      "mx": 3,
+      "avg_n": 1.2080876158382476,
+      "big": 0,
+      "sites_n": 178
+     },
+     {
+      "state_province": "US-AL",
+      "birds_counted": 1227,
+      "n": 838,
+      "checklists": 838,
+      "mx": 4,
+      "avg_n": 1.464200477326969,
+      "big": 0,
+      "sites_n": 78
+     },
+     {
+      "state_province": "US-MI",
+      "birds_counted": 956,
+      "n": 786,
+      "checklists": 786,
+      "mx": 3,
+      "avg_n": 1.2162849872773538,
+      "big": 0,
+      "sites_n": 168
+     },
+     {
+      "state_province": "US-IN",
+      "birds_counted": 945,
+      "n": 792,
+      "checklists": 792,
+      "mx": 4,
+      "avg_n": 1.1931818181818181,
+      "big": 0,
+      "sites_n": 139
+     },
+     {
+      "state_province": "US-KY",
+      "birds_counted": 807,
+      "n": 642,
+      "checklists": 642,
+      "mx": 4,
+      "avg_n": 1.2570093457943925,
+      "big": 0,
+      "sites_n": 97
+     },
+     {
+      "state_province": "CA-ON",
+      "birds_counted": 722,
+      "n": 593,
+      "checklists": 593,
+      "mx": 3,
+      "avg_n": 1.2175379426644182,
+      "big": 0,
+      "sites_n": 140
+     },
+     {
+      "state_province": "US-DE",
+      "birds_counted": 660,
+      "n": 495,
+      "checklists": 495,
+      "mx": 3,
+      "avg_n": 1.3333333333333333,
+      "big": 0,
+      "sites_n": 55
+     },
+     {
+      "state_province": "US-AR",
+      "birds_counted": 617,
+      "n": 476,
+      "checklists": 476,
+      "mx": 5,
+      "avg_n": 1.296218487394958,
+      "big": 0,
+      "sites_n": 55
+     },
+     {
+      "state_province": "US-WV",
+      "birds_counted": 595,
+      "n": 496,
+      "checklists": 496,
+      "mx": 3,
+      "avg_n": 1.1995967741935485,
+      "big": 0,
+      "sites_n": 58
+     },
+     {
+      "state_province": "US-RI",
+      "birds_counted": 500,
+      "n": 388,
+      "checklists": 388,
+      "mx": 3,
+      "avg_n": 1.288659793814433,
+      "big": 0,
+      "sites_n": 44
+     },
+     {
+      "state_province": "US-IL",
+      "birds_counted": 499,
+      "n": 406,
+      "checklists": 406,
+      "mx": 3,
+      "avg_n": 1.229064039408867,
+      "big": 0,
+      "sites_n": 78
+     },
+     {
+      "state_province": "US-NH",
+      "birds_counted": 446,
+      "n": 360,
+      "checklists": 360,
+      "mx": 3,
+      "avg_n": 1.238888888888889,
+      "big": 0,
+      "sites_n": 67
+     },
+     {
+      "state_province": "US-KS",
+      "birds_counted": 386,
+      "n": 329,
+      "checklists": 329,
+      "mx": 4,
+      "avg_n": 1.1732522796352585,
+      "big": 0,
+      "sites_n": 60
+     },
+     {
+      "state_province": "US-ME",
+      "birds_counted": 385,
+      "n": 339,
+      "checklists": 339,
+      "mx": 3,
+      "avg_n": 1.135693215339233,
+      "big": 0,
+      "sites_n": 62
+     },
+     {
+      "state_province": "US-VT",
+      "birds_counted": 383,
+      "n": 318,
+      "checklists": 318,
+      "mx": 2,
+      "avg_n": 1.2044025157232705,
+      "big": 0,
+      "sites_n": 61
+     },
+     {
+      "state_province": "US-LA",
+      "birds_counted": 333,
+      "n": 231,
+      "checklists": 231,
+      "mx": 4,
+      "avg_n": 1.4415584415584415,
+      "big": 0,
+      "sites_n": 29
+     },
+     {
+      "state_province": "US-MS",
+      "birds_counted": 317,
+      "n": 202,
+      "checklists": 202,
+      "mx": 4,
+      "avg_n": 1.5693069306930694,
+      "big": 0,
+      "sites_n": 20
+     },
+     {
+      "state_province": "US-OK",
+      "birds_counted": 309,
+      "n": 232,
+      "checklists": 232,
+      "mx": 4,
+      "avg_n": 1.331896551724138,
+      "big": 0,
+      "sites_n": 30
+     },
+     {
+      "state_province": "CA-QC",
+      "birds_counted": 118,
+      "n": 107,
+      "checklists": 107,
+      "mx": 2,
+      "avg_n": 1.102803738317757,
+      "big": 0,
+      "sites_n": 17
+     },
+     {
+      "state_province": "US-DC",
+      "birds_counted": 115,
+      "n": 92,
+      "checklists": 92,
+      "mx": 3,
+      "avg_n": 1.25,
+      "big": 0,
+      "sites_n": 14
+     },
+     {
+      "state_province": "US-NE",
+      "birds_counted": 82,
+      "n": 71,
+      "checklists": 71,
+      "mx": 3,
+      "avg_n": 1.1549295774647887,
+      "big": 0,
+      "sites_n": 10
+     },
+     {
+      "state_province": "US-WI",
+      "birds_counted": 52,
+      "n": 52,
+      "checklists": 52,
+      "mx": 1,
+      "avg_n": 1,
+      "big": 0,
+      "sites_n": 22
+     },
+     {
+      "state_province": "US-IA",
+      "birds_counted": 49,
+      "n": 48,
+      "checklists": 48,
+      "mx": 2,
+      "avg_n": 1.0208333333333333,
+      "big": 0,
+      "sites_n": 16
+     },
+     {
+      "state_province": "CA-NB",
+      "birds_counted": 12,
+      "n": 10,
+      "checklists": 10,
+      "mx": 2,
+      "avg_n": 1.2,
+      "big": 0,
+      "sites_n": 4
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species_code = \"carwre\"; group_by: state_province, site_id, observation_date; aggregate: n is count(), b is birds_counted, mx is bird_count.max() } -> { group_by: state_province; aggregate: site_days is count(), dup_site_days is count() { where: n > 1 }, birds is b.sum(), dedup_birds is mx.sum(); order_by: birds desc, state_province; limit: 8 }",
+    "shows": "Collapsing repeat rows for the same site and day changes each state's total by at most 18 birds and leaves the top five and their order unchanged.",
+    "rows": [
+     {
+      "state_province": "US-VA",
+      "site_days": 8220,
+      "dup_site_days": 13,
+      "birds": 11430,
+      "dedup_birds": 11412
+     },
+     {
+      "state_province": "US-PA",
+      "site_days": 5402,
+      "dup_site_days": 6,
+      "birds": 6873,
+      "dedup_birds": 6864
+     },
+     {
+      "state_province": "US-NC",
+      "site_days": 4693,
+      "dup_site_days": 1,
+      "birds": 6757,
+      "dedup_birds": 6755
+     },
+     {
+      "state_province": "US-TX",
+      "site_days": 3579,
+      "dup_site_days": 5,
+      "birds": 4976,
+      "dedup_birds": 4968
+     },
+     {
+      "state_province": "US-MD",
+      "site_days": 3470,
+      "dup_site_days": 1,
+      "birds": 4550,
+      "dedup_birds": 4549
+     },
+     {
+      "state_province": "US-NY",
+      "site_days": 3639,
+      "dup_site_days": 4,
+      "birds": 4397,
+      "dedup_birds": 4393
+     },
+     {
+      "state_province": "US-MA",
+      "site_days": 3318,
+      "dup_site_days": 1,
+      "birds": 4260,
+      "dedup_birds": 4258
+     },
+     {
+      "state_province": "US-GA",
+      "site_days": 2290,
+      "dup_site_days": 5,
+      "birds": 3196,
+      "dedup_birds": 3190
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and (species.common_name ~ r'[Cc]arolina [Ww]ren' or species.latin_name ~ r'Thryothorus' or species.species_level_code = 'carwre'); group_by: species_code, cn is species.common_name, lvl is species.species_level_code; aggregate: birds_counted, n is count(), checklist_count, null_counts is count() { where: bird_count is null }, d0 is observation_date.min(), d1 is observation_date.max(); order_by: species_code }",
+    "shows": "Only the code carwre appears for Carolina Wren in season 2023, with 56,337 rows on 56,337 checklists, no null counts, and dates from 2023-11-01 to 2024-04-29.",
+    "rows": [
+     {
+      "species_code": "carwre",
+      "cn": "Carolina Wren",
+      "lvl": "carwre",
+      "birds_counted": 74502,
+      "n": 56337,
+      "checklist_count": 56337,
+      "null_counts": 0,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ r'[Cc]arolina|Thryothorus' or latin_name ~ r'Thryothorus' or species_level_code = 'carwre'; group_by: species_code, common_name, latin_name, species_level_code; aggregate: n is count(); order_by: species_code }",
+    "shows": "The species list has one row for Carolina Wren and one subspecies group, carwre1, which has no season 2023 rows according to check 6.",
+    "rows": [
+     {
+      "species_code": "carchi",
+      "common_name": "Carolina Chickadee",
+      "latin_name": "Poecile carolinensis",
+      "species_level_code": "carchi",
+      "n": 1
+     },
+     {
+      "species_code": "carwre",
+      "common_name": "Carolina Wren",
+      "latin_name": "Thryothorus ludovicianus",
+      "species_level_code": "carwre",
+      "n": 1
+     },
+     {
+      "species_code": "carwre1",
+      "common_name": "Carolina Wren (Northern)",
+      "latin_name": "Thryothorus ludovicianus [ludovicianus Group]",
+      "species_level_code": "carwre",
+      "n": 1
+     },
+     {
+      "species_code": "x00195",
+      "common_name": "Carolina x Black-capped Chickadee (hybrid)",
+      "latin_name": "Poecile carolinensis x atricapillus",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "y00033",
+      "common_name": "Carolina/Black-capped Chickadee",
+      "latin_name": "Poecile carolinensis/atricapillus",
+      "species_level_code": null,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-11-01 and observation_date < @2024-05-01 and species_code = 'carwre'; group_by: state_province; aggregate: birds_counted, seasons is count(season), min_season is season.min(); order_by: birds_counted desc, state_province; limit: 7 }",
+    "shows": "Filtering by dates from November 2023 through April 2024 instead of the season field gives the same five states and values.",
+    "rows": [
+     {
+      "state_province": "US-VA",
+      "birds_counted": 11430,
+      "seasons": 1,
+      "min_season": 2023
+     },
+     {
+      "state_province": "US-PA",
+      "birds_counted": 6873,
+      "seasons": 1,
+      "min_season": 2023
+     },
+     {
+      "state_province": "US-NC",
+      "birds_counted": 6757,
+      "seasons": 1,
+      "min_season": 2023
+     },
+     {
+      "state_province": "US-TX",
+      "birds_counted": 4976,
+      "seasons": 1,
+      "min_season": 2023
+     },
+     {
+      "state_province": "US-MD",
+      "birds_counted": 4550,
+      "seasons": 1,
+      "min_season": 2023
+     },
+     {
+      "state_province": "US-NY",
+      "birds_counted": 4397,
+      "seasons": 1,
+      "min_season": 2023
+     },
+     {
+      "state_province": "US-MA",
+      "birds_counted": 4260,
+      "seasons": 1,
+      "min_season": 2023
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

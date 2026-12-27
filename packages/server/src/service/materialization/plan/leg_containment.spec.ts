@@ -8,6 +8,10 @@
  * half-wrote is left behind.
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -94,7 +98,10 @@ async function planPackage(
          });
          mergeBuildPlanParts(parts, own);
       }
-      return { parts, dir: pathToFileURL(dir).pathname };
+      return {
+         parts: await withStoredAddress(parts, dir),
+         dir: pathToFileURL(dir).pathname,
+      };
    } finally {
       restore();
    }
@@ -103,6 +110,7 @@ async function planPackage(
 function wirePlan(parts: BuildPlanParts) {
    return derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,
@@ -114,7 +122,7 @@ function wirePlan(parts: BuildPlanParts) {
 
 const B = `##! experimental.persistence
 source: other is duckdb.sql("select 2 as c")
-#@ persist name="b_persist"
+#(materialize) name="b_persist"
 source: q is other -> { group_by: c }
 `;
 

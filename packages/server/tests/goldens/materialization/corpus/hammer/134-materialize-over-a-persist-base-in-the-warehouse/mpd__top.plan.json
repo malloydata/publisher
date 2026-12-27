@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"all_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "base.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"mpd_all\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "all_orders"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -73,7 +62,6 @@
         "persist": {
           "name": "mpd_all"
         },
-        "persistSynonym": true,
         "sourceID": "all_orders@<hammer>/mpd/base.malloy",
         "sourceName": "all_orders",
         "storedColumns": [
@@ -329,6 +317,7 @@
     "refusedSources": {},
     "sources": {
       "all_orders@<hammer>/mpd/base.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "mpd_all"
         },
@@ -365,11 +354,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "390ee9396b08621def081a1385855d3f46b88513a7af58cc0430b188c954aba8",
+        "sourceEntityId": "fd287dc2d7f9ce0491694a6c177cc6cfccffa5b42edaff918b50bb31f3105a27",
         "sourceID": "all_orders@<hammer>/mpd/base.malloy",
-        "sql": "sha256:830635325789ac0d"
+        "sql": "sha256:0a95e4d65b5bbe32"
       },
       "east@<hammer>/mpd/base.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "mpd_east"
         },
@@ -406,11 +396,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "7028fe978bf2068792831dd783a1695450d768bcdae303147a400ab5ddcf7792",
+        "sourceEntityId": "58878fa727ad7d3153cd6dfacc581556a1ec0a24e4024e01c220b114f538811b",
         "sourceID": "east@<hammer>/mpd/base.malloy",
-        "sql": "sha256:1d67a056fb3ac45f"
+        "sql": "sha256:616783db4fb93cf1"
       },
       "west@<hammer>/mpd/top.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "mpd_west"
         },
@@ -447,9 +438,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5ff875198b388835613f3d47208c6941c6c2eec3833cc1a8b7bbfce0ddf54017",
+        "sourceEntityId": "bef9f2f5a9a621cbeada3d5fccb3dcda7efd561e64419684e55aec632030bc36",
         "sourceID": "west@<hammer>/mpd/top.malloy",
-        "sql": "sha256:4248c803678b0fa6"
+        "sql": "sha256:a3cbf57662f8a881"
       }
     }
   }

@@ -119,7 +119,7 @@ describe("a rollup over locks reading no row field (g-inh-lock)", () => {
          ).toBe(true);
       }
    });
-   it("is not kept without the proof, for a `#@ persist` line, or for an inherited gate that is not lock-only", () => {
+   it("is not kept without the proof, for a `#(materialize)` line, or for an inherited gate that is not lock-only", () => {
       const r = (t: Partial<GatedTable>) =>
          table({ kind: "rollup", baseGateProven: true, ...t });
       const lock = { ...LOCKS, lockOnly: true };

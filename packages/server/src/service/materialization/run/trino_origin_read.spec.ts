@@ -7,7 +7,7 @@ import { originReadConformance } from "../../../test_helpers/conformance/dialect
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { stagedSelect, stageRows } from "../../extracts/staged_origin_read";
+import { stagedSelect, stageRows } from "./staged_origin_read";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { ExtractBuildFindingError } from "./extract_build_errors";
 import { refuseOnFindings } from "./extract_origin_read";

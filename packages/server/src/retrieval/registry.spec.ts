@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { QuerySlots } from "../query_concurrency";
-import type { PackageLookup } from "../service/environment_ports";
-import type { Package } from "../service/package";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import { fcjStateOf } from "./index/engine_state";
 import type { ChatModel } from "./llm/types";
 import { RetrievalRegistry } from "./registry";

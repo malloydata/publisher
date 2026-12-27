@@ -50,7 +50,7 @@ source: activity is duckdb.table('activity.csv') extend {
       },
    },
    {
-      label: "#@ persist",
+      label: "#(materialize)",
       files: {
          "users.malloy": `#(materialize) name="users_t"
 source: users is duckdb.table('users.csv') -> { select: id, name }

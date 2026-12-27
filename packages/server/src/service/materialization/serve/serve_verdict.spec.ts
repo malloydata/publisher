@@ -79,7 +79,7 @@ describe("computeServeVerdicts", () => {
          } as never,
       });
       expect(verdicts.map((v) => [v.sourceName, v.origin])).toEqual([
-         ["orders", "persist"],
+         ["orders", "materialize"],
          ["mat", "materialize"],
          ["ops__by_carrier__view", "view"],
          ["top__query", "query"],
@@ -93,7 +93,7 @@ describe("computeServeVerdicts", () => {
       expect(unbound).toMatchObject({
          sourceName: "orders",
          tier: "database",
-         origin: "persist",
+         origin: "materialize",
          verdict: "awaiting_build",
       });
       const [bound] = computeServeVerdicts(
@@ -291,6 +291,40 @@ describe("computeServeVerdicts", () => {
       expect(verdict.message).not.toContain("answered live");
    });
 
+   it("holds a refuse-declared address refusal even when a base reads it through", () => {
+      const sourceID = "s@file:///pkg/m.malloy";
+      const verdictOf = (fallback: "refuse" | "live") =>
+         computeServeVerdicts({
+            ...facts([]),
+            readThroughBase: () => ({ sourceName: "base", sourceID: "b" }),
+            plan: {
+               graphs: [],
+               sources: {},
+               refusedSources: {
+                  [sourceID]: {
+                     name: "s",
+                     sourceID,
+                     modelPath: "m.malloy",
+                     tier: "database",
+                     reason: "address_unresolved",
+                     message: "x",
+                     freshness: { window: "1d", fallback },
+                     ...(fallback === "refuse" ? { neverLive: true } : {}),
+                  },
+               },
+            } as unknown as components["schemas"]["BuildPlan"],
+         })[0];
+      const held = verdictOf("refuse");
+      expect(held.message).toContain("409 SOURCE_REFUSED");
+      expect(held.message).toBe(
+         "Refused (409 SOURCE_REFUSED, load-table-unbuilt): x",
+      );
+      expect(held.readsThrough).toBeUndefined();
+      const live = verdictOf("live");
+      expect(live.message).not.toContain("SOURCE_REFUSED");
+      expect(live.readsThrough?.sourceName).toBe("base");
+   });
+
    it("gives a refused rollup the database tier", () => {
       const refused = (name: string, tier: string, origin?: string) => ({
          name,
@@ -343,7 +377,7 @@ describe("computeServeVerdicts", () => {
       expect(
          verdicts.map((v) => [v.sourceName, v.origin, v.verdict, v.reason]),
       ).toEqual([
-         ["daily", "persist", "serves", undefined],
+         ["daily", "materialize", "serves", undefined],
          ["daily__rollup__category__1a2b3c4d", "rollup", "serves", undefined],
       ]);
    });
@@ -438,7 +472,7 @@ describe("reachableSourceIDs", () => {
       notServedIn: [{ model: "m.malloy", reasons: ["compile_failed"] }],
    };
 
-   it("judges a #(materialize) and a #@ persist source alike when no copy reads its table", () => {
+   it("judges a #(materialize) and a #(materialize) source alike when no copy reads its table", () => {
       const judged = (materialize: "serves" | undefined) =>
          computeServeVerdicts(
             facts([plan("orders")], {

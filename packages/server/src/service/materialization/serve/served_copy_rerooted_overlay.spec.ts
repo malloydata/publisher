@@ -14,7 +14,7 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { registerExtractRerooter } from "../../extracts/extract_rerooter";
-import { overlayKey, overlayKeyOfPath } from "../../overlay_key";
+import { overlayKey, overlayKeyOfPath } from "../../core/overlay_key";
 import { rerootedOverlay, ServedCopyServe } from "./served_copy_serve";
 
 describe("the served copy's overlay of re-rooted extract files", () => {

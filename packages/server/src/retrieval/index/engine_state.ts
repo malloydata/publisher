@@ -8,7 +8,8 @@
  * package-loaded hook) and, failing that, by the first request. A request
  * that finds the build running answers `retrieval: "indexing"` and never
  * waits on it. A failed build is retried
- * by a request that arrives after PROVIDER_FAILURE_COOLDOWN_MS. A reload is a
+ * by a request that arrives after PROVIDER_FAILURE_COOLDOWN_MS, or at once
+ * when a credential file changed since that build started. A reload is a
  * new Package, so it gets a new build; the content caches make that cheap.
  *
  * A build whose value reads were refused for a reason that clears on its own
@@ -27,10 +28,11 @@
  * file each time rather than waiting to be told of a change, so a key that
  * arrives while a build runs is still seen once it lands. A key the provider
  * refuses (401, 403) is a provider failure, not a missing key: the build
- * fails, as it does for any other provider error.
+ * fails, as it does for any other provider error, and a replaced key is
+ * built with at the next request ({@link credentialsNow}).
  */
 
-import { noCredentialIn } from "../llm/credential_file";
+import { credentialDigest, noCredentialIn } from "../llm/credential_file";
 import type {
    ChatModel,
    ChatRequest,
@@ -47,10 +49,10 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
-import type { Package } from "../../service/package";
-import { fcjSettingsOf } from "../../service/package_retrieval_settings";
-import { getDimensionValueSettings } from "../config";
+} from "../../service/server_root/environment_ports";
+import type { Package } from "../../service/package/package";
+import { fcjSettingsOf } from "../../service/package/package_retrieval_settings";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
 import type { RetrievalRegistry } from "../registry";
@@ -66,6 +68,7 @@ import type { CredentialLack, FcjState } from "./fcj_state";
 import { buildFcjIndex, type FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 import { indexValueFetcherFor } from "./values_index";
+import { valueRefreshOf } from "./value_refresh";
 
 export function fcjStateOf(
    registry: RetrievalRegistry,
@@ -88,7 +91,8 @@ function fcjChat(registry: RetrievalRegistry): ChatModel | null {
 
 /**
  * Queue a build of `pkg`'s index unless one is running, done, or failed
- * inside the cool-down. Never throws; the outcome lands in the state.
+ * inside the cool-down under the credentials in force now. Never throws; the
+ * outcome lands in the state.
  */
 export function kickFcjBuild(args: {
    /** Holds the build state, the sync queue and what the build reads with. */
@@ -110,7 +114,8 @@ export function kickFcjBuild(args: {
    }
    if (
       state?.status === "error" &&
-      Date.now() - state.failedAt < PROVIDER_FAILURE_COOLDOWN_MS
+      Date.now() - state.failedAt < PROVIDER_FAILURE_COOLDOWN_MS &&
+      state.failedWith === credentialsNow(registry)
    ) {
       return;
    }
@@ -129,6 +134,7 @@ export function kickFcjBuild(args: {
       // Shared by both attempts below, so a build that runs twice still
       // makes at most one retrieval.llm.maxCallsPerSync of LLM calls.
       const spend: LlmSpend = {};
+      let startedWith = credentialsNow(registry);
       try {
          let built: Awaited<ReturnType<typeof buildFor>>;
          try {
@@ -144,6 +150,7 @@ export function kickFcjBuild(args: {
                { environmentName, packageName },
             );
             delete building.progress;
+            startedWith = credentialsNow(registry);
             built = await buildFor(args, onProgress, undefined, spend);
          }
          if (await droppedDuringBuild(args, states)) return;
@@ -166,7 +173,12 @@ export function kickFcjBuild(args: {
             packageName,
             error: message,
          });
-         states.set(pkg, { status: "error", message, failedAt: Date.now() });
+         states.set(pkg, {
+            status: "error",
+            message,
+            failedAt: Date.now(),
+            failedWith: startedWith,
+         });
       }
    });
 }
@@ -250,10 +262,42 @@ export function stillServed(args: {
 }
 
 /**
- * After a build: when the package went away while it ran, drop its state and
- * remove the rows the build wrote, since the delete's own cleanup may have
- * run before them. The stored values are warehouse data and must not
- * outlive the package.
+ * Whether any package is served under `args`' environment and name: the
+ * same one, or one that replaced it (a reload, a watch recompile, a new
+ * version). A versioned package counts while it has a `latest`, loaded or
+ * not yet loaded. A name whose delete is under way does not count: the
+ * delete purges the name's rows before it unloads the package, so rows this
+ * build wrote after that purge would otherwise outlive the delete. When the
+ * versions cannot be read the name does not count either: purging a served
+ * package's rows costs a rebuild, keeping a deleted one's keeps its stored
+ * warehouse values.
+ */
+async function nameStillServed(
+   args: Parameters<typeof stillServed>[0],
+): Promise<boolean> {
+   const store = args.environmentStore;
+   if (typeof store.peekEnvironment !== "function") return true;
+   const environment = store.peekEnvironment(args.environmentName);
+   if (!environment) return false;
+   if (environment.isDeletingPackage?.(args.packageName)) return false;
+   if (environment.peekPackage?.(args.packageName) !== undefined) return true;
+   const versions = environment.getVersionService?.();
+   if (!versions) return false;
+   try {
+      return (await versions.latestOf(args.packageName)) !== null;
+   } catch {
+      return false;
+   }
+}
+
+/**
+ * After a build: when the package went away while it ran, drop its state.
+ * When no package of its name is served any more (unloaded or deleted),
+ * also remove the rows the build wrote, since the delete's own cleanup may
+ * have run before them: the stored values are warehouse data and must not
+ * outlive the package. A package replaced under the same name keeps them:
+ * the rows are keyed by name, so they are the replacement's rows too, and
+ * its build reuses every one whose input is unchanged.
  */
 async function droppedDuringBuild(
    args: Parameters<typeof kickFcjBuild>[0],
@@ -261,6 +305,7 @@ async function droppedDuringBuild(
 ): Promise<boolean> {
    if (stillServed(args)) return false;
    states.delete(args.pkg);
+   if (await nameStillServed(args)) return true;
    try {
       await deleteEngineRows(
          args.catalog.getDuckDbConnection(),
@@ -297,7 +342,8 @@ export function valueRetryDelayMs(failures: number): number {
 }
 
 /**
- * The ready state for a new index, due for a rebuild when value reads failed.
+ * The ready state for a new index, due for a rebuild when value reads failed,
+ * and once its earliest live-source value read comes due.
  * `failuresBefore` counts the builds in a row before this one that left
  * values unread.
  */
@@ -313,11 +359,13 @@ function readyState(
    // when its vectors went live.
    const lastSyncedAt =
       index.vectors.size > 0 ? (lastWrite ?? Date.now()) : undefined;
+   const values = index.report.values;
+   const valuesDueAt = index.valuesDueAt;
    const synced = {
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lacked && (lacked.embedding || lacked.llm) ? { lacked } : {}),
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
    };
-   const values = index.report.values;
    const failed = "failed" in values ? values.failed : [];
    if (failed.length === 0) return { status: "ready", index, ...synced };
    const valueFailures = failuresBefore + 1;
@@ -395,13 +443,14 @@ function rebuildBehind(
             delete restored.rebuildAt;
          }
          delete restored.rebuildError;
-         delete restored.failedWithout;
+         delete restored.failedWith;
          delete restored.rebuildFailures;
          states.set(pkg, restored);
       };
       // What this rebuild runs without, read once and handed to the build,
-      // so the check below and the build agree. A failure is then not held
-      // against a key that arrives after it (rebuildDue).
+      // so the check below and the build agree. A failure is not held against
+      // a credential that changes after this (rebuildDue).
+      const startedWith = credentialsNow(registry);
       const lackedAtStart = credentialLack(registry);
       // The key may have left the file since this was queued, possibly
       // minutes ago behind other packages' builds. An index with vectors is
@@ -460,9 +509,7 @@ function rebuildBehind(
                : {}),
             rebuildFailures,
             rebuildError: message,
-            ...(lackedAtStart.embedding || lackedAtStart.llm
-               ? { failedWithout: lackedAtStart }
-               : {}),
+            failedWith: startedWith,
          });
       }
    });
@@ -624,6 +671,13 @@ async function buildFor(
                sourceName: node.source,
                fieldName: node.name,
             }) ?? "",
+         // A live-source dimension re-reads on its own window, else the
+         // package's, else its schedule, else daily (value_refresh.ts).
+         refresh: (node) =>
+            valueRefreshOf(node.indexWindow, {
+               window: pkg.getMaterializationConfig?.()?.freshness?.window,
+               schedule: pkg.getMaterializationConfig?.()?.schedule,
+            }),
       },
       budget,
       // A package removed mid-build stops reading values and embedding.
@@ -706,12 +760,24 @@ function noticingNoKey(chat: ChatModel, onNoKey: () => void): ChatModel {
 }
 
 /** Which configured credential files hold no key a call could use, now. */
-export function credentialLack(registry: RetrievalRegistry): CredentialLack {
+function credentialLack(registry: RetrievalRegistry): CredentialLack {
    const embedding = embeddingCredential();
    return {
       embedding: embedding !== undefined && embedding.state !== "live",
       llm: !registry.chat.live(),
    };
+}
+
+/**
+ * The credentials a build started now would use, as a digest
+ * ({@link credentialDigest}): equal while neither file's key, base URL or
+ * headers changed. A cool-down after a failed build holds only while this is
+ * what that build started with.
+ */
+export function credentialsNow(registry: RetrievalRegistry): string {
+   return [embeddingCredential(), registry.chat.credential()]
+      .map(credentialDigest)
+      .join(":");
 }
 
 /**
@@ -742,9 +808,10 @@ function arrivedSince(
  * Whether a ready index is due to be built again behind itself: its
  * cool-down for unread values or a failed rebuild is over, or a key it was
  * built without has arrived. A key that arrives does not wait out a
- * cool-down for unread values. It waits out one after a failed rebuild that
- * had that key, so a provider that keeps failing is not asked once a
- * request, but not one after a rebuild that ran without it.
+ * cool-down for unread values. The cool-down after a failed rebuild holds
+ * while the credentials are the ones that rebuild started with, so a provider
+ * that keeps failing is not asked once a request; once they change, the
+ * rebuild is due.
  *
  * An index with vectors is never rebuilt while the embedding file holds no
  * key: that build would have none, and answer lexically once the key is back
@@ -758,12 +825,17 @@ function rebuildDue(
    let now: CredentialLack | undefined;
    const current = () => (now ??= credentialLack(registry));
    const cooledDown =
-      state.rebuildAt !== undefined && Date.now() >= state.rebuildAt;
-   const arrived =
-      arrivedSince(state.lacked, current) &&
-      (state.rebuildError === undefined ||
-         arrivedSince(state.failedWithout, current));
-   if (!cooledDown && !arrived) return false;
+      (state.rebuildAt !== undefined && Date.now() >= state.rebuildAt) ||
+      // A live-source dimension's values came due (value_refresh.ts); a
+      // failed rebuild's cool-down still ahead waits first.
+      (state.valuesDueAt !== undefined &&
+         Date.now() >= state.valuesDueAt &&
+         (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
+   const credentialChanged =
+      state.rebuildError === undefined
+         ? arrivedSince(state.lacked, current)
+         : state.failedWith !== credentialsNow(registry);
+   if (!cooledDown && !credentialChanged) return false;
    if (state.index.vectors.size > 0 && current().embedding) return false;
    return true;
 }

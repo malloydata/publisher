@@ -201,6 +201,9 @@ describe("get_skill_set", () => {
       const details = getNotFoundError("env/pkg");
       expect(parse(result)).toEqual({
          error: details.message,
+         reason: "PACKAGE_NOT_FOUND",
+         retry: "other_replica",
+         scope: "copy",
          suggestions: details.suggestions,
       });
    });

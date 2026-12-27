@@ -5,8 +5,8 @@
 -- ==== source summary
 -- sourceID: summary@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e
--- compiler key: 1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e (the sourceEntityId)
+-- sourceEntityId: 6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e
+-- compiler key: 1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

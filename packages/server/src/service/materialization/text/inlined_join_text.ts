@@ -16,8 +16,8 @@
  * Pure.
  */
 
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import { lexAll } from "../../malloy_lexer_core";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import { lexAll } from "../../core/malloy_lexer_core";
 import { isName } from "./malloy_lexer";
 import { definitionCutAt } from "./definition_cut";
 
@@ -43,8 +43,7 @@ interface InlinedJoinColumnText {
    timeframe?: string;
    /**
     * The native SQL type a big-integer column is read through (`HUGEINT`), so
-    * the record's field is a `bigint` number that keeps every digit (known
-    * limitation 12).
+    * the record's field is a `bigint` number that keeps every digit.
     */
    nativeCast?: string;
 }

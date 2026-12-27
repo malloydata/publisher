@@ -11,8 +11,11 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
+import { SourceRefusedError } from "../../../errors";
+import type { LoadFinding } from "../../inputs/binding_check";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
    extractIntoOf,
@@ -22,7 +25,7 @@ import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext, extractDataAsOf } from "./extract_build";
 import { buildExtracts } from "../../../test_helpers/extract_builds";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type { BuildSessionDeps } from "./materialization_build_session";
@@ -91,6 +94,7 @@ function context(
    over: Partial<ExtractBuildContext> = {},
 ): ExtractBuildContext {
    return {
+      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "pg", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,
@@ -128,8 +132,8 @@ async function build(
                ? base.physicalTableName
                : `${p.address}__g${generation}`,
             destination: "lake",
+            generation,
             extract: {
-               generation,
                ...(base
                   ? {
                        mode: "incremental" as const,
@@ -172,10 +176,10 @@ describe("what an extract build reports", () => {
          physicalTableName: `${ADDRESS}__g1`,
          destination: "lake",
          rowCount: 2,
+         generation: 1,
          extract: {
             target: "credible.orders",
             address: ADDRESS,
-            generation: 1,
          },
       });
       expect(typeof first.entry.extract?.snapshot).toBe("number");
@@ -226,6 +230,38 @@ describe("what an extract build reports", () => {
       expect(failed.failure?.reason).toContain(
          "its query outputs __publisher_sub_us_0, a name the build's read reserves for the columns it adds (__publisher_…): give the output another name",
       );
+   });
+
+   it("fails source_refused, retryable until the input's first check, and reads nothing", async () => {
+      for (const [code, retryable] of [
+         ["load-type-field-mismatch", false],
+         ["load-check-incomplete", true],
+      ] as const) {
+         const failed = await build(
+            planned(),
+            1,
+            context(
+               () => {
+                  throw new Error("the origin was read");
+               },
+               {
+                  refusedInput: ({ queryName }) =>
+                     new SourceRefusedError(queryName, {
+                        code,
+                        message: "refused",
+                     } as LoadFinding),
+               },
+            ),
+         );
+         expect(failed.entry).toBeUndefined();
+         expect(failed.failure).toMatchObject({
+            code: "source_refused",
+            retryable,
+            sourceName: "orders_extract",
+         });
+         expect(failed.failure).not.toHaveProperty("refused");
+         expect(failed.failure!.reason).not.toContain("origin was read");
+      }
    });
 
    it("refuses an origin no extract build reads", async () => {
@@ -393,7 +429,8 @@ describe("what an extract build reports", () => {
       expect(reseeded.failure).toBeUndefined();
       expect(reseeded.entry).toMatchObject({
          physicalTableName: `${ADDRESS}__g2`,
-         extract: { generation: 2 },
+         generation: 2,
+         extract: {},
       });
       expect(reseeded.entry.extract?.base).toBeUndefined();
       // A base snapshot the table does not hold cannot be extended.
@@ -440,6 +477,7 @@ describe("an extract built over stored tables", () => {
                {
                   sourceEntityId: "m_address",
                   physicalTableName: "stored_m",
+                  generation: 4,
                   builtAt: "2026-12-05T10:05:00.000Z",
                   dataAsOf: "2026-12-05T10:00:00.000Z",
                },
@@ -461,6 +499,7 @@ describe("an extract built over stored tables", () => {
             kind: "stored",
             sourceEntityId: "m_address",
             physicalTableName: "stored_m",
+            generation: 4,
             builtAt: "2026-12-05T10:05:00.000Z",
          },
          {
@@ -559,6 +598,77 @@ describe("an extract build's telemetry", () => {
       }
    });
 
+   it("counts an incremental extract's steps beside a stored table's, mechanism extract: a full generation when decided, a delta once it commits, a reseed by its reason", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const p = planned({
+            incremental: { watermark: "updated_at", mergeKey: "id" },
+         });
+         // A host's full order: it asked for one.
+         const g1 = (
+            await build(
+               p,
+               1,
+               context(() => ROWS),
+            )
+         ).entry;
+         // A delta.
+         const g2 = await build(
+            p,
+            2,
+            context(() => ROWS),
+            g1,
+         );
+         expect(g2.failure).toBeUndefined();
+         // A delta whose merge key repeats, reseeded in the same run.
+         const repeated = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 3.30::DECIMAL(12,2)), (3, TIMESTAMP '2026-01-03 00:00:00', 3.30)) t(id, updated_at, amount)`;
+         expect(
+            (
+               await build(
+                  p,
+                  3,
+                  context(() => repeated, { reseedInRun: true }),
+                  g2.entry,
+               )
+            ).failure,
+         ).toBeUndefined();
+         // A delta onto g1, whose table g2 moved past, reseeded too.
+         expect(
+            (
+               await build(
+                  p,
+                  4,
+                  context(() => ROWS, { reseedInRun: true }),
+                  g1,
+               )
+            ).failure,
+         ).toBeUndefined();
+         // Not incremental: no step.
+         await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         const steps = await harness.collectAttributes(
+            "publisher_materialization_incremental_step_total",
+         );
+         expect(steps).toEqual([
+            { mechanism: "extract", step: "seed", reason: "forced" },
+            { mechanism: "extract", step: "delta", reason: "none" },
+            {
+               mechanism: "extract",
+               step: "seed",
+               reason: "merge_key_not_unique",
+            },
+            { mechanism: "extract", step: "seed", reason: "head_mismatch" },
+         ]);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
    it("reports no read cost as null, never zero", async () => {
       const built = await build(
          planned(),
@@ -579,23 +689,21 @@ describe("a commit whose reply was lost", () => {
    ) {
       const original = DuckDBConnection.prototype.runSQL;
       let tagged = false;
-      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
-         async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: never[]
-         ) {
-            if (sql.includes("set_commit_message")) tagged = true;
-            if (tagged && sql === "COMMIT") {
-               tagged = false;
-               return then(
-                  (s) => original.call(this, s, ...rest),
-                  () => original.call(this, sql, ...rest),
-               );
-            }
-            return original.call(this, sql, ...rest);
-         } as typeof original,
-      );
+      return spyOnDuckDB("runSQL").mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (sql.includes("set_commit_message")) tagged = true;
+         if (tagged && sql === "COMMIT") {
+            tagged = false;
+            return then(
+               (s) => original.call(this, s, ...rest),
+               () => original.call(this, sql, ...rest),
+            );
+         }
+         return original.call(this, sql, ...rest);
+      } as typeof original);
    }
 
    it("reports the generation when its own commit landed", async () => {
@@ -670,10 +778,7 @@ describe("a commit whose reply was lost", () => {
    it("is extract-generation-unconfirmed when the catalog cannot be read back", async () => {
       const original = DuckDBConnection.prototype.runSQL;
       let lost = false;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]
@@ -769,7 +874,8 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
             materializedTableId: `m-${p.address}`,
             physicalTableName: `${p.address}__g1`,
             destination: "lake",
-            extract: { generation: 1 },
+            generation: 1,
+            extract: {},
          })),
          [up, down],
       );
@@ -792,22 +898,20 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
    ) {
       const original = DuckDBConnection.prototype.runSQL;
       let tagged = false;
-      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
-         async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: never[]
-         ) {
-            if (sql.includes("set_commit_message") && sql.includes(address)) {
-               tagged = true;
-            }
-            if (tagged && sql === "COMMIT") {
-               tagged = false;
-               return then(() => original.call(this, sql, ...rest));
-            }
-            return original.call(this, sql, ...rest);
-         } as typeof original,
-      );
+      return spyOnDuckDB("runSQL").mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (sql.includes("set_commit_message") && sql.includes(address)) {
+            tagged = true;
+         }
+         if (tagged && sql === "COMMIT") {
+            tagged = false;
+            return then(() => original.call(this, sql, ...rest));
+         }
+         return original.call(this, sql, ...rest);
+      } as typeof original);
    }
 
    it("reports a chained generation whose own commit landed though its reply was lost", async () => {
@@ -1070,6 +1174,43 @@ describe("a standalone run's extract orders", () => {
       // A reseed, or an extract that is not incremental, builds in full.
       expect((await orderOf(p, { [ADDRESS]: g1 }, true)).mode).toBe("full");
       expect((await orderOf(planned(), { [ADDRESS]: g1 })).mode).toBe("full");
+      // And an incremental one's full order says why, for the step counter.
+      const [first] = await autoExtractOrders(
+         [p],
+         {},
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: false,
+         },
+      );
+      expect(first.fullReason).toBe("no_boundary");
+      const [reseeded] = await autoExtractOrders(
+         [p],
+         { [ADDRESS]: g1 },
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: true,
+         },
+      );
+      expect(reseeded.fullReason).toBe("forced");
+      // A prior generation whose table the destination no longer lists:
+      // base_snapshot_missing, not head_mismatch (its head cannot be read).
+      await lake.query(`DROP TABLE "lake"."main"."${ADDRESS}__g1"`);
+      const [missing] = await autoExtractOrders(
+         [p],
+         { [ADDRESS]: g1 },
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: false,
+         },
+      );
+      expect([missing.mode, missing.fullReason]).toEqual([
+         "full",
+         "base_snapshot_missing",
+      ]);
    });
 
    it("numbers past a generation the catalog tags, in full, when the run's records do not know it", async () => {
@@ -1093,5 +1234,26 @@ describe("a standalone run's extract orders", () => {
          table: `${ADDRESS}__g5`,
          base: undefined,
       });
+   });
+});
+
+describe("extractDataAsOf", () => {
+   const NOW = new Date("2026-12-14T00:00:00.000Z");
+   const now = () => NOW;
+   const OLD = "2026-12-01T00:00:00.000Z";
+   const MID = "2026-12-05T00:00:00.000Z";
+   const NEW = "2026-12-10T00:00:00.000Z";
+
+   it("is the oldest input of either kind, never younger than a stored table it reads", () => {
+      expect(extractDataAsOf([NEW], [OLD], now)).toBe(OLD);
+      expect(extractDataAsOf([OLD], [NEW], now)).toBe(OLD);
+      expect(extractDataAsOf([NEW, MID], [], now)).toBe(MID);
+      expect(extractDataAsOf([], [NEW, MID], now)).toBe(MID);
+   });
+
+   it("is the run's start from the origin, and undefined when an input does not parse", () => {
+      expect(extractDataAsOf([], [], now)).toBe(NOW.toISOString());
+      expect(extractDataAsOf([NEW], ["not a date"], now)).toBeUndefined();
+      expect(extractDataAsOf([""], [], now)).toBeUndefined();
    });
 });

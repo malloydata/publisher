@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Malloy } from "@malloydata/malloy";
 import { FileURLReader } from "./field_helpers";
-import { ConnectionLookup } from "./test_support";
+import { ConnectionLookup } from "../../test_helpers/entities_support";
 import { sourceExtraction } from "./source_extraction";
 import type { Entity } from "./internal_types";
 

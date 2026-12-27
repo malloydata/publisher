@@ -17,5 +17,83 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:38:28Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "05eea6cf50d5f266",
+  "query": "run: observations -> { where: season = 2023 and species.common_name = 'Mourning Dove'; aggregate: birds_per_checklist }\n-> { select: `value` is `birds_per_checklist` }",
+  "costUsd": 0.2583854,
+  "verdict": "confirmed",
+  "why": "\"When reported\" means the average over checklists that recorded Mourning Doves, and the query computes that: 655,379 birds on 134,838 valid checklists is 4.86. No duplicate rows, nulls, zero counts, alternate species codes or date gaps change it.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 and species.common_name = \"Mourning Dove\"; aggregate: n is count(), cl is count(checklist_id), birds is bird_count.sum(), av is bird_count.avg(), nulls is count() { where: bird_count is null }, zeros is count() { where: bird_count = 0 }, lo is bird_count.min(), hi is bird_count.max(), d1 is observation_date.min(), d2 is observation_date.max(), codes is count(species_code) }",
+    "shows": "There are 134,838 rows on 134,838 distinct checklists, with no null or zero counts, counts from 1 to 100, and dates from 2023-11-01 to 2024-04-29; the plain row average is also 4.8605.",
+    "rows": [
+     {
+      "n": 134838,
+      "cl": 134838,
+      "birds": 655379,
+      "av": 4.860491849478634,
+      "nulls": 0,
+      "zeros": 0,
+      "lo": 1,
+      "hi": 100,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "codes": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and (lower(species.common_name) ~ \"%mourning%\" or species.species_level_code = \"moudov\" or species_code = \"moudov\"); group_by: species_code, species.common_name, species.species_level_code; aggregate: n is count(), birds is bird_count.sum(); order_by: species_code }",
+    "shows": "Only one code (moudov) matches Mourning Dove by name or parent species in the season, so the name filter misses no rows.",
+    "rows": [
+     {
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "species_level_code": "moudov",
+      "n": 134838,
+      "birds": 655379
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code = \"moudov\" and observation_date >= @2023-10-01 and observation_date < @2024-06-01; group_by: season, season_label; aggregate: n is count(), birds is bird_count.sum(), av is bird_count.avg(), d1 is observation_date.min(), d2 is observation_date.max(); order_by: season }",
+    "shows": "Selecting by calendar date and species code instead of season and name gives the same rows, all labelled 2023-24, and the same average.",
+    "rows": [
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "n": 134838,
+      "birds": 655379,
+      "av": 4.860491849478634,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species_code = \"moudov\"; group_by: checklist_id; aggregate: n is count(), birds is bird_count.sum() } -> { group_by: n; aggregate: checklists is count(), b is birds.sum(), av is birds.avg(); order_by: n }",
+    "shows": "Every checklist has exactly one Mourning Dove row, and averaging the per-checklist totals gives the same 4.8605.",
+    "rows": [
+     {
+      "n": 1,
+      "checklists": 134838,
+      "b": 655379,
+      "av": 4.860491849478634
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -18,7 +18,8 @@
  * Pure.
  */
 
-import { parseSourceID } from "../../source_identity";
+import type { BaseChainHop } from "./freshness_facts";
+import { parseSourceID } from "../../core/source_identity";
 import { contractKeyName } from "./column_contract";
 import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";
@@ -76,6 +77,14 @@ export function isPersistedResultSourceID(sourceID: string): boolean {
       parseSourceID(sourceID)?.url.endsWith(PERSISTED_VIEW_COMPANION_SUFFIX) ??
       false
    );
+}
+
+/** A persisted view as its author names it: `<source> -> <view>`. */
+export function viewSubject(view: {
+   sourceName: string;
+   viewName: string;
+}): string {
+   return `${view.sourceName} -> ${view.viewName}`;
 }
 
 /**
@@ -189,7 +198,7 @@ export interface MaterializePair {
     * level is keyed on its parent level's primary key, which the build checks
     * unique and never null, so a row meets at most one parent row. A middle
     * level's aggregate beside a deeper level is served only at these levels
-    * (see `governance/ir/pair_flat_query.ts`). Absent: none.
+    * (see `model/ir/pair_flat_query.ts`). Absent: none.
     */
    oneParentLevels?: number[];
 }
@@ -490,13 +499,23 @@ export interface MaterializePlan {
    buildsOver?: MaterializeParent;
    /**
     * The planned sources this source's build reaches through a join (at any
-    * depth), rather than extends, declared in its own file: its build copy
+    * depth), rather than extends, declared in its own file or one it imports
+    * (`crossFile`): its build copy
     * re-roots each on its generated build source, so the build reads the
     * joined side's table, not its origin, and orders after it. Their build
     * sources are part of this build's SQL, so a rebuild of a joined side
     * moves this build's address too. Absent when it joins none.
     */
    joinedStored?: JoinedStoredSide[];
+   /**
+    * The source reads another stored source, by `extend`, query or join, and
+    * a time zone other than UTC is set in what it reads
+    * (`readsInATimeZone`), or it reads that source with an argument other
+    * than its default (`readsWithOtherArguments`), itself or through a source
+    * so marked: its build reads the original data, not that table, so `buildsOver`
+    * and `joinedStored` are absent. Hashed in its address.
+    */
+   readsOriginals?: true;
 }
 
 /**
@@ -511,6 +530,23 @@ export interface JoinedStoredSide {
    sourceName: string;
    /** Its declaration's range, which the build copy replaces. */
    declaration: TermUse;
+   /**
+    * Re-rooted only for the builds that read this source's table: a source
+    * whose build source is the source itself carries its reference joins
+    * to every build that reads it, though its own build reads none of them.
+    * No input of this source's own build, so no edge of it.
+    */
+   carried?: true;
+   /**
+    * Declared in another model file, which the plan's own file imports
+    * (absent: in the plan's own file). Its `declaration` is in that file:
+    * the build copy imports a copy of it with the side re-rooted on the
+    * build source that file's own companion plans.
+    */
+   crossFile?: {
+      /** That file, as an absolute path. */
+      modelFile: string;
+   };
 }
 
 /**
@@ -616,7 +652,9 @@ interface MaterializeParent {
    /**
     * The declarations from just below the parent to the extension's own,
     * root first, each an `extend` or a rename of the one before, in the
-    * parent's file, a file between or the extension's.
+    * parent's file, a file between or the extension's. For a query over a
+    * `#@ persist` parent, the unstored sources its query reads the parent
+    * through (`mid is parent -> { select: * }`), in the parent's file.
     */
    path: TermUse[];
    /**
@@ -912,27 +950,25 @@ type TableKind = Exclude<StoredTableKind, "query">;
 /**
  * The mechanism that declared a stored table, in its annotation's words: the
  * `origin` the wire reports on a plan entry, a refusal record, a storage
- * binding and the path report. `persist` is `#@ persist` on a source,
- * `materialize` is `#(materialize)`, `view` and `query` are `#@ persist` on
- * a view or a named query, and `rollup` is a `#(rollup)` rollup.
+ * binding and the path report. `materialize` is a stored source, `view` and
+ * `query` a persisted view or named query, and `rollup` a `#(rollup)`
+ * rollup. A `persist` table reports `materialize`.
  */
-export type TableOrigin = Exclude<StoredTableKind, "pair">;
+export type TableOrigin = Exclude<Exclude<StoredTableKind, "pair">, "persist">;
 
-/**
- * Whether an `origin` names a rollup: `rollup`, or `preaggregate`, which
- * Publisher never writes but accepts on a manifest entry a host stored from
- * an older release and echoes back.
- */
+/** Whether an `origin` names a rollup. */
 export function isRollupOrigin(origin: string | null | undefined): boolean {
-   return origin === "rollup" || origin === "preaggregate";
+   return origin === "rollup";
 }
 
-/** An `origin` as read off a plan or an entry: `preaggregate` read as `rollup`, absent as `persist`. */
-export function originOf(
-   origin: TableOrigin | "preaggregate" | null | undefined,
-): TableOrigin {
-   if (origin === "preaggregate") return "rollup";
-   return origin ?? "persist";
+/**
+ * An `origin` as read off a plan or an entry. Absent, or `persist` on an
+ * entry a release before 0.28.0 stored, is `materialize`.
+ */
+export function originOf(origin: string | null | undefined): TableOrigin {
+   return origin === null || origin === undefined || origin === "persist"
+      ? "materialize"
+      : (origin as TableOrigin);
 }
 
 /** A table's origin, from its kind and its sourceID (a view's or a query's). */
@@ -943,15 +979,12 @@ export function originOfTable(
    switch (kind) {
       case "rollup":
          return "rollup";
-      case "materialize":
-      case "pair":
-         return "materialize";
       case "query":
          return "query";
       case "view":
          return isPersistedQuerySourceID(sourceID) ? "query" : "view";
       default:
-         return "persist";
+         return "materialize";
    }
 }
 
@@ -975,11 +1008,18 @@ interface TablePlanFacts {
    gate?: PersistSourceGateOutcome;
    /**
     * Each stored column that is a plain copy of one warehouse column, by its
-    * stored name: a `.table()` source's own columns. A `storage=` build
+    * stored name: a `.table()` source's own columns. An extract's build
     * records a destination double as gate-exact only over a binary64 one
     * (`deriveContract`). Held in memory with the plan, never on the wire.
     */
    columnOrigins?: ReadonlyMap<string, UpstreamColumn>;
+   /**
+    * The planned source's base chain, hop by hop, read from its own
+    * definition at plan: what the freshness checks classify a reader's
+    * links by (plan/freshness_facts.ts). Absent when it has no base or its
+    * definition could not be read.
+    */
+   baseChain?: readonly BaseChainHop[];
    /**
     * Why the plan found this table cannot be built over its upstreams'
     * tables, as it must be (a downstream is never built by recomputing its
@@ -1026,6 +1066,8 @@ export type TablePlan = TablePlanFacts &
             * and `materialize-query-*` codes.
             */
            spelling?: "materialize";
+           /** As `MaterializePlan.readsOriginals`, for a view or named query. */
+           readsOriginals?: true;
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;
@@ -1047,6 +1089,13 @@ export type TablePlan = TablePlanFacts &
            overStoredBase?: OverStoredBase;
         }
    );
+
+/** Whether `table`'s build reads the original data (`MaterializePlan.readsOriginals`). */
+export function readsOriginals(
+   table: Pick<TablePlan, "materialize"> & { readsOriginals?: true },
+): boolean {
+   return (table.materialize ?? table).readsOriginals === true;
+}
 
 /**
  * A rollup compiled to build from its base's stored table (rollup_compile.ts).
@@ -1168,7 +1217,7 @@ export function pairLeavesOf(
 }
 
 /** A plan's pair paths: its blocks', else its one pair's. */
-function pairPathsOf(plan: MaterializePlan): MaterializePair[] {
+export function pairPathsOf(plan: MaterializePlan): MaterializePair[] {
    return plan.pairBlocks?.blocks ?? (plan.pair ? [plan.pair] : []);
 }
 

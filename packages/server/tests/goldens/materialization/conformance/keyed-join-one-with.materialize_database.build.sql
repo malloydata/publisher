@@ -5,8 +5,8 @@
 -- ==== source cust
 -- sourceID: cust@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59
--- compiler key: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59 (the sourceEntityId)
+-- sourceEntityId: c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49
+-- compiler key: bf4286a91b893ea3bbeb2399ae99134474169fa1ea85a6dec9df7b2e2c845f59
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -28,8 +28,8 @@ FROM __stage0 as base
 -- ==== source order_facts
 -- sourceID: order_facts@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e
--- compiler key: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e (the sourceEntityId)
+-- sourceEntityId: 01846f231cd7576e830535b2a2bc4aabbe9cccee10027938269e90348ab197b2
+-- compiler key: ced04b2336c2cf76901620ecf674c5152d408fad1d03e7774cd61f272389778e
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

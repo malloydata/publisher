@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { resetLlmTelemetryForTesting } from "../../llm_metrics";
+import { resetLlmTelemetryForTesting } from "./llm_metrics";
 import { logger } from "../../logger";
 import {
    startMetricsHarness,
@@ -16,7 +16,7 @@ import {
 import { OPENAI_REASONING_HEADROOM } from "./openai_compatible";
 import { LlmJsonError } from "./json";
 import { createChatModel, createEmbeddingModel } from "./registry";
-import type { LlmSettings } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 
 const KEY = "sk-secret-key-123";
 

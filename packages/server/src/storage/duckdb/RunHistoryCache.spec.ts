@@ -94,7 +94,6 @@ describe("the run history of a slot", () => {
          const pkg = await repo.createPackage({
             environmentId: ENV,
             name: "pkg",
-            manifestPath: "/env/pkg",
          });
          // The history above was read before this package existed; the delete
          // clears its runs.
@@ -116,6 +115,30 @@ describe("the run history of a slot", () => {
          expect(JSON.stringify(after)).not.toBe(JSON.stringify(seen));
       });
    }
+
+   describe("an environment change", () => {
+      const changes: Record<
+         string,
+         [Parameters<ResourceRepository["applyEnvironmentChange"]>[1], boolean]
+      > = {
+         "that carries nothing": [{}, false],
+         "of syncs only": [{ syncs: () => [] }, false],
+         "of a description": [{ description: "readme" }, true],
+         "of connections": [{ connections: [] }, true],
+         "of storage destinations": [{ storageDestinations: [] }, true],
+      };
+      for (const [name, [change, drops]] of Object.entries(changes)) {
+         it(`${drops ? "drops" : "keeps"} the history cached, ${name}`, async () => {
+            const { repo, historyReads } = await freshRepo();
+            await repo.createMaterialization(ENV, "pkg", "PENDING");
+            await repo.listRunHistory!(ENV, "pkg");
+            const before = historyReads();
+            await repo.applyEnvironmentChange(ENV, change);
+            await repo.listRunHistory!(ENV, "pkg");
+            expect(historyReads() - before).toBe(drops ? 1 : 0);
+         });
+      }
+   });
 
    it("is not read again after a status transition that did not apply", async () => {
       const { repo, historyReads } = await freshRepo();

@@ -23,7 +23,7 @@ The flow we actually expect to work (James):
 
 The reuse probe: mutate the source after `daily` builds; if `monthly` reused
 `daily`'s table it sees the pre-mutation snapshot (`grand_total = 350`); a
-recompute from the warehouse sees the mutation (`1350`). Wiring in `hooks.ts`.
+recompute from the warehouse sees the mutation (`1350`).
 
 ## Data orders_pg.xwr_orders
 
@@ -40,13 +40,13 @@ recompute from the warehouse sees the mutation (`1350`). Wiring in `hooks.ts`.
 
 source: orders is orders_pg.table('public.xwr_orders')
 
-#@ persist name="xwr_daily"
+#(materialize) name="xwr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="xwr_monthly"
+#(materialize) name="xwr_monthly"
 source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

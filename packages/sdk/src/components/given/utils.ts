@@ -1,6 +1,61 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { Given } from "../../client";
+import { readProseNote } from "../../utils/annotationRoute";
+
+/**
+ * A given's helper text, the one description an author writes for it, read in
+ * this order:
+ *
+ * 1. its `#(doc)` notes (and Malloy's `#"` doc string), the description every
+ *    other object takes, so a given is described the way a field is;
+ * 2. else `given.description`, where the server puts the text of a deprecated
+ *    spelling;
+ * 3. else a deprecated `#(description="…")` or `#(description) …` note
+ *    ({@link deprecatedDescriptionNote}).
+ *
+ * The deprecated spellings are read until 0.32.0 refuses a new publish with them. Any other note on the
+ * given (`#(secure)`, a host's own route) is not a description and never
+ * shows. Undefined when the given has none of the three.
+ */
+export function givenHelperText(given: Given): string | undefined {
+   const docs: string[] = [];
+   const legacy: string[] = [];
+   for (const raw of given.annotations ?? []) {
+      const trimmed = raw.trim();
+      const note = readProseNote(trimmed);
+      if (note?.route === "doc" || note?.route === '"') {
+         if (note.payload.trim()) docs.push(note.payload.trim());
+         continue;
+      }
+      const old = deprecatedDescriptionNote(trimmed);
+      if (old) legacy.push(old);
+   }
+   if (docs.length > 0) return docs.join("\n");
+   if (given.description) return given.description;
+   return legacy.length > 0 ? legacy.join("\n") : undefined;
+}
+
+/**
+ * The text of a deprecated description note on a given,
+ * `#(description="…")` or `#(description) …`; undefined for any other note,
+ * and `""` for one that says nothing.
+ */
+export function deprecatedDescriptionNote(note: string): string | undefined {
+   const trimmed = note.trim();
+   const glued =
+      /^#\(\s*description\s*=\s*(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*\)/i.exec(
+         trimmed,
+      );
+   if (glued) return glued[2].replace(/\\(.)/g, "$1").trim();
+   const routed = /^#\(\s*description\s*\)(.*)$/is.exec(trimmed);
+   return routed?.[1]
+      .trim()
+      .replace(/^(["'])(.*)\1$/s, "$2")
+      .trim();
+}
+
 /**
  * Render a given's `default` (a raw Malloy source literal) for display in the
  * input as placeholder / helper text. Returns undefined when there is no

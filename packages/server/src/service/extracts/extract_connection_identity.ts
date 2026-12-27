@@ -69,10 +69,10 @@
 
 import type { components } from "../../api";
 import { logger } from "../../logger";
-import { toPublicConnection } from "../connection_public_view";
-import { TablePath } from "../quoting";
+import { toPublicConnection } from "../connections/connection_public_view";
+import { TablePath } from "../core/quoting";
 import { databricksHostName } from "./databricks_names";
-import { trinoPathPrefix } from "./trino_session";
+import { trinoPathPrefix } from "../connections/types/trino_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -82,7 +82,7 @@ type ApiConnection = components["schemas"]["Connection"];
  * clause after the connection's name; or, for a
  * kind no configuration gives one (MotherDuck), why it cannot be an origin.
  */
-export type ConnectionIdentity =
+type ConnectionIdentity =
    | { identity: string }
    | { missing: string[] }
    | { unread: string }
@@ -92,7 +92,7 @@ export type ConnectionIdentity =
  * Why a MotherDuck connection is never an extract's origin, for now: the
  * contract's `why` of `extract-origin-unsupported` for MotherDuck.
  */
-export const MOTHERDUCK_UNSUPPORTED =
+const MOTHERDUCK_UNSUPPORTED =
    "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
 
 /**
@@ -100,7 +100,7 @@ export const MOTHERDUCK_UNSUPPORTED =
  * origin and the path before `/environments/`), the remote environment and
  * the remote connection; undefined when the URI does not name them.
  */
-export function remoteOfPublisherUri(
+function remoteOfPublisherUri(
    uri: string | undefined,
 ): { base: string; environment: string; connection: string } | undefined {
    if (!uri) return undefined;
@@ -122,7 +122,7 @@ export function remoteOfPublisherUri(
 }
 
 /** `url` with no userinfo, query or fragment: where it points, never how it signs in. */
-export function withoutCredentials(url: string): string {
+function withoutCredentials(url: string): string {
    try {
       const u = new URL(url);
       // `u.pathname` is already in URL form, as `u` parsed it.
@@ -198,7 +198,7 @@ function keyProject(keyJson: string | undefined): string | undefined {
  * unqualified table resolves in: `defaultProjectId`, else its key's
  * `project_id`; undefined when it names none.
  */
-export function bigQueryDataProject(
+function bigQueryDataProject(
    config: ApiConnection | undefined,
 ): string | undefined {
    const b = config?.bigqueryConnection;
@@ -256,6 +256,8 @@ const NOT_IDENTITY = new Set([
    "queryMetadataEnforced",
    // How many sessions, and how they are shared: not which data.
    "sessionLimit",
+   "queryPoolSize",
+   "buildPoolSize",
    "pooler",
    "buildStatementTimeoutMs",
 ]);
@@ -285,7 +287,7 @@ function urlsWithoutCredentials(value: unknown): unknown {
  * (its locator and its organization name) still reads as two: that keeps
  * two tables where one would do, never one where two are needed.
  */
-export function snowflakeAccountName(
+function snowflakeAccountName(
    account: string | null | undefined,
 ): string | undefined {
    if (account === undefined || account === null) return undefined;
@@ -314,7 +316,7 @@ export function snowflakeAccountName(
  * and `https://gw/a` and `https://gw/b` two. A server that is not a URL is
  * kept as written, lower-cased.
  */
-export function trinoCoordinator(
+function trinoCoordinator(
    server: string | null | undefined,
    port: number | null | undefined,
 ): { server?: string; port?: string; path?: string } {

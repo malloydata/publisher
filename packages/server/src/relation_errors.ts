@@ -87,17 +87,31 @@ function withoutRelationNames(message: string): string {
       .replace(/[\w$-]+(?:[.:][\w$-]+)+/g, " ");
 }
 
-/** Failures that say nothing of one table, whatever else they say. */
-const NOT_ONE_TABLE: readonly RegExp[] = [
-   // Snowflake answers a missing object and a revoked grant alike, at the
-   // table, schema and database level.
-   /not authori[sz]ed/i,
-   // A permission denied, at any level (a shared role's revoke).
-   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i,
-   // A container of tables gone, not the table: BigQuery's dataset or
-   // project, DuckDB's schema or catalog, Postgres's schema, Trino's schema
-   // or catalog, MySQL's and SQL Server's database, Databricks's schema or
-   // catalog.
+/**
+ * Whether `message` is DuckDB 2.0's answer to a three-part name whose catalog
+ * is not attached: `Catalog Error: Table with name "c.s.t" does not exist
+ * because schema "c.s" does not exist.` A schema missing from an attached
+ * catalog is named alone (`schema "s"`), so a dotted schema says its catalog
+ * is the part missing. DuckDB 1.x worded it `Binder Error: Catalog "c" does
+ * not exist!`. A two-part name (`c.t`) cannot tell a catalog from a schema in
+ * either version.
+ */
+export function isDuckDBCatalogMissing(message: string): boolean {
+   return /does not exist because schema "[^"]+\.[^"]+" does not exist/.test(
+      message,
+   );
+}
+
+/** A permission denied, at any level. */
+const PERMISSION_DENIED =
+   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i;
+
+/**
+ * A container of tables gone: BigQuery's dataset or project, DuckDB's schema
+ * or catalog, Postgres's schema, Trino's schema or catalog, MySQL's and SQL
+ * Server's database, Databricks's schema or catalog.
+ */
+const CONTAINER_GONE: readonly RegExp[] = [
    /Not found: (Dataset|Project)\b/i,
    /\b(Schema|Catalog) with name\b/i,
    /\bbecause (schema|catalog) "[^"]*" does not exist/i,
@@ -105,6 +119,42 @@ const NOT_ONE_TABLE: readonly RegExp[] = [
    /\b(Schema|Catalog|Database) '[^']*' (does not exist|not found|cannot be found)/i,
    /\bUnknown database\b/i,
    /\b(SCHEMA_NOT_FOUND|CATALOG_NOT_FOUND|NO_SUCH_CATALOG_EXCEPTION|NO_SUCH_SCHEMA)\b/,
+];
+
+/**
+ * Whether a statement failed because the dataset, schema, database or
+ * catalog it names is gone, so no table in it is there either. Definitive
+ * only: a permission or "not authorized" form (Snowflake answers a missing
+ * object and a revoked grant alike), a credential, extension, download or
+ * HTTP failure, a failure of the connection as a whole, BigQuery's location
+ * mismatch and DuckDB's missing catalog (an attach) are false, and retried.
+ */
+export function isContainerGone(err: unknown): boolean {
+   const message = errMessage(err);
+   if (isConnectionLevelFailure(message)) return false;
+   if (/not authori[sz]ed/i.test(message)) return false;
+   if (PERMISSION_DENIED.test(message)) return false;
+   if (NOT_ONE_TABLE_WORDS.some((re) => re.test(withoutRelationNames(message))))
+      return false;
+   // BigQuery's job run in another location than the dataset's answers
+   // "… was not found in location X": the dataset may well be there.
+   if (/\bnot found in location\b/i.test(message)) return false;
+   // DuckDB's missing catalog is an attach that did not happen (or failed),
+   // not a database that is gone.
+   if (/\bCatalog with name\b/i.test(message)) return false;
+   if (isDuckDBCatalogMissing(message)) return false;
+   return CONTAINER_GONE.some((re) => re.test(message));
+}
+
+/** Failures that say nothing of one table, whatever else they say. */
+const NOT_ONE_TABLE: readonly RegExp[] = [
+   // Snowflake answers a missing object and a revoked grant alike, at the
+   // table, schema and database level.
+   /not authori[sz]ed/i,
+   // A permission denied, at any level (a shared role's revoke).
+   PERMISSION_DENIED,
+   // A container of tables gone, not the table.
+   ...CONTAINER_GONE,
    // Not a table at all: a column, or a function a `.sql()` calls.
    /\bcolumn "[^"]*" does not exist/i,
    /\bfunction .+ does not exist/i,
@@ -168,7 +218,7 @@ export function isPostgresSchemaUnread(message: string): boolean {
  * or not authorized." still refuses), or its SQL warehouse not usable
  * (Databricks's PERMISSION_DENIED for CAN_USE on a warehouse).
  */
-export function isConnectionLevelFailure(message: string): boolean {
+function isConnectionLevelFailure(message: string): boolean {
    return CONNECTION_LEVEL.some((re) => re.test(message));
 }
 
@@ -206,7 +256,10 @@ export function isMissingRelation(err: unknown): boolean {
    ) {
       return true;
    }
-   return MISSING_RELATION.some((re) => re.test(errMessage(err)));
+   const message = errMessage(err);
+   // DuckDB 2.0 words a catalog that is not attached as a missing table.
+   if (isDuckDBCatalogMissing(message)) return false;
+   return MISSING_RELATION.some((re) => re.test(message));
 }
 
 const MISSING_RELATION: readonly RegExp[] = [
@@ -228,3 +281,70 @@ const MISSING_RELATION: readonly RegExp[] = [
    // Trino
    /\bTable '[^']+' does not exist|\bColumn '[^']+' cannot be resolved/,
 ];
+
+/**
+ * Whether a query failed because a column it read no longer has the type the
+ * model reads it as: each warehouse's own type-error forms (a function or
+ * operator that does not take the column's type, a cast of its values that
+ * fails). A query's own type mistake reads the same, so this is targeted
+ * rather than strict: a query-started re-check that refuses nothing backs off
+ * (docs/inputs.md, §4, "At query time").
+ */
+export function isTypeRejection(err: unknown): boolean {
+   const e = err as { code?: unknown; sqlState?: unknown } | null;
+   // Postgres undefined_function ("function sum(text) does not exist",
+   // "operator does not exist: text > integer") and datatype_mismatch;
+   // Snowflake's invalid_character_value_for_cast, read from its sqlState
+   // (its `code` is its own error number).
+   if (e?.code === "42883" || e?.code === "42804") return true;
+   if (e?.sqlState === "22018") return true;
+   return TYPE_REJECTION.some((re) => re.test(errMessage(err)));
+}
+
+const TYPE_REJECTION: readonly RegExp[] = [
+   // DuckDB
+   /Binder Error: No function matches the given name and argument types/,
+   /Binder Error: Cannot compare values of type/,
+   /Conversion Error:/,
+   // Postgres, when the driver's code did not survive
+   /\boperator does not exist: /,
+   /\bfunction \w+\([^)]*\) does not exist/,
+   // BigQuery
+   /No matching signature for /,
+   // Snowflake
+   /Numeric value '[^']*' is not recognized/,
+];
+
+/**
+ * Whether `message` is DuckDB's answer that a query's own SQL is wrong: it
+ * does not parse, or, when it last ran on DuckDB 1.x (`ranDuckdb1`), it uses
+ * a function, or types with one, that this DuckDB does not take. SQL that ran
+ * on this DuckDB fails so only for its data (a CSV with no rows yet reads as
+ * text), which can come back, as can a table, a column or a catalog.
+ */
+export function isDuckDBSqlRefused(
+   message: string,
+   ranDuckdb1: boolean,
+): boolean {
+   return (
+      SQL_NOT_PARSED.test(message) ||
+      (ranDuckdb1 && SQL_NOT_BOUND.some((re) => re.test(message)))
+   );
+}
+
+const SQL_NOT_PARSED =
+   /^(Parser Error: |Binder Error: Deprecated lambda arrow )/;
+const SQL_NOT_BOUND: readonly RegExp[] = [
+   /^Binder Error: No function matches the given name and argument types /,
+   /^Binder Error: Cannot (compare|mix) values of type /,
+   /^Catalog Error: (\w+ )*Function with name \S+ does not exist!/,
+];
+
+/**
+ * Whether a query's failure starts its version's input re-check: a table or
+ * column gone ({@link isMissingRelation}), or a column whose type changed
+ * ({@link isTypeRejection}).
+ */
+export function startsInputRecheck(err: unknown): boolean {
+   return isMissingRelation(err) || isTypeRejection(err);
+}

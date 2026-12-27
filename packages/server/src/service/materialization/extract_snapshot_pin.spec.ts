@@ -21,6 +21,8 @@ import {
 } from "../extracts/extract_pin";
 import { BindingLifecycle } from "./binding_lifecycle";
 import type { ManifestEntry } from "./domain/types";
+import { extractEntriesOf, makeSnapshot, pin } from "./domain/binding";
+import { entryGeneration } from "./domain/generation";
 import { PlanLifecycle } from "./plan_lifecycle";
 
 const ADDRESS = "t__x0123456789abcdef";
@@ -31,7 +33,8 @@ const generation = (n: number): Record<string, ManifestEntry> => ({
       physicalTableName: `${ADDRESS}__g${n}`,
       destination: "lake",
       dataAsOf: "2026-01-01T00:00:00.000Z",
-      extract: { target: "t", address: ADDRESS, generation: n },
+      generation: n,
+      extract: { target: "t", address: ADDRESS },
    } as unknown as ManifestEntry,
 });
 
@@ -114,19 +117,45 @@ async function lifecycle(
    return binding;
 }
 
+/** A query's pin over a snapshot holding `entries` as its extract generations. */
+const pinExtracts = (entries: readonly ManifestEntry[] | undefined) =>
+   pin(
+      makeSnapshot([], {}, undefined, undefined, undefined, entries),
+      new Date(),
+   );
+
 const generationsOf = (entries: readonly ManifestEntry[] | undefined) =>
-   (entries ?? []).map((e) => e.extract?.generation);
+   (entries ?? []).map((e) => e.generation);
 
 describe("extract generations in the snapshot", () => {
    it("holds the bound generations, and a bind does not move a pinned snapshot", async () => {
       const binding = await lifecycle();
       await binding.bindCompiled({ extracts: generation(1) });
       const pinned = binding.servedSnapshot();
-      expect(generationsOf(pinned.extracts)).toEqual([1]);
+      expect(generationsOf(extractEntriesOf(pinned))).toEqual([1]);
       await binding.bindCompiled({ extracts: generation(2) });
-      expect(generationsOf(pinned.extracts)).toEqual([1]);
-      expect(generationsOf(binding.servedSnapshot().extracts)).toEqual([2]);
+      expect(generationsOf(extractEntriesOf(pinned))).toEqual([1]);
+      expect(generationsOf(extractEntriesOf(binding.servedSnapshot()))).toEqual(
+         [2],
+      );
       expect(generationsOf(binding.boundExtractEntries())).toEqual([2]);
+   });
+
+   it("reads no generation from an entry whose host sent only extract.generation", async () => {
+      const binding = await lifecycle();
+      const nestedOnly = Object.fromEntries(
+         Object.entries(generation(1)).map(([k, { generation: n, ...e }]) => [
+            k,
+            {
+               ...e,
+               extract: { ...e.extract!, generation: n },
+            } as ManifestEntry,
+         ]),
+      );
+      await binding.bindCompiled({ extracts: nestedOnly });
+      expect(
+         binding.boundExtractEntries().map((e) => entryGeneration(e)),
+      ).toEqual([undefined]);
    });
 
    it("is the same snapshot while nothing changes", async () => {
@@ -136,16 +165,17 @@ describe("extract generations in the snapshot", () => {
    });
 
    it("runs a query's statements over the pinned generations", async () => {
-      const pinned = Object.values(generation(3));
+      const entries = Object.values(generation(3));
+      const pinned = pinExtracts(entries);
       const seen = await withPinnedExtracts(pinned, async () => {
          await Promise.resolve();
          return pinnedExtractEntries();
       });
-      expect(seen).toBe(pinned);
+      expect(seen).toEqual(entries);
       expect(pinnedExtractEntries()).toBeUndefined();
       // A snapshot that holds no extract entries pins none.
       expect(
-         await withPinnedExtracts(undefined, async () =>
+         await withPinnedExtracts(pinExtracts(undefined), async () =>
             pinnedExtractEntries(),
          ),
       ).toBeUndefined();
@@ -180,7 +210,7 @@ describe("extract generations in the snapshot", () => {
       });
       await compiling.promise;
       const reads = await withPinnedExtracts(
-         binding.servedSnapshot().extracts,
+         pin(binding.servedSnapshot(), new Date()),
          async () => {
             const first = statement();
             gate.resolve();
@@ -215,15 +245,18 @@ describe("extract generations in the snapshot", () => {
       const binding = await lifecycle(models);
       read.statement = binderOver(binding);
       await binding.bindCompiled({ extracts: generation(1) });
-      await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
-         // A bind lands while the query runs: it still reads generation 1.
-         await binding.bindCompiled({ extracts: generation(2) });
-         expect(read.statement!()).toEqual([1]);
-         armed = true;
-         // A stored read failed: the drift handler fails it closed and
-         // rebinds, over the generations bound, not the query's.
-         binding.onIncompatible(["h"]);
-      });
+      await withPinnedExtracts(
+         pin(binding.servedSnapshot(), new Date()),
+         async () => {
+            // A bind lands while the query runs: it still reads generation 1.
+            await binding.bindCompiled({ extracts: generation(2) });
+            expect(read.statement!()).toEqual([1]);
+            armed = true;
+            // A stored read failed: the drift handler fails it closed and
+            // rebinds, over the generations bound, not the query's.
+            binding.onIncompatible(["h"]);
+         },
+      );
       await done.promise;
       expect(seen).toEqual([2]);
    });
@@ -249,12 +282,15 @@ describe("extract generations in the snapshot", () => {
       const binding = await lifecycle(models);
       read.statement = binderOver(binding);
       await binding.bindCompiled({ extracts: generation(1) });
-      await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
-         await binding.bindCompiled({ extracts: generation(2) });
-         expect(read.statement!()).toEqual([1]);
-         armed = true;
-         binding.publish("installed");
-      });
+      await withPinnedExtracts(
+         pin(binding.servedSnapshot(), new Date()),
+         async () => {
+            await binding.bindCompiled({ extracts: generation(2) });
+            expect(read.statement!()).toEqual([1]);
+            armed = true;
+            binding.publish("installed");
+         },
+      );
       await done.promise;
       expect(seen).toEqual([2]);
    });

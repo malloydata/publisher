@@ -17,5 +17,647 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:39:02Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "0a083472de88267e",
+  "query": "run: checklists -> { where: season = 2022; aggregate: max_species_on_checklist is species_on_checklist.max() }\n-> { select: `value` is `max_species_on_checklist` }",
+  "costUsd": 0.279719,
+  "verdict": "confirmed",
+  "why": "Recounting distinct full species per checklist directly from the valid observations, by date rather than by the season field, gives a 2022-23 maximum of 45 (checklist S122069870), with the runner-up at 44. The winning checklist has 45 separate full species, with no duplicates, hybrids, slashes or \"sp.\" entries.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-10-01 and observation_date < @2023-07-01; group_by: checklist_id; aggregate: full_species is count(species.species_level_code), codes is count(species_code), n is count(), sites_n is count(site_id), dates_n is count(observation_date), seasons_n is count(season), season_min is season.min(), birds is birds_counted; order_by: full_species desc, checklist_id; limit: 12 }",
+    "shows": "Counted from the observations for October 2022 through June 2023, the top checklist has 45 full species from 45 rows at one site on one date, and the next has 44.",
+    "rows": [
+     {
+      "checklist_id": "S122069870",
+      "full_species": 45,
+      "codes": 45,
+      "n": 45,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 124
+     },
+     {
+      "checklist_id": "S126266517",
+      "full_species": 44,
+      "codes": 44,
+      "n": 44,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 182
+     },
+     {
+      "checklist_id": "S135738804",
+      "full_species": 42,
+      "codes": 42,
+      "n": 42,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 163
+     },
+     {
+      "checklist_id": "S130165591",
+      "full_species": 41,
+      "codes": 41,
+      "n": 41,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 117
+     },
+     {
+      "checklist_id": "S133570173",
+      "full_species": 40,
+      "codes": 40,
+      "n": 40,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 70
+     },
+     {
+      "checklist_id": "S151280006",
+      "full_species": 40,
+      "codes": 40,
+      "n": 40,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 143
+     },
+     {
+      "checklist_id": "S132030925",
+      "full_species": 39,
+      "codes": 39,
+      "n": 39,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 98
+     },
+     {
+      "checklist_id": "S133486079",
+      "full_species": 39,
+      "codes": 39,
+      "n": 39,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 114
+     },
+     {
+      "checklist_id": "S134702984",
+      "full_species": 39,
+      "codes": 39,
+      "n": 39,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 86
+     },
+     {
+      "checklist_id": "S125755593",
+      "full_species": 38,
+      "codes": 38,
+      "n": 38,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 197
+     },
+     {
+      "checklist_id": "S136277358",
+      "full_species": 38,
+      "codes": 38,
+      "n": 38,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 103
+     },
+     {
+      "checklist_id": "S133913258",
+      "full_species": 37,
+      "codes": 37,
+      "n": 37,
+      "sites_n": 1,
+      "dates_n": 1,
+      "seasons_n": 1,
+      "season_min": 2022,
+      "birds": 65
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2021 or season = 2022 or season = 2023; group_by: season; aggregate: n is count(), ids is count(checklist_id), first_date is observation_date.min(), last_date is observation_date.max(), max_sp is species_on_checklist.max(); order_by: season }",
+    "shows": "Season 2022 covers 2022-11-01 to 2023-04-29, has one row per checklist (249,604 rows and 249,604 distinct IDs), and has a maximum of 45, against 41 and 47 in the neighbouring seasons.",
+    "rows": [
+     {
+      "season": 2021,
+      "n": 234659,
+      "ids": 234659,
+      "first_date": "2021-11-12T00:00:00.000Z",
+      "last_date": "2022-10-31T00:00:00.000Z",
+      "max_sp": 41
+     },
+     {
+      "season": 2022,
+      "n": 249604,
+      "ids": 249604,
+      "first_date": "2022-11-01T00:00:00.000Z",
+      "last_date": "2023-04-29T00:00:00.000Z",
+      "max_sp": 45
+     },
+     {
+      "season": 2023,
+      "n": 233750,
+      "ids": 233750,
+      "first_date": "2023-11-01T00:00:00.000Z",
+      "last_date": "2024-04-29T00:00:00.000Z",
+      "max_sp": 47
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "source: c is checklists extend { join_many: o is observations on checklist_id = o.checklist_id } run: c -> { where: season = 2022 and species_on_checklist = 45; group_by: checklist_id, site_id, state_province, observation_date, code is o.species_code, nm is o.species.common_name, lvl is o.species.species_level_code, birds is o.bird_count; order_by: checklist_id, code; limit: 190 }",
+    "shows": "The only 45-species checklist in the season lists 45 different full species, each with its own species-level code and a count of at least 1.",
+    "rows": [
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "amecro",
+      "nm": "American Crow",
+      "lvl": "amecro",
+      "birds": 4
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "amegfi",
+      "nm": "American Goldfinch",
+      "lvl": "amegfi",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "amerob",
+      "nm": "American Robin",
+      "lvl": "amerob",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "blkvul",
+      "nm": "Black Vulture",
+      "lvl": "blkvul",
+      "birds": 30
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "blujay",
+      "nm": "Blue Jay",
+      "lvl": "blujay",
+      "birds": 3
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "brncre",
+      "nm": "Brown Creeper",
+      "lvl": "brncre",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "brnthr",
+      "nm": "Brown Thrasher",
+      "lvl": "brnthr",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "carchi",
+      "nm": "Carolina Chickadee",
+      "lvl": "carchi",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "carwre",
+      "nm": "Carolina Wren",
+      "lvl": "carwre",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "cedwax",
+      "nm": "Cedar Waxwing",
+      "lvl": "cedwax",
+      "birds": 6
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "chispa",
+      "nm": "Chipping Sparrow",
+      "lvl": "chispa",
+      "birds": 10
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "comgra",
+      "nm": "Common Grackle",
+      "lvl": "comgra",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "daejun",
+      "nm": "Dark-eyed Junco",
+      "lvl": "daejun",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "dowwoo",
+      "nm": "Downy Woodpecker",
+      "lvl": "dowwoo",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "easblu",
+      "nm": "Eastern Bluebird",
+      "lvl": "easblu",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "easpho",
+      "nm": "Eastern Phoebe",
+      "lvl": "easpho",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "eastow",
+      "nm": "Eastern Towhee",
+      "lvl": "eastow",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "fiespa",
+      "nm": "Field Sparrow",
+      "lvl": "fiespa",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "fiscro",
+      "nm": "Fish Crow",
+      "lvl": "fiscro",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "gockin",
+      "nm": "Golden-crowned Kinglet",
+      "lvl": "gockin",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "grycat",
+      "nm": "Gray Catbird",
+      "lvl": "grycat",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "haiwoo",
+      "nm": "Hairy Woodpecker",
+      "lvl": "haiwoo",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "herthr",
+      "nm": "Hermit Thrush",
+      "lvl": "herthr",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "houfin",
+      "nm": "House Finch",
+      "lvl": "houfin",
+      "birds": 6
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "houspa",
+      "nm": "House Sparrow",
+      "lvl": "houspa",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "houwre",
+      "nm": "House Wren",
+      "lvl": "houwre",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "moudov",
+      "nm": "Mourning Dove",
+      "lvl": "moudov",
+      "birds": 4
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "norcar",
+      "nm": "Northern Cardinal",
+      "lvl": "norcar",
+      "birds": 6
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "norfli",
+      "nm": "Northern Flicker",
+      "lvl": "norfli",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "normoc",
+      "nm": "Northern Mockingbird",
+      "lvl": "normoc",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "pilwoo",
+      "nm": "Pileated Woodpecker",
+      "lvl": "pilwoo",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "pinwar",
+      "nm": "Pine Warbler",
+      "lvl": "pinwar",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "purfin",
+      "nm": "Purple Finch",
+      "lvl": "purfin",
+      "birds": 3
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "rebnut",
+      "nm": "Red-breasted Nuthatch",
+      "lvl": "rebnut",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "rebwoo",
+      "nm": "Red-bellied Woodpecker",
+      "lvl": "rebwoo",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "rehwoo",
+      "nm": "Red-headed Woodpecker",
+      "lvl": "rehwoo",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "reshaw",
+      "nm": "Red-shouldered Hawk",
+      "lvl": "reshaw",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "rewbla",
+      "nm": "Red-winged Blackbird",
+      "lvl": "rewbla",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "ruckin",
+      "nm": "Ruby-crowned Kinglet",
+      "lvl": "ruckin",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "sonspa",
+      "nm": "Song Sparrow",
+      "lvl": "sonspa",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "tuftit",
+      "nm": "Tufted Titmouse",
+      "lvl": "tuftit",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "whbnut",
+      "nm": "White-breasted Nuthatch",
+      "lvl": "whbnut",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "whcspa",
+      "nm": "White-crowned Sparrow",
+      "lvl": "whcspa",
+      "birds": 1
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "yebsap",
+      "nm": "Yellow-bellied Sapsucker",
+      "lvl": "yebsap",
+      "birds": 2
+     },
+     {
+      "checklist_id": "S122069870",
+      "site_id": "L3162553",
+      "state_province": "US-NC",
+      "observation_date": "2022-11-07T00:00:00.000Z",
+      "code": "yerwar",
+      "nm": "Yellow-rumped Warbler",
+      "lvl": "yerwar",
+      "birds": 3
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

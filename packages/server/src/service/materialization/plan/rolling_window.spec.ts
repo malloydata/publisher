@@ -8,7 +8,7 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { nowComparison } from "../../malloy_text";
+import { nowComparison } from "../../core/malloy_text";
 import {
    applyDeltaScript,
    canonicalBoundValue,

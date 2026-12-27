@@ -18,5 +18,776 @@
   "note": "125923.83999999988 vs 125923.83999999988"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:18:53Z",
+  "goldenSha": "7cd1bb733814e80b",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { group_by: order_month is created_at.month; aggregate: revenue is total_sales; where: created_at.year = @2025; order_by: revenue desc; limit: 1 }",
+  "costUsd": 0.2635232,
+  "verdict": "confirmed",
+  "why": "December 2025 has the highest revenue at $125,923.84, about $15k ahead of November ($110,992.55), using the model's own revenue measure (total_sales, all statuses). The lead survives removing cancelled and returned lines and collapsing look-alike lines, and there is no fan-out, duplicate id, null date or null price.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: m is created_at.month, status; aggregate: n is count(), ids is count(id), s is sale_price.sum(), nullprice is count() { where: sale_price is null }, first is min(created_at), last is max(created_at); where: created_at >= @2024-12; order_by: m; limit: 199 }",
+    "shows": "By month and status, rows equal distinct ids and no price is null; the December 2025 statuses add up to 125,923.84, and its dates run from the 1st to the 31st.",
+    "rows": [
+     {
+      "m": "2024-12-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 100,
+      "ids": 100,
+      "s": 7709.0999999999985,
+      "nullprice": 0,
+      "first": "2024-12-01T00:00:00.000Z",
+      "last": "2024-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2024-12-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 155,
+      "ids": 155,
+      "s": 12474.81,
+      "nullprice": 0,
+      "first": "2024-12-01T00:00:00.000Z",
+      "last": "2024-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2024-12-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 750,
+      "ids": 750,
+      "s": 62171.050000000076,
+      "nullprice": 0,
+      "first": "2024-12-01T00:00:00.000Z",
+      "last": "2024-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2024-12-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 65,
+      "ids": 65,
+      "s": 5724.039999999997,
+      "nullprice": 0,
+      "first": "2024-12-01T00:00:00.000Z",
+      "last": "2024-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2024-12-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 52,
+      "ids": 52,
+      "s": 3948.85,
+      "nullprice": 0,
+      "first": "2024-12-01T00:00:00.000Z",
+      "last": "2024-12-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 469,
+      "ids": 469,
+      "s": 41471.87,
+      "nullprice": 0,
+      "first": "2025-01-01T00:00:00.000Z",
+      "last": "2025-01-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 54,
+      "ids": 54,
+      "s": 5032.599999999999,
+      "nullprice": 0,
+      "first": "2025-01-01T00:00:00.000Z",
+      "last": "2025-01-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 74,
+      "ids": 74,
+      "s": 6401.069999999998,
+      "nullprice": 0,
+      "first": "2025-01-04T00:00:00.000Z",
+      "last": "2025-01-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 26,
+      "ids": 26,
+      "s": 2103.6900000000005,
+      "nullprice": 0,
+      "first": "2025-01-03T00:00:00.000Z",
+      "last": "2025-01-26T00:00:00.000Z"
+     },
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 41,
+      "ids": 41,
+      "s": 4080.719999999999,
+      "nullprice": 0,
+      "first": "2025-01-01T00:00:00.000Z",
+      "last": "2025-01-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 455,
+      "ids": 455,
+      "s": 36885.92000000003,
+      "nullprice": 0,
+      "first": "2025-02-01T00:00:00.000Z",
+      "last": "2025-02-28T00:00:00.000Z"
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 33,
+      "ids": 33,
+      "s": 3201.019999999999,
+      "nullprice": 0,
+      "first": "2025-02-04T00:00:00.000Z",
+      "last": "2025-02-25T00:00:00.000Z"
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 35,
+      "ids": 35,
+      "s": 3142.209999999999,
+      "nullprice": 0,
+      "first": "2025-02-01T00:00:00.000Z",
+      "last": "2025-02-28T00:00:00.000Z"
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 24,
+      "ids": 24,
+      "s": 2500.35,
+      "nullprice": 0,
+      "first": "2025-02-01T00:00:00.000Z",
+      "last": "2025-02-27T00:00:00.000Z"
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 89,
+      "ids": 89,
+      "s": 6932.130000000001,
+      "nullprice": 0,
+      "first": "2025-02-01T00:00:00.000Z",
+      "last": "2025-02-28T00:00:00.000Z"
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 48,
+      "ids": 48,
+      "s": 4051.049999999999,
+      "nullprice": 0,
+      "first": "2025-03-02T00:00:00.000Z",
+      "last": "2025-03-28T00:00:00.000Z"
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 14,
+      "ids": 14,
+      "s": 1169.01,
+      "nullprice": 0,
+      "first": "2025-03-10T00:00:00.000Z",
+      "last": "2025-03-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 116,
+      "ids": 116,
+      "s": 8701.699999999995,
+      "nullprice": 0,
+      "first": "2025-03-03T00:00:00.000Z",
+      "last": "2025-03-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 48,
+      "ids": 48,
+      "s": 4131.879999999999,
+      "nullprice": 0,
+      "first": "2025-03-01T00:00:00.000Z",
+      "last": "2025-03-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 491,
+      "ids": 491,
+      "s": 39703.049999999996,
+      "nullprice": 0,
+      "first": "2025-03-01T00:00:00.000Z",
+      "last": "2025-03-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 55,
+      "ids": 55,
+      "s": 4407.23,
+      "nullprice": 0,
+      "first": "2025-04-02T00:00:00.000Z",
+      "last": "2025-04-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 556,
+      "ids": 556,
+      "s": 46980.020000000004,
+      "nullprice": 0,
+      "first": "2025-04-01T00:00:00.000Z",
+      "last": "2025-04-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 45,
+      "ids": 45,
+      "s": 3702.000000000001,
+      "nullprice": 0,
+      "first": "2025-04-02T00:00:00.000Z",
+      "last": "2025-04-27T00:00:00.000Z"
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 97,
+      "ids": 97,
+      "s": 8935.399999999998,
+      "nullprice": 0,
+      "first": "2025-04-01T00:00:00.000Z",
+      "last": "2025-04-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 38,
+      "ids": 38,
+      "s": 2963.6699999999996,
+      "nullprice": 0,
+      "first": "2025-04-03T00:00:00.000Z",
+      "last": "2025-04-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 56,
+      "ids": 56,
+      "s": 4383.079999999999,
+      "nullprice": 0,
+      "first": "2025-05-02T00:00:00.000Z",
+      "last": "2025-05-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 125,
+      "ids": 125,
+      "s": 9198.13,
+      "nullprice": 0,
+      "first": "2025-05-01T00:00:00.000Z",
+      "last": "2025-05-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 22,
+      "ids": 22,
+      "s": 2416.6299999999997,
+      "nullprice": 0,
+      "first": "2025-05-09T00:00:00.000Z",
+      "last": "2025-05-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 540,
+      "ids": 540,
+      "s": 46169.21,
+      "nullprice": 0,
+      "first": "2025-05-01T00:00:00.000Z",
+      "last": "2025-05-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 66,
+      "ids": 66,
+      "s": 5868.050000000001,
+      "nullprice": 0,
+      "first": "2025-05-03T00:00:00.000Z",
+      "last": "2025-05-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 25,
+      "ids": 25,
+      "s": 1721.6900000000005,
+      "nullprice": 0,
+      "first": "2025-06-01T00:00:00.000Z",
+      "last": "2025-06-25T00:00:00.000Z"
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 66,
+      "ids": 66,
+      "s": 5686.78,
+      "nullprice": 0,
+      "first": "2025-06-01T00:00:00.000Z",
+      "last": "2025-06-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 42,
+      "ids": 42,
+      "s": 3739.6900000000005,
+      "nullprice": 0,
+      "first": "2025-06-02T00:00:00.000Z",
+      "last": "2025-06-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 547,
+      "ids": 547,
+      "s": 44952.62999999997,
+      "nullprice": 0,
+      "first": "2025-06-01T00:00:00.000Z",
+      "last": "2025-06-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 142,
+      "ids": 142,
+      "s": 12326.369999999999,
+      "nullprice": 0,
+      "first": "2025-06-01T00:00:00.000Z",
+      "last": "2025-06-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 32,
+      "ids": 32,
+      "s": 2949.26,
+      "nullprice": 0,
+      "first": "2025-07-02T00:00:00.000Z",
+      "last": "2025-07-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 549,
+      "ids": 549,
+      "s": 47278.450000000004,
+      "nullprice": 0,
+      "first": "2025-07-01T00:00:00.000Z",
+      "last": "2025-07-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 83,
+      "ids": 83,
+      "s": 7297.87,
+      "nullprice": 0,
+      "first": "2025-07-01T00:00:00.000Z",
+      "last": "2025-07-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 38,
+      "ids": 38,
+      "s": 2564.2899999999995,
+      "nullprice": 0,
+      "first": "2025-07-03T00:00:00.000Z",
+      "last": "2025-07-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 142,
+      "ids": 142,
+      "s": 11946.81,
+      "nullprice": 0,
+      "first": "2025-07-01T00:00:00.000Z",
+      "last": "2025-07-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 625,
+      "ids": 625,
+      "s": 50003.460000000014,
+      "nullprice": 0,
+      "first": "2025-08-01T00:00:00.000Z",
+      "last": "2025-08-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 100,
+      "ids": 100,
+      "s": 8311.110000000002,
+      "nullprice": 0,
+      "first": "2025-08-01T00:00:00.000Z",
+      "last": "2025-08-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 52,
+      "ids": 52,
+      "s": 4508.08,
+      "nullprice": 0,
+      "first": "2025-08-02T00:00:00.000Z",
+      "last": "2025-08-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 36,
+      "ids": 36,
+      "s": 3079.409999999999,
+      "nullprice": 0,
+      "first": "2025-08-05T00:00:00.000Z",
+      "last": "2025-08-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 83,
+      "ids": 83,
+      "s": 7573.44,
+      "nullprice": 0,
+      "first": "2025-08-01T00:00:00.000Z",
+      "last": "2025-08-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 607,
+      "ids": 607,
+      "s": 50662.489999999954,
+      "nullprice": 0,
+      "first": "2025-09-01T00:00:00.000Z",
+      "last": "2025-09-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 66,
+      "ids": 66,
+      "s": 5755.8600000000015,
+      "nullprice": 0,
+      "first": "2025-09-01T00:00:00.000Z",
+      "last": "2025-09-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 143,
+      "ids": 143,
+      "s": 11901.729999999996,
+      "nullprice": 0,
+      "first": "2025-09-01T00:00:00.000Z",
+      "last": "2025-09-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 57,
+      "ids": 57,
+      "s": 4474.51,
+      "nullprice": 0,
+      "first": "2025-09-01T00:00:00.000Z",
+      "last": "2025-09-29T00:00:00.000Z"
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 40,
+      "ids": 40,
+      "s": 3696.7,
+      "nullprice": 0,
+      "first": "2025-09-01T00:00:00.000Z",
+      "last": "2025-09-28T00:00:00.000Z"
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "status": "Returned",
+      "n": 56,
+      "ids": 56,
+      "s": 4683.320000000001,
+      "nullprice": 0,
+      "first": "2025-10-01T00:00:00.000Z",
+      "last": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 45,
+      "ids": 45,
+      "s": 3595.24,
+      "nullprice": 0,
+      "first": "2025-10-02T00:00:00.000Z",
+      "last": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 115,
+      "ids": 115,
+      "s": 10329.959999999997,
+      "nullprice": 0,
+      "first": "2025-10-01T00:00:00.000Z",
+      "last": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 712,
+      "ids": 712,
+      "s": 55484.22000000006,
+      "nullprice": 0,
+      "first": "2025-10-01T00:00:00.000Z",
+      "last": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 84,
+      "ids": 84,
+      "s": 6885.7199999999975,
+      "nullprice": 0,
+      "first": "2025-10-03T00:00:00.000Z",
+      "last": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 348,
+      "ids": 348,
+      "s": 28085.700000000023,
+      "nullprice": 0,
+      "first": "2025-11-01T00:00:00.000Z",
+      "last": "2025-11-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 81,
+      "ids": 81,
+      "s": 6522.75,
+      "nullprice": 0,
+      "first": "2025-11-04T00:00:00.000Z",
+      "last": "2025-11-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 468,
+      "ids": 468,
+      "s": 38067.61000000004,
+      "nullprice": 0,
+      "first": "2025-11-01T00:00:00.000Z",
+      "last": "2025-11-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 469,
+      "ids": 469,
+      "s": 38316.49000000001,
+      "nullprice": 0,
+      "first": "2025-11-01T00:00:00.000Z",
+      "last": "2025-11-30T00:00:00.000Z"
+     },
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "status": "Complete",
+      "n": 482,
+      "ids": 482,
+      "s": 37970.14999999999,
+      "nullprice": 0,
+      "first": "2025-12-01T00:00:00.000Z",
+      "last": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "status": "Cancelled",
+      "n": 68,
+      "ids": 68,
+      "s": 5749.33,
+      "nullprice": 0,
+      "first": "2025-12-03T00:00:00.000Z",
+      "last": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "status": "Processing",
+      "n": 536,
+      "ids": 536,
+      "s": 42864.62000000001,
+      "nullprice": 0,
+      "first": "2025-12-01T00:00:00.000Z",
+      "last": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "status": "Shipped",
+      "n": 462,
+      "ids": 462,
+      "s": 39339.73999999998,
+      "nullprice": 0,
+      "first": "2025-12-01T00:00:00.000Z",
+      "last": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id, product_id, customer_id, sale_price, created_at, status; aggregate: n is count(); where: created_at >= @2025-11 and created_at < @2026 } -> { group_by: m is created_at.month; aggregate: line_groups is count(), line_rows is n.sum(), repeated_groups is count() { where: n > 1 }, deduped_revenue is sale_price.sum(), max_price is sale_price.max(), min_price is sale_price.min() }",
+    "shows": "Only 5 December and 2 November groups of otherwise identical lines repeat, and collapsing them still leaves December ahead, 125,672.52 to 110,889.03.",
+    "rows": [
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "line_groups": 1543,
+      "line_rows": 1548,
+      "repeated_groups": 5,
+      "deduped_revenue": 125672.52000000002,
+      "max_price": 298.07,
+      "min_price": 12.63
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "line_groups": 1364,
+      "line_rows": 1366,
+      "repeated_groups": 2,
+      "deduped_revenue": 110889.0300000001,
+      "max_price": 298.07,
+      "min_price": 11.96
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: m is created_at.month; aggregate: all_revenue is sale_price.sum(), kept_revenue is sale_price.sum() { where: status != \"Cancelled\" and status != \"Returned\" }, n is count(); where: created_at >= @2025 and created_at < @2026; order_by: all_revenue desc }",
+    "shows": "All 12 months of 2025 are present and December ranks first both on all revenue (125,923.84) and without cancelled and returned lines (120,174.51 against 104,469.80 for November).",
+    "rows": [
+     {
+      "m": "2025-12-01T00:00:00.000Z",
+      "all_revenue": 125923.83999999988,
+      "kept_revenue": 120174.50999999988,
+      "n": 1548
+     },
+     {
+      "m": "2025-11-01T00:00:00.000Z",
+      "all_revenue": 110992.55000000002,
+      "kept_revenue": 104469.80000000005,
+      "n": 1366
+     },
+     {
+      "m": "2025-10-01T00:00:00.000Z",
+      "all_revenue": 80978.45999999998,
+      "kept_revenue": 72699.9,
+      "n": 1012
+     },
+     {
+      "m": "2025-09-01T00:00:00.000Z",
+      "all_revenue": 76491.29000000002,
+      "kept_revenue": 68320.08,
+      "n": 913
+     },
+     {
+      "m": "2025-08-01T00:00:00.000Z",
+      "all_revenue": 73475.50000000004,
+      "kept_revenue": 65888.01000000001,
+      "n": 896
+     },
+     {
+      "m": "2025-07-01T00:00:00.000Z",
+      "all_revenue": 72036.68000000012,
+      "kept_revenue": 66523.13000000003,
+      "n": 844
+     },
+     {
+      "m": "2025-06-01T00:00:00.000Z",
+      "all_revenue": 68427.15999999995,
+      "kept_revenue": 62965.77999999993,
+      "n": 822
+     },
+     {
+      "m": "2025-05-01T00:00:00.000Z",
+      "all_revenue": 68035.10000000006,
+      "kept_revenue": 61235.39000000003,
+      "n": 809
+     },
+     {
+      "m": "2025-04-01T00:00:00.000Z",
+      "all_revenue": 66988.3200000001,
+      "kept_revenue": 59617.42000000011,
+      "n": 791
+     },
+     {
+      "m": "2025-01-01T00:00:00.000Z",
+      "all_revenue": 59089.94999999997,
+      "kept_revenue": 52905.54000000001,
+      "n": 664
+     },
+     {
+      "m": "2025-03-01T00:00:00.000Z",
+      "all_revenue": 57756.689999999995,
+      "kept_revenue": 52455.79999999998,
+      "n": 717
+     },
+     {
+      "m": "2025-02-01T00:00:00.000Z",
+      "all_revenue": 52661.630000000056,
+      "kept_revenue": 46960.260000000024,
+      "n": 636
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { aggregate: n is count(), ids is count(id), null_dates is count() { where: created_at is null }, null_price is count() { where: sale_price is null }, first is min(created_at), last is max(created_at) }",
+    "shows": "The table has 25,356 rows and 25,356 distinct ids, with no null dates or prices, covering 2023-01-01 to 2025-12-31.",
+    "rows": [
+     {
+      "n": 25356,
+      "ids": 25356,
+      "null_dates": 0,
+      "null_price": 0,
+      "first": "2023-01-01T00:00:00.000Z",
+      "last": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

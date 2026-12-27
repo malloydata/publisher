@@ -19,7 +19,7 @@ import {
    StoreUnrecoverableError,
 } from "./errors";
 import { classifyToolError } from "./mcp/handler_utils";
-import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
+import { abandonedDuckDBInstanceCount } from "./service/duckdb/duckdb_hard_close";
 import { resetInstrumentsForTesting } from "./telemetry";
 import { holdDownConnection } from "./test_helpers/held_down_connection";
 import {
@@ -46,7 +46,7 @@ describe("DuckDB instance metrics", () => {
          fs.mkdtempSync(path.join(os.tmpdir(), "duckdb-metrics-")),
       );
       try {
-         // A catalog attached when the instance dies: DuckDB never frees it.
+         // A handle that fails to disconnect: its dead instance is kept.
          const held = await holdDownConnection(dir, "lake", {
             owner: "environment",
             root: dir,
@@ -61,7 +61,7 @@ describe("DuckDB instance metrics", () => {
             expect(
                await harness.collectCounter(
                   "publisher_duckdb_instance_abandons_total",
-                  { cause: "catalog" },
+                  { cause: "failed_disconnect" },
                ),
             ).toBe(1);
             expect(

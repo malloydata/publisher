@@ -359,7 +359,7 @@ source: order_facts is orders_raw -> {
 });
 
 /**
- * Decision 3: a connection-rooted `#@ persist` source re-roots with its own
+ * Decision 3: a connection-rooted `#(materialize)` source re-roots with its own
  * extend run applied again over the table. A `where:` there that reads a
  * given must answer each caller as live does, whatever the build applied.
  */

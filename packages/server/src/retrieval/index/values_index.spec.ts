@@ -7,7 +7,9 @@ import {
    DuckDBInstanceUnrecoverableError,
    QueryTimeoutError,
    ServiceUnavailableError,
+   SourceRefusedError,
 } from "../../errors";
+import type { LoadFinding } from "../../service/inputs/binding_check";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
@@ -217,6 +219,32 @@ describe("value index build", () => {
    });
 });
 
+describe("value index build over a refused source", () => {
+   const refusedWith = async (code: string) =>
+      (
+         await buildValueIndex({
+            catalog: fixture.catalog,
+            parts: noParts,
+            cap: 100,
+            read: read(async (req) => {
+               throw new SourceRefusedError(req.source, {
+                  code,
+                  why: "",
+               } as LoadFinding);
+            }),
+         })
+      ).report;
+
+   it("reads again a source whose input is not checked yet, and not one its check refused", async () => {
+      const held = await refusedWith("load-check-incomplete");
+      expect(held.skipped).toEqual([]);
+      expect(held.failed.map((f) => f.dimension)).toEqual([CITY, ARRIVES]);
+      const refused = await refusedWith("load-type-field-mismatch");
+      expect(refused.failed).toEqual([]);
+      expect(refused.skipped.map((f) => f.dimension)).toEqual([CITY, ARRIVES]);
+   });
+});
+
 describe("value index build with a DuckDB instance being replaced", () => {
    it("names a replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
       const refusing: IndexValueFetcher = async () => {
@@ -405,8 +433,13 @@ describe("value index build with stored reads", () => {
          clock += 100;
          return { values: [], truncated: false };
       };
+      // The build's clock is this one alone, frozen between reads: real time
+      // spent around the reads (the store's own queries) would otherwise
+      // count against the budget, and a slow host spends it before the
+      // second read.
       const realNow = Date.now;
-      Date.now = () => realNow() + clock;
+      const start = realNow();
+      Date.now = () => start + clock;
       try {
          asked.length = 0;
          const first = await build(db, slow, {

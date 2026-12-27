@@ -287,10 +287,10 @@ describe("R4: rollup gaps closed (opportunity 13)", () => {
 
       it("governs the routed answer on the author's source, as live", async () => {
          const { unrecordedAudit } = await import(
-            "../../../src/service/access_record"
+            "../../../src/service/governance/access_record"
          );
          const { QueryPrivileges } = await import(
-            "../../../src/service/model_query_request"
+            "../../../src/service/query/model_query_request"
          );
          const governed = async (givens: Record<string, string>) => {
             const audit = unrecordedAudit();

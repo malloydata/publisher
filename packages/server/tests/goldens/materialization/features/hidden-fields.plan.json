@@ -300,6 +300,7 @@
     "refusedSources": {},
     "sources": {
       "orders@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders"
         },
@@ -364,7 +365,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6",
+        "sourceEntityId": "26b5d87479f6c2f5fd13e2765525f7fa8a1c02e19ed24a8e58dc1980ef525497",
         "sourceID": "orders@<pkg>/m.malloy",
         "sql": "sha256:cc419a75aa319b9e",
         "upstreamSchemas": [
@@ -414,6 +415,7 @@
         ]
       },
       "wide@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "wide"
         },
@@ -470,7 +472,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "096ef4223a870d93cbadb8d536e5ec94269c97c6aef6b62e8b89622774d48605",
+        "sourceEntityId": "5b3443bc163ff5ff6a79ec0c5053fa09f0f9504af9c522ae51e717844101cd17",
         "sourceID": "wide@<pkg>/m.malloy",
         "sql": "sha256:639f45767a268523",
         "upstreamSchemas": [

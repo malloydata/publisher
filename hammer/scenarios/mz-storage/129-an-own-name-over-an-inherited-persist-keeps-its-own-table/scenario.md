@@ -9,14 +9,11 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An extension that writes its own `#@ name=` keeps its own table
+# An extension that writes its own `#(materialize) name=` keeps its own table
 
-`#@ name=x` without the word `persist` is a key that changes the table, so an
-extension that writes it under an inherited `#@ persist` is its own, and keeps
-its own table under its own name. An extension that writes nothing of its own
-has no table: it reads its base's. That extension (`a_daily`) sorts before its
-base, so v1 named the shared table after it; a run keeps the name its manifest
-entry records.
+An extension that writes its own `#(materialize) name=x` over a stored base is
+its own table, under its own name. An extension that writes nothing of its own
+has no table: it reads its base's, whatever its name sorts before.
 
 ## Publisher
 
@@ -35,7 +32,7 @@ entry records.
 
 source: orders is orders_pg.table('public.onx_orders')
 
-#@ persist
+#(materialize)
 source: z_daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -45,7 +42,7 @@ source: a_daily is z_daily extend {
   dimension: big is total > 100
 }
 
-#@ name="onx_named"
+#(materialize) name="onx_named"
 source: named is z_daily extend {
   dimension: doubled is total * 2
 }

@@ -9,20 +9,26 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import {
+   makeBuildPlan,
+   makePlanOutcome,
+   okWorkerPlan,
+} from "../../test_helpers/materialization_test_fixtures";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { PackageMaterialization } from "./package_materialization";
 import {
    plannedExtractGenerationBound,
    type ExtractManifestEntry,
-} from "../extracts/extract_binding";
+} from "./domain/extract_resolution";
 
 function facade(
    surface?: { modelPath: string; names: string[] }[],
+   metadata: Record<string, unknown> = {},
 ): PackageMaterialization {
    return new PackageMaterialization({
       packageName: () => "pkg",
       versionId: () => undefined,
-      metadata: () => ({}) as never,
+      metadata: () => metadata as never,
       models: () => new Map(),
       modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
       packagePath: () => "/pkg",
@@ -34,6 +40,7 @@ function facade(
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
 }
@@ -70,7 +77,7 @@ const extract = (name: string, refused?: boolean): PlannedExtract =>
 describe("an extract refused at load, on the package's warnings", () => {
    it("R3-C-03: warns extract-refused for each refused extract, and none for one that is not", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -82,6 +89,7 @@ describe("an extract refused at load, on the package's warnings", () => {
             subject: "geo_extract",
             code: "extract-refused",
             reason: "extract_type_unmapped",
+            neverLive: true,
             severity: "warn",
             message:
                'a.malloy:4: [extract-refused] geo_extract (into="lake.geo") is refused at load: extract-type-unmapped: geo_extract.geo is GEOGRAPHY on bq; no DuckDB type holds it exactly',
@@ -90,10 +98,74 @@ describe("an extract refused at load, on the package's warnings", () => {
    });
 });
 
+describe("an extract over a stored table no run can build", () => {
+   const warned = async (
+      upstreams: { sourceID: string; origin: string }[],
+      unbuildable: string[],
+   ) => {
+      const sources = Object.fromEntries(
+         upstreams.map(({ sourceID, origin }) => [
+            sourceID,
+            {
+               name: sourceID.split("@")[0],
+               sourceID,
+               sourceEntityId: `${sourceID}_address`,
+               modelPath: "a.malloy",
+               origin,
+               ...(origin === "rollup"
+                  ? { preaggregate: { baseSourceName: "g" } }
+                  : {}),
+            },
+         ]),
+      );
+      const m = facade();
+      await m.plan.load(
+         okWorkerPlan(
+            makePlanOutcome({
+               plan: makeBuildPlan({ sources: sources as never }),
+               annotationFindings: unbuildable.map((plannedSourceID) => ({
+                  code: "materialize-not-built",
+                  message: "No schema.",
+                  plannedSourceID,
+               })) as never,
+            }),
+         ),
+      );
+      await m.plan.refreshExtractPlan(async () => [
+         {
+            ...extract("orders"),
+            queryExpression: "g -> { group_by: id }",
+            reads: [
+               { name: "g", modelPath: "a.malloy", text: "source: g is x" },
+            ],
+         } as PlannedExtract,
+         extract("other"),
+      ]);
+      return m.annotationFindingWarnings().map((w) => w.message);
+   };
+   const NAMED =
+      'No schema. Nor can a run build an extract that reads its table: orders_extract (into="lake.orders").';
+
+   it("is named in that table's warning", async () => {
+      const g = { sourceID: "g@a.malloy", origin: "materialize" };
+      expect(await warned([g], [g.sourceID])).toEqual([NAMED]);
+   });
+
+   it("is named for a rollup only when no rollup of the base can be built", async () => {
+      const r1 = { sourceID: "r1@a.malloy", origin: "rollup" };
+      const r2 = { sourceID: "r2@a.malloy", origin: "rollup" };
+      expect(await warned([r1, r2], [r1.sourceID])).toEqual(["No schema."]);
+      expect(await warned([r1, r2], [r1.sourceID, r2.sourceID])).toEqual([
+         NAMED,
+         NAMED,
+      ]);
+   });
+});
+
 describe("a package whose only stored sources are extracts", () => {
    const planned = async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -123,7 +195,7 @@ describe("a package whose only stored sources are extracts", () => {
             state: "awaiting_build",
             serves: "after_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
          {
             name: "geo_extract",
@@ -153,7 +225,7 @@ describe("a package whose only stored sources are extracts", () => {
             tier: "extract",
             verdict: "awaiting_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
       ]);
    });
@@ -161,7 +233,7 @@ describe("a package whose only stored sources are extracts", () => {
    it("M-15: reads an extract as bound only when its readers accept the generation bound now: one with no snapshot, or past its freshness.max, awaits its build", async () => {
       const m = facade();
       const destination = { name: "lake_dest", schema: "extracts" };
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
          { ...extract("items"), destination },
          // Bound, but past its freshness.max: its readers answer EXTRACT_EXPIRED.
@@ -171,10 +243,10 @@ describe("a package whose only stored sources are extracts", () => {
          physicalTableName: `${name}__x0123456789abcdef__g1`,
          destination: "lake_dest",
          dataAsOf: "2026-12-01T00:00:00Z",
+         generation: 1,
          extract: {
             target: `lake.${name}`,
             address: `${name}__x0123456789abcdef`,
-            generation: 1,
             ...(snapshot !== undefined ? { snapshot } : {}),
          },
       });
@@ -212,7 +284,7 @@ describe("a package whose only stored sources are extracts", () => {
       // Each generation is a day old.
       const now = Date.now();
       const dayAgo = new Date(now - 86_400_000).toISOString();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          // A one-hour window and no max: its bound is two hours.
          {
             ...extract("windowed"),
@@ -235,10 +307,10 @@ describe("a package whose only stored sources are extracts", () => {
          destination: "lake_dest",
          dataAsOf: dayAgo,
          ...(hostMax !== undefined ? { freshnessMaxSeconds: hostMax } : {}),
+         generation: 1,
          extract: {
             target: `lake.${name}`,
             address: `${name}__x0123456789abcdef`,
-            generation: 1,
             snapshot: 1,
          },
       });
@@ -307,10 +379,10 @@ describe("an extract's recorded build failure", () => {
       physicalTableName: `orders__x0123456789abcdef__g${g}`,
       destination: "lake_dest",
       dataAsOf: "2026-12-01T00:00:00Z",
+      generation: g,
       extract: {
          target: "lake.orders",
          address: "orders__x0123456789abcdef",
-         generation: g,
          snapshot: g,
       },
    });
@@ -327,7 +399,7 @@ describe("an extract's recorded build failure", () => {
 
    it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       bind(m, generation(1));
@@ -346,7 +418,7 @@ describe("an extract's recorded build failure", () => {
 
    it("is forgotten once a first generation is bound after a build with none failed", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       m.noteRunOutcome([], {
@@ -359,7 +431,7 @@ describe("an extract's recorded build failure", () => {
 
    it("stands when a manifest also holds an older address's entry, which its readers refuse as a whole", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       bind(m, generation(1));
@@ -385,7 +457,7 @@ describe("an extract's recorded build failure", () => {
 
    it("stands when a bind goes back to an older generation than the one bound when it failed", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       bind(m, generation(2));
@@ -402,7 +474,7 @@ describe("an extract-refused warning's message", () => {
    it("names no place the server keeps files: the package's own package-relative, any other path hidden", async () => {
       const m = facade();
       const planned = extract("geo", true);
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          {
             ...planned,
             refusal: {
@@ -422,7 +494,7 @@ describe("an extract-refused warning's message", () => {
 describe("an extract on a curated surface", () => {
    it("names a view extract on /status when its source is exported", async () => {
       const m = facade([{ modelPath: "a.malloy", names: ["orders"] }]);
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          {
             ...extract("ov"),
             queryName: "orders.v",
@@ -442,7 +514,7 @@ describe("an extract on a curated surface", () => {
 describe("one plan, one status (materialization-architecture divergences 1 and 7)", () => {
    it("the one build plan holds every kind; the stored form, an explicit skip, holds none of the extracts", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -466,7 +538,7 @@ describe("one plan, one status (materialization-architecture divergences 1 and 7
 
    it("the live serveVerdicts has a row for each extract its load did not refuse, as the preview and the summary do", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -479,5 +551,72 @@ describe("one plan, one status (materialization-architecture divergences 1 and 7
       expect(
          m.materializationSummary(undefined, live)?.items.map((i) => i.name),
       ).toEqual(["orders_extract", "geo_extract"]);
+   });
+});
+
+describe("an extract's freshness.max under the package schedule", () => {
+   it("warns freshness-max-below-schedule-gap as a stored table's does, once the extracts are planned", async () => {
+      const m = facade(undefined, {
+         materialization: { scope: "version", schedule: "0 0 * * 0" },
+      });
+      const gaps = () =>
+         m
+            .freshnessCheckFindings()
+            .filter((f) => f.code === "freshness-max-below-schedule-gap");
+      // Not planned yet: nothing to check.
+      expect(gaps()).toEqual([]);
+      await m.plan.refreshExtractPlan(async () => [
+         { ...extract("orders"), freshnessMaxSeconds: 86_400 },
+      ]);
+      // A 1d max under a weekly schedule: the extract expires between runs.
+      const [finding] = gaps();
+      expect(finding?.subject).toBe("orders_extract");
+      expect(finding?.message).toContain('freshness.max="1d"');
+      expect(finding?.message).toContain("1w");
+   });
+});
+
+describe("a policy PATCH judges an extract's own freshness.max under the window it proposes", () => {
+   // #2785: the extract scan holds a freshness.max to the package default
+   // window from publisher.json on disk, and a PATCH does not re-run it.
+   const takesPackageWindow = (name: string): PlannedExtract =>
+      ({
+         ...extract(name),
+         freshnessWindow: "1h",
+         freshnessWindowSeconds: 3600,
+         freshnessMaxSeconds: 3 * 3600,
+         packageWindowMax: {
+            subject: `#(extract) on ${name}_extract`,
+            max: "3h",
+         },
+      }) as PlannedExtract;
+   const ownWindow = (name: string): PlannedExtract =>
+      ({
+         ...extract(name),
+         freshnessWindow: "2h",
+         freshnessWindowSeconds: 2 * 3600,
+         freshnessMaxSeconds: 3 * 3600,
+      }) as PlannedExtract;
+
+   it("refuses a package window raised above an extract's max, and not one whose own window holds", async () => {
+      const metadata = {
+         materialization: { freshness: { window: "1h" } },
+      };
+      const m = facade(undefined, metadata);
+      await m.plan.refreshExtractPlan(async () => [
+         takesPackageWindow("orders"),
+         ownWindow("geo"),
+      ]);
+      expect(m.formatFreshnessGateText()).toBe("");
+      // The PATCH's metadata, which the plan was not derived under.
+      metadata.materialization = { freshness: { window: "6h" } };
+      expect(m.formatFreshnessGateText().split("\n")).toEqual([
+         'a.malloy: #(extract) on orders_extract: freshness.max="3h" is shorter than the package default window (freshness.window="6h") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least 6h. [freshness-max-below-window]',
+      ]);
+      // A window at or under the max, or none, is accepted.
+      metadata.materialization = { freshness: { window: "3h" } };
+      expect(m.formatFreshnessGateText()).toBe("");
+      metadata.materialization = {} as never;
+      expect(m.formatFreshnessGateText()).toBe("");
    });
 });

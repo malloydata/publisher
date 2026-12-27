@@ -46,9 +46,7 @@ async function facade() {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
-      okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })),
-   );
+   await m.plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
    return { m, reads };
 }
 
@@ -71,7 +69,7 @@ describe("the bind's reads under simulation", () => {
    it("answer each simulated table's prediction, and read nothing", async () => {
       const { m, reads } = await facade();
       m.applySimulation(build());
-      const observed = await m.readDatabaseColumns(database());
+      const observed = await m.binding.readDatabaseColumns(database());
       expect(observed.get(ADDRESS)).toBe(OBSERVED);
       // An address the simulated build did not predict answers live.
       expect(observed.get("other")).toEqual({ unread: "not_found" });
@@ -80,7 +78,7 @@ describe("the bind's reads under simulation", () => {
 
    it("read the warehouse as before when simulation does not serve the package", async () => {
       const { m, reads } = await facade();
-      const observed = await m.readDatabaseColumns(database());
+      const observed = await m.binding.readDatabaseColumns(database());
       expect(observed.get(ADDRESS)).toMatchObject({
          unread: expect.any(String),
       });
@@ -91,9 +89,9 @@ describe("the bind's reads under simulation", () => {
 describe("the package's mode", () => {
    it("is simulated on the snapshot every query pins, once applied", async () => {
       const { m } = await facade();
-      expect(m.snapshot().mode).toBe("local");
+      expect(m.binding.snapshot().mode).toBe("local");
       m.applySimulation(build());
-      expect(m.snapshot().mode).toBe("simulated");
+      expect(m.binding.snapshot().mode).toBe("simulated");
       expect(m.materializationMode()).toBe("simulated");
       expect(m.simulatedBuild()?.builtAt).toBe("2026-11-29T00:00:00.000Z");
    });

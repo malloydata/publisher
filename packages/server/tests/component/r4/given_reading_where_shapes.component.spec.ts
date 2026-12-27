@@ -18,8 +18,7 @@
  *   declares: the served copy keeps only the source's own declaration, so it
  *   could not re-apply either at read.
  * - live: built, but the served copy does not re-root it, so every query is
- *   answered live. (A v1 `#@ persist` that inherits its term from a base used
- *   to be this; it is now refused, `inherited_where_with_given`.)
+ *   answered live.
  *
  * A query-shaped source over a scoped base is refused by the eligibility gate
  * (`reads_given`). A zone-dependent dimension a base declares is
@@ -154,16 +153,16 @@ source: vs_own_query is ev_vs_own_query -> { group_by: id, org, amt } extend {
 }
 
 ${root("vs_parent")}
-#@ persist name="vs_parent"
+#(materialize) name="vs_parent"
 source: vs_parent is ev_vs_parent extend {
   where: org = $ORG
   measure: total is amt.sum()
 }
 
-// Declares no #@ persist: inherits vs_parent's, and its table.
+// Declares no #(materialize): inherits vs_parent's, and its table.
 source: vs_inherits is vs_parent extend { dimension: amt2 is amt * 2 }
 
-#@ persist name="vs_child"
+#(materialize) name="vs_child"
 source: vs_child is vs_parent extend { dimension: amt3 is amt * 3 }
 
 #(materialize) name="vs_join"
@@ -329,23 +328,25 @@ const CASES: ShapeCase[] = [
       path: { kind: "refused_source", reason: "inherited_where_with_given" },
    },
    {
-      name: "v1 #@ persist, a parent that writes its own term",
+      name: "#(materialize) name=, a parent that writes its own term",
       model: "v1.malloy",
       source: "vs_parent",
       path: { kind: "simple" },
    },
    {
-      name: "v1 #@ persist, an extension that inherits its parent's #@ persist (and table)",
+      name: "#(materialize) name=, an extension that inherits its parent's #(materialize) (and table)",
       model: "v1.malloy",
       source: "vs_inherits",
       path: { kind: "inherits_annotation" },
       fromTable: true,
    },
    {
-      name: "v1 #@ persist, an extension with its own #@ persist over a parent that writes the term",
+      name: "#(materialize) name=, an extension with its own #(materialize) over a parent that writes the term",
       model: "v1.malloy",
       source: "vs_child",
-      path: { kind: "refused_source", reason: "inherited_where_with_given" },
+      // Built over its parent's table or not at all: the parent's term reads
+      // a given, so no one table serves every caller.
+      path: { kind: "refused_source", reason: "upstream_table_unusable" },
       fromTable: true,
    },
    {
@@ -510,9 +511,9 @@ describe("given-reading where: by where it is written, through a real package", 
  * the source a query runs on (not in the query) must still decline a table
  * that stores a zone-dependent dimension, which the served copy computed in
  * the build's zone. A current-time dimension a base declares refuses the
- * source. A v1 table read through a chain of unannotated extensions (one
- * adding the given-reading `where:`), in its file or another, and a
- * multi-source `#@ persist` statement, answer as live for each caller.
+ * source. A table read through a chain of unannotated extensions (one adding
+ * the given-reading `where:`), in its file or another, and a multi-source
+ * `#(materialize)` statement, answer as live for each caller.
  */
 const reviewFiles: Record<string, string> = {
    "data/ev.csv":
@@ -526,7 +527,7 @@ source: pbmid is pb extend { where: org = $ORG }
 source: pbchild is pbmid extend { dimension: a2 is amt * 2 }
 
 ${root("ms")}
-#@ persist
+#(materialize)
 source:
   ms1 is ev_ms extend { where: org = $ORG }
   ms2 is ms1 extend { dimension: a3 is amt * 3 }
@@ -601,7 +602,7 @@ const REVIEW: {
          ["v1a.malloy", "ms2"],
       ] as const
    ).map(([model, source]) => ({
-      name: `v1, read through unannotated extensions: ${source}`,
+      name: `read through unannotated extensions: ${source}`,
       model,
       query: `run: ${source} -> ${AGG}`,
       fromTable: true,

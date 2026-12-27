@@ -80,6 +80,7 @@
     "refusedSources": {},
     "sources": {
       "spaced@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "spaced"
         },
@@ -102,7 +103,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44",
+        "sourceEntityId": "dfd0ba7efad88cd3a163974a41ac57a32b9a764728d569618686eeceef97e8f9",
         "sourceID": "spaced@<pkg>/m.malloy",
         "sql": "sha256:fd9af7539496e7df"
       }

@@ -12,7 +12,7 @@
  * named reason (`not_rerooted`).
  */
 
-import { sourceIDNamed } from "../source_identity";
+import { sourceIDNamed } from "../core/source_identity";
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";
@@ -21,9 +21,10 @@ import {
    recordServeVerdictsDuration,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
-import type { Model } from "../model";
-import { collectEntryPointGates } from "../gate_classification";
-import { structsReachedFrom } from "../governance/ir/source_graph";
+import type { Model } from "../package/model";
+import type { Version } from "../../storage/DatabaseInterface";
+import { collectEntryPointGates } from "../governance/gate_classification";
+import { structsReachedFrom } from "../model/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";
 import { pin, type Snapshot } from "./domain/binding";
@@ -55,7 +56,10 @@ import type { ServedCopyProblem } from "./serve/served_copy_types";
 import { byActionability } from "./domain/source_decline";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
-import { ownLevelNotes, type AnnotationsDef } from "../annotations";
+import {
+   ownLevelNotes,
+   type AnnotationsDef,
+} from "../core/annotations/annotations";
 import { materializeNotes } from "./plan/declaration";
 
 /** Whether a compiled source's own statement carries `#(materialize)` or its `#@ persist` synonym. */
@@ -83,6 +87,24 @@ export interface DeploymentFacts {
     * destination or connection names was found recording at its last attach.
     */
    dataInliningLimit?(name: string): number | undefined;
+   /**
+    * The package's version rows as this server last read them (archived
+    * ones included), or undefined when it holds none: which version's
+    * package-scoped schedule the scheduler arms.
+    */
+   versionsOf?(packageName: string): readonly Version[] | undefined;
+   /**
+    * The package's `latest` as this server last read it: null when it has
+    * none, undefined when not read.
+    */
+   latestOf?(packageName: string): string | null | undefined;
+   /**
+    * Where a plan re-derived in the background is installed: a wrapper for
+    * {@link PlanLifecycle.refresh}'s `install`, made when the refresh is
+    * asked for, that installs under the package's lock and only while no
+    * connection edit has landed since. Absent: installed as derived.
+    */
+   planInstaller?(): (apply: () => void) => Promise<boolean>;
 }
 
 /** What the verdicts read of the facade that holds them. */
@@ -873,7 +895,8 @@ interface CompiledServedCopy {
  * table it shares (an extension inheriting `#@ persist`, one content
  * address); an extension with a table of its own read through its base does
  * not read that table. Every model that holds it (its compiled model
- * declares or imports it, or a warning names it) and does not read it is
+ * declares or imports it, a warning names it, or its copy re-roots it and
+ * declines it for a gate) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
  * (its own, and its whole copy's), most actionable first, then
  * `inherited_gate` whenever the copy re-roots it, or reads it through a
@@ -909,8 +932,11 @@ export function servedCopyOutcomeOf(
          continue;
       }
       const own = copy.problems.filter((p) => p.sourceID === sourceID);
+      // A source the copy re-roots and declines for its gate is held, named
+      // or not (an import of an import, held only as a named source's base).
       const holds =
          own.length > 0 ||
+         gateDeclined ||
          SourceMap.of(copy.modelDef).node(sourceID) !== undefined;
       if (!holds) continue;
       const whole = copy.problems.filter((p) => p.sourceID === undefined);

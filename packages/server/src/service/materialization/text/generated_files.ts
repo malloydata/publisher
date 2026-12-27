@@ -49,7 +49,7 @@ import {
    type Omission,
    type OmittedSourceReason,
 } from "../domain/omitted_sources";
-import { keyedOverlay, overlayKey } from "../../overlay_key";
+import { keyedOverlay, overlayKey } from "../../core/overlay_key";
 import { persistBlankedFiles } from "./persist_blanking";
 
 /**

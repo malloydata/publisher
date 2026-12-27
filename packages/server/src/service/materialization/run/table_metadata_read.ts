@@ -37,6 +37,7 @@
  * a refused path {@link BadRequestError}; only an error's code is logged.
  */
 
+import { inMetadataLane } from "../../sessions/scope";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
@@ -46,13 +47,16 @@ import {
    bigqueryRelationKind,
    bigqueryTableGet,
    type BigQueryTableResource,
-} from "../../bigquery_table_get";
-import { connectionConfigOf, connectionTypeOf } from "../../connection_type";
+} from "../../connections/bigquery_table_get";
+import {
+   connectionConfigOf,
+   connectionTypeOf,
+} from "../../connections/connection_type";
 import {
    refusedOnLockedInstance,
    runAsInternalStatement,
-} from "../../duckdb_lockdown";
-import { TablePath } from "../../quoting";
+} from "../../duckdb/duckdb_lockdown";
+import { TablePath } from "../../core/quoting";
 import {
    type BigQueryFieldPath,
    bigqueryColumnCollation,
@@ -66,11 +70,11 @@ import {
    type RelationKind,
    relationKindWords,
    TOO_MANY_FIELD_PATHS,
-} from "../../dialects/types";
+} from "../../connections/types/types";
 import { readsCollationsPerDataset } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
-import { DUCKLAKE } from "../../dialects/ducklake";
+import { DUCKLAKE } from "../../connections/types/ducklake";
 import { readDuckLakeTableStats } from "./ducklake_table_stats";
 import { dialectReadsCollations } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
@@ -598,11 +602,15 @@ async function catalogRows(
    sql: string,
    signal?: AbortSignal,
 ): Promise<Row[]> {
-   const result = await runAsInternalStatement(sql, () =>
-      connection.runSQL(sql, {
-         ...(signal ? { abortSignal: signal } : {}),
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-      }),
+   // A read of committed tables: on the connection's catalog connection,
+   // never a query or build session (docs/database-sessions.md §4).
+   const result = await inMetadataLane("table-stats", () =>
+      runAsInternalStatement(sql, () =>
+         connection.runSQL(sql, {
+            ...(signal ? { abortSignal: signal } : {}),
+            rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         }),
+      ),
    );
    return (result.rows ?? []) as Row[];
 }

@@ -13,16 +13,13 @@
  * it is.
  */
 
-import { randomUUID } from "node:crypto";
 import os from "node:os";
+import { PROCESS_BOOT_ID } from "../../boot_id";
 
 /** How often an in-process run renews its lease. */
 export const LEASE_RENEW_INTERVAL_MS = 30_000;
 /** How long a renewal keeps a lease valid. */
 export const LEASE_VALIDITY_MS = 120_000;
-
-/** One id per process lifetime: a restart is another boot even when the pid repeats (a container's is always 1). */
-const PROCESS_BOOT_ID = randomUUID();
 
 export interface RunLeasePolicy {
    hostname: string;
@@ -69,7 +66,8 @@ export function createRunLeasePolicy(
 
 /**
  * Whether a run found by the store-open sweep has no one to settle it. One
- * process opens a store (DuckDB's file lock), so a run another process owns
+ * process opens a store (DuckDB's file lock, or the Postgres store's lock that
+ * StorageManager takes before it migrates), so a run another process owns
  * (another host, another pid, an earlier boot of this one) or that has no
  * lease (written by a release without leases) belongs to a process that is
  * gone, whatever its lease says. Only this boot's own runs are live: the

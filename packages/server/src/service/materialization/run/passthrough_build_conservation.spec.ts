@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import * as path from "path";
 import type { components } from "../../../api";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { storageDestinationRoot } from "../../connection_config";
-import type { FederatedSourceType } from "../../dialects";
+import { storageDestinationRoot } from "../../connections/connection_config";
+import type { FederatedSourceType } from "../../connections/types";
 import {
    buildGeneration,
    issuePassthroughRead,
@@ -72,7 +72,9 @@ const MACROS = [
    "CREATE OR REPLACE TEMP MACRO bigquery_query(p, q) AS TABLE SELECT * FROM query(q)",
    "CREATE OR REPLACE TEMP MACRO snowflake_query(q, s) AS TABLE SELECT * FROM query(q)",
    "CREATE OR REPLACE TEMP MACRO postgres_query(a, q) AS TABLE SELECT * FROM query(q)",
-   `CREATE OR REPLACE TEMP MACRO bigquery_scan(p) AS TABLE ${BUILD_SQL}`,
+   // A labelled build scans its job's result table through the attachment:
+   // that read returns what the build's SELECT returned.
+   `CREATE OR REPLACE TEMP MACRO bigquery_scan(p, t) AS TABLE ${BUILD_SQL}`,
 ];
 
 interface Case {

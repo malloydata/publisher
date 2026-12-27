@@ -40,7 +40,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,
@@ -52,7 +52,7 @@ import {
    type TextComparison,
    textCastFix,
 } from "./extract_types";
-import { sqlStringConstant } from "../quoting";
+import { sqlStringConstant } from "../core/quoting";
 
 /** One row of `sp_describe_first_result_set`: the columns this reads. */
 export interface SqlServerDescribedRow {
@@ -68,7 +68,7 @@ export interface SqlServerDescribedRow {
  * takes a constant, not the expression a line break makes of a SQL Server
  * string ({@link sqlStringConstant}).
  */
-export function sqlserverUnicodeLiteral(value: string): string {
+function sqlserverUnicodeLiteral(value: string): string {
    return sqlStringConstant(value, "sqlserver");
 }
 
@@ -145,7 +145,7 @@ const NO_FIX = new Set([
 ]);
 
 /** `text` (`decimal(12, 2)`) as its lower-cased name and numeric arguments. */
-export function parseSqlServerType(
+function parseSqlServerType(
    text: string,
 ): { base: string; args: string[] } | undefined {
    const m = /^\s*([a-z_][a-z0-9_]*)\s*(?:\(\s*([^)]*)\))?\s*$/i.exec(text);
@@ -166,7 +166,7 @@ export function parseSqlServerType(
  * insensitive unless `WS`, and, for a version-140 collation, insensitive to
  * variation selectors unless `VSS`. Undefined for a name this does not read.
  */
-export function sqlserverCollationAxes(name: string): string[] | undefined {
+function sqlserverCollationAxes(name: string): string[] | undefined {
    const tokens = name.toUpperCase().split("_");
    if (tokens.length < 2 || tokens.some((t) => t === "")) return undefined;
    const has = (t: string) => tokens.includes(t);
@@ -213,7 +213,7 @@ export function sqlserverCollationComparison(
 }
 
 /** `row`'s column as an {@link OriginType}. */
-export function sqlserverOriginType(row: SqlServerDescribedRow): OriginType {
+function sqlserverOriginType(row: SqlServerDescribedRow): OriginType {
    const origin = (row.system_type_name ?? "").trim();
    const t = parseSqlServerType(origin);
    if (t === undefined) {
@@ -273,7 +273,7 @@ export function sqlserverOriginType(row: SqlServerDescribedRow): OriginType {
  * The described rows as origin columns, `shapes` by output name. Throws on a
  * row the procedure reports an error in, and on a column with no name.
  */
-export function sqlserverOriginColumns(
+function sqlserverOriginColumns(
    rows: readonly SqlServerDescribedRow[],
    shapes: ReadonlyMap<string, ExtractDescribeColumn>,
 ): OriginColumn[] {

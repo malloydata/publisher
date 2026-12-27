@@ -16,7 +16,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Client } from "pg";
-import { attachDuckLakeReadWrite } from "../../../src/service/connection";
+import { attachDuckLakeReadWrite } from "../../../src/service/connections/connection";
 import {
    spawnServer,
    type SpawnedServer,
@@ -95,7 +95,7 @@ describe.skipIf(!PG_URL)(
          server = await spawnServer({
             // Several connections attach the one test database: room for
             // each long-lived attach above the query floor.
-            env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+            env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "10" },
             config: {
                frozenConfig: false,
                environments: [

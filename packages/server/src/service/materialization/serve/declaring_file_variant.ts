@@ -27,16 +27,16 @@
  * persisted table.
  */
 
-import { parseSourceID } from "../../source_identity";
-import { modelDefOf } from "../../governance/ir/compiled_model";
+import { parseSourceID } from "../../core/source_identity";
+import { modelDefOf } from "../../model/ir/compiled_model";
 import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import type { GraftRuntime } from "../../gate_classification";
-import { collectEntryPointGates } from "../../gate_classification";
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import type { ModelConnectionInput } from "../../model_runtime";
-import { overlayKey } from "../../overlay_key";
+import type { GraftRuntime } from "../../governance/gate_classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import { overlayKey } from "../../core/overlay_key";
 import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
@@ -126,18 +126,6 @@ export async function compileDeclaringFileVariant(args: {
    queryModelURL: URL;
    /** The `##!` line both generated files start with. */
    flags: string;
-   /**
-    * The file set the variant is compiled over in place of the author's
-    * blanked files: a served copy's (`ServedCopyJoinBasis`), keyed by the
-    * author's own file URLs, so the redeclared source keeps its `sourceID`.
-    * Its `modelDef` (the copy's) names what the query model imports; the
-    * gates are still the author's (`modelDef`). The copy's files are read
-    * and compiled with `config`.
-    */
-   basis?: {
-      files: ReadonlyMap<string, string>;
-      modelDef: ModelDef;
-   };
    declare(
       ctx: DeclaringFileContext,
    ): string | { error: string } | Promise<string | { error: string }>;
@@ -156,17 +144,13 @@ export async function compileDeclaringFileVariant(args: {
    const authorFiles = servedPackageFiles(
       packagePath,
       modelPath,
-      args.basis ? args.config : packageConfig,
+      packageConfig,
       compiledTextsOf(modelDef),
    );
-   // The author's files with source-level `#@` lines blanked (or the
-   // basis's), the declaring file's under the copy.
-   const blanked = args.basis
-      ? new Map(args.basis.files)
-      : await authorFiles.blanked(modelDef);
+   // The author's files with source-level `#@` lines blanked, the declaring
+   // file's under the copy.
+   const blanked = await authorFiles.blanked(modelDef);
    if (!blanked) return { error: "a source-level #@ line not set aside" };
-   // The model whose names the overlay and the query model import.
-   const namesModel = args.basis?.modelDef ?? modelDef;
    const overlay = new Map<string, string>();
    for (const [url, text] of blanked) {
       if (url !== overlayKey(declaringURL)) overlay.set(url, text);
@@ -196,7 +180,7 @@ export async function compileDeclaringFileVariant(args: {
    // re-roots is not refused as an edit of it.
    const written = new Set<string>([overlayKey(declaringURL)]);
    for (const importer of await retargetImporters({
-      namesModel,
+      namesModel: modelDef,
       modelFile,
       redeclared,
       declaringURL,
@@ -247,7 +231,7 @@ ${exportAll}`,
    // The query model: the author's model's names, each from the file that
    // declares it (the redeclared source from its declaring file's overlay).
    const imports = authorNameImports(
-      namesModel,
+      modelDef,
       args.queryModelURL,
       pathToFileURL(modelFile).href,
       {

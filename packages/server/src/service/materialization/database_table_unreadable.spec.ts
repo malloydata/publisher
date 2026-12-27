@@ -86,6 +86,37 @@ describe("databaseTableUnreadWarnings", () => {
       expect(databaseTableUnreadWarnings([], plan, true)).toEqual([]);
    });
 
+   it("quotes the read's own error, its first line only and bounded", () => {
+      const [w] = databaseTableUnreadWarnings(
+         [
+            {
+               sourceEntityId: "addr1",
+               reason: "catalog_query_failed",
+               tableName: "s.orders_t",
+               detail:
+                  "Binder Error: a statement names a table it may not read\nLINE 1: DESCRIBE ...",
+            },
+         ],
+         plan,
+         false,
+      );
+      expect(w.message).toContain(
+         "(the catalog query failed: Binder Error: a statement names a table it may not read)",
+      );
+      const [long] = databaseTableUnreadWarnings(
+         [
+            {
+               sourceEntityId: "addr1",
+               reason: "catalog_query_failed",
+               detail: "x".repeat(1000),
+            },
+         ],
+         plan,
+         false,
+      );
+      expect(long.message).toContain(`: ${"x".repeat(297)}...)`);
+   });
+
    it("carries the address alone for a table the plan does not know", () => {
       const [w] = databaseTableUnreadWarnings(
          [{ sourceEntityId: "addr9", reason: "not_read" }],

@@ -59,5 +59,145 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:20:57Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "4b2bfb55032a0091",
+  "query": "run: observations -> { where: season = 2023; group_by: calendar_month is observation_date.month; aggregate: checklist_count; order_by: checklist_count desc }\n-> { select: `name` is substr(cast(`calendar_month`::date as string), 1, 7), `value` is `checklist_count`; order_by: `value` desc }",
+  "costUsd": 0.2470286,
+  "verdict": "confirmed",
+  "why": "The query counts distinct valid checklists by the calendar month of the count's start date for season 2023 (November 2023 to April 2024), sorted with the most first. The six months add up to the season's 233,750 distinct checklists, with no missing dates, no checklist in two months and no join double-counting.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-01 and observation_date < @2024-07-01; group_by: season, m is observation_date.month; aggregate: checklist_count, n is count(), first_day is observation_date.min(), last_day is observation_date.max(); order_by: m }",
+    "shows": "Selecting by calendar dates from October 2023 through June 2024 instead of by season gives the same six monthly counts, all in season 2023, with no valid rows in other months.",
+    "rows": [
+     {
+      "season": 2023,
+      "m": "2023-11-01T00:00:00.000Z",
+      "checklist_count": 41773,
+      "n": 400865,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2023-11-30T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "m": "2023-12-01T00:00:00.000Z",
+      "checklist_count": 43292,
+      "n": 432578,
+      "first_day": "2023-12-01T00:00:00.000Z",
+      "last_day": "2023-12-31T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "m": "2024-01-01T00:00:00.000Z",
+      "checklist_count": 43911,
+      "n": 479695,
+      "first_day": "2024-01-01T00:00:00.000Z",
+      "last_day": "2024-01-31T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "m": "2024-02-01T00:00:00.000Z",
+      "checklist_count": 38521,
+      "n": 427262,
+      "first_day": "2024-02-01T00:00:00.000Z",
+      "last_day": "2024-02-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "m": "2024-03-01T00:00:00.000Z",
+      "checklist_count": 37658,
+      "n": 458124,
+      "first_day": "2024-03-01T00:00:00.000Z",
+      "last_day": "2024-03-31T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "m": "2024-04-01T00:00:00.000Z",
+      "checklist_count": 28595,
+      "n": 367842,
+      "first_day": "2024-04-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; aggregate: checklist_count, n is count(), null_dates is count() { where: observation_date is null }, null_ids is count() { where: checklist_id is null }, first_day is observation_date.min(), last_day is observation_date.max() }",
+    "shows": "Season 2023 has 233,750 distinct checklists, equal to the sum of the six monthly values, with no null dates or checklist ids and dates from 2023-11-01 to 2024-04-29.",
+    "rows": [
+     {
+      "checklist_count": 233750,
+      "n": 2566366,
+      "null_dates": 0,
+      "null_ids": 0,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: checklist_id; aggregate: dates is count(observation_date), sites_n is count(site_id) } -> { group_by: dates, sites_n; aggregate: n is count() }",
+    "shows": "Every one of the 233,750 checklists has exactly one date and one site, so none is counted in two months.",
+    "rows": [
+     {
+      "dates": 1,
+      "sites_n": 1,
+      "n": 233750
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2023; group_by: m is observation_date.month; aggregate: rows_n is count(), ids is count(checklist_id), site_days is count(concat(site_id, \"|\", observation_date::string)); order_by: rows_n desc }",
+    "shows": "Counting rows in the one-row-per-checklist source gives the same monthly values and order; distinct site-and-date pairs are only slightly fewer, so repeated submissions do not affect the ranking.",
+    "rows": [
+     {
+      "m": "2024-01-01T00:00:00.000Z",
+      "rows_n": 43911,
+      "ids": 43911,
+      "site_days": 43857
+     },
+     {
+      "m": "2023-12-01T00:00:00.000Z",
+      "rows_n": 43292,
+      "ids": 43292,
+      "site_days": 43251
+     },
+     {
+      "m": "2023-11-01T00:00:00.000Z",
+      "rows_n": 41773,
+      "ids": 41773,
+      "site_days": 41624
+     },
+     {
+      "m": "2024-02-01T00:00:00.000Z",
+      "rows_n": 38521,
+      "ids": 38521,
+      "site_days": 38490
+     },
+     {
+      "m": "2024-03-01T00:00:00.000Z",
+      "rows_n": 37658,
+      "ids": 37658,
+      "site_days": 37627
+     },
+     {
+      "m": "2024-04-01T00:00:00.000Z",
+      "rows_n": 28595,
+      "ids": 28595,
+      "site_days": 28551
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

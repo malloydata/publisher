@@ -6,11 +6,11 @@ import {
    registerReloadPackageTool,
    VERSION_RELOAD_UNCHANGED,
 } from "./reload_package_tool";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 import { PackageController } from "../../controller/package.controller";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
@@ -239,7 +239,7 @@ describe("reload_package tool", () => {
    it("reports back-pressure as retryable, not as a Malloy syntax problem", async () => {
       const handler = captureHandler({
          getEnvironment: async () => {
-            throw new ServiceUnavailableError("Memory limit reached");
+            throw new AdmissionRefusedError("Memory limit reached");
          },
       });
       const parsed = parse(await handler(args));
@@ -289,17 +289,19 @@ describe("reload_package tool", () => {
       // A version is immutable, so a reload answers it as it is, and still as
       // a success: the message is the only thing that tells an agent its
       // saved edit went nowhere. (The recompiled cases above pin its absence.)
+      const version = {
+         getVersionId: () => "1.0.0",
+         getOperationalFields: () => ({}),
+         materialization: materializationOf(),
+      } as never;
       const handler = captureHandler({
          getEnvironment: async () =>
             ({
                getVersionService: () => ({
                   resolve: async () => ({ versionId: "1.0.0" }),
                }),
-               getPackage: async () =>
-                  ({
-                     getOperationalFields: () => ({}),
-                     materialization: materializationOf(),
-                  }) as never,
+               getPackage: async () => version,
+               recheckVersion: async () => version,
                describePackage: async () => ({
                   name: "ecommerce",
                   versionId: "1.0.0",

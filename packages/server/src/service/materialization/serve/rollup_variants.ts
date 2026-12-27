@@ -34,7 +34,7 @@
  *   grain (else `GRAIN_TOO_COARSE`), every measure is one it stores (else
  *   `MISSING_FIELD`);
  * - every aggregate the query computes is a stored measure's merge, read from
- *   the compiled query's IR (governance/ir/prepared_query.ts,
+ *   the compiled query's IR (model/ir/prepared_query.ts,
  *   `queryLevelFacts`): an aggregate written in the query (`count()`,
  *   `x.sum()`, `stddev(…)`), in a field or a `having:`, would count the
  *   rollup's rows, and a `select:` or `index:` stage reads rows the rollup
@@ -87,8 +87,10 @@
  * the first that answers is used.
  */
 
-import { compileFacts } from "../../compile_facts";
-import { mkSourceID, parseSourceID } from "../../source_identity";
+import { compileFacts } from "../../model/compile_facts";
+import { surfaceOf } from "../../governance/surface_view";
+import { activeName, fieldNameOf } from "../../model/ir/fields";
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
    DerivedMeasure,
@@ -97,7 +99,7 @@ import type {
    VariantTarget,
    VariantUse,
 } from "./rollup_variant_text";
-import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
+import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../core/variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import {
@@ -106,7 +108,7 @@ import {
    queryTimezoneOf,
    recordedTimezoneOf,
    timezoneOf,
-} from "../../governance/ir/compiled_model";
+} from "../../model/ir/compiled_model";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -116,22 +118,26 @@ import * as path from "path";
 import { logger } from "../../../logger";
 import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
-import type { ModelConnectionInput } from "../../model_runtime";
-import { overlayKey } from "../../overlay_key";
-import { doubleQuotedString, identifier } from "../../malloy_text";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import { overlayKey } from "../../core/overlay_key";
 import {
-   argumentsOtherThanDefaults,
+   backtickedName,
+   doubleQuotedString,
+   identifier,
+} from "../../core/malloy_text";
+import {
+   argumentsBoundOver,
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
-} from "../../governance/ir/source_graph";
+} from "../../model/ir/source_graph";
 import {
    definitionTextAt,
    extractRunQueryCall,
    extractRunViewCall,
    malloyIdentifiers,
    type TextRange,
-} from "../../query_text";
+} from "../../core/query_text";
 import {
    aggregateOutsideJoin,
    namedViewsRead,
@@ -145,7 +151,7 @@ import {
    setsTimezone,
    sourceFieldJoinReads,
    type QueryLevelFacts,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
 import {
@@ -162,7 +168,7 @@ import { grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
    carryJoinedFieldAnnotations,
-} from "../../governance/ir/joined_field_output";
+} from "../../model/ir/joined_field_output";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { relativeImport } from "./author_imports";
 import {
@@ -175,8 +181,11 @@ import {
    type JoinRollupBranch,
 } from "./join_rollup";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
-import type { GraftRuntime, GraftScope } from "../../gate_classification";
-import { type EnforcedGates } from "../../access_record";
+import type {
+   GraftRuntime,
+   GraftScope,
+} from "../../governance/gate_classification";
+import { type EnforcedGates } from "../../governance/access_record";
 import { sameGateSet } from "../../governance/query_governor";
 import { type ColumnCast } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";
@@ -194,7 +203,6 @@ import {
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
-   underCompilerKeys,
 } from "../domain/binding";
 import {
    isDeclineOf,
@@ -594,7 +602,10 @@ export class RollupVariantServe {
             ? verdict.decline
             : plans.length > 0
               ? boundArgumentsDecline(
-                   [struct, ...chainBelow(modelDef, sourceID, plans[0])],
+                   SourceMap.of(modelDef).definitionsAbove(
+                      struct,
+                      plans[0].baseSourceID,
+                   ),
                    SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
                    plans[0].baseSourceName,
                 )
@@ -953,8 +964,8 @@ export class RollupVariantServe {
       }
       // Another join_one the query reads, known not to keep its key unique:
       // live's rows repeat through it, and re-pointing this join changes how
-      // Malloy aggregates over those repeats, so the answers part (known
-      // limitation 29). Unknown is served.
+      // Malloy aggregates over those repeats, so the answers part. Unknown is
+      // served.
       const repeating = this.nonUniqueJoinOneRead(
          q.struct,
          name,
@@ -968,7 +979,7 @@ export class RollupVariantServe {
          );
       }
       const childFields = new Map(
-         (childDef?.fields ?? []).map((f) => [String(f.as ?? f.name), f]),
+         (childDef?.fields ?? []).map((f) => [activeName(f), f]),
       );
       const isBareColumn = (
          f: { e?: unknown; join?: unknown } | undefined,
@@ -1007,9 +1018,7 @@ export class RollupVariantServe {
             return (
                inner !== undefined &&
                isBareColumn(
-                  innerFields.find(
-                     (f) => String(f.as ?? f.name) === operand[1],
-                  ),
+                  innerFields.find((f) => activeName(f) === operand[1]),
                )
             );
          },
@@ -1082,9 +1091,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         q.args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(q.args.queryString);
       const databaseTable =
          table.sourceEntityId !== undefined
             ? q.args.pinned.compilerManifest.entries[table.sourceEntityId]
@@ -1098,10 +1107,7 @@ export class RollupVariantServe {
          result = await compileFacts(runnable, {
             ...(q.args.givens ? { givens: q.args.givens as never } : {}),
             buildManifest: manifestUnderCompilerKey(
-               underCompilerKeys(
-                  q.args.pinned.compilerManifest,
-                  q.args.pinned.snapshot.compilerKeys,
-               ),
+               q.args.pinned.store.file(q.args.pinned.compilerManifest),
                table.keyedTable,
             ),
          } as never);
@@ -1277,9 +1283,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(args.queryString);
       // A database rollup is read through the build manifest: built and
       // fresh only when the manifest holds its entry.
       const databaseTable =
@@ -1304,10 +1310,7 @@ export class RollupVariantServe {
             buildManifest: table.virtualMap
                ? EMPTY_BUILD_MANIFEST
                : manifestUnderCompilerKey(
-                    underCompilerKeys(
-                       args.pinned.compilerManifest,
-                       args.pinned.snapshot.compilerKeys,
-                    ),
+                    args.pinned.store.file(args.pinned.compilerManifest),
                     table.keyedTable,
                  ),
          } as never);
@@ -2182,7 +2185,7 @@ function turtleNamed(
    const fields = (struct as { fields?: unknown[] } | undefined)?.fields;
    if (!Array.isArray(fields)) return undefined;
    return (fields as { type?: unknown; name?: unknown; as?: unknown }[]).find(
-      (f) => f.type === "turtle" && (f.as ?? f.name) === name,
+      (f) => f.type === "turtle" && activeName(f) === name,
    ) as { pipeline?: unknown } | undefined;
 }
 
@@ -2210,61 +2213,27 @@ function pipelineSignature(pipeline: unknown): string {
 }
 
 /**
- * The definitions of the sources from `sourceID` down to, not including,
- * `plan`'s base, along the extend and rename hops its rollups are read
- * through (`rollupTarget`).
- */
-function chainBelow(
-   modelDef: unknown,
-   sourceID: string,
-   plan: RollupVariantPlan,
-): unknown[] {
-   const map = SourceMap.of(modelDef);
-   const chain = map.refinementChain(sourceID);
-   const at = chain.indexOf(plan.baseSourceID);
-   return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
-}
-
-/** A name as a decline message shows it, in backticks. */
-function quotedName(name: string): string {
-   return "`" + name + "`";
-}
-
-/**
  * Why a query on a source cannot read the rollups of `baseDef`, the source
  * they aggregate, because the source, or any source between it and the base
  * (`structs`, the query's own first), invokes the base with other arguments
  * (`segs(k is 'q')`, `source: segq is segs(k is 'q') extend { … }`, or an
- * extension or rename of `segq` at any depth), or undefined. The rollups were built over the base as declared: at its own
- * parameters' defaults, or, for a base that extends an invocation, the
- * arguments it binds. Any other argument reads other rows, as a `where:`
- * does (`checkExtension`), so `GRAIN_TOO_COARSE`. The rule `inline=` and
- * the join branch apply (`argumentsOtherThanDefaults`).
+ * extension or rename of `segq` at any depth), or undefined. `structs`
+ * undefined, a chain that could not be read, declines too. The rollups were
+ * built over the base as declared. Any other argument reads other rows, as a
+ * `where:` does (`checkExtension`), so `GRAIN_TOO_COARSE`. The served copy
+ * applies the same rule (`argumentsBoundOver`).
  */
-export function boundArgumentsDecline(
-   structs: readonly unknown[],
+function boundArgumentsDecline(
+   structs: readonly unknown[] | undefined,
    baseDef: unknown,
    baseName: string,
 ): LegDecline | undefined {
-   const base = baseDef as
-      | { parameters?: object; arguments?: object }
-      | undefined;
-   const atRows = { parameters: { ...base?.parameters, ...base?.arguments } };
-   const bound = [
-      ...new Set(
-         structs.flatMap((struct) =>
-            argumentsOtherThanDefaults(
-               (struct as { arguments?: unknown } | undefined)?.arguments,
-               atRows,
-            ),
-         ),
-      ),
-   ];
-   if (bound.length === 0) return undefined;
-   const params = bound.map(quotedName).join(", ");
+   const bound = structs && argumentsBoundOver(structs, baseDef);
+   if (bound?.length === 0) return undefined;
+   const params = bound ? ` (${bound.map(backtickedName).join(", ")})` : "";
    return new LegDecline(
       "rollup_grain_too_coarse",
-      `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
+      `the query's source invokes \`${baseName}\` with arguments${params}, ` +
          `and its rollup was built over \`${baseName}\` as declared, at its ` +
          "default arguments, so its rows are not the rows the query reads; " +
          "the query answers live. Query the source without the arguments to " +
@@ -2570,8 +2539,8 @@ async function variantAdditions(
    }[];
    const turtles = new Map<string, (typeof fields)[number]>();
    for (const f of fields) {
-      const name = f.as ?? f.name;
-      if (f.type === "turtle" && typeof name === "string") turtles.set(name, f);
+      const name = fieldNameOf(f);
+      if (f.type === "turtle" && name !== undefined) turtles.set(name, f);
    }
    const declared: string[] = [];
    const done = new Set<string>();
@@ -2722,7 +2691,7 @@ function storedRollupReads(
    modelDef: unknown,
    /**
     * The columns the rollup's build source declares, by name: the type each
-    * stored column must serve as (`boundTableTypeFindings` reads the same).
+    * stored column must serve as (`storedColumnReadPlan` reads the same).
     */
    declared: ReadonlyMap<string, string>,
 ): StoredRollupReads {
@@ -2732,9 +2701,7 @@ function storedRollupReads(
            fields?: { name?: unknown; as?: unknown; type?: unknown }[];
         }
       | undefined;
-   const fields = new Map(
-      (base?.fields ?? []).map((f) => [String(f.as ?? f.name), f]),
-   );
+   const fields = new Map((base?.fields ?? []).map((f) => [activeName(f), f]));
    // Matched as the served copy matches, by a unique case fold too: a
    // warehouse that folded the build's quoted aliases.
    const grain = grainColumns(plan, modelDef);
@@ -2941,7 +2908,7 @@ function queryGrainOf(
  * Throw `MISSING_FIELD` when the compiled query returns, as a column, a
  * joined dimension a stored path column holds and the author annotated,
  * without the notes live's column carries (the served copy's rule for an
- * `inline=` record, governance/ir/joined_field_output.ts). The variant's
+ * `inline=` record, model/ir/joined_field_output.ts). The variant's
  * record fields are given those notes before any query compiles
  * (`carryJoinedFieldAnnotations`), so a query's own `group_by:` returns
  * them; a view the variant compiled before that does not, and is answered

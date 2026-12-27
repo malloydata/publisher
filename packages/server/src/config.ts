@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "./deprecations/deprecation_notes";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -12,8 +13,6 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
-import { caseVariantOf } from "./path_safety";
-import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
    referencedVariable,
@@ -24,18 +23,21 @@ import {
    type SettingKey,
    type SettingValue,
 } from "./settings";
+import {
+   defaultOpenAiBaseUrl,
+   type ProviderName,
+} from "./settings/registry/provider_names";
 import type {
    EmbeddingSettings,
    LlmSettings,
-   ProviderName,
-} from "./retrieval/llm/types";
+} from "./settings/retrieval_config";
 import {
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
    type RetrievalEmbeddingConfig,
    type RetrievalLlmConfig,
-} from "./retrieval/config";
+} from "./settings/retrieval_config";
 
 // Re-exported: callers import these from here.
 export {
@@ -103,6 +105,7 @@ type FilesystemPath =
    | `~/${string}`;
 type GcsPath = `gs://${string}`;
 type ApiConnection = components["schemas"]["Connection"];
+type ApiSync = components["schemas"]["Sync"];
 export type Theme = components["schemas"]["Theme"];
 
 /**
@@ -142,6 +145,7 @@ export type Environment = {
    packages: Package[];
    connections?: Connection[];
    storageDestinations?: Connection[];
+   syncs?: ApiSync[];
 };
 
 /**
@@ -184,6 +188,8 @@ export type ProcessedEnvironment = {
     * validates destinations in `processStorageDestinations`.
     */
    storageDestinations: ApiConnection[];
+   /** Present only when the file declares `syncs`; checked when the environment is written. */
+   syncs?: ApiSync[];
 };
 
 export type ProcessedPublisherConfig = {
@@ -212,6 +218,18 @@ export interface MemoryGovernorConfig {
    stuckReadinessAfterMs: number;
    /** How long readiness fails on a stuck governor before the process exits. `0` keeps it running, unready. */
    stuckExitAfterMs: number;
+}
+
+/**
+ * How long a shutdown waits for the materialization runs in this process:
+ * to finish on their own (`shutdown.runDrainSeconds`), then, once
+ * interrupted, to unwind (`shutdown.runCancelSeconds`).
+ */
+export function runShutdownWaits(): { drainMs: number; cancelMs: number } {
+   return {
+      drainMs: settings.get("shutdown.runDrainSeconds") * 1000,
+      cancelMs: settings.get("shutdown.runCancelSeconds") * 1000,
+   };
 }
 
 /**
@@ -286,8 +304,10 @@ export function cgroupMemoryLimit(
       : undefined;
 }
 
-let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
-   null;
+let containerCeiling: {
+   bytes: number;
+   source: "cgroup" | "host";
+} | null = null;
 
 /**
  * The memory files that may bound this process: its own cgroup's and each
@@ -349,7 +369,7 @@ export function tightestCgroupMemoryLimit(
 /** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
 function containerMemoryCeiling(): {
    bytes: number;
-   source: MemoryCeilingSource;
+   source: "cgroup" | "host";
 } {
    if (containerCeiling) return containerCeiling;
    const host = os.totalmem();
@@ -380,6 +400,18 @@ function containerMemoryCeiling(): {
  */
 export function detectedMemoryBytes(): number {
    return containerMemoryCeiling().bytes;
+}
+
+/**
+ * The memory the container allows this process, whatever `memory.maxBytes`
+ * says: the tightest cgroup limit, else the host's memory (`/status`
+ * `resourceUsage.memory.limitBytes`).
+ */
+export function containerMemoryLimit(): {
+   bytes: number;
+   source: "cgroup" | "host";
+} {
+   return containerMemoryCeiling();
 }
 
 /**
@@ -466,6 +498,81 @@ export const getDuckDBThreads = (): string | undefined => {
    const raw = settings.get("duckdb.threads");
    return raw.toLowerCase() === "off" ? undefined : raw;
 };
+
+/**
+ * The `storage_compatibility_version` every DuckDB instance Publisher opens
+ * writes its files in, publisher.db and each Malloy-built instance alike, so
+ * that a rollback to the Publisher release before DuckDB 2.0 (DuckDB 1.5, which reads storage
+ * versions up to v1.5) can still open them. DuckDB 2.0's own default,
+ * `latest`, writes a format 1.5 cannot read. A file a new instance ATTACHes
+ * inherits it; a DuckLake catalog kept in a DuckDB file does not, and nor
+ * does SQL that names its own `STORAGE_VERSION`.
+ */
+// TODO(duckdb-2.0): a release after the one that moves to DuckDB 2.0, raise the
+// pin to a fixed 2.0 version, the oldest release to roll back to. Not `latest`:
+// it follows the engine, so the next DuckDB bump could write files that release
+// cannot open.
+export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
+
+/**
+ * The DuckDB optimizers every instance that reads data runs without.
+ *
+ * `type_pushdown` (new in DuckDB 2.0) moves a cast into the CSV reader, so the
+ * cast reads the file's text and not the column's typed value: a timestamp
+ * column cast to a date fails, and a date cast to text keeps the file's
+ * spelling (duckdb#28130, duckdb#29551). DuckDB 1.5 cast the typed value.
+ */
+// TODO(duckdb-2.0): drop `type_pushdown` once DuckDB casts the typed value
+// again; duckdb_disabled_optimizers.spec.ts fails when it does.
+export const DUCKDB_DISABLED_OPTIMIZERS: readonly string[] = ["type_pushdown"];
+
+/**
+ * `disabled_optimizers` holds one list, which each `SET` replaces: `current`
+ * with every {@link DUCKDB_DISABLED_OPTIMIZERS} it lacks added.
+ */
+export function withDisabledOptimizers(current = ""): string {
+   const names = current
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter((name) => name !== "");
+   return [...new Set([...names, ...DUCKDB_DISABLED_OPTIMIZERS])].join(",");
+}
+
+/**
+ * DuckDB 2.0's own options for what DuckDB 1.5 did: `~` and `!~` match the
+ * whole text, a division by zero with `//`, `%`, `mod()` or `divide()`
+ * answers null, and `x -> x + 1` is a lambda. Every instance that runs a
+ * package's SQL opens with them, and a connection's own `SET` wins. A
+ * MotherDuck connection that refuses one opens without it, and then refuses
+ * SQL that uses `~` or `!~` (duckdb_instance_sharing.ts).
+ */
+// TODO(duckdb-2.x): DuckDB marks all three deprecated. Before taking a DuckDB
+// that drops one, a release must refuse the old form its package warning names
+// (model/duckdb_old_sql.ts); duckdb_1_5_sql_options.spec.ts fails when one is gone.
+export const DUCKDB_1_5_SQL_OPTIONS = {
+   regex_match_operator_semantics: "full",
+   error_on_division_by_zero: "false",
+   lambda_syntax: "ENABLE_SINGLE_ARROW",
+} as const;
+
+/**
+ * `options` with `async_threads` following the instance's `threads` when the
+ * connection set neither: DuckDB 2.0 starts a pool of async I/O threads per
+ * instance beside its worker pool, four per CPU by default (72 on an
+ * 18-core host, duckdb#27750), which `duckdb.threads` would otherwise not
+ * bound. Unchanged when `threads` is unset (`duckdb.threads` off).
+ */
+export function withAsyncThreadsCap(
+   options: Record<string, string>,
+): Record<string, string> {
+   if (
+      options["async_threads"] === undefined &&
+      options["threads"] !== undefined
+   ) {
+      options["async_threads"] = String(options["threads"]);
+   }
+   return options;
+}
 
 /**
  * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
@@ -1046,6 +1153,11 @@ export interface MaterializationSchedulerConfig {
     * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
     */
    maxFiresPerTick?: number;
+   /**
+    * Most runs the scheduler's own fires hold in flight at once
+    * (`materialization.schedulerMaxRuns`); `0` or unset: no cap.
+    */
+   maxRuns?: number;
 }
 
 /**
@@ -1064,6 +1176,7 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
+         maxRuns: settings.get("materialization.schedulerMaxRuns"),
       };
    };
 
@@ -1109,13 +1222,6 @@ export const getMaxConcurrentQueries = (): number =>
    settings.get("query.maxConcurrent");
 
 /**
- * Cap on open sessions for one database (`sessions.perDatabase`, once
- * `postgres.poolMax`). `0` is rejected: the broker could open nothing.
- */
-export const getSessionsPerDatabase = (): number =>
-   settings.get("sessions.perDatabase");
-
-/**
  * The client application every Snowflake session reports
  * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
  * own. A variable only, as the ADBC driver shim reads it too. The registry's
@@ -1127,7 +1233,7 @@ export const getSnowflakeApplicationName = (): string | undefined =>
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
- * INSTALL step (see `installAndLoadExtension` in service/connection.ts) may
+ * INSTALL step (see `installAndLoadExtension` in service/connections/connection.ts) may
  * reach the DuckDB extension network.
  */
 export type ExtensionFetchPolicy = "on-demand" | "local-only";
@@ -1193,6 +1299,14 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
+ * The Azure counterpart of {@link getS3CredentialChainPolicy}, from
+ * `allow.azureCredentialChain`: where a DuckLake catalog's Azure storage may
+ * sign as the host's own identity (an AKS pod's workload identity).
+ */
+export const getAzureCredentialChainPolicy = (): S3CredentialChainPolicy =>
+   settings.get("allow.azureCredentialChain");
+
+/**
  * Which origins may read a cross-origin response from the MCP endpoint, from
  * `MCP_CORS_ORIGINS` (comma-separated; `*` allows any).
  *
@@ -1214,7 +1328,7 @@ export const getMcpCorsOrigins = (): string[] | boolean | string => {
  * Off by default because it touches EVERY statement: without a native tag
  * facility the bag rides as a leading SQL comment, visible in query logs. And
  * Malloy THROWS on a bag it cannot render, so if the contract mirrored in
- * `service/query_metadata.ts` drifts from upstream, queries fail; a
+ * `service/connections/query_metadata.ts` drifts from upstream, queries fail; a
  * deployment should opt in deliberately. Case-insensitive; throws on an
  * unrecognized value.
  */
@@ -1283,21 +1397,19 @@ export const getPublisherConfigDir = (serverRoot: string): string | null => {
 };
 
 /**
- * Which of the server's APIs this process may run: `servingApiEnabled` (the
- * main API and MCP, and the environments they serve) and `adminApiEnabled` (the
- * admin API, when its port is set), both `true` by default.
- * `declaresEnvironments` is whether the config lists any.
+ * Which of the server's APIs this process may run: its `role` (`serve` and
+ * `build` run the main API, and the environments it serves, `admin` only the
+ * admin API) and `adminApiEnabled` (the admin API, when its port is set, `true`
+ * by default). `declaresEnvironments` is whether the config lists any.
  *
  * Each is a top-level setting (registry/server.ts): its key in the file,
- * `PUBLISHER_SERVING_API_ENABLED` / `PUBLISHER_ADMIN_API_ENABLED`, or
- * `--[no-]serving-api-enabled` / `--[no-]admin-api-enabled`, with the flag over
- * the variable over the file. In the file the value is `true` or `false`, or a
- * `${VAR}` reference read as a variable is. A config that cannot be read
- * contributes nothing: the main server reports that file's error itself, on
- * /status.
+ * `PUBLISHER_ROLE` / `PUBLISHER_ADMIN_API_ENABLED`, or `--role` /
+ * `--[no-]admin-api-enabled`, with the flag over the variable over the file. A
+ * config that cannot be read contributes nothing: the main server reports that
+ * file's error itself, on /status.
  */
 export type ServerApiSettings = {
-   servingApiEnabled: boolean;
+   role: SettingValue<"role">;
    adminApiEnabled: boolean;
    declaresEnvironments: boolean;
 };
@@ -1305,7 +1417,7 @@ export type ServerApiSettings = {
 export const getServerApiSettings = (): ServerApiSettings => {
    const environments = settings.get("environments");
    return {
-      servingApiEnabled: settings.get("servingApiEnabled"),
+      role: settings.get("role"),
       adminApiEnabled: settings.get("adminApiEnabled"),
       declaresEnvironments:
          Array.isArray(environments) && environments.length > 0,
@@ -1380,9 +1492,11 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
       !("environments" in processedConfig) &&
       "projects" in processedConfig
    ) {
-      logger.warn(
-         `${PUBLISHER_CONFIG_NAME} uses deprecated "projects" key; rename to "environments".`,
-      );
+      // Counted at startup as `config:projects` (server.ts).
+      noteDeprecated("config:projects", {
+         count: 0,
+         vars: { file: PUBLISHER_CONFIG_NAME },
+      });
       (processedConfig as Record<string, unknown>).environments = (
          processedConfig as Record<string, unknown>
       ).projects;
@@ -1434,25 +1548,6 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
       environments,
    } as PublisherConfig;
 };
-
-/**
- * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `off` (the default) or `on`. A TRANSITION
- * flag. On, a package response still carries the fields that moved off
- * `Package` (`buildPlan`, `secureGivens`, `embeddingIndex`, the
- * manifest-binding and serving fields), marked deprecated, as it did before
- * they moved. Off, it carries only the package's own fields, and each moved
- * field is read where it now lives: `GET …/build-plan`,
- * `…/entities`, `…/embedding-index`, or the package's entry in `GET /status`. A later
- * release removes it with the fields.
- */
-export type PackageInlineFieldsMode = "off" | "on";
-
-/**
- * Whether a package response carries the moved fields inline
- * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; off when unset).
- */
-export const isPackageInlineFieldsEnabled = (): boolean =>
-   settings.get("packageInlineFields") === "on";
 
 /**
  * The Console's model page, {@link ModelPageMode}: `PUBLISHER_MODEL_PAGE`, or
@@ -1777,7 +1872,8 @@ export const isPublisherConfigFrozen = (): boolean => {
  * The parameter runs what a package's index.malloy hides: an author testing
  * curation needs it, while an answering agent must stay on the curated
  * surface. Off removes it from the tool's schema, so an agent is never offered
- * it. REST's parameter of the same name is unaffected.
+ * it. REST's parameter of the same name has its own setting,
+ * `rest.includeHiddenFilesAndSources` ({@link isRestIncludeHiddenFilesAndSources}).
  */
 export const isMcpIncludeHiddenFilesAndSources = (): boolean => {
    const current = Settings.current();
@@ -1790,6 +1886,14 @@ export const isMcpIncludeHiddenFilesAndSources = (): boolean => {
    }
    return current.get("mcp.includeHiddenFilesAndSources");
 };
+
+/**
+ * Whether the REST API accepts `includeHiddenFilesAndSources=true`
+ * (`rest.includeHiddenFilesAndSources`, default false). Off, the routes refuse
+ * it with a 400; see `includeHiddenParam`.
+ */
+export const isRestIncludeHiddenFilesAndSources = (): boolean =>
+   settings.get("rest.includeHiddenFilesAndSources");
 
 export const convertConnectionsToApiConnections = (
    connections: Connection[],
@@ -1913,38 +2017,18 @@ export const getProcessedPublisherConfig = (
          storageDestinations: Array.isArray(environment.storageDestinations)
             ? (environment.storageDestinations as ApiConnection[])
             : [],
+         ...(environment.syncs === undefined
+            ? {}
+            : { syncs: environment.syncs as ApiSync[] }),
          ...(resolvedTheme ? { theme: resolvedTheme } : {}),
       });
    }
-
-   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
 
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
-
-/**
- * Warn for each configured environment whose name differs only in case from
- * an earlier one. Both still load: on a case-sensitive file system they are
- * two directories and load today, and refusing would break that deployment.
- * On a case-insensitive one they resolve to one directory; the API refuses
- * creating such a pair.
- */
-function warnOnCaseVariantEnvironments(names: string[]): void {
-   const seen: string[] = [];
-   for (const name of names) {
-      const variant = caseVariantOf(name, seen);
-      if (variant !== undefined) {
-         logger.warn(
-            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
-            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
-         );
-      }
-      seen.push(name);
-   }
-}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

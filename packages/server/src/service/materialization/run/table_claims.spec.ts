@@ -17,8 +17,8 @@ import {
 import {
    SUPERSEDED_TABLES_KEY,
    WRITES_TABLES_KEY,
-   WRITES_TARGETS_KEY,
-} from "../../versions/materialization_scope";
+   WRITES_KEY,
+} from "../domain/serving_line";
 import { TableClaims } from "./table_claims";
 import { LockOrderError, withOwnedNameLock } from "./table_ownership";
 
@@ -332,7 +332,7 @@ describe("TableClaims.claimTables", () => {
       expect(s.run("me").metadata).toEqual({
          mode: "auto",
          [WRITES_TABLES_KEY]: ["t", "T"],
-         [WRITES_TARGETS_KEY]: targets,
+         [WRITES_KEY]: targets,
       });
    });
 

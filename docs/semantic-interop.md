@@ -1,8 +1,8 @@
 # Semantic-layer interoperability: import, reconcile, export
 
 > **Status: proposed. A design; nothing in it ships.** Every command, tag key, directory, code and
-> track step below is a sketch until it is built. Names not yet fixed elsewhere are marked "(name
-> pending: Kyle)". The design choices are proposals, except the `import-*` code names (decided)
+> track step below is a sketch until it is built. Names not yet fixed elsewhere are
+> proposals too. The design choices are proposals, except the `import-*` code names (decided)
 > and four open items, all listed in [section 12](#12-decided-proposed-and-open); the page stays a
 > proposal until it is built. Phases and dependencies only, no estimates.
 >
@@ -65,7 +65,7 @@ Three rules hold across every front end. Each is stated here once; the sections 
 | **MetricFlow**                    | `semantic_manifest.json`, as dbt-core 1.12 and dbt-oss 2.x write it ([the importer](dbt-roadmap.md#the-importer)); `manifest.json` for docs and tests, `catalog.json` for column types                                                     | `mf query`, run outside Publisher in v1                 | not planned (dbt gets exposures, [S8](dbt-roadmap.md#the-open-source-primitives))                                          | [P2](dbt-roadmap.md#phases), first, because it is lossless        |
 | **Apache Ossie** (formerly OSI)   | `osi_document.json`, 0.1.1 and 0.3, through a thin adapter each                                                                                                                                                                            | whatever engine produced the document, if it has one    | `osi_document.json`                                                                                                        | [P2b](dbt-roadmap.md#phases)                                      |
 | **Snowflake semantic views**      | the Ossie front end over `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`, plus a Snowflake profile filled from the document's `SNOWFLAKE` custom extension, or from `DESCRIBE SEMANTIC VIEW` / `GET_DDL` where the extension does not carry it | `SEMANTIC_VIEW(...)` queries on the same connection     | `CREATE OR ALTER SEMANTIC VIEW`, or an Ossie document for `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` ([SV3](#7-export)) | [SV1–SV3](dbt-roadmap.md#the-snowflake-semantic-view-track)       |
-| **Databricks metric views** (new) | the metric view's own YAML, read with `DESCRIBE TABLE EXTENDED … AS JSON`                                                                                                                                                                  | `SELECT … MEASURE(m) … GROUP BY` on the same connection | `CREATE OR REPLACE VIEW … WITH METRICS LANGUAGE YAML`                                                                      | MV1–MV3 (name pending: Kyle), [below](#8-databricks-metric-views) |
+| **Databricks metric views** (new) | the metric view's own YAML, read with `DESCRIBE TABLE EXTENDED … AS JSON`                                                                                                                                                                  | `SELECT … MEASURE(m) … GROUP BY` on the same connection | `CREATE OR REPLACE VIEW … WITH METRICS LANGUAGE YAML`                                                                      | MV1–MV3, [below](#8-databricks-metric-views) |
 
 **Which document a front end reads** follows one rule: read the upstream system's own definition
 where it is documented and lossless, and read Ossie where the vendor's own Ossie output is the most
@@ -113,7 +113,7 @@ roadmap's [names](dbt-roadmap.md#the-names)).
 
 **Commands.** `malloy-pub dbt import` is fixed by the dbt roadmap's [names](dbt-roadmap.md#the-names).
 The other front ends and the exports need names: a sketch is `malloy-pub import <front end>` and
-`malloy-pub export <target>` (name pending: Kyle). Like `dbt import`, each also runs as an MCP and
+`malloy-pub export <target>`. Like `dbt import`, each also runs as an MCP and
 skill path. No `/api/v1` route is proposed: [publisher-v1](publisher-v1.md) has no import or export
 resource, and none is needed, since an import writes package files and an export writes upstream
 DDL or documents, both of which a person reviews before they apply.
@@ -165,11 +165,11 @@ What `bindings/` held is two things inputs already names: an **interface** (the 
   with one name in different schemas of one connection prefix the schema (`StagingOrdersT`,
   `MartsOrdersT`); a collision that still remains stops the import (exit 2), with
   `dbt-name-collision` for a dbt import, which the roadmap fixes among its could-not-check codes,
-  and `import-name-collision` (name pending: Kyle) for the other front ends.
+  and `import-name-collision` for the other front ends.
 - **The importer's block.** An importer owns a marked region of a contracts file, a comment pair
-  naming the front end and the upstream document's hash (name pending: Kyle), so a
+  naming the front end and the upstream document's hash, so a
   re-import rewrites only its own types. A hand-written type for a relation the importer also
-  reads is a finding, `import-type-hand-written` (name pending: Kyle), not an overwrite.
+  reads is a finding, `import-type-hand-written`, not an overwrite.
 - **A type two importers share.** One table gets one type ([proposal 9](#12-decided-proposed-and-open)),
   declared by the importer that reads it first; a later importer that reads the same table reuses
   that type. How a shared type is kept current when either import changes is open
@@ -228,7 +228,7 @@ that names, in its `why`, every reference to the old handle to copy under the ne
 (`shop.main.orders` to `shop.model.jaffle_shop.orders`), keeping the old key wherever another source
 still reads it (a Snowflake import over the same table keeps reading `shop.main.orders`). The
 finding arises only for a dbt import, the one front end with a `virtual()` step, so its code belongs
-to the dbt-named family, as decision 11 keeps dbt-only checks (`dbt-*`, name pending: Kyle). It
+to the dbt-named family, as decision 11 keeps dbt-only checks (`dbt-*`). It
 carries no `fix`: no edit kind defined today expresses a file copy, so the advice goes in `why`, as
 the [check format](check-format.md#a-problem) says for a problem with no edit to offer. The importer
 switches the generated file to the virtual form only once that finding is clear, so that no fixture
@@ -325,7 +325,7 @@ their expected values. There is no separate reconcile tool.
 **What is generated** ([proposal 13](#12-decided-proposed-and-open)). For each imported metric: one test at
 the total (no grouping), one by its time grain, and one per dimension of a capped sample of the
 dimensions of the upstream object it belongs to. The slices left untested are reported as a finding,
-`import-slices-untested` (name pending: Kyle). The cap's form is designed with testing T7. A metric
+`import-slices-untested`. The cap's form is designed with testing T7. A metric
 imported as a view is [open item 2](#12-decided-proposed-and-open). Every metric the coverage report marks
 approximated gets its tests too: an approximation that reconciles on the example data is still worth
 knowing about, and one that does not is the finding that matters.
@@ -342,7 +342,7 @@ knowing about, and one that does not is the finding that matters.
 - **An engine that is a query on the same connection: Snowflake `SEMANTIC_VIEW(...)`, Databricks
   `MEASURE()`.** The expected value is a SQL statement the runner sends on the source's own
   connection, in the same run, so both sides read the same data. This needs one new expectation
-  key (sketched below as `expect.sql=`, name pending: Kyle). Raw SQL passes through none of
+  key (sketched below as `expect.sql=`). Raw SQL passes through none of
   Publisher's gates, so a caller's identity cannot shape it as it shapes the Malloy side:
   `expect.sql=` requires `run_as="system"`, and is `test-invalid` with `run_as="caller"`. A system
   test is run through the data-management bypass, which MCP does not accept
@@ -396,8 +396,8 @@ string is part of the key's design.
 | A keyed diff (rows on one side only, and the cells that differ)                               | designed (T1b's key-aligned row diffs; T7) for fixture and local runs. **On data, not designed:** counts per diff class plus the reproducing query, with no row values, as above                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **`#(test)` on a type's columns** (upstream facts on the contract, in the #2447 style)        | **proposed, not yet designed** ([proposal 19](#12-decided-proposed-and-open)): a new placement beside [D2](testing-design.md#decided)'s four, carried onto the source's column; requested on [#2447](https://github.com/malloydata/publisher/pull/2447#issuecomment-7624383575)                                                                                                                                                                                                                                                                                                              |
 | A finding that names the upstream metric                                                      | the check format's `upstream` field exists; the runner must fill it, from a test key or from the generated file's header (not designed)                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| **An expected value from SQL on the source's connection** (`expect.sql=`, name pending: Kyle) | **not designed.** It requires `run_as="system"` (`test-invalid` with `caller`), since raw SQL passes no gate; on a fixture run, which cannot evaluate it (there is no semantic view in DuckDB), the test is `test-not-run`, naming the reason; and it carries the same rule as every data test: no row values in a result record or a warning                                                                                                                                                                                                                                                |
-| **An expected file supplied per run, not committed**, for MetricFlow over data that moves     | **not designed.** A committed golden is right over a pinned dataset (the jaffle-shop example's seeds); against a production warehouse the golden is stale the next day. Proposed ([proposal 12](#12-decided-proposed-and-open)): committed goldens over pinned data, and an expected directory supplied per run for live projects, through a runner flag (name pending: Kyle)                                                                                                                                                                                                                |
+| **An expected value from SQL on the source's connection** (`expect.sql=`) | **not designed.** It requires `run_as="system"` (`test-invalid` with `caller`), since raw SQL passes no gate; on a fixture run, which cannot evaluate it (there is no semantic view in DuckDB), the test is `test-not-run`, naming the reason; and it carries the same rule as every data test: no row values in a result record or a warning                                                                                                                                                                                                                                                |
+| **An expected file supplied per run, not committed**, for MetricFlow over data that moves     | **not designed.** A committed golden is right over a pinned dataset (the jaffle-shop example's seeds); against a production warehouse the golden is stale the next day. Proposed ([proposal 12](#12-decided-proposed-and-open)): committed goldens over pinned data, and an expected directory supplied per run for live projects, through a runner flag                                                                                                                                                                                                                |
 | **Both sides at one snapshot**                                                                | **proposed, not yet designed** ([proposal 14](#12-decided-proposed-and-open)). Two queries in one run can straddle a load. Where the warehouse supports it, the runner pins both to one snapshot (Snowflake and Databricks time travel, BigQuery `FOR SYSTEM_TIME AS OF`); elsewhere a mismatch is re-run once before it is reported. This covers `expect.sql=` only, where both queries run in one run. A MetricFlow file captured outside Publisher is as of its capture and cannot be pinned: a mismatch against live data may be a load between capture and run, and its finding says so |
 | A tolerance default suited to cross-engine sums                                               | the `tolerance.*` keys exist; a default for reconciliation (floating-point sums differ by engine and plan) is not set                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
@@ -424,7 +424,7 @@ on an imported measure, a `#(classification)` on an imported dimension, or a `#(
 overrides an imported one all attach to a field that lives in `generated/`, which is never edited
 by hand, and a hand-written `extend` cannot re-annotate a field it inherits: redefining it fails
 with "Cannot redefine". So the author writes those annotations in a committed annotations file
-(name pending: Kyle; its format is set with the name), and the importer reads it and writes each annotation into the
+(its format is set with the name), and the importer reads it and writes each annotation into the
 generated files at import. The generated text carries every annotation, so a reader sees them in
 the model, and the staleness check (`import-generated-stale`) covers an edit to the file that was
 not re-imported. Letting an `extend` annotate an inherited field would be a Malloy language change;
@@ -599,7 +599,7 @@ same choice the dbt roadmap made for `semantic_manifest.json`. The Ossie front e
 | Step | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Viable?                                                                                                                                                                                                                                                                                                                                                                             |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | MV1  | **Import** a metric view → Malloy, through its own front end into the neutral model                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | yes. `DESCRIBE TABLE EXTENDED … AS JSON` gives the definition; whether it needs only `SELECT` on the view is to verify                                                                                                                                                                                                                                                              |
-| MV2  | **Reconcile**: reconciliation tests, each written with `run_as="system"`, in proposal 13's scope (each measure at its total and its time grain, plus a capped sample of dimensions, with untested slices reported), each expected value is `SELECT <field>, MEASURE(<m>) AS <m> FROM <view> GROUP BY ALL` on the same connection (`expect.sql=`, name pending: Kyle). For a parameterized metric view, the expected SQL calls it as a table-valued function with each parameter set to the value of the given it imported as, from the same test's `givens.*`, so both sides read the same inputs | yes, with one caveat: a metric view with `materialization` may answer the expected side from its materialized view, which can be older than the base tables Malloy reads. Whether a query can be forced to read live is not documented; to verify in MV2                                                                                                                            |
+| MV2  | **Reconcile**: reconciliation tests, each written with `run_as="system"`, in proposal 13's scope (each measure at its total and its time grain, plus a capped sample of dimensions, with untested slices reported), each expected value is `SELECT <field>, MEASURE(<m>) AS <m> FROM <view> GROUP BY ALL` on the same connection (`expect.sql=`). For a parameterized metric view, the expected SQL calls it as a table-valued function with each parameter set to the value of the given it imported as, from the same test's `givens.*`, so both sides read the same inputs | yes, with one caveat: a metric view with `materialization` may answer the expected side from its materialized view, which can be older than the base tables Malloy reads. Whether a query can be forced to read live is not documented; to verify in MV2                                                                                                                            |
 | MV3  | **Export** Malloy → `CREATE OR REPLACE VIEW … WITH METRICS LANGUAGE YAML` (version 1.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | yes, for a star or snowflake source with `join_one`/`join_many`, plain and filtered measures and dimensions whose expressions translate to Databricks SQL. Nesting, pipelines, views, and every access control are dropped and reported. A view that is a running total or a period-over-period comparison could export as a window measure; whether to try is part of MV3's design |
 | —    | **Query through a metric view** from Malloy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | **not viable** as a general path. Malloy writes its own aggregates and joins; a metric view requires every measure in `MEASURE()`, and its query-time joins are Beta and limited. A `conn.sql()` source over a fixed-grain `MEASURE()` query works, but it is a table at one grain, not a semantic source: its measures do not re-aggregate. A docs recipe at most                  |
 
@@ -652,7 +652,7 @@ For interop that means:
 
 Phases with dependencies only. The dbt roadmap's numbering stands: this page links to P0–P5 and
 SV1–SV3 rather than renumbering them, because those labels are already cited across the roadmap,
-inputs and the testing design. Databricks gets a parallel track, MV1–MV3 (name pending: Kyle).
+inputs and the testing design. Databricks gets a parallel track, MV1–MV3.
 Inputs' work items are
 I1–I15 and the testing design's T1–T10.
 
@@ -662,7 +662,7 @@ I1–I15 and the testing design's T1–T10.
 | [P2](dbt-roadmap.md#phases)                             | the importer, MetricFlow front end, the neutral model, the mapping, the coverage report; writes the layout in section 3 with declared types from the first import, reads the annotations file, and writes the reconciliation tests in section 5 over committed goldens | P1; inputs I3, I4 for the inferred contract beside a declared one; testing T7 for the dimension cap and the per-run expected directory, which wait for it |
 | [P2b](dbt-roadmap.md#phases)                            | the Ossie front end (0.1.1, then 0.3) and the Ossie export                                                                                                                                                                                                             | P2                                                                                                                                                        |
 | [SV1](dbt-roadmap.md#the-snowflake-semantic-view-track) | Snowflake import: Ossie front end plus the Snowflake profile                                                                                                                                                                                                           | P2b                                                                                                                                                       |
-| [SV2](dbt-roadmap.md#the-snowflake-semantic-view-track) | Snowflake reconciliation tests, expected values from `SEMANTIC_VIEW(...)`                                                                                                                                                                                              | SV1; testing T7 with `expect.sql=` (name pending: Kyle)                                                                                                   |
+| [SV2](dbt-roadmap.md#the-snowflake-semantic-view-track) | Snowflake reconciliation tests, expected values from `SEMANTIC_VIEW(...)`                                                                                                                                                                                              | SV1; testing T7 with `expect.sql=`                                                                                                   |
 | MV1                                                     | Databricks import, its own front end                                                                                                                                                                                                                                   | P2 (the neutral model and mapping)                                                                                                                        |
 | MV2                                                     | Databricks reconciliation tests, expected values from `MEASURE()` queries                                                                                                                                                                                              | MV1; testing T7 with `expect.sql=`                                                                                                                        |
 | [P4](dbt-roadmap.md#phases)                             | drift with column pins: `dbt check` as a regenerate-and-diff gate; the re-import diff for the other front ends                                                                                                                                                         | P2, and P2b and MV1 for the re-import diff of their front ends; inputs I6 (the binding check) for the `load-*` side                                       |
@@ -717,7 +717,7 @@ Proposed on the draft (2026-12-11), each with the reason the other options lost.
     (the `dbt-column-*` manifest drift codes and the rest) keep their dbt names. A prefix per front
     end lost because the mapping, and so its findings, is shared.
 12. **MetricFlow expected values: both** committed goldens over pinned data, and an expected
-    directory supplied per run for live projects, through a runner flag (name pending: Kyle).
+    directory supplied per run for live projects, through a runner flag.
     Either alone fails one of the two cases. This is v1: running `mf query` in Publisher's dbt
     runner is future work, in the `-dbt` image, after its own security review.
 13. **Reconciliation tests per import:** every metric at the total and by its time grain, plus a
@@ -737,8 +737,7 @@ Proposed on the draft (2026-12-11), each with the reason the other options lost.
 17. **An upstream expression that does not translate is skipped and reported,** quoting the
     expression; raw SQL is never embedded. Embedding lost because it widens the contract to every
     column and hides dialect from fixture runs.
-18. **Annotations on imported fields come from a committed annotations file** (name
-    pending: Kyle; its format is set with the name) that the importer reads and writes into the generated files at import. A
+18. **Annotations on imported fields come from a committed annotations file** (its format is set with the name) that the importer reads and writes into the generated files at import. A
     load-time overlay lost because the model text would no longer show every annotation. No Malloy
     language change is asked for now; letting an `extend` annotate an inherited field is at most a
     possible future alternative.
@@ -768,7 +767,7 @@ Open:
    over. (b) Once a second importer reads the table, the type moves out of every importer's block
    into the hand-written part of the contracts file; importers then only check it, instead of
    reporting it as a hand-written type (the §3 rule for a relation an importer also reads), each
-   reporting a finding of its own, `import-type-shared-stale` (name pending: Kyle), naming the
+   reporting a finding of its own, `import-type-shared-stale`, naming the
    columns to add. **Recommend (b):** the author owns a type that several imports and hand-written
    sources depend on, so neither the union nor an orphan needs a rule of its own, and the check gets
    its own code.
@@ -794,7 +793,7 @@ and format, the importer's marked-block spelling in a contracts file, the dbt fi
 finding's code (a `dbt-*` code), the finding codes `import-name-collision`,
 `import-type-hand-written`, `import-slices-untested` and, under open item 1 (b),
 `import-type-shared-stale`, the `malloy-pub import` and `malloy-pub export` commands, and the
-MV1–MV3 labels, each marked (name pending: Kyle) where it appears. SV3 chooses between DDL and an
+MV1–MV3 labels. SV3 chooses between DDL and an
 Ossie document in its own design ([section 7](#7-export)).
 
 Not verified for this draft: Databricks metric views' overall release status (the pages read label

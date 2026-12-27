@@ -37,13 +37,42 @@ describe("freshnessOf", () => {
       expect(freshnessOf(entry, NOW)).toBe("fresh");
    });
 
-   it("serves the table when a window is declared but no dataAsOf anchor", () => {
-      const entry: FreshnessAwareManifestEntry = {
-         tableName: "t",
-         freshnessWindowSeconds: 3600,
-         freshnessFallback: "live",
-      };
-      expect(freshnessOf(entry, NOW)).toBe("fresh");
+   it("reads a window with a missing or unparseable dataAsOf as expired, whatever its fallback", () => {
+      for (const freshnessFallback of ["live", "refuse", undefined] as const) {
+         for (const dataAsOf of [undefined, "not a date"]) {
+            const entry: FreshnessAwareManifestEntry = {
+               tableName: "t",
+               freshnessWindowSeconds: 3600,
+               ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+               ...(freshnessFallback ? { freshnessFallback } : {}),
+            };
+            expect(freshnessOf(entry, NOW)).toBe("expired");
+            // expiresAt agrees: it has always been expired.
+            expect(expiresAt(entry)).toBe(0);
+         }
+      }
+      // A max and no window: the same.
+      expect(freshnessOf({ freshnessMaxSeconds: 60 }, NOW)).toBe("expired");
+      expect(expiresAt({ freshnessMaxSeconds: 60 })).toBe(0);
+   });
+
+   it("reads a missing dataAsOf as expired under a bound longer than the time since the epoch", () => {
+      // 3000 weeks is about 57 years: aged from the epoch, such a table
+      // would still read fresh. With no anchor its age is unknown, so it is
+      // expired whatever the bound.
+      const longSeconds = 3000 * 7 * 24 * 3600;
+      for (const entry of [
+         { tableName: "t", freshnessWindowSeconds: longSeconds },
+         { tableName: "t", freshnessMaxSeconds: longSeconds },
+         {
+            tableName: "t",
+            freshnessWindowSeconds: longSeconds,
+            freshnessFallback: "refuse" as const,
+         },
+      ]) {
+         expect(freshnessOf(entry, NOW)).toBe("expired");
+         expect(expiresAt(entry)).toBe(0);
+      }
    });
 
    it("serves the table when fresh (age within window)", () => {
@@ -67,12 +96,7 @@ describe("freshnessOf", () => {
    });
 
    it("keeps a table past its window and within its bound, stale, whatever its fallback", () => {
-      for (const freshnessFallback of [
-         "live",
-         "refuse",
-         "stale_ok",
-         undefined,
-      ] as const) {
+      for (const freshnessFallback of ["live", "refuse", undefined] as const) {
          const entry: FreshnessAwareManifestEntry = {
             tableName: "t",
             dataAsOf: asOf(7000),
@@ -182,24 +206,27 @@ describe("withDeclaredFreshness: the declaration alone decides", () => {
 });
 
 describe("refusesPastBound", () => {
-   it("is true for refuse and the retired stale_ok, false for live or none", () => {
+   it("is true for refuse, false for live or none", () => {
       expect(refusesPastBound("refuse")).toBe(true);
-      expect(refusesPastBound("stale_ok")).toBe(true);
       expect(refusesPastBound("live")).toBe(false);
       expect(refusesPastBound(undefined)).toBe(false);
    });
 });
 
 describe("freshness.fallback values", () => {
-   it("accepts live and refuse, and still reads the retired stale_ok", () => {
-      for (const value of ["live", "refuse", "stale_ok"]) {
+   it("accepts live and refuse", () => {
+      for (const value of ["live", "refuse"]) {
          expect(isFreshnessFallback(value)).toBe(true);
          expect(freshnessFallbackProblem(value)).toBeUndefined();
       }
    });
 
-   it("refuses the retired fail by name, and any other value", () => {
+   it("refuses the retired fail and stale_ok by name, and any other value", () => {
       expect(isFreshnessFallback("fail")).toBe(false);
+      expect(isFreshnessFallback("stale_ok")).toBe(false);
+      expect(freshnessFallbackProblem("stale_ok")).toContain(
+         '`freshness.fallback="stale_ok"` is no longer supported: write freshness.fallback="refuse"',
+      );
       expect(freshnessFallbackProblem("fail")).toBe(
          '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"',
       );
@@ -229,6 +256,10 @@ describe("freshnessWindowSeconds", () => {
       expect(freshnessWindowSeconds("2w")).toBe(1_209_600);
    });
 
+   it("reads a space between the number and its unit, as 0.28 did (a publisher.json window included)", () => {
+      expect(freshnessWindowSeconds("24 h")).toBe(86_400);
+   });
+
    it("reads nothing else", () => {
       for (const text of [
          "",
@@ -247,66 +278,31 @@ describe("freshnessWindowSeconds", () => {
 });
 
 describe("declaredFreshnessFacts", () => {
-   it("holds a shared table to the tighter of one source's max and twice another's window", () => {
+   // One table, one declaration (docs/freshness.md, §3.4): nothing folds
+   // the declarations of several sources on one table any more.
+   it("stamps one declaration's window, max and fallback", () => {
       expect(
-         declaredFreshnessFacts([{ window: "1h" }, { window: "1h", max: "6h" }])
-            ?.freshnessMaxSeconds,
-      ).toBe(7200);
+         declaredFreshnessFacts({ window: "1h", max: "6h", fallback: "live" }),
+      ).toEqual({
+         freshnessWindowSeconds: 3600,
+         freshnessMaxSeconds: 6 * 3600,
+         freshnessFallback: "live",
+      });
+      // No max: the default bound, twice the window, is the reader's.
       expect(
-         declaredFreshnessFacts([{ window: "4h" }, { window: "1h", max: "6h" }])
-            ?.freshnessMaxSeconds,
-      ).toBe(6 * 3600);
-      // None declares a max: the default bound, twice the narrowest window.
-      expect(
-         declaredFreshnessFacts([{ window: "1h" }, { window: "2h" }])
-            ?.freshnessMaxSeconds,
+         declaredFreshnessFacts({ window: "1h" })?.freshnessMaxSeconds,
       ).toBeUndefined();
    });
 
    it("is undefined when nothing is declared", () => {
-      expect(declaredFreshnessFacts([])).toBeUndefined();
-      expect(declaredFreshnessFacts([null, undefined, {}])).toBeUndefined();
+      expect(declaredFreshnessFacts(null)).toBeUndefined();
+      expect(declaredFreshnessFacts(undefined)).toBeUndefined();
+      expect(declaredFreshnessFacts({})).toBeUndefined();
    });
 
-   it("stamps the retired stale_ok as refuse", () => {
+   it("stamps a declared refuse", () => {
       expect(
-         declaredFreshnessFacts([{ window: "a while", fallback: "stale_ok" }]),
+         declaredFreshnessFacts({ window: "a while", fallback: "refuse" }),
       ).toEqual({ freshnessFallback: "refuse" });
-   });
-
-   it("lets the strictest win across sharers: one refuse refuses for every source on the table", () => {
-      expect(
-         declaredFreshnessFacts([{ fallback: "refuse" }, { fallback: "live" }]),
-      ).toEqual({ freshnessFallback: "refuse" });
-      expect(
-         declaredFreshnessFacts([{ fallback: "live" }, { fallback: "live" }]),
-      ).toEqual({ freshnessFallback: "live" });
-   });
-
-   it("refuses beside a sharer with no fallback, or none at all", () => {
-      expect(
-         declaredFreshnessFacts([{ window: "5s" }, { fallback: "refuse" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
-      expect(
-         declaredFreshnessFacts([null, { window: "5s", fallback: "refuse" }]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
-      expect(
-         declaredFreshnessFacts([
-            { window: "5s", fallback: "refuse" },
-            { fallback: "stale_ok" },
-         ]),
-      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "refuse" });
-   });
-
-   it("stamps the narrowest declared max", () => {
-      expect(
-         declaredFreshnessFacts([
-            { window: "1h", max: "6h" },
-            { window: "2h", max: "3h" },
-         ]),
-      ).toEqual({
-         freshnessWindowSeconds: 3600,
-         freshnessMaxSeconds: 10_800,
-      });
    });
 });

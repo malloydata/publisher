@@ -49,7 +49,7 @@ given: ORG_ID :: number is 1
 
 source: raw is orders_pg.sql('SELECT org_id, amount FROM public.gpq_rows')
 
-#@ persist name="gpq_inside"
+#(materialize) name="gpq_inside"
 source: inside is raw -> { where: org_id = $ORG_ID; select: * }
 ```
 
@@ -66,7 +66,7 @@ given: ORG_ID :: number is 1
 source: raw is orders_pg.sql('SELECT org_id, amount FROM public.gpq_rows')
 source: scoped(x::number) is raw extend { where: org_id = x }
 
-#@ persist name="gpqa_arg"
+#(materialize) name="gpqa_arg"
 source: arg_bound is scoped(x is $ORG_ID) -> { select: * }
 ```
 
@@ -80,7 +80,7 @@ given: ORG_ID :: number is 1
 
 source: raw is orders_pg.sql('SELECT org_id, amount FROM public.gpq_rows')
 
-#@ persist name="gpqb_outside"
+#(materialize) name="gpqb_outside"
 source: outside is raw -> { select: * } extend { where: org_id = $ORG_ID }
 ```
 

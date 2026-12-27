@@ -36,7 +36,7 @@ import * as path from "path";
 import {
    graftedGateRebindByModel,
    rowFilterFieldsRedefined,
-} from "../../filter_binding_guard";
+} from "../../governance/filter_binding_guard";
 import {
    type CompiledPlan,
    planPackages,

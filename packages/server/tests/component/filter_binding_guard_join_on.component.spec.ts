@@ -17,7 +17,7 @@
  * so GROUPS [1] admits exactly parent ids 1,2. `active` is true only for
  * children 1,2.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import {
    type FilterCondition,
    type GivenValue,
@@ -28,13 +28,13 @@ import { AccessDeniedError } from "../../src/errors";
 import {
    assertFilterConditionBindsToDeclaringSource,
    assertFilterDimensionBindsToDeclaringSource,
-} from "../../src/service/filter_binding_guard";
-import type { Model } from "../../src/service/model";
+} from "../../src/service/governance/filter_binding_guard";
+import type { Model } from "../../src/service/package/model";
 import {
    createTempModel,
    seededDuckdb,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 const SEED_SQL = `
 CREATE OR REPLACE TABLE orgtable (id INTEGER, org_id INTEGER);

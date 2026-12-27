@@ -42,7 +42,7 @@ const RUNNER = path.join(
  * The package's identity for hand-accepted rows: its `publisher.json` name,
  * else its directory's name.
  */
-export function packageNameOf(packageDir: string): string {
+function packageNameOf(packageDir: string): string {
    try {
       const manifest = JSON.parse(
          fs.readFileSync(path.join(packageDir, "publisher.json"), "utf8"),
@@ -60,7 +60,7 @@ export function packageNameOf(packageDir: string): string {
 export class PlanDiffCannotRun extends Error {}
 
 /** The outcome of a plan-diff. */
-export interface PlanDiffResult {
+interface PlanDiffResult {
    rows: (DiffRow & { accepted?: true })[];
    exitCode: 0 | 1;
    /** Each side's release, and how many sources it planned. */
@@ -211,6 +211,8 @@ export async function runPlanDiff(args: {
    profile?: string;
    /** Hand-accepted rows (`--allow`), matched exactly. */
    accepted?: readonly AcceptedRow[];
+   /** The address flip's comparison (`--flip`, `DiffOptions.flip`). */
+   flip?: boolean;
 }): Promise<PlanDiffResult> {
    const baseRoot = path.resolve(args.baseRoot);
    const packageDir = path.resolve(args.packageDir);
@@ -243,7 +245,9 @@ export async function runPlanDiff(args: {
          stage,
          args.profile,
       );
-      const diffed: DiffRow[] = diffPlans(base, candidate);
+      const diffed: DiffRow[] = diffPlans(base, candidate, {
+         flip: args.flip === true,
+      });
       diffed.push(
          ...(await twinRows({
             rows: diffed,

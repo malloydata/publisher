@@ -98,7 +98,7 @@ describe("Incremental refresh over REST", () => {
       expect(res.status).toBe(400);
       const body = (await res.json()) as { message?: string };
       expect(body.message).toContain("mergekey=");
-      expect(body.message).toContain("[persist-unknown-key]");
+      expect(body.message).toContain("[materialize-unknown-key]");
    });
 
    it("names the failed package, and why, in /status loadErrors", async () => {
@@ -118,7 +118,7 @@ describe("Incremental refresh over REST", () => {
       );
       expect(failure).toBeDefined();
       expect(failure?.environment).toBe(PROJECT_NAME);
-      expect(failure?.message).toContain("[persist-unknown-key]");
+      expect(failure?.message).toContain("[materialize-unknown-key]");
       // The valid declaration is not a load error.
       expect(
          (status.loadErrors ?? []).some(
@@ -152,10 +152,8 @@ describe("Incremental refresh over REST", () => {
       );
       expect(res.status).toBe(400);
       const body = (await res.json()) as { message?: string };
-      expect(body.message).toContain(
-         "did you mean `#(materialize) merge_key=`?",
-      );
-      expect(body.message).toContain("[persist-unknown-key]");
+      expect(body.message).toContain("did you mean `merge_key=`?");
+      expect(body.message).toContain("[materialize-unknown-key]");
    });
 
    it("LOADS a package with a valid incremental declaration on DuckDB, and plans its source", async () => {

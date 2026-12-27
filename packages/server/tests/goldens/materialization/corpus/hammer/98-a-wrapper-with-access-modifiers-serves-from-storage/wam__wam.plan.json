@@ -88,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/wam/wam.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "wam_daily"
         },
@@ -120,7 +121,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "10206f0357d3f7431c9c816eb4a05b9801fc6f7068fc8553a355d2d56e704952",
+        "sourceEntityId": "60fb7a98a54ab9dcf84d1cc4c01cd1503c622d18c3ffba8cc6b0c550e97dd3aa",
         "sourceID": "daily@<hammer>/wam/wam.malloy",
         "sql": "sha256:a96e8fda78e45b15"
       }

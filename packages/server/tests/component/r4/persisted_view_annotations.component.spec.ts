@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for a persisted view's annotations: a `#@ persist` view's answer returns
+ * R4 for a persisted view's annotations: a `#(materialize)` view's answer returns
  * each output column with the annotations live's does (`#(classification)`,
  * `#(doc)`, render tags such as `# currency` and `# label`, a multi-line
  * `#|`…`|#` note), for a column, a computed dimension, a timeframe, a measure and
@@ -10,8 +10,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    buildScenario,
    disposeScenarios,

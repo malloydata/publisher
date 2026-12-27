@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+import urllib.error
 import unittest.mock
 
 import publisher_rest
@@ -51,6 +52,29 @@ class PackageVersionTests(unittest.TestCase):
         self.assertEqual(got, {"id": "1.2.0", "latest": False, "contentHash": None, "archived": None})
 
 
+class Givens(unittest.TestCase):
+    """What a gated model needs of a question's givens, read off the model the server serves."""
+
+    DENIED = 'HTTP 403: {"reason": "ACCESS_DENIED", "message": "Access denied for source \\"sales\\"."}'
+    MODEL = {"givens": [{"name": "STORES"}],
+             "sources": [{"name": "sales", "authorize": ["'north' in $STORES"]}]}
+
+    def ask(self, f, *a):
+        with unittest.mock.patch.object(publisher_rest, "model_doc", return_value=self.MODEL):
+            return f(*a)
+
+    def test_only_the_givens_the_model_declares_are_sent(self):
+        self.assertEqual(self.ask(publisher_rest.givens_taken, "u", "e", "p", "m", {"STORES": ["north"], "X": 1}),
+                         {"STORES": ["north"]})
+        self.assertIsNone(self.ask(publisher_rest.givens_taken, "u", "e", "p", "m", {"X": 1}))
+
+    def test_a_refusal_names_the_given_the_gate_reads(self):
+        why = lambda error, givens: self.ask(publisher_rest.access_refusal, error, givens, "u", "e", "p", "m")  # noqa: E731
+        self.assertIn("no value for the given STORES", why(self.DENIED, None))
+        self.assertIn("does not let in the value", why(self.DENIED, {"STORES": ["x"]}))
+        self.assertIsNone(why("HTTP 400: no such field", None))
+
+
 class ServedPackageDirTests(unittest.TestCase):
     """A published version lives in <package>/<version>/; latest's is the one served."""
 
@@ -60,21 +84,78 @@ class ServedPackageDirTests(unittest.TestCase):
         (self.root / "p" / "1.0.1").mkdir(parents=True)
         (self.root / "p" / "1.0.1" / "m.malloy").write_text("source: s is x")
 
-    def resolve(self, version_id):
+    def resolve(self, version_id, text=None, fails=None, withheld=False):
         def fake(base, path, timeout=30):
             if path == "api/v0/projects":
                 return [{"name": "e", "location": str(self.root)}]
             if path == "api/v0/environments/e/packages/p":
                 return {"versionId": version_id, "latestVersion": version_id}
+            if path == "api/v0/environments/e/packages/p/models/m.malloy" and (text or fails or withheld):
+                if fails:
+                    raise fails
+                return {"sourceText": text} if text else {"type": "source"}
             raise OSError(path)
         with unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
             return (publisher_rest.served_package_dir("http://x", "e", "p"),
-                    publisher_rest.served_model_path("http://x", "e", "p", "m.malloy"))
+                    publisher_rest.served_model_bytes("http://x", "e", "p", "m.malloy"))
 
     def test_a_published_package_resolves_to_latest_s_directory(self):
         d, m = self.resolve("1.0.1")
         self.assertEqual(d, self.root / "p" / "1.0.1")
-        self.assertEqual(m, self.root / "p" / "1.0.1" / "m.malloy")
+        self.assertEqual(m, b"source: s is x")
+
+    def test_a_watched_package_s_model_is_the_server_s_own_text(self):
+        # No route names the folder a watched package is mounted from. An older start's copy may be there.
+        self.assertEqual(self.resolve(None, "source: s is watched")[1], b"source: s is watched")
+        (self.root / "p" / "m.malloy").write_text("source: s is left_over")
+        self.assertEqual(self.resolve(None, "source: s is watched")[1], b"source: s is watched")
+
+    def test_a_folder_nothing_ties_to_what_is_served_is_never_read_for_the_model(self):
+        # A copy an earlier start left where a watched package's name would be.
+        (self.root / "p" / "m.malloy").write_text("source: s is left_over")
+        gone = urllib.error.HTTPError("u", 404, "no", {}, None)
+        for kw in ({"withheld": True}, {"fails": gone}, {"fails": TimeoutError()}):
+            self.assertIsNone(self.resolve(None, **kw)[1], kw)
+            self.assertEqual(self.resolve("1.0.1", **kw)[1], b"source: s is x")   # a published version's own folder
+
+    def test_why_the_served_model_is_unknown_tells_the_causes_apart(self):
+        for want, reply in (("withholds", {"type": "source"}), ("HTTP 404", urllib.error.HTTPError("u", 404, "no", {}, None)),
+                            ("did not answer in time", urllib.error.URLError(TimeoutError("timed out"))),
+                            ("could not be reached", ConnectionRefusedError("refused"))):
+            def fake(base, path, timeout=30):
+                if "/models/" in path and not isinstance(reply, Exception):
+                    return reply
+                raise reply if isinstance(reply, Exception) else OSError(path)
+            with unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
+                got, why = publisher_rest.served_model("http://x", "e", "p", "m.malloy")
+            self.assertIsNone(got)
+            self.assertIn(want, why)
+
+    def test_a_file_an_index_malloy_hides_is_read_when_the_server_shows_it_and_named_when_it_does_not(self):
+        """A run whose model path is a file `index.malloy` imports was told the package has no such file, and none
+        of its queries was run again."""
+        def error(code):
+            return urllib.error.HTTPError("u", code, "no", {}, None)
+        for shows, listed, got, why in ((True, ["index.malloy"], b"source: s is hidden", ""),
+                                        (False, ["index.malloy"], None, "its index.malloy hides it"),
+                                        (False, ["other.malloy"], None, "no such model file")):
+            def fake(base, path, timeout=30):
+                if path.endswith("/models"):
+                    return [{"path": x} for x in listed]
+                if "/models/m.malloy" in path:
+                    if "includeHiddenFilesAndSources=true" not in path:
+                        raise error(404)
+                    if not shows:
+                        raise error(400)
+                    return {"sourceText": "source: s is hidden"}
+                raise OSError(path)
+            with self.subTest(shows=shows, listed=listed), \
+                    unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
+                text, said = publisher_rest.served_model("http://x", "e", "p", "m.malloy")
+                self.assertEqual(text, got)
+                self.assertIn(why, said)
+                if "hides" in why:
+                    self.assertIn('"targetModelPath": "index.malloy"', said)
 
     def test_build_metadata_maps_to_the_server_s_folder_name(self):
         (self.root / "p" / "1.0.0_b1").mkdir()
@@ -435,19 +516,127 @@ class Auth(unittest.TestCase):
         with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}):
             self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer t0k"})
 
-    def test_a_token_over_plain_http_to_another_host_is_warned_once_and_still_sent(self):
-        import contextlib
-        import io
+    def _env(self, **extra):
         import os
         from unittest import mock
-        err = io.StringIO()
-        with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}), contextlib.redirect_stderr(err):
-            for url in ("http://box.example/api", "http://box.example/x", "http://localhost:4000/x",
-                        "https://host.example/x"):
-                self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"})
-        self.assertEqual(err.getvalue().count("over plain http"), 1)
-        self.assertIn("box.example", err.getvalue())
-        self.assertNotIn("t0k", err.getvalue())
+        patch = mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k", **extra})
+        patch.start()
+        self.addCleanup(patch.stop)
+        if "EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN" not in extra:
+            os.environ.pop("EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN", None)
+
+    def test_a_token_over_plain_http_to_another_host_is_refused_naming_the_host_and_the_override(self):
+        self._env()
+        for url in ("http://box.example/api", "http://10.0.0.7:4000/x", "http://[2001:db8::1]/x",
+                    "http://localhost.example/x", "http://128.0.0.1/x"):
+            with self.assertRaises(publisher_rest.InsecureToken) as cm:
+                publisher_rest.auth_headers(url)
+            msg = str(cm.exception)
+            self.assertIn(publisher_rest.urllib.parse.urlsplit(url).hostname, msg)
+            self.assertIn("EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=1", msg)
+            self.assertNotIn("t0k", msg)
+
+    def test_a_refused_token_stops_a_query_before_anything_is_sent(self):
+        from unittest import mock
+        self._env()
+        with mock.patch.object(publisher_rest.urllib.request, "urlopen") as opened:
+            with self.assertRaises(publisher_rest.InsecureToken):
+                publisher_rest.try_query("http://box.example", "e", "p", "m.malloy", "run: x -> y")
+        opened.assert_not_called()
+
+    def test_a_token_over_plain_http_to_this_machine_is_sent(self):
+        self._env()
+        for url in ("http://localhost:4000/x", "http://LOCALHOST/x", "http://127.0.0.1:4000/x",
+                    "http://127.5.6.7/x", "http://[::1]:4000/x"):
+            self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"}, url)
+
+    def test_a_token_over_https_is_sent_to_any_host(self):
+        self._env()
+        for url in ("https://box.example/x", "https://10.0.0.7/x"):
+            self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"}, url)
+
+    def test_the_override_sends_it_over_plain_http_anyway(self):
+        self._env(**{publisher_rest.ALLOW_INSECURE_TOKEN: "1"})
+        self.assertEqual(publisher_rest.auth_headers("http://box.example/x"),
+                         {"Authorization": "Bearer t0k"})
+
+    def test_only_1_turns_the_override_on(self):
+        for value in ("", "0", "true", "yes"):
+            self._env(EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=value)
+            with self.assertRaises(publisher_rest.InsecureToken, msg=value):
+                publisher_rest.auth_headers("http://box.example/x")
+
+    def test_no_token_is_never_refused(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("EVAL_PUBLISHER_TOKEN", None)
+            self.assertEqual(publisher_rest.auth_headers("http://box.example/x"), {})
+
+
+class Outcomes(unittest.TestCase):
+    """What one answer is (publisher_rest.outcome), over a real HTTP reply: no two of these read the same."""
+
+    def ask(self, status=200, body=None, timeout=5, wait=0.0, how=None):
+        import http.server
+        import threading
+        import time
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                time.sleep(wait)
+                try:
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(body).encode())
+                except OSError:
+                    pass     # the caller gave up
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return (how or publisher_rest.timed_query)(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                                   "run: x", timeout=timeout)
+
+    def test_each_answer_is_told_apart(self):
+        p = publisher_rest
+        capped = {"result": '[{"n": 1}]', "queryRowLimit": 1, "queryRowLimitSource": "server_default"}
+        for want, status, body in (
+                (p.ROWS, 200, {"result": '[{"n": 1}]'}), (p.EMPTY, 200, {"result": "[]"}), (p.CUT, 200, capped),
+                (p.DENIED, 403, {"reason": "ACCESS_DENIED"}), (p.DENIED, 401, {}),
+                (p.REFUSED, 400, {"message": "'x' is not defined"}), (p.NOT_FOUND, 404, {"message": "no model"}),
+                (p.ERROR, 503, {}), (p.ERROR, 502, {}), (p.ERROR, 504, {}), (p.ERROR, 424, {}), (p.ERROR, 429, {}),
+                # A 200 with no result in it is not "no rows".
+                (p.ERROR, 200, {"message": "signed out"}), (p.ERROR, 200, {"result": None})):
+            with self.subTest(status=status, body=body):
+                self.assertEqual(p.outcome(self.ask(status, body)), want)
+
+    def test_a_timeout_and_a_server_that_is_down_are_errors(self):
+        self.assertEqual(publisher_rest.outcome(self.ask(body={"result": "[]"}, timeout=0.1, wait=0.5)), "error")
+        self.assertEqual(publisher_rest.outcome(publisher_rest.timed_query(
+            "http://127.0.0.1:1", "e", "p", "m.malloy", "run: x", timeout=2)), "error")
+
+    def test_an_answer_from_another_model_holds_no_rows(self):
+        got = {"rows": [{"n": 1}], "error": None, "path": {"query": {}}}
+        self.assertIs(publisher_rest.held_to(got, "aaa", "aaa"), got)
+        for now in ("bbb", None):
+            other = publisher_rest.held_to(got, "aaa", now)
+            self.assertEqual((publisher_rest.outcome(other), other["rows"], other["path"]), ("other_server", [], None))
+            self.assertTrue(other["error"])
+
+    def test_rows_or_error_never_gives_no_rows_for_an_answer_it_cannot_read(self):
+        strict = publisher_rest.rows_or_error
+        self.assertEqual(self.ask(body={"result": "[]"}, how=strict), ([], None))
+        self.assertEqual(self.ask(body={"result": '[{"n": 1}]'}, how=strict), ([{"n": 1}], None))
+        self.assertIn("unreadable", self.ask(body={"message": "signed out"}, how=strict)[1])
+        rows, err = self.ask(body={"result": '[{"n": 1}]', "queryRowLimit": 1,
+                                   "queryRowLimitSource": "server_default"}, how=strict)
+        self.assertEqual((rows, "default row limit" in err), ([], True))
+        self.assertTrue(self.ask(503, {}, how=strict)[1].startswith("HTTP 503"))
 
 
 if __name__ == "__main__":

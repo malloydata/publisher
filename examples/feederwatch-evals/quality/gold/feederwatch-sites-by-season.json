@@ -43,5 +43,156 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "rewrite": {
+  "kind": "rows",
+  "value": [
+   {
+    "season": 2020,
+    "site_count": 17893
+   },
+   {
+    "season": 2021,
+    "site_count": 16319
+   },
+   {
+    "season": 2022,
+    "site_count": 18273
+   },
+   {
+    "season": 2023,
+    "site_count": 17185
+   }
+  ],
+  "authority": "business_definition",
+  "definitions": [
+   {
+    "term": "season",
+    "source": "attested",
+    "convention": "season",
+    "field": "dimension:observations:season"
+   },
+   {
+    "term": "valid rows",
+    "source": "attested",
+    "convention": "valid"
+   },
+   {
+    "term": "participating sites",
+    "source": "model",
+    "field": "measure:observations:site_count"
+   }
+  ],
+  "canonicalQuery": "run: observations -> { group_by: season aggregate: site_count order_by: season }",
+  "status": "provisional"
+ },
+ "confirmation": {
+  "at": "2026-12-23T15:32:46Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "9391735897c96641",
+  "query": "run: observations -> { group_by: season aggregate: site_count order_by: season }\n-> { select: `name` is concat(substr(cast(`season` as string), 1, 4), '-', substr(cast(`season` + 1 as string), 3, 2)), `value` is `site_count`; order_by: `name` }",
+  "costUsd": 0.2369612,
+  "verdict": "confirmed",
+  "why": "The question maps directly to the model's site_count (distinct sites that submitted counts, valid rows only) by season. The four values hold when seasons are derived from observation dates and when site IDs are normalised, with no null or malformed IDs and all four seasons covered.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: site_id, s is pick year(observation_date) when month(observation_date) >= 7 else year(observation_date) - 1 aggregate: n is count() } -> { group_by: s aggregate: site_rows is count(), rows_total is n.sum(), one_row_sites is count() { where: n = 1 } order_by: s }",
+    "shows": "Grouping to one row per site and season, with the season taken from the observation date rather than the project period, gives the same 17893, 16319, 18273 and 17185 sites.",
+    "rows": [
+     {
+      "s": 2020,
+      "site_rows": 17893,
+      "rows_total": 2940981,
+      "one_row_sites": 54
+     },
+     {
+      "s": 2021,
+      "site_rows": 16319,
+      "rows_total": 2635267,
+      "one_row_sites": 56
+     },
+     {
+      "s": 2022,
+      "site_rows": 18273,
+      "rows_total": 2842960,
+      "one_row_sites": 89
+     },
+     {
+      "s": 2023,
+      "site_rows": 17185,
+      "rows_total": 2566366,
+      "one_row_sites": 105
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { group_by: season, season_label aggregate: first_d is observation_date.min(), last_d is observation_date.max(), n is count(), null_site is count() { where: site_id is null }, checklist_count, site_count, clean_sites is count(upper(trim(site_id))), odd_ids is count(site_id) { where: site_id !~ r'^L[0-9]+$' }, coords is count(concat(latitude::string, '/', longitude::string)), usca is count(site_id) { where: country = 'US' or country = 'CA' } order_by: season }",
+    "shows": "Each season's label matches its start year and its dates run from November to at least late April. No site IDs are null or malformed, trimming and upper-casing the IDs leaves the counts unchanged, and distinct coordinates are within 0.5% of the site counts.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "first_d": "2020-11-07T00:00:00.000Z",
+      "last_d": "2021-04-30T00:00:00.000Z",
+      "n": 2940981,
+      "null_site": 0,
+      "checklist_count": 253167,
+      "site_count": 17893,
+      "clean_sites": 17893,
+      "odd_ids": 0,
+      "coords": 17816,
+      "usca": 17885
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "first_d": "2021-11-12T00:00:00.000Z",
+      "last_d": "2022-10-31T00:00:00.000Z",
+      "n": 2635275,
+      "null_site": 0,
+      "checklist_count": 234659,
+      "site_count": 16319,
+      "clean_sites": 16319,
+      "odd_ids": 0,
+      "coords": 16254,
+      "usca": 16305
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "first_d": "2022-11-01T00:00:00.000Z",
+      "last_d": "2023-04-29T00:00:00.000Z",
+      "n": 2842952,
+      "null_site": 0,
+      "checklist_count": 249604,
+      "site_count": 18273,
+      "clean_sites": 18273,
+      "odd_ids": 0,
+      "coords": 18207,
+      "usca": 18261
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "first_d": "2023-11-01T00:00:00.000Z",
+      "last_d": "2024-04-29T00:00:00.000Z",
+      "n": 2566366,
+      "null_site": 0,
+      "checklist_count": 233750,
+      "site_count": 17185,
+      "clean_sites": 17185,
+      "odd_ids": 0,
+      "coords": 17138,
+      "usca": 17178
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

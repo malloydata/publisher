@@ -27,6 +27,10 @@ const SOURCE_DECLINES = {
    // A manifest entry built on another connection than its address's
    // sources are on, or at an address sources on two connections share.
    connection_mismatch: { stage: "bind" },
+   // A manifest entry whose `builtAddress` is not its key: its table was
+   // built for another definition than the one at the address it is filed
+   // under (a host keyed the pre-edit table by the new address).
+   address_moved: { stage: "bind" },
    // The served copy's compile (`serve/served_copy_serve.ts`).
    compile_failed: { stage: "served_copy" },
    column_types: { stage: "served_copy" },

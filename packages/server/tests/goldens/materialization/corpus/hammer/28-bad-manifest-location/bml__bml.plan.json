@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/bml/bml.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "bml_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "607f9989795c8498ff53b40428be5895fc0986fdda931ee77a317cc505c396fa",
+        "sourceEntityId": "51304856bfe84e7e880b2b1d0882285e53ecbf9479c24072f7dec67617f7486a",
         "sourceID": "daily@<hammer>/bml/bml.malloy",
         "sql": "sha256:865c14bd1470adc5"
       }

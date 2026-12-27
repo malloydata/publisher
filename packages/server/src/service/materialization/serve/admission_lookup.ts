@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Read admission's collation port answered by lookups: the same rules
- * `admission_lookup.ts` applies, judged from what load, bind and build
- * recorded, with no catalog read and no compile of its own.
+ * Read admission's collation port answered by lookups: the dialect rules of
+ * `collation/`, judged from what load, bind and build recorded, with no
+ * catalog read and no compile of its own.
  *
  * - The source side reads `source_capability.ts`, which every bind reads
  *   for the model's runtime: each source's string fields by path (Postgres,
@@ -31,8 +31,8 @@ import type { ModelDef, QueryMaterializer } from "@malloydata/malloy";
 import {
    readPreparedQuery,
    resolveStructRefSource,
-} from "../../governance/ir/prepared_query";
-import { queryTableReads } from "../../governance/ir/source_reads";
+} from "../../model/ir/prepared_query";
+import { queryTableReads } from "../../model/ir/source_reads";
 import type { Snapshot } from "../domain/binding";
 import {
    BINARY_COLLATION,
@@ -692,7 +692,7 @@ function databaseRefusal(
       // As a contract records a column: byte-wise ones alike.
       compared.add(postgresColumnCollation(field.identity, field.collation));
    }
-   const ownWhere = new Set(fieldPathsIn(entry.struct.filterList).flat());
+   const ownWhere = ownWhereNames(entry.struct.filterList);
    const rollupRead = tables.some(
       (t) => (t as { kind?: unknown }).kind === "rollup",
    );
@@ -716,6 +716,16 @@ function databaseRefusal(
       return "a stored string column with no compared source path";
    }
    return compared.size <= 1 ? undefined : "a column under another collation";
+}
+
+/**
+ * Every path segment the entry's own `where:` reads, flattened: a rollup read
+ * lets a scope column no stored table holds through when its name is one of
+ * them. A name here only ever lets a column through, so a walk that yields
+ * fewer names can only refuse more.
+ */
+export function ownWhereNames(filterList: unknown): Set<string> {
+   return new Set(fieldPathsIn(filterList).flat());
 }
 
 /** The stored side, looked up (`storedTableCollationRefusal`'s rules). */

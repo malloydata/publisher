@@ -9,6 +9,8 @@ SPDX-License-Identifier: MIT
 
 Publisher releases continuously off `main`; there are no maintenance branches, so only the latest
 release is supported. Fixes land in the next release — upgrade rather than expect a backport.
+For a user who cannot move yet, the maintainer can make a one-time exception for one release, dated and
+[on file](docs/process-decisions/older-lines/README.md); the line it is from stays unsupported.
 
 | Version             | Supported |
 | ------------------- | --------- |

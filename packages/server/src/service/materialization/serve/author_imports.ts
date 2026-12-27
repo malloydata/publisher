@@ -15,11 +15,11 @@
  * declared name. Every name goes through `malloy_text`.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { parseSourceID } from "../../core/source_identity";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import { overlayKey } from "../../overlay_key";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import { overlayKey } from "../../core/overlay_key";
 
 /** `url` relative to `from`'s directory, for an `import`, or undefined. */
 export function relativeImport(from: URL, url: string): string | undefined {

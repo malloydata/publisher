@@ -13,7 +13,7 @@
  * Pure.
  */
 
-import { routeDeletesKey } from "../../annotation_reader";
+import { routeDeletesKey } from "../../core/annotations/annotation_reader";
 import type { Binding } from "../domain/binding";
 import type { DerivedSourceDef } from "../text/author_model";
 

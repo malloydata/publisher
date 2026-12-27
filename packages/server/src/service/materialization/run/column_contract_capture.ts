@@ -22,7 +22,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
 import { SERVER_VERSION } from "../../../version";
 import type { Collation, TableCollations } from "../domain/collation";
 import {

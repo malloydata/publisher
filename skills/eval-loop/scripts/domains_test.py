@@ -34,6 +34,7 @@ class Settings(unittest.TestCase):
         s = domains.settings(lambda k: {"max_staleness_hours": 6.0}.get(k))
         self.assertEqual((s["serving"], s["freshness_hours"], s["tail_ms"], s["lake_slots"]),
                          ("lake", 6.0, 1000.0, 4))
+        self.assertEqual(domains.settings(lambda k: {"serving": "either"}.get(k))["serving"], "either")
         with self.assertRaises(SystemExit) as e:
             domains.settings(lambda k: {"serving": "pond"}.get(k))
         self.assertIn("Fix: serving = \"lake\"", str(e.exception))
@@ -107,6 +108,15 @@ class Check(unittest.TestCase):
         self.assertFalse(r["meets"])
         self.assertEqual(r["why_not"], "domain orders: tile t1 of report sales.malloy takes 900 ms at its "
                                        "slowest, over tail_ms 800 ms")
+
+    def test_a_tile_a_table_answers_is_judged_on_the_table_s_time_not_the_live_one(self):
+        # FeederWatch run 2: cl-richness-buckets was forecast at 39 ms from a
+        # replay of its table, and its tile was judged on the live replay's
+        # slowest repeat, 5.26 s: "0 of 3 sources meet both".
+        rows = [tile("t1", 5000, max_ms=5260), tile("t2", 300)]
+        preds = [{**pred("t1", 39, method="measured in l-3"), "covered": True}, pred("t2", 300)]
+        [r] = domains.check(rows, preds, [], SETTINGS, {"sales.malloy"})
+        self.assertEqual((r["slowest_tile"], r["slowest_tile_ms"], r["meets"]), ("t2", 300, True))
 
     def test_twenty_fast_tiles_miss_on_concurrency_alone(self):
         s = {**SETTINGS, "lake_slots": 4}

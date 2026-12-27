@@ -36,7 +36,15 @@ source: a is scoped_orders extend {
 import { editInline } from "./testing/inline";
 
 const getModel = mock(
-   (_env: string, _pkg: string, path: string, _versionId?: string) =>
+   (
+      _env: string,
+      _pkg: string,
+      path: string,
+      _versionId?: string,
+      _includeHidden?: boolean,
+      _givens?: string,
+      _include?: string[],
+   ) =>
       Promise.resolve({
          data:
             path === "dashboards/overview.malloy"
@@ -176,7 +184,15 @@ describe("the prop forms", () => {
          getModel.mock.calls.find(
             (call) => call[2] === "dashboards/overview.malloy",
          ),
-      ).toEqual(["env", "pkg", "dashboards/overview.malloy", undefined]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "dashboards/overview.malloy",
+         undefined,
+         undefined,
+         undefined,
+         ["content", "sourceInfos"],
+      ]);
       // The manifest is read by path, not by the basename.
       await waitFor(() =>
          expect(getReport.mock.calls[0]?.[2]).toBe(
@@ -210,6 +226,9 @@ describe("the prop forms", () => {
          "pkg",
          "dashboards/overview.malloy",
          undefined,
+         undefined,
+         undefined,
+         ["content", "sourceInfos"],
       ]);
    });
 });
@@ -229,10 +248,26 @@ describe("versionId", () => {
          getModel.mock.calls.find(
             (call) => call[2] === "dashboards/overview.malloy",
          ),
-      ).toEqual(["env", "pkg", "dashboards/overview.malloy", "v7"]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "dashboards/overview.malloy",
+         "v7",
+         undefined,
+         undefined,
+         ["content", "sourceInfos"],
+      ]);
       expect(
          getModel.mock.calls.find((call) => call[2] === "data_app.malloy"),
-      ).toEqual(["env", "pkg", "data_app.malloy", "v7"]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "data_app.malloy",
+         "v7",
+         undefined,
+         undefined,
+         ["modelInfo", "sourceInfos"],
+      ]);
       // The reader's request, which also carries its abort signal.
       expect(getReport.mock.calls[0].slice(0, 4)).toEqual([
          "env",

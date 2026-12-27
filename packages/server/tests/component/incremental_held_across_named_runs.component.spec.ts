@@ -19,12 +19,12 @@ import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as path from "path";
 import { logger } from "../../src/logger";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -66,7 +66,8 @@ const QUERY = "run: a -> { group_by: id, amt; order_by: id }";
 interface Entry {
    sourceName?: string;
    physicalTableName: string;
-   ledger?: { seededBy?: string; advancedBy?: string };
+   generation?: number;
+   ledger?: { seededGeneration?: number; advancedBy?: string };
 }
 
 const entryNamed = (m: Materialization, name: string) =>
@@ -244,7 +245,12 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
          entryNamed(runs.first, "a")!.physicalTableName,
       );
       expect(moved.length).toBe(1);
-      expect(a.ledger?.seededBy).toBe(runs.third.id);
+      // Seeded by this build: its own generation, past the first run's,
+      // starts the history.
+      expect(a.generation).toBeGreaterThan(
+         entryNamed(runs.first, "a")!.generation!,
+      );
+      expect(a.ledger?.seededGeneration).toBe(a.generation);
    });
 
    it("serves `a` from its table, equal to live", () => {

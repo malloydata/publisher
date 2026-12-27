@@ -14,8 +14,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import path from "path";
-import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/authorize_metrics";
-import { resetReportMetricsForTest } from "../../../src/report_metrics";
+import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/service/governance/authorize_metrics";
+import { resetReportMetricsForTest } from "../../../src/service/reports/report_metrics";
 import {
    startMetricsHarness,
    type MetricsHarness,
@@ -219,7 +219,7 @@ describe("Linear .malloy reports through the real server (E2E)", () => {
             "utf8",
          );
          const tagLine = text
-            .split("\n")
+            .split(/\r?\n/)
             .findIndex((line) => line.startsWith("## artifact"));
          for (const scope of ["file", "package"]) {
             const { problems } = await compile(PLAIN, report, text, scope);

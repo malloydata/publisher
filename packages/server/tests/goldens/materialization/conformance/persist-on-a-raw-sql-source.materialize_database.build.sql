@@ -5,8 +5,8 @@
 -- ==== source raw_direct
 -- sourceID: raw_direct@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: d315aa74c60e26bdae2de1c53ed1a5dbd279d607ad66f56d81a4684721304742
--- compiler key: d315aa74c60e26bdae2de1c53ed1a5dbd279d607ad66f56d81a4684721304742 (the sourceEntityId)
+-- sourceEntityId: 4663e962539b02ffeeff99944a944b69100c399f2b8685a04b23f73c050b5515
+-- compiler key: d315aa74c60e26bdae2de1c53ed1a5dbd279d607ad66f56d81a4684721304742
 -- build SQL:
 SELECT 
    base."region" as "region",

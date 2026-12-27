@@ -59,7 +59,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "spaced",
-            "tableId": "ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44"
+            "tableId": "dfd0ba7efad88cd3a163974a41ac57a32b9a764728d569618686eeceef97e8f9"
           }
         ],
         "notConsidered": [],
@@ -79,7 +79,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "ab7413d03101ccc433b90013f48de0df48c21d5097024c169a5d3b0d9b722f44",
+          "tableId": "dfd0ba7efad88cd3a163974a41ac57a32b9a764728d569618686eeceef97e8f9",
           "tableSql": "sha256:f75ac5f4afac484a",
           "tier": "database",
           "via": "served_copy"

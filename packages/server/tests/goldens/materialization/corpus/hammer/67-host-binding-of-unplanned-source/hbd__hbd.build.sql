@@ -5,8 +5,8 @@
 -- ==== source all_rows
 -- sourceID: all_rows@<hammer>/hbd/hbd.malloy
 -- connection: orders_pg
--- sourceEntityId: ea378584daf97db8d421b922d5fabfbf4a246508c45539b66b959a716e28020b
--- compiler key: ea378584daf97db8d421b922d5fabfbf4a246508c45539b66b959a716e28020b (the sourceEntityId)
+-- sourceEntityId: f5cd99d11aacc8cf1728df43f35944b3ad332619684605961b6a60473b542c6d
+-- compiler key: ea378584daf97db8d421b922d5fabfbf4a246508c45539b66b959a716e28020b
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

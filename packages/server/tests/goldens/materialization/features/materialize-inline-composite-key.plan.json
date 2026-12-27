@@ -205,6 +205,7 @@
       "code": "materialize-not-built",
       "message": "#(materialize) on source \"orders_day_filtered\" is not built, so the source is served live: inline= names `d`, whose condition has a term that is not an equality between a field of `d` and a field of this source (reading `d.day_orders`), so its uniqueness cannot be checked; the join answers live. Move a filter on the joined source into a `where:` of its own, or reference the join instead of inlining it.",
       "model": "m.malloy",
+      "neverLive": false,
       "reason": "inline_unsupported",
       "severity": "warn",
       "subject": "orders_day_filtered"
@@ -239,6 +240,7 @@
     },
     "sources": {
       "orders_day@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_day"
         },
@@ -305,7 +307,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+        "sourceEntityId": "e15bc27fe191036c10c0dbab6fe3419bea6e7ea509dd3a1107308f09527d864b",
         "sourceID": "orders_day@<pkg>/m.malloy",
         "sql": "sha256:ac2da36f9ff00e31"
       }

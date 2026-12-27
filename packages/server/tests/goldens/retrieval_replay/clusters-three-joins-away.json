@@ -139,6 +139,18 @@
               ]
             },
             {
+              "name": "order_count",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:order_count",
+              "description": "Number of orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
               "name": "customer.city_row.state_row.census_region_name",
               "entity_type": "dimension",
               "entity_id": "dimension:orders:customer.city_row.state_row.census_region_name",
@@ -188,6 +200,150 @@
           },
           "entities": [
             {
+              "name": "avg_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:avg_order_total",
+              "description": "Average order total per order.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "discounted_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:discounted_order_total",
+              "description": "Order total of orders with a discount.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "max_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:max_order_total",
+              "description": "Largest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "min_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:min_order_total",
+              "description": "Smallest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "net_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:net_order_total",
+              "description": "Order total after discounts.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_discount_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:order_discount_total",
+              "description": "Discounts given on orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_shipping_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:order_shipping_total",
+              "description": "Shipping charged on orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_tax_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:order_tax_total",
+              "description": "Tax collected on orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:order_total",
+              "description": "Sum of order totals, in US dollars.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "store_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:store_order_total",
+              "description": "Order total of store orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "web_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:web_order_total",
+              "description": "Order total of web orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_count",
+              "entity_type": "measure",
+              "entity_id": "measure:store_orders:order_count",
+              "description": "Number of orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
               "name": "customer.city_row.state_row.census_region_name",
               "entity_type": "dimension",
               "entity_id": "dimension:store_orders:customer.city_row.state_row.census_region_name",
@@ -236,6 +392,114 @@
             ]
           },
           "entities": [
+            {
+              "name": "avg_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:avg_order_total",
+              "description": "Average order total per order.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "discounted_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:discounted_order_total",
+              "description": "Order total of orders with a discount.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "max_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:max_order_total",
+              "description": "Largest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "min_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:min_order_total",
+              "description": "Smallest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "net_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:net_order_total",
+              "description": "Order total after discounts.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_discount_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:order_discount_total",
+              "description": "Discounts given on orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "store_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:store_order_total",
+              "description": "Order total of store orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "web_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:web_order_total",
+              "description": "Order total of web orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_count",
+              "entity_type": "measure",
+              "entity_id": "measure:web_orders:order_count",
+              "description": "Number of orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
             {
               "name": "customer.city_row.state_row.census_region_name",
               "entity_type": "dimension",
@@ -311,11 +575,90 @@
               ]
             }
           ]
+        },
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "customers"
+            },
+            "one_line_summary": "One row per customer account.",
+            "docs": "One row per customer account.",
+            "joins": [
+              {
+                "name": "city_row",
+                "relationship": "one",
+                "doc": "The city the customer is billed in."
+              }
+            ]
+          },
+          "entities": [
+            {
+              "name": "city_row.state_row.census_region_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:customers:city_row.state_row.census_region_name",
+              "description": "Census region name of the state. Reached from customers through city_row.state_row, a left join: a row of customers with no match keeps a null here, so grouping or counting by it follows customers's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "city_row.state_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            },
+            {
+              "name": "city_row.city_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:customers:city_row.city_name",
+              "description": "Reached from customers through city_row, a left join: a row of customers with no match keeps a null here, so grouping or counting by it follows customers's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "city_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "states"
+            },
+            "one_line_summary": "One row per US state.",
+            "docs": "One row per US state.",
+            "joins": []
+          },
+          "entities": [
+            {
+              "name": "census_region_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:states:census_region_name",
+              "description": "Census region name of the state.",
+              "data_type": "string",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ],
+              "aliases": [
+                "region_name"
+              ]
+            }
+          ]
         }
       ],
       "ranking": "relevance",
-      "total_available": 4,
-      "returned": 4,
+      "total_available": 6,
+      "returned": 6,
       "retrieval": "semantic",
       "retrieval_model": "replay-bag-of-words@64",
       "judge_model": "openai-compatible/replay-rules",
@@ -348,7 +691,8 @@
               "measure:orders:net_order_total",
               "measure:orders:order_discount_total",
               "measure:orders:store_order_total",
-              "measure:orders:web_order_total"
+              "measure:orders:web_order_total",
+              "measure:orders:order_count"
             ],
             "1": [
               "dimension:orders:customer.city_row.state_row.census_region_name",
@@ -371,9 +715,24 @@
             }
           ],
           "covers": [
+            0,
             1
           ],
           "picks": {
+            "0": [
+              "measure:store_orders:avg_order_total",
+              "measure:store_orders:discounted_order_total",
+              "measure:store_orders:max_order_total",
+              "measure:store_orders:min_order_total",
+              "measure:store_orders:net_order_total",
+              "measure:store_orders:order_discount_total",
+              "measure:store_orders:order_shipping_total",
+              "measure:store_orders:order_tax_total",
+              "measure:store_orders:order_total",
+              "measure:store_orders:store_order_total",
+              "measure:store_orders:web_order_total",
+              "measure:store_orders:order_count"
+            ],
             "1": [
               "dimension:store_orders:customer.city_row.state_row.census_region_name",
               "dimension:store_orders:customer.city_row.city_name"
@@ -395,9 +754,21 @@
             }
           ],
           "covers": [
+            0,
             1
           ],
           "picks": {
+            "0": [
+              "measure:web_orders:avg_order_total",
+              "measure:web_orders:discounted_order_total",
+              "measure:web_orders:max_order_total",
+              "measure:web_orders:min_order_total",
+              "measure:web_orders:net_order_total",
+              "measure:web_orders:order_discount_total",
+              "measure:web_orders:store_order_total",
+              "measure:web_orders:web_order_total",
+              "measure:web_orders:order_count"
+            ],
             "1": [
               "dimension:web_orders:customer.city_row.state_row.census_region_name",
               "dimension:web_orders:customer.city_row.city_name"
@@ -426,6 +797,50 @@
               "dimension:cities:city_name"
             ]
           }
+        },
+        {
+          "query_from": {
+            "source": "customers",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "customers",
+              "joins": [
+                "city_row",
+                "city_row.state_row"
+              ]
+            }
+          ],
+          "covers": [
+            1
+          ],
+          "picks": {
+            "1": [
+              "dimension:customers:city_row.state_row.census_region_name",
+              "dimension:customers:city_row.city_name"
+            ]
+          }
+        },
+        {
+          "query_from": {
+            "source": "states",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "states",
+              "joins": []
+            }
+          ],
+          "covers": [
+            1
+          ],
+          "picks": {
+            "1": [
+              "dimension:states:census_region_name"
+            ]
+          }
         }
       ],
       "coverage": [
@@ -433,6 +848,8 @@
           "target_index": 0,
           "search_text": "order total",
           "clusters": [
+            true,
+            true,
             true,
             false,
             false,
@@ -443,6 +860,8 @@
           "target_index": 1,
           "search_text": "census region name",
           "clusters": [
+            true,
+            true,
             true,
             true,
             true,

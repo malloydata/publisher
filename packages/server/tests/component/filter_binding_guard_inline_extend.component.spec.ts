@@ -17,11 +17,11 @@ import {
    type SourceDef,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
-import { assertInheritedSourceFiltersBind } from "../../src/service/filter_binding_guard";
+import { assertInheritedSourceFiltersBind } from "../../src/service/governance/filter_binding_guard";
 import {
    readPreparedQuery,
    resolveStructRef,
-} from "../../src/service/governance/ir/prepared_query";
+} from "../../src/service/model/ir/prepared_query";
 import { testFileURL } from "../../src/test_helpers/test_file_url";
 
 const FILES: Record<string, string> = {

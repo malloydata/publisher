@@ -6,8 +6,11 @@ reads whole (`all(source, view)` in app.js) must carry its own limit, and the
 app says how many it lists of a count measure. Checked on the text of the
 model: compiling Malloy needs a server.
 """
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -23,8 +26,15 @@ BOUNDED = {
 }
 
 
+def model_text() -> str:
+    """The model's text: history.malloy's template, and the static files it imports (their braces single)."""
+    static = [(history_model.PACKAGE_TEMPLATE / n).read_text().replace("{", "{{").replace("}", "}}")
+              for n in history_model.STATIC_MODELS]
+    return "\n".join([history_model.MALLOY, *static])
+
+
 def view_body(source: str, view: str) -> str | None:
-    block = re.search(rf"^source: {source} is .*?(?=^source: |\Z)", history_model.MALLOY, re.M | re.S)
+    block = re.search(rf"^source: {source} is .*?(?=^source: |\Z)", model_text(), re.M | re.S)
     if not block:
         return None
     m = re.search(rf"^  view: {view} is \{{\{{(.*?)^  \}}\}}", block.group(0), re.M | re.S)
@@ -74,6 +84,19 @@ class NoWarehouseNamed(unittest.TestCase):
         for f in files:
             with self.subTest(file=f.name):
                 self.assertNotIn("BigQuery", f.read_text())
+
+
+class TheAppsWords(unittest.TestCase):
+    def test_words_test_mjs_passes(self):
+        """The app's own tests, which nothing else runs. No node: skipped here, a failure in CI."""
+        node = shutil.which("node")
+        if node is None:
+            if os.environ.get("CI"):
+                self.fail("no node on PATH, so the app's words are not tested. Fix: install Node.js 24.")
+            self.skipTest("no node on PATH")
+        r = subprocess.run([node, "--test", str(APP.with_name("words.test.mjs"))], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-6000:])
+        self.assertRegex(r.stdout, r"(?m)^\S+ pass [1-9]\d\d", "node ran no tests")
 
 
 if __name__ == "__main__":

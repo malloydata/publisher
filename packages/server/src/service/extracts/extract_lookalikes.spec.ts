@@ -11,9 +11,9 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { unrecordedAudit } from "../access_record";
-import { Environment } from "../environment";
-import { parsePackageName } from "../identity";
+import { unrecordedAudit } from "../governance/access_record";
+import { Environment } from "../environment/environment";
+import { parsePackageName } from "../core/identity";
 
 const MODEL = `source: t is duckdb.sql("SELECT 1 AS a")\n`;
 

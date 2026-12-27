@@ -23,6 +23,7 @@ import {
 } from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useHiddenFilesAccepted } from "../../common/useHiddenFilesAccepted";
 import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
@@ -43,7 +44,8 @@ function ModelPage() {
    const watched = useWatchedEnvironment(params.environmentName, malloyFile);
    // Who may read the package's hidden files: the Code view's rule, for both
    // views (the Model view's use of it is in ModelFileView).
-   const read = codeViewRead({ ...route, watched });
+   const accepted = useHiddenFilesAccepted();
+   const read = codeViewRead({ ...route, watched, accepted });
    const routerClick = useRouterClickHandler();
    const { server } = useServer();
    // The Code view opens on the source the address names.
@@ -67,10 +69,9 @@ function ModelPage() {
    // `sales/q3` is `sales/q3.malloy`, and `?edit` on it opens the builder;
    // the file itself, `sales/q3.malloy`, keeps opening in the Model view,
    // which is the author's "view the Malloy" path. The package's report
-   // listing decides whether a path is a report, not a directory name: an old
-   // `dashboards/<name>` or `notebooks/<name>` link with no file there is
-   // redirected by name, and a legacy `<path>/edit` link is redirected to
-   // `<path>?edit` only when no report is at `<path>/edit.malloy`.
+   // listing decides whether a path is a report, not a directory name: a
+   // legacy `<path>/edit` link is redirected to `<path>?edit` only when no
+   // report is at `<path>/edit.malloy`.
    //
    // The report lookup comes FIRST, ahead of the `data-apps/` viewer, so a
    // report under `data-apps/` opens as a report. A path there that is not a

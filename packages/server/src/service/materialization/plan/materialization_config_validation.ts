@@ -24,7 +24,7 @@ import {
    queryMetadataReservedWarnings,
    queryMetadataViolations,
    type QueryMetadata,
-} from "../../query_metadata";
+} from "../../connections/query_metadata";
 
 /** Where a `queryMetadata` bag was declared, which is what an author edits. */
 type QueryMetadataLevel = "package" | "model" | "source";

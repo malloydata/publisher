@@ -27,11 +27,11 @@ const ONE_PLAN_READERS: Record<string, { count: number; why: string }> = {
       count: 1,
       why: "model info reads facts from the plan /build-plan serves",
    },
-   "service/compile_source.ts": {
+   "service/compile/compile_source.ts": {
       count: 1,
       why: "the compile check runs when the package plans any table, an extract included",
    },
-   "service/package.ts": {
+   "service/package/package.ts": {
       count: 1,
       why: "the package's own overload forwards to the facade's",
    },

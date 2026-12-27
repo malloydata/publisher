@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for database v1 `#@ persist` tables past a row-level gate and across
+ * R4 for database `#(materialize)` tables past a row-level gate and across
  * column shapes, under G3, held to the real
  * package path. Each source is built and bound twice: by the R4 harness, and
  * by a real package (conformance/package_runner.ts: its build plan, its
@@ -55,23 +55,23 @@ source: orgs is duckdb.sql("""
 """) extend { primary_key: org }
 
 #(access_filter) org in $ORGS
-#@ persist
+#(materialize)
 source: gated is raw -> { select: id, org, amt } extend {
   measure: total is amt.sum(), n is count()
 }
 
-#@ persist
+#(materialize)
 source: inherits is gated -> { select: id, org, amt } extend {
   measure: total is amt.sum()
 }
 
-#@ persist
+#(materialize)
 source: joiner is orgs -> { select: org, coast } extend {
   join_many: g is gated on g.org = org
   measure: n_orgs is count()
 }
 
-#@ persist
+#(materialize)
 source: shaped is raw -> { select: id, org, amt, big, ts, tag } extend {
   rename: amount is amt
   except: tag
@@ -171,7 +171,7 @@ function answered(o: Outcome): { rows: Row[]; via: string } {
    return { rows: o.answer.rows, via: o.answer.via ?? o.answer.servedBy };
 }
 
-describe("R4: database #@ persist past its own row-level gate, and its column shapes, as a package serves them (G3)", () => {
+describe("R4: database #(materialize) past its own row-level gate, and its column shapes, as a package serves them (G3)", () => {
    let restore: () => void = () => {};
    let r4: R4Fixture;
    let pkg: LoadedFixture;
@@ -195,6 +195,7 @@ describe("R4: database #@ persist past its own row-level gate, and its column sh
       r4 = await buildScenario({
          files: { "m.malloy": MODEL },
          seedSql: [],
+         materialize: true,
       });
    }, 120_000);
 

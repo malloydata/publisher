@@ -10,8 +10,12 @@ SPDX-License-Identifier: MIT
 
 # An unused join to a supplied stored source does not start a chain
 
-`rollup` is a persist source over the database `daily`, and it declares
-`join_one: c is counts` to a stored source — a join it never reads.
+`rollup` is a persist source over `daily_c`, a named extension of the
+database `daily` that declares `join_one: c is counts` to a stored source — a
+join `rollup` never reads. The extension is named rather than written inline in
+`rollup`'s own statement because since 0.25.0 (#2395) a query that refines a
+`#(materialize)` source inline is recomputed from the warehouse by design
+(docs/upgrading-to-0.25.md); only a named source reads `daily`'s table.
 `counts` is supplied by reference. The compiler prunes the unused join, so
 `rollup`'s SQL reads `daily`'s table and nothing of `counts`, as before the
 join was declared.
@@ -36,22 +40,24 @@ the model declares.
 
 source: orders is orders_pg.table('public.ujs_orders')
 
-#@ persist name="ujs_counts"
+#(materialize) name="ujs_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
 }
 
-#@ persist name="ujs_daily"
+#(materialize) name="ujs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ujs_rollup"
-source: rollup is daily extend {
+source: daily_c is daily extend {
   join_one: c is counts on order_date = c.order_date
-} -> {
+}
+
+#(materialize) name="ujs_rollup"
+source: rollup is daily_c -> {
   aggregate: grand_total is total_amount.sum()
 }
 ```

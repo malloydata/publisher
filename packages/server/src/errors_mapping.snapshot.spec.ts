@@ -18,6 +18,8 @@ import {
    SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
+   CutSwapUnsettledError,
+   FenceStaleError,
    SchemaIncompatibleError,
    DefinitionChangedError,
    UpstreamConnectionUnprovenError,
@@ -25,6 +27,7 @@ import {
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSecretUnreadableError,
    ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
@@ -49,6 +52,7 @@ import {
    BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
+   RoleNotServingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -63,6 +67,7 @@ import {
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
+   CompileSupersededError,
    ModelRefusedError,
    VersionLoadRefusedError,
    MaterializationEligibilityError,
@@ -70,6 +75,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ContractLocationUnreadableError,
+   ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -83,6 +89,9 @@ import {
    PackageAdmissionRefusedError,
    PackageManifestError,
    PackageNotFoundError,
+   PackageFetchFailedError,
+   PackageArchiveInvalidError,
+   PackageScopeConflictError,
    PackageVersionError,
    type PackageVersionErrorReason,
    PayloadTooLargeError,
@@ -95,6 +104,7 @@ import {
    ResponseUnserializableError,
    ServerConfigurationError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
@@ -104,6 +114,7 @@ import {
    UnconfiguredConnectionError,
    UnparseableTextError,
    UnsupportedCatalogFormatError,
+   ArchiveTooLargeError,
    VersionFilesMissingError,
    WriteConflictError,
    InstalledFromLocationError,
@@ -114,9 +125,9 @@ import {
 } from "./errors";
 import { logger } from "./logger";
 import { classifyToolError, getModelForQuery } from "./mcp/handler_utils";
-import { AuthorizeGrammarError } from "./service/authorize_grammar";
+import { AuthorizeGrammarError } from "./service/governance/authorize_grammar";
 import { fakeOf } from "./test_helpers/store_fakes";
-import type { PackageLookup } from "./service/environment_ports";
+import type { PackageLookup } from "./service/server_root/environment_ports";
 
 /**
  * Pins how every error the server throws reaches a caller, on both transports:
@@ -183,6 +194,12 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_BUILDING: true,
    VERSION_NOT_LATEST: true,
    VERSION_ARCHIVED: true,
+   INVALID_REQUEST: true,
+   PACKAGE_NAME_CASE_CONFLICT: true,
+   DELETE_INCOMPLETE: true,
+   ENVIRONMENT_FOLDER_SHARED: true,
+   ENVIRONMENT_NAME_CASE_CONFLICT: true,
+   PACKAGE_TREE_CHANGED: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -192,6 +209,15 @@ const CASES: Array<[string, () => unknown]> = [
          () => new PackageVersionError(reason, `version refused: ${reason}`),
       ],
    ),
+   [
+      "PackageScopeConflictError",
+      () =>
+         new PackageScopeConflictError(
+            "version 2.0.0 declares another scope",
+            "package",
+            "version",
+         ),
+   ],
    [
       "BuildPlanUnavailableError",
       () => new BuildPlanUnavailableError("build plan could not be derived"),
@@ -306,6 +332,26 @@ const CASES: Array<[string, () => unknown]> = [
             cause: errno("EACCES", "open", "/srv/publisher_data/env/pkg"),
          }),
    ],
+   [
+      "PackageFetchFailedError (refused)",
+      () =>
+         new PackageFetchFailedError(
+            "the location did not serve it",
+            "refused",
+         ),
+   ],
+   [
+      "PackageFetchFailedError (unreachable)",
+      () =>
+         new PackageFetchFailedError(
+            "the location could not be reached",
+            "unreachable",
+         ),
+   ],
+   [
+      "PackageArchiveInvalidError",
+      () => new PackageArchiveInvalidError("not a readable zip archive"),
+   ],
    ["ModelNotFoundError", () => new ModelNotFoundError("Model not found")],
    ["ReportNotFoundError", () => new ReportNotFoundError("Report not found")],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
@@ -386,6 +432,33 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
    [
+      "ConnectionPoolExhaustedError (a catalog read's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            class: "query",
+            catalogConnection: true,
+            cap: 4,
+            inUse: 4,
+            waiting: 2,
+            waitedMs: 10_000,
+            cause: "cap",
+         }),
+   ],
+   [
+      "ConnectionPoolExhaustedError (a build's pool)",
+      () =>
+         ConnectionPoolExhaustedError.forSessions({
+            connection: "pg",
+            class: "build",
+            cap: 2,
+            inUse: 2,
+            waiting: 1,
+            waitedMs: 10_000,
+            cause: "queue_full",
+         }),
+   ],
+   [
       "DuckDBInstanceUnrecoverableError",
       () => new DuckDBInstanceUnrecoverableError(),
    ],
@@ -432,6 +505,10 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ConnectionSecretUnreadableError",
+      () => new ConnectionSecretUnreadableError("warehouse", "password"),
+   ],
+   [
       "StorageAccessDeniedError",
       () =>
          new StorageAccessDeniedError(
@@ -461,6 +538,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new VersionFilesMissingError("version files are missing"),
    ],
    [
+      "ArchiveTooLargeError",
+      () => new ArchiveTooLargeError("past a fixed limit"),
+   ],
+   [
       "PackageManifestError",
       () => new PackageManifestError("publisher.json: version is not semver"),
    ],
@@ -488,6 +569,11 @@ const CASES: Array<[string, () => unknown]> = [
             "lake.orders_t",
             "its collations did not read",
          ),
+   ],
+   [
+      "CutSwapUnsettledError",
+      () =>
+         new CutSwapUnsettledError("lake.orders_t", "its backup did not move"),
    ],
    [
       "DefinitionChangedError",
@@ -541,6 +627,10 @@ const CASES: Array<[string, () => unknown]> = [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
    ],
+   [
+      "RoleNotServingError",
+      () => new RoleNotServingError("GET", "/api/v0/environments"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",
@@ -558,6 +648,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ContractLocationUnreadableError(
             "No contract at gs://host/contracts/sales-1.0.0.json.",
+         ),
+   ],
+   [
+      "ContractLocationNotAllowedError",
+      () =>
+         new ContractLocationNotAllowedError(
+            "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
          ),
    ],
    [
@@ -671,6 +768,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new MaterializationConflictError("a build is running"),
    ],
    [
+      "FenceStaleError",
+      () => new FenceStaleError("epoch 3 is older than 4", 3, 4),
+   ],
+   [
       "IndexSourceUnbuiltError unbuilt",
       () => new IndexSourceUnbuiltError("orders", "awaiting_build"),
    ],
@@ -735,7 +836,7 @@ const CASES: Array<[string, () => unknown]> = [
                cause: "origin",
                code: "load-table-missing",
                severity: "error",
-               message: "The input of source a source does not exist.",
+               message: "The input of a source does not exist.",
                why: "The table the version's contract is bound to was not found.",
                phase: "load",
                detectedAt: "2026-12-12T00:00:00.000Z",
@@ -743,6 +844,13 @@ const CASES: Array<[string, () => unknown]> = [
          ]),
    ],
    ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
+   [
+      "CompileSupersededError",
+      () =>
+         new CompileSupersededError(
+            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+         ),
+   ],
    [
       "SourceRefusedError",
       () =>
@@ -752,7 +860,7 @@ const CASES: Array<[string, () => unknown]> = [
             cause: "origin",
             code: "load-type-field-missing",
             severity: "error",
-            message: "Source a source reads a column its input no longer has.",
+            message: "A source reads a column its input no longer has.",
             why: "A column in the version's contract is absent from the table it is bound to.",
             phase: "load",
             detectedAt: "2026-12-12T00:00:00.000Z",
@@ -846,11 +954,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired, and
+      // its `extract` object (since 0.26.0) tells it from a stored table's.
       "SourceRefusedError load-table-expired",
       () =>
-         new SourceRefusedError(
+         errors.extractExpired(
             "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
             tableExpiredFinding(
                "credible.orders",
                { environment: "prod", package: "sales" },
@@ -859,17 +969,16 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // The same, with its 0.24.x reason kept on detail.legacyReason.
-      "SourceRefusedError load-table-expired, an extract's",
+      // A stored table past its bound, with a refusing fallback: no extract.
+      "SourceRefusedError load-table-expired stored table",
       () =>
          new SourceRefusedError(
-            "credible.orders",
+            "orders",
             tableExpiredFinding(
-               "credible.orders",
+               "orders",
                { environment: "prod", package: "sales" },
                new Date("2026-12-12T00:00:00.000Z"),
             ),
-            "EXTRACT_EXPIRED",
          ),
    ],
    [
@@ -935,6 +1044,30 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ManifestBindFailedError (refused fetch)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("HTTP 403"),
+            false,
+            undefined,
+            false,
+            "refused",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (unreachable fetch)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("ECONNRESET"),
+            false,
+            undefined,
+            false,
+            "unreachable",
+         ),
+   ],
+   [
       "ManifestBindFailedError (transient)",
       () =>
          new ManifestBindFailedError(
@@ -974,7 +1107,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ServiceUnavailableError",
-      () => new ServiceUnavailableError("memory limit reached"),
+      () =>
+         new ServiceUnavailableError(
+            "Theme storage is still initializing. Retry shortly.",
+         ),
+   ],
+   [
+      "AdmissionRefusedError",
+      () => new AdmissionRefusedError("memory limit reached"),
    ],
    [
       "PackageAdmissionRefusedError",
@@ -1048,7 +1188,7 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
-      "AuthorizeGrammarError (service/authorize_grammar.ts)",
+      "AuthorizeGrammarError (service/governance/authorize_grammar.ts)",
       () => new AuthorizeGrammarError("compound_boolean", "authorize: or"),
    ],
    [
@@ -1138,9 +1278,16 @@ describe("error mapping snapshot", () => {
 
    beforeAll(async () => {
       snapshot = {};
-      for (const [name, make] of CASES) {
-         expect(snapshot[name]).toBeUndefined();
-         snapshot[name] = await mapError(make);
+      // ADMISSION_REFUSED's Retry-After is jittered from 5 to 10 seconds
+      // (admissionRetryAfterSeconds); the golden records its floor.
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      try {
+         for (const [name, make] of CASES) {
+            expect(snapshot[name]).toBeUndefined();
+            snapshot[name] = await mapError(make);
+         }
+      } finally {
+         random.mockRestore();
       }
       rendered = `${JSON.stringify(snapshot, null, 2)}\n`;
       if (process.env.UPDATE_GOLDEN === "1") {

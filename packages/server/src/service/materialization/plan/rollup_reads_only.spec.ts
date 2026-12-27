@@ -123,9 +123,9 @@ source: both is regions extend {
       expect(got.edges).toEqual(["regions"]);
    });
 
-   // The address equality is an invariant (the address never read the
-   // upstream set); the upstream comparison is what fails on revert.
-   it("keeps its content address: an unread join moves no address", async () => {
+   // The upstream comparison is what fails on revert. The address hashes
+   // the text, so the join written in it moves the address.
+   it("records no upstream for an unread join, whose text moves the address", async () => {
       const joined = await planOf(`${HEAD}
 source: both is orders extend {
   join_one: r is regions on r.region = region
@@ -140,7 +140,8 @@ source: both is orders extend {
 }
 `);
       expect(joined.address).toBeDefined();
-      expect(joined.address).toBe(alone.address);
+      expect(alone.address).toBeDefined();
+      expect(joined.address).not.toBe(alone.address);
       expect(joined.upstreams).toEqual(alone.upstreams);
    });
 });

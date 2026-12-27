@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/rmc/rmc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rmc_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f3ab7b6a64348b814b500cb337bf07f8809080ea4a75698eae5c4f927c8db27e",
+        "sourceEntityId": "8db229d2ab9cfb6e32ee6f58251d6fdcf0cc4e5699c8b1c3d43fda409a1b34ed",
         "sourceID": "daily@<hammer>/rmc/rmc.malloy",
         "sql": "sha256:13eda85dec15016b"
       }

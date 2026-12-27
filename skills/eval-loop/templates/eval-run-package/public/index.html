@@ -8,14 +8,14 @@
   /* Token contract. Every colour, size, space, radius and duration below is a
      token; a raw value in a rule is a bug. Neutrals are warm on purpose (a
      page read for a long time), and the accent is plum because green, amber
-     and red already mean correct, partly and wrong here: an accent in any of
+     and red already mean correct, undecided and wrong here: an accent in any of
      them would read as a verdict. Dark redefines tokens only. System fonts,
      not a font CDN: the package is often served with no network egress. */
   :root {
     --bg:#F5F2EE; --surface:#FFFDFB; --sunken:#EDE8E2; --rule:#E2DBD3; --rule-strong:#CFC6BC;
     --ink:#1B1612; --ink2:#4A4139; --mute:#7C7268; --soft:#A39A90;
     --accent:#7A3E78; --accent-soft:#F1E6F0; --on-accent:#FFFDFB;
-    --pass:#1E7A4E; --pass-soft:#E1F1E7; --near:#A5620A; --near-soft:#F8ECD8;
+    --pass:#1E7A4E; --pass-soft:#E1F1E7; --unsure:#A5620A; --unsure-soft:#F8ECD8;
     --fail:#B3372B; --fail-soft:#F8E3DF; --na:#D5CDC4;
     --shadow-card:0 1px 2px rgba(52,36,24,.08); --shadow-pop:0 10px 30px rgba(52,36,24,.14);
 
@@ -36,7 +36,7 @@
     --bg:#16120F; --surface:#1F1A16; --sunken:#110E0B; --rule:#322A24; --rule-strong:#473D35;
     --ink:#F1EBE4; --ink2:#C9BFB4; --mute:#978C80; --soft:#6E645A;
     --accent:#D69AD2; --accent-soft:#3A2438; --on-accent:#16120F;
-    --pass:#5FC08D; --pass-soft:#16362A; --near:#E3A94A; --near-soft:#3B2C12;
+    --pass:#5FC08D; --pass-soft:#16362A; --unsure:#E3A94A; --unsure-soft:#3B2C12;
     --fail:#EB806F; --fail-soft:#442019; --na:#3D352E;
     --shadow-card:0 1px 2px rgba(0,0,0,.4); --shadow-pop:0 10px 30px rgba(0,0,0,.5); --scrim:rgba(0,0,0,.55);
   } }
@@ -92,7 +92,7 @@
   .bar button:hover, .bar button:focus-visible { filter:brightness(1.12); }
   .bar .pass { background:var(--pass); cursor:default; }
   .bar .fail { background:var(--fail); }
-  .bar .neither { background:var(--near); }
+  .bar .neither { background:var(--unsure); }
   .bar .unscored { background:var(--soft); }
   .bar .on { outline:2px solid var(--accent); outline-offset:2px; }
   .segs { list-style:none; margin:var(--sp-3) 0 0; padding:0; display:grid; gap:var(--sp-1); }
@@ -129,7 +129,7 @@
   .strip .lane { fill:var(--mute); font:var(--fs-xs) var(--mono); }
   .strip circle { cursor:pointer; stroke:var(--surface); stroke-width:1.5; }
   .strip circle.pass { fill:var(--pass); } .strip circle.fail { fill:var(--fail); }
-  .strip circle.neither { fill:var(--near); } .strip circle.none { fill:var(--na); }
+  .strip circle.neither { fill:var(--unsure); } .strip circle.none { fill:var(--na); }
   .strip circle:hover { stroke:var(--ink); }
   .strip .dl { fill:var(--ink2); font:var(--fs-xs) var(--mono); }
   .strip .dl.fail { fill:var(--fail); }
@@ -186,7 +186,7 @@
   .pill { font:var(--fw-semi) var(--fs-xs)/1 var(--font); padding:var(--sp-1) var(--sp-2); border-radius:var(--r-pill);
           white-space:nowrap; letter-spacing:var(--tr-caps); text-transform:uppercase; }
   .pill.match { background:var(--pass-soft); color:var(--pass); }
-  .pill.near_match,.pill.needs_human { background:var(--near-soft); color:var(--near); }
+  .pill.needs_human { background:var(--unsure-soft); color:var(--unsure); }
   .pill.no_match { background:var(--fail-soft); color:var(--fail); }
   .pill.none { background:var(--na); color:var(--ink2); }
   .chip { font:var(--fw-medium) var(--fs-xs)/1 var(--mono); padding:var(--sp-1) var(--sp-2); border-radius:var(--r-sm);

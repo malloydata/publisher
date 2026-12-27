@@ -17,5 +17,238 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:30:07Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "3e85af35b577e860",
+  "query": "run: observations -> { where: species.common_name = 'American Crow' and season = 2023; aggregate: largest_count is bird_count.max() }\n-> { select: `value` is `largest_count` }",
+  "costUsd": 0.24619459999999999,
+  "verdict": "confirmed",
+  "why": "The largest valid American Crow count on one checklist in season 2023 (Nov 2023 to Apr 2024) is 100. It comes from a single row on checklist S156113414, with no duplicate rows, null counts or other American Crow codes that would change it.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: species_code = \"amecro\" and season = 2023; group_by: checklist_id; aggregate: n is count(), total is bird_count.sum(), mx is bird_count.max(), d is observation_date.min(), d2 is observation_date.max(), st is state_province.min(); order_by: total desc; limit: 15 }",
+    "shows": "Totalling American Crow rows per checklist, the top checklist (S156113414, CA-ON, 2023-11-02) has one row of 100 birds, and the next highest total is 60.",
+    "rows": [
+     {
+      "checklist_id": "S156113414",
+      "n": 1,
+      "total": 100,
+      "mx": 100,
+      "d": "2023-11-02T00:00:00.000Z",
+      "d2": "2023-11-02T00:00:00.000Z",
+      "st": "CA-ON"
+     },
+     {
+      "checklist_id": "S155335689",
+      "n": 1,
+      "total": 60,
+      "mx": 60,
+      "d": "2023-11-26T00:00:00.000Z",
+      "d2": "2023-11-26T00:00:00.000Z",
+      "st": "CA-ON"
+     },
+     {
+      "checklist_id": "S162385261",
+      "n": 1,
+      "total": 60,
+      "mx": 60,
+      "d": "2024-02-18T00:00:00.000Z",
+      "d2": "2024-02-18T00:00:00.000Z",
+      "st": "CA-ON"
+     },
+     {
+      "checklist_id": "S155330092",
+      "n": 1,
+      "total": 58,
+      "mx": 58,
+      "d": "2023-11-25T00:00:00.000Z",
+      "d2": "2023-11-25T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S160945791",
+      "n": 1,
+      "total": 58,
+      "mx": 58,
+      "d": "2024-02-06T00:00:00.000Z",
+      "d2": "2024-02-06T00:00:00.000Z",
+      "st": "CA-ON"
+     },
+     {
+      "checklist_id": "S165979808",
+      "n": 1,
+      "total": 54,
+      "mx": 54,
+      "d": "2024-03-23T00:00:00.000Z",
+      "d2": "2024-03-23T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S167787893",
+      "n": 1,
+      "total": 53,
+      "mx": 53,
+      "d": "2024-04-06T00:00:00.000Z",
+      "d2": "2024-04-06T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S154197537",
+      "n": 1,
+      "total": 52,
+      "mx": 52,
+      "d": "2023-11-11T00:00:00.000Z",
+      "d2": "2023-11-11T00:00:00.000Z",
+      "st": "US-CO"
+     },
+     {
+      "checklist_id": "S156570871",
+      "n": 1,
+      "total": 52,
+      "mx": 52,
+      "d": "2023-12-15T00:00:00.000Z",
+      "d2": "2023-12-15T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S162133944",
+      "n": 1,
+      "total": 51,
+      "mx": 51,
+      "d": "2024-02-16T00:00:00.000Z",
+      "d2": "2024-02-16T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S157696114",
+      "n": 1,
+      "total": 51,
+      "mx": 51,
+      "d": "2023-12-30T00:00:00.000Z",
+      "d2": "2023-12-30T00:00:00.000Z",
+      "st": "US-WY"
+     },
+     {
+      "checklist_id": "S153918168",
+      "n": 1,
+      "total": 50,
+      "mx": 50,
+      "d": "2023-11-05T00:00:00.000Z",
+      "d2": "2023-11-05T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S168502989",
+      "n": 1,
+      "total": 50,
+      "mx": 50,
+      "d": "2024-03-18T00:00:00.000Z",
+      "d2": "2024-03-18T00:00:00.000Z",
+      "st": "US-CA"
+     },
+     {
+      "checklist_id": "S162654814",
+      "n": 1,
+      "total": 50,
+      "mx": 50,
+      "d": "2024-02-18T00:00:00.000Z",
+      "d2": "2024-02-18T00:00:00.000Z",
+      "st": "CA-ON"
+     },
+     {
+      "checklist_id": "S156241541",
+      "n": 1,
+      "total": 48,
+      "mx": 48,
+      "d": "2023-12-09T00:00:00.000Z",
+      "d2": "2023-12-09T00:00:00.000Z",
+      "st": "US-WY"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.common_name ~ \"%row%\" and season = 2023 and (species.common_name ~ \"%Crow\" or species.common_name ~ \"%Crow %\" or species.common_name ~ \"%crow %\"); group_by: species_code, species.common_name, species.species_level_code; aggregate: n is count(), mx is bird_count.max(), nulls is count() { where: bird_count is null } }",
+    "shows": "In season 2023 American Crow appears under one code (amecro) with 45,491 rows, no null counts and a maximum of 100; the only other crow is Fish Crow, a separate species.",
+    "rows": [
+     {
+      "species_code": "amecro",
+      "common_name": "American Crow",
+      "species_level_code": "amecro",
+      "n": 45491,
+      "mx": 100,
+      "nulls": 0
+     },
+     {
+      "species_code": "fiscro",
+      "common_name": "Fish Crow",
+      "species_level_code": "fiscro",
+      "n": 887,
+      "mx": 30,
+      "nulls": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code = \"amecro\"; group_by: season; aggregate: n is count(), checklists is checklist_count, mx is bird_count.max(), first_day is observation_date.min(), last_day is observation_date.max(); order_by: season }",
+    "shows": "Season 2023 covers 2023-11-01 to 2024-04-29, rows equal distinct checklists (45,491), and the higher maxima of 325 and 500 belong to other seasons.",
+    "rows": [
+     {
+      "season": 2020,
+      "n": 45659,
+      "checklists": 45659,
+      "mx": 325,
+      "first_day": "2020-11-13T00:00:00.000Z",
+      "last_day": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "n": 44519,
+      "checklists": 44519,
+      "mx": 500,
+      "first_day": "2021-11-12T00:00:00.000Z",
+      "last_day": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "n": 50125,
+      "checklists": 50125,
+      "mx": 500,
+      "first_day": "2022-11-01T00:00:00.000Z",
+      "last_day": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "n": 45491,
+      "checklists": 45491,
+      "mx": 100,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code = \"amecro\" and observation_date >= @2023-11-01 and observation_date < @2024-05-01; aggregate: n is count(), checklists is checklist_count, mx is bird_count.max(), over_100 is count() { where: bird_count > 100 }, at_100 is count() { where: bird_count = 100 } }",
+    "shows": "Filtering by actual dates from November 2023 to April 2024 instead of the season field gives the same 45,491 rows, a maximum of 100, no row above 100 and exactly one at 100.",
+    "rows": [
+     {
+      "n": 45491,
+      "checklists": 45491,
+      "mx": 100,
+      "over_100": 0,
+      "at_100": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

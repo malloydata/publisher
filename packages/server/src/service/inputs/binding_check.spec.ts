@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -21,6 +21,7 @@ import {
    checkInferred,
    checkReadInput,
    declaredDrafts,
+   extractUnavailableFinding,
    incompleteInputCount,
    inputCheckMode,
    loadFindingId,
@@ -479,6 +480,48 @@ source: items is duckdb.table('data/items.parquet')::ItemT
       expect(checkInferred(input, live("id"), ["s"])).toEqual([]);
    });
 
+   it("says what to write when DuckDB SQL picks its columns by a pattern", () => {
+      const why = (selectStr: string, dialect: string) =>
+         checkInferred(
+            {
+               ...input,
+               kind: "sql",
+               selectStr,
+               schema: { ...input.schema, dialect },
+            },
+            live("memo"),
+            ["s"],
+         )[0].why;
+      const picks = "SELECT * ~ 'memo|id' FROM t";
+      expect(why(picks, "duckdb")).toContain("write `COLUMNS('x')` instead");
+      expect(why(picks, "postgres")).not.toContain("COLUMNS");
+      expect(why("SELECT * FROM t", "duckdb")).not.toContain("COLUMNS");
+   });
+
+   it("says to name the expression when DuckDB SQL left the column unnamed", () => {
+      const why = (name: string, publisher: string, dialect = "duckdb") =>
+         checkInferred(
+            {
+               ...input,
+               kind: "sql",
+               selectStr: "SELECT trim(n) FROM t",
+               columns: [{ name, type: "string" }],
+               schema: { dialect, fields: [{ name, type: "string" }] },
+            },
+            live('"trim"(n)'),
+            ["s"],
+            [],
+            { publisher },
+         )[0].why;
+      const old = 'main."trim"(n)';
+      const says = "give the expression a name, as in `trim(name) AS name`";
+      expect(why(old, "0.29.6")).toContain(says);
+      expect(why("order-id", "0.29.6")).not.toContain(says);
+      // The table's own change, not the release's.
+      expect(why(old, "0.30.0")).not.toContain(says);
+      expect(why(old, "0.29.6", "postgres")).not.toContain(says);
+   });
+
    it("is not a column whose name only changed case", () => {
       expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
    });
@@ -495,9 +538,7 @@ source: items is duckdb.table('data/items.parquet')::ItemT
 
 describe("the binding check, enforced", () => {
    it("reports a missing table on a version that compiles from its contract", async () => {
-      // Observe mode compiles a changed input live, so a dropped table fails
-      // the compile, as it does today; under enforce the version compiles
-      // from its contract and the check names it.
+      // The version compiles from its contract and the check names the table.
       fs.rmSync(path.join(data, "gone.parquet"));
       setInputCheckModeForTests("enforce");
       try {
@@ -1169,5 +1210,21 @@ describe("load-contract-large", () => {
       );
       expect(large?.code).toBe("load-contract-large");
       expect(large?.detail).toEqual({ columns: 11, tables: 1 });
+   });
+});
+
+describe("load-table-unreadable's wording", () => {
+   it("does not say the database refused the read, which is load-check-incomplete since 0.25.1", () => {
+      const finding = extractUnavailableFinding(
+         "EXTRACT_REFUSED",
+         "duckdb.orders",
+         undefined,
+         { environment: "e", package: "p" },
+         new Date(),
+      );
+      expect(finding.code).toBe("load-table-unreadable");
+      expect(finding.message).toContain("could not be checked");
+      expect(finding.why).not.toContain("refused to read");
+      expect(finding.why).toContain("load-check-incomplete");
    });
 });

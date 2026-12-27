@@ -1,60 +1,37 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-/** The words of `sessions-cap-too-small` (`cap_findings.ts`), shared with the broker. */
+/** The words of `sessions-cap-too-small`, shared by the broker and its findings. */
 
 export const SESSIONS_CAP_TOO_SMALL = "sessions-cap-too-small";
 
-export interface SessionCapFinding {
-   code: typeof SESSIONS_CAP_TOO_SMALL;
-   /** The connection whose attach does not fit. */
-   connection: string;
-   /** The database's cap now. */
-   cap: number;
-   /** The long-lived attaches the database's connections declare. */
-   attaches: number;
-   /** The cap they need. */
-   needed: number;
-   message: string;
-}
-
-/**
- * What a finding says: `connection`'s attach is one of `attaches` long-lived
- * attaches on a database whose cap is `cap`, which has room for fewer, and
- * a cap of `needed` would hold them all.
- */
-export function sessionCapMessage(
-   connection: string,
-   cap: number,
-   attaches: number,
-   needed: number,
-): string {
-   return (
-      `Connection '${connection}' attaches a Postgres database through DuckDB, and an attach holds one of that ` +
-      `database's query sessions for as long as it lasts, from those above the floor kept for direct queries. ` +
-      `At a session cap of ${cap} there is no room for ${attaches === 1 ? "it" : `${attaches} such attaches`}, so it is not attached. ` +
-      `A cap of ${needed} holds ${attaches === 1 ? "it" : "them all"}: raise sessions.perDatabase ` +
-      `(PUBLISHER_SESSIONS_PER_DATABASE), the sessionLimit of the connections that reach that database, and ` +
-      `sessions.total where it is lower, to at least ${needed}.`
-   );
-}
-
 /**
  * What a federated build's finding says: `connection`'s build attaches its
- * Postgres source through DuckDB and runs its own statement beside it, and
- * a database whose cap is `cap` has no room for both beside the floors kept
- * for catalog reads and direct queries; a cap of `needed` does.
+ * Postgres source through DuckDB and runs its own statement beside it, two
+ * sessions of the connection's `build` pool, whose size is `size`.
  */
-export function buildSessionCapMessage(
+export function buildPoolSizeMessage(
    connection: string,
-   cap: number,
+   size: number,
    needed: number,
 ): string {
    return (
       `Connection '${connection}' is read by a federated build, which attaches its Postgres database through DuckDB ` +
-      `and runs its own statement beside the attach: two sessions, beside the floors kept for catalog reads and ` +
-      `direct queries. At a session cap of ${cap} there is no room for them, so the build is refused. ` +
-      `A cap of ${needed} holds it: raise sessions.perDatabase (PUBLISHER_SESSIONS_PER_DATABASE), the sessionLimit ` +
-      `of the connections that reach that database, and sessions.total where it is lower, to at least ${needed}.`
+      `and runs its own statement beside the attach: ${needed} sessions of the connection's build pool. ` +
+      `Its build pool holds ${size}, so the build is refused. Raise the connection's buildPoolSize, or ` +
+      `sessions.buildPoolSize (PUBLISHER_SESSIONS_BUILD_POOL_SIZE) for every connection, to at least ${needed}.`
+   );
+}
+
+/**
+ * What a long-lived attach's finding says: `connection`'s attached Postgres
+ * database holds a session for as long as it lasts, and this server's
+ * sessions across every connection (`total`) had no room for it.
+ */
+export function attachTotalMessage(connection: string, total: number): string {
+   return (
+      `Connection '${connection}' attaches a Postgres database through DuckDB, and an attach holds a session for as ` +
+      `long as it lasts. This server's sessions across every connection (sessions.total, ${total}) had no room for ` +
+      `it, so it is not attached. Raise sessions.total (PUBLISHER_SESSIONS_TOTAL), or free sessions, and load again.`
    );
 }

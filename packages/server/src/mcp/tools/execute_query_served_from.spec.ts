@@ -6,9 +6,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { QueryController } from "../../controller/query.controller";
-import { QuerySlots } from "../../query_concurrency";
-import type { PackageLookup } from "../../service/environment_ports";
-import { Environment } from "../../service/environment";
+import { QuerySlots } from "../../service/query/query_concurrency";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
+import { Environment } from "../../service/environment/environment";
+import { parsePackageName } from "../../service/core/identity";
 import { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { ApiQueryPath } from "../../service/materialization/serve/query_path";
 import type {
@@ -29,7 +30,7 @@ import { registerExecuteQueryTool } from "./execute_query_tool";
 
 /**
  * execute_query says where an answer came from, end to end: a real package
- * whose `#@ persist` query is built into its own DuckDB warehouse and bound,
+ * whose `#(materialize)` query is built into its own DuckDB warehouse and bound,
  * queried over MCP and over the REST controller with the same request, so
  * MCP's `servedFrom` and `path` are pinned to what REST returns, never
  * derived again.
@@ -51,8 +52,11 @@ const MODEL = [
    "#(secure)",
    "given: ROLES :: string[]",
    `source: base is warehouse.sql("SELECT 'fresh' AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "query: top is base -> { group_by: who }",
+   `source: raw is warehouse.sql("SELECT 'x' AS c, TIMESTAMP '2025-12-25 05:00:00' AS ts")`,
+   "#(materialize)",
+   "source: nested is raw -> { timezone: 'Europe/Paris'; group_by: c; nest: k is { group_by: dy is ts.day } }",
    "#(authorize) 'admin' in $ROLES",
    "source: locked is base extend { measure: n is count() }",
    "",
@@ -177,15 +181,18 @@ describe("execute_query's servedFrom and path", () => {
       givens?: Record<string, never>,
       compactJson = true,
    ) {
-      return new QueryController(new QueryUseCase(store, slots)).getQuery({
-         environmentName: ENV,
-         packageName: PKG,
-         modelPath: "model.malloy",
-         query,
-         compactJson,
-         givens,
-         identity: {},
-      });
+      return new QueryController(new QueryUseCase(store, slots)).getQuery(
+         {
+            environmentName: ENV,
+            packageName: PKG,
+            modelPath: "model.malloy",
+            query,
+            compactJson,
+            givens,
+            identity: {},
+         },
+         { querySlotLabel: "spec" },
+      );
    }
 
    function envelopeOf(result: ToolResult) {
@@ -230,6 +237,26 @@ describe("execute_query's servedFrom and path", () => {
       const full = await rest("run: top", undefined, false);
       expect(full.path?.servedBy.tableSql).toEqual(expect.any(String));
       expectNoTableSql(envelope);
+   });
+
+   it("states no zone for a stored day that lost its timeframe", async () => {
+      const day = async () => {
+         const envelope = envelopeOf(await mcp("run: nested -> { select: k }"));
+         return {
+            servedFrom: envelope.servedFrom,
+            column: envelope._columns[0].fields[0],
+         };
+      };
+      expect(await day()).toEqual({
+         servedFrom: null,
+         column: { name: "dy", type: "timestamp", timeframe: "day" },
+      });
+      expect((await build()).status).toBe("MANIFEST_FILE_READY");
+      await rebind();
+      expect(await day()).toEqual({
+         servedFrom: "database",
+         column: { name: "dy", type: "timestamp" },
+      });
    });
 
    it("answers live before the build, with the first skip's reason and message", async () => {
@@ -322,14 +349,17 @@ describe("execute_query over a simulated table", () => {
       const query = "run: orders_m -> { group_by: region; aggregate: total }";
       const full = await new QueryController(
          new QueryUseCase(store, slots),
-      ).getQuery({
-         environmentName: ENV,
-         packageName: PKG,
-         modelPath: "model.malloy",
-         query,
-         compactJson: false,
-         identity: {},
-      });
+      ).getQuery(
+         {
+            environmentName: ENV,
+            packageName: PKG,
+            modelPath: "model.malloy",
+            query,
+            compactJson: false,
+            identity: {},
+         },
+         { querySlotLabel: "spec" },
+      );
       expect(full.path?.servedBy.mode).toBe("simulated");
       expect(full.path?.servedBy.tableSql).toEqual(expect.any(String));
 
@@ -345,5 +375,17 @@ describe("execute_query over a simulated table", () => {
       expect(envelope.path.servedBy.mode).toBe("simulated");
       expect(envelope.path.servedBy.kind).not.toBe("live");
       expectNoTableSql(envelope);
+   });
+
+   it("writes each simulated entry's builtAddress, the address it would be built at", async () => {
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const entries = Object.entries(
+         pkg.materialization().simulatedBuild()?.entries ?? {},
+      );
+      expect(entries.length).toBeGreaterThan(0);
+      for (const [address, entry] of entries) {
+         expect(entry.mode).toBe("simulated");
+         expect(entry.builtAddress).toBe(address);
+      }
    });
 });

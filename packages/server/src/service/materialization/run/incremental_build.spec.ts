@@ -17,6 +17,7 @@ import {
    type IncrementalRunContext,
 } from "./incremental_build";
 import type { DeltaTarget } from "./incremental_apply";
+import { recordedTableKey } from "../domain/physical_table";
 import type { IncrementalDeclaration } from "../domain/incremental";
 
 const DIMENSION = { kind: "dimension" as const, malloyType: "date" };
@@ -196,18 +197,17 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
       derivedStrategy: "range_replace" as const,
       physicalTableName: "daily",
       connectionName: "wh",
+      addressScheme: "publisher-stored/1",
    };
    const context = (overrides: Partial<IncrementalRunContext> = {}) =>
       ({
          environmentId: "env",
          packageName: "pkg",
          materializationId: "run",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
-         ledger: {
-            getIncrementalLedgerEntry: async () => measured,
-         },
+         boundLedger: new Map([[recordedTableKey(lineage), measured]]),
          ...overrides,
       }) as unknown as IncrementalRunContext;
    const target = {
@@ -240,6 +240,7 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
             strategy: measured.derivedStrategy,
             physicalTableName: measured.physicalTableName,
             connectionName: measured.connectionName,
+            addressScheme: measured.addressScheme,
          } as never,
       ]);
       await expect(
@@ -285,19 +286,19 @@ describe("planSourceRefresh: whether a bound merge-key finding is of the build a
       derivedStrategy: "merge" as const,
       physicalTableName: "daily",
       connectionName: "wh",
-      advancedByMaterializationId: advancedBy,
+      extensions: { advancedBy },
    });
    const startsFromBound = async (advancedBy: string) => {
       const context = {
          environmentId: "env",
          packageName: "pkg",
          materializationId: "run",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
-         ledger: {
-            getIncrementalLedgerEntry: async () => recorded(advancedBy),
-         },
+         boundLedger: new Map([
+            [recordedTableKey(lineage), recorded(advancedBy)],
+         ]),
          // The finding's build, from the bound snapshot; boundEntries,
          // merged with a newer store entry, names another build.
          priorMergeKeysNotUnique: new Map([
@@ -333,6 +334,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       watermark: "order_date",
       strategy: "range_replace" as const,
       sourceEntityId: "addr",
+      addressScheme: "publisher-stored/1",
    };
 
    it("reads a missing mergeKeys as empty, the same as an empty list", () => {
@@ -424,11 +426,11 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       const bound = { value: "2024-07-01", malloyType: "date" };
       function refresh(
          ledger: Record<string, unknown>[] | undefined,
-         forceRefresh = false,
+         reseed = false,
       ) {
          return {
             context: {
-               forceRefresh,
+               reseed,
                ...(ledger
                   ? { callerLedger: indexCallerLedger(ledger as never) }
                   : {}),
@@ -437,34 +439,42 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
          };
       }
 
-      describe("the history since the last full rebuild (seededBy, advances)", () => {
+      describe("the history since the last full rebuild (seededGeneration, advances)", () => {
          const withStep = (step: Record<string, unknown> | undefined) => ({
             context: {
-               forceRefresh: false,
+               reseed: false,
                materializationId: "run-now",
                parentSteps: new Map(step ? [["addr", step]] : []),
             } as unknown as IncrementalRunContext,
             lineage: lineage as never,
          });
-         const adv = (from: string, advancedBy: string) => ({
+         /** The build a step started from, generation `g` of the table. */
+         const at = (generation: number) => ({
+            generation,
+            builtAddress: "addr",
+         });
+         const adv = (from: number, generation: number) => ({
             from,
-            advancedBy,
+            generation,
             start: "2024-06-01",
             startType: "date",
          });
          const start = { malloyType: "date", value: "2024-06-20" };
 
-         it("starts over on a full rebuild", () => {
+         it("starts over on a full rebuild, at the generation it writes", () => {
             expect(
                ledgerExtensionKeys(
                   withStep(undefined),
                   undefined,
                   "run-now",
                   "full",
+                  7,
                ),
             ).toEqual({
                advancedBy: "run-now",
-               seededBy: "run-now",
+               generation: 7,
+               builtGeneration: 7,
+               seededGeneration: 7,
                advances: [],
             });
          });
@@ -473,22 +483,25 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
             const keys = ledgerExtensionKeys(
                withStep({
                   mode: "delta",
-                  priorAdvancedBy: "r2",
+                  priorBuild: at(2),
                   start,
-                  priorChain: { seededBy: "r1", advances: [adv("r1", "r2")] },
+                  priorChain: { seededGeneration: 1, advances: [adv(1, 2)] },
                }),
                undefined,
                "run-now",
                "delta",
+               5,
             );
             expect(keys).toEqual({
                advancedBy: "run-now",
-               seededBy: "r1",
+               generation: 5,
+               builtGeneration: 5,
+               seededGeneration: 1,
                advances: [
-                  adv("r1", "r2"),
+                  adv(1, 2),
                   {
-                     from: "r2",
-                     advancedBy: "run-now",
+                     from: 2,
+                     generation: 5,
                      start: "2024-06-20",
                      startType: "date",
                   },
@@ -498,56 +511,53 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
 
          it("keeps the newest eight", () => {
             const advances = Array.from({ length: 8 }, (_, i) =>
-               adv(`r${i + 1}`, `r${i + 2}`),
+               adv(i + 1, i + 2),
             );
             const keys = ledgerExtensionKeys(
                withStep({
                   mode: "delta",
-                  priorAdvancedBy: "r9",
+                  priorBuild: at(9),
                   start,
-                  priorChain: { seededBy: "r1", advances },
+                  priorChain: { seededGeneration: 1, advances },
                }),
                undefined,
                "run-now",
                "delta",
-            ) as { seededBy: string; advances: { from: string }[] };
-            expect(keys.seededBy).toBe("r1");
+               10,
+            ) as { seededGeneration: number; advances: { from: number }[] };
+            expect(keys.seededGeneration).toBe(1);
             expect(keys.advances.map((a) => a.from)).toEqual([
-               "r2",
-               "r3",
-               "r4",
-               "r5",
-               "r6",
-               "r7",
-               "r8",
-               "r9",
+               2, 3, 4, 5, 6, 7, 8, 9,
             ]);
          });
 
-         it("anchors a new history at the build a delta started from when none, or a broken one, is recorded", () => {
+         it("anchors a new history at the generation a delta started from when none, or one ending elsewhere, is recorded", () => {
             for (const priorChain of [
                undefined,
-               { seededBy: "r1", advances: [adv("r1", "rX")] },
+               { seededGeneration: 1, advances: [adv(1, 3)] },
             ]) {
                expect(
                   ledgerExtensionKeys(
                      withStep({
                         mode: "delta",
-                        priorAdvancedBy: "r2",
+                        priorBuild: at(2),
                         start,
                         ...(priorChain ? { priorChain } : {}),
                      }),
                      undefined,
                      "run-now",
                      "delta",
+                     4,
                   ),
                ).toEqual({
                   advancedBy: "run-now",
-                  seededBy: "r2",
+                  generation: 4,
+                  builtGeneration: 4,
+                  seededGeneration: 2,
                   advances: [
                      {
-                        from: "r2",
-                        advancedBy: "run-now",
+                        from: 2,
+                        generation: 4,
                         start: "2024-06-20",
                         startType: "date",
                      },
@@ -556,21 +566,83 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
             }
          });
 
+         it("records no history for a delta whose start, or whose generations, nothing proves", () => {
+            for (const [step, written] of [
+               [{ mode: "delta", start }, 4],
+               [{ mode: "delta", priorBuild: at(2), start }, undefined],
+               [{ mode: "delta", priorBuild: at(4), start }, 4],
+               [
+                  {
+                     mode: "delta",
+                     priorBuild: { generation: 2, builtAddress: "other" },
+                     start,
+                  },
+                  4,
+               ],
+            ] as const) {
+               const keys = ledgerExtensionKeys(
+                  withStep(step),
+                  undefined,
+                  "run-now",
+                  "delta",
+                  written,
+               );
+               expect(keys?.advances).toBeUndefined();
+            }
+         });
+
          it("keeps it through a refresh that applied nothing, and never carries an echoed one", () => {
-            const priorChain = { seededBy: "r1", advances: [adv("r1", "r2")] };
+            const priorChain = {
+               seededGeneration: 1,
+               advances: [adv(1, 2)],
+            };
             expect(
                ledgerExtensionKeys(
-                  withStep({ mode: "skip", priorAdvancedBy: "r2", priorChain }),
+                  withStep({ mode: "skip", priorBuild: at(2), priorChain }),
                   undefined,
                   "r2",
                   "none",
+                  2,
                ),
-            ).toEqual({ advancedBy: "r2", ...priorChain });
+            ).toEqual({
+               advancedBy: "r2",
+               generation: 2,
+               builtGeneration: 2,
+               ...priorChain,
+            });
+            // With no advancedBy to write beside them, none of the history:
+            // a release before 0.28.0 that deltas over such an entry writes
+            // no seededBy, so nothing would show the keys gone stale. The
+            // build the boundary describes is still named, for the delta
+            // guard (stampAgainstLedger).
+            expect(
+               ledgerExtensionKeys(
+                  withStep({ mode: "skip", priorBuild: at(2), priorChain }),
+                  undefined,
+                  undefined,
+                  "none",
+                  2,
+               ),
+            ).toEqual({ builtGeneration: 2 });
             const echoed = refresh([
-               { ...ENTRY, seededBy: "forged", advances: [adv("a", "b")] },
+               {
+                  ...ENTRY,
+                  generation: 9,
+                  builtGeneration: 9,
+                  seededGeneration: 9,
+                  advances: [adv(8, 9)],
+                  // The run-keyed history a release before generations wrote.
+                  seededBy: "forged",
+               },
             ]);
             expect(
-               ledgerExtensionKeys(echoed, undefined, undefined, undefined),
+               ledgerExtensionKeys(
+                  echoed,
+                  undefined,
+                  undefined,
+                  undefined,
+                  undefined,
+               ),
             ).toBeUndefined();
          });
       });
@@ -578,7 +650,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       it("carries the echoed entry's unknown keys for the source's table", () => {
          const r = refresh([{ ...ENTRY, future: "g1" }]);
          expect(
-            ledgerExtensionKeys(r, undefined, undefined, undefined),
+            ledgerExtensionKeys(r, undefined, undefined, undefined, undefined),
          ).toEqual({
             future: "g1",
          });
@@ -597,7 +669,13 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                lineage as never,
                bound as never,
                "zoneless_clock_minus_12h",
-               ledgerExtensionKeys(r, undefined, "this-run", undefined),
+               ledgerExtensionKeys(
+                  r,
+                  undefined,
+                  "this-run",
+                  undefined,
+                  undefined,
+               ),
             ),
          ).toEqual({
             ledger: {
@@ -610,7 +688,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
          });
          // A computed key the run has no value for is dropped, not carried.
          expect(
-            ledgerExtensionKeys(r, undefined, undefined, undefined),
+            ledgerExtensionKeys(r, undefined, undefined, undefined, undefined),
          ).toEqual({
             future: "g1",
          });
@@ -624,14 +702,21 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
          });
       });
 
-      it("carries nothing for a reseed, a forced run, the local store, or another table", () => {
+      it("carries nothing for a source's reseed, a run's reseed, the local store, or another table", () => {
          const echoed = [{ ...ENTRY, future: "g1" }];
          expect(
-            ledgerExtensionKeys(refresh(echoed), true, undefined, undefined),
+            ledgerExtensionKeys(
+               refresh(echoed),
+               true,
+               undefined,
+               undefined,
+               undefined,
+            ),
          ).toBeUndefined();
          expect(
             ledgerExtensionKeys(
                refresh(echoed, true),
+               undefined,
                undefined,
                undefined,
                undefined,
@@ -643,6 +728,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                undefined,
                undefined,
                undefined,
+               undefined,
             ),
          ).toBeUndefined();
          expect(
@@ -651,10 +737,17 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
                undefined,
                undefined,
                undefined,
+               undefined,
             ),
          ).toBeUndefined();
          expect(
-            ledgerExtensionKeys(undefined, undefined, undefined, undefined),
+            ledgerExtensionKeys(
+               undefined,
+               undefined,
+               undefined,
+               undefined,
+               undefined,
+            ),
          ).toBeUndefined();
       });
    });

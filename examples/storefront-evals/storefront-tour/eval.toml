@@ -11,8 +11,20 @@ mcp_port    = 4812
 
 [truth]                  # a second Publisher, which the answerer has no route to
 environment = "truth"
-# Outside examples/storefront: Publisher serves every .malloy under a
-# package directory, so a truth package in there is served to the answerer.
-package_dir = "../../storefront-tour-truth"
+# A copy of examples/storefront-tour-truth under the workdir (README, "Run it"),
+# outside examples/storefront: Publisher serves every .malloy under a package
+# directory, so a truth package in there is served to the answerer. The copy
+# is also the history package: R's rows and the history app go into it, and
+# this server serves them, so nothing lands in this repository.
+package_dir = "~/.malloy-eval/storefront-tour/storefront-tour-truth"
 port        = 4881
 mcp_port    = 4882
+
+[paths]
+# Runs, server roots and the rows R stores go here, outside this repository.
+workdir = "~/.malloy-eval/storefront-tour"
+
+[storage]
+# R's rows go to <[truth] package_dir>/rows, inside the served copy, where
+# R publish-recording builds the history app.
+kind = "local"

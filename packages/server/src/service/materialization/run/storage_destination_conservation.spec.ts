@@ -18,15 +18,15 @@ import { tmpdir } from "node:os";
 import * as path from "path";
 import type { components } from "../../../api";
 import { installSettings } from "../../../test_helpers/settings_env";
-import * as connection from "../../connection";
-import { storageDestinationRoot } from "../../connection_config";
+import * as connection from "../../connections/connection";
+import { storageDestinationRoot } from "../../connections/connection_config";
 import {
    assertSupportedDestination,
    buildGeneration,
    requireDuckLakeConfig,
 } from "./materialization_build_session";
 import { cleanupStorageFiles, listStorageTables } from "./storage_admin";
-import { loadStorageTable } from "./storage_table_load";
+import { loadStorageTable } from "../../admin/storage_table_load";
 
 /**
  * A storage destination's handling by its connection type: whether it is
@@ -356,6 +356,8 @@ describe("a storage destination is handled by its type", () => {
          statements: [
             "SET ducklake_default_data_inlining_row_limit = 0",
             "BEGIN TRANSACTION",
+            // The columns' types, for one a DuckLake table stores as another.
+            `DESCRIBE SELECT * FROM read_csv('<data>/in.csv', hive_partitioning = false)`,
             `CREATE TABLE "lake"."main"."t" AS SELECT * FROM read_csv('<data>/in.csv', hive_partitioning = false)`,
             `CALL "lake".set_commit_message('publisher-admin', 'put main.t', extra_info => '{"publisherTable":1,"kind":"copy","requestDigest":"d","created":true}')`,
             'SELECT id FROM "lake".current_snapshot()',

@@ -8,7 +8,7 @@
  * binder sends it through an inspection's metadata read instead.
  */
 
-import { extractColumnShapes } from "../service/governance/ir/extract_query_shape";
+import { extractColumnShapes } from "../service/model/ir/extract_query_shape";
 import type { ExtractQuery } from "../service/extracts/describe_extract";
 
 /** The ExtractQuery of `prepared`, a query's `getPreparedQuery()`. */

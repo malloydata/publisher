@@ -96,8 +96,14 @@ describe("StorageManager.initialize when the interrupted-run sweep throws", () =
 
    it("closes the database it opened when the schema cannot be initialized", async () => {
       // The first migration's transaction fails, as a broken store's would.
+      // On the prototype that owns it: a spy restored on
+      // DuckDBConnection.prototype leaves an own property that
+      // duckdb_hard_close.spec's member audit reads as a new member.
+      let owner: object = DuckDBConnection.prototype;
+      while (!Object.hasOwn(owner, "transaction"))
+         owner = Object.getPrototypeOf(owner) as object;
       const schema = spyOn(
-         DuckDBConnection.prototype,
+         owner as typeof DuckDBConnection.prototype,
          "transaction",
       ).mockImplementation(() => Promise.reject(new Error("schema broken")));
       restores.push(() => schema.mockRestore());

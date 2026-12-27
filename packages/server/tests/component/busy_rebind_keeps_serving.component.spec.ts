@@ -21,11 +21,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { DatabaseBusyError } from "../../src/errors";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    ManifestEntry,
    ResourceRepository,
@@ -35,6 +35,7 @@ import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepositor
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { resetInstrumentsForTesting } from "../../src/telemetry";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import { inputChecksSettled } from "../../src/test_helpers/input_checks";
 import { withNativeSchema } from "../../src/test_helpers/host_manifest";
 import {
    startMetricsHarness,
@@ -227,6 +228,8 @@ describe("a rebind that finds its database busy", () => {
          "1.0.0",
          async () => localStore,
       );
+      // Its check follows the bind, and finds the database busy too.
+      await inputChecksSettled(env, PKG, "1.0.0");
       busy = false;
 
       expect(failed).toBe(false);

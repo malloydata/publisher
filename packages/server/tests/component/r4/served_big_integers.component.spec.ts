@@ -8,8 +8,9 @@
  * 9007199254740992 where live, on DuckDB, keeps every digit. Each stored
  * serving path now reads a column whose author field Malloy types as a
  * `bigint` number through its native type (`::"HUGEINT"`), so it stays served
- * from the table and comes back exact: the served copy over `#@ persist` and
- * over `#(materialize)`. A column no cast reads exactly is left out per query.
+ * from the table and comes back exact: the served copy over a query-shaped
+ * `#(materialize)` source and over a table-backed one with an inlined join. A
+ * column no cast reads exactly is left out per query.
  *
  * On Postgres live itself rounds (its rows come back through JSON): served
  * equals that, never more precise. Run with `PUBLISHER_TEST_POSTGRES_URL`.
@@ -174,10 +175,10 @@ function models(w: string, schema: string) {
   measure: id_total is id.sum()
   view: by_g is { group_by: g; aggregate: id_total }`;
    return {
-      persist: `##! experimental { persistence }
+      queryShaped: `##! experimental { persistence }
 source: base is ${t("big")}
 
-#@ persist
+#(materialize)
 source: s is base -> { select: * } extend {
   ${own}
 }
@@ -208,12 +209,13 @@ const duckdbCases = [...DUCKDB_CASES, ...AUTHOR_FIELD_CASES];
 
 const tiers: Tier[] = [
    {
-      label: "#@ persist, served copy",
+      label: "query-shaped #(materialize), served copy",
       env: {},
       cases: duckdbCases,
       scenario: async () => ({
-         files: { "m.malloy": models("duckdb", "").persist },
+         files: { "m.malloy": models("duckdb", "").queryShaped },
          seedSql: seed("", true),
+         materialize: true,
       }),
    },
    {
@@ -343,16 +345,17 @@ for (const tier of tiers) {
                "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('big')
 
-#@ persist
+#(materialize)
 source: plain is base -> { select: * }
 ${`
-#@ persist
+#(materialize)
 source: s is base -> { select: * } extend {
   measure: id_total is id.sum()
 }
 `}`,
             },
             seedSql: seed("", true),
+            materialize: true,
          });
          // The captured schema of a table whose `id` lost its digits.
          const asDouble = (c: { name: string; type: string }) =>
@@ -412,16 +415,17 @@ source: s is base -> { select: * } extend {
 }
 
 /**
- * The v1 cutover's database tables (`#@ persist`, under the v1 cutover): the served copy reads them in the source's
- * own warehouse, and a big-integer column through the warehouse's own bigint
- * type, so it stays served and exact.
+ * A query-shaped `#(materialize)` source over a `.sql()` root, through a real
+ * package: the served copy reads its table in the source's own warehouse,
+ * and a big-integer column through the warehouse's own bigint type, so it
+ * stays served and exact.
  */
-describe("R4: integers past 2^53 served from a table equal live (v1 database #@ persist, the v1 cutover)", () => {
+describe("R4: integers past 2^53 served from a table equal live (database #(materialize) over .sql(), through a package)", () => {
    const values = seed("", true)[0].replace(/^CREATE TABLE big AS /, "");
    const model = `##! experimental { persistence }
 source: base is duckdb.sql("""${values}""")
 
-#@ persist
+#(materialize)
 source: s is base -> { select: * } extend {
   primary_key: id
   dimension: id_next is id + 1

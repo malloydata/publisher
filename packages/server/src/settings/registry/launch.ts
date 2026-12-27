@@ -80,8 +80,8 @@ export const launch = [
       default: [],
       kind: "launch",
       description:
-         "Environments whose local packages are mounted in place for live reload; only the first auto-reloads.",
-      notes: "Dev only. Mount the named environment's local-dir packages in place (a symlink, not a copy) and watch them, so edits to your source recompile that package and live-reload any open pages. Repeat the flag or use a comma-separated list to mount several in place; only the first one auto-reloads. Leave unset in production, where packages are copied and stay decoupled from their source.",
+         "Environments whose local packages are served from their source directories for live reload; only the first auto-reloads.",
+      notes: "Dev only. Serve the named environment's local-dir packages from their source directories, where they are (nothing is linked or copied under publisher_data/), and watch them, so edits to your source recompile that package and live-reload any open pages. Takes effect on any boot, with no --init. Repeat the flag or use a comma-separated list to serve several in place; only the first one auto-reloads. Leave unset in production, where packages are copied and stay decoupled from their source.",
       shortFlags: ["--watch-env"],
       aliases: { env: ["PUBLISHER_WATCH"] },
    }),

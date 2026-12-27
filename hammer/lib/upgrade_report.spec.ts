@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+   downgradeLine,
    isReleaseVersion,
    mdText,
    renderUpgradeMarkdown,
@@ -99,5 +100,29 @@ describe("renderUpgradeMarkdown", () => {
       const md = renderUpgradeMarkdown(report({ fromVersion: "`x`<img>" }));
       expect(md).toContain("\\`x\\`\\<img\\>");
       expect(md).not.toContain("<img>");
+   });
+});
+
+describe("downgradeLine", () => {
+   it("names the outcome, and why for a skip", () => {
+      expect(downgradeLine(undefined)).toBe("not run");
+      expect(downgradeLine({ status: "passed" })).toBe("passed");
+      expect(downgradeLine({ status: "failed" })).toBe("FAILED");
+      expect(
+         downgradeLine({
+            status: "skipped",
+            reason:
+               "rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md",
+         }),
+      ).toBe(
+         "skipped: rollback floor v0.29.0 declared in docs/plans/0.30.0-plan.md",
+      );
+   });
+
+   it("is rendered in the summary when the report has one", () => {
+      expect(
+         renderUpgradeMarkdown(report({ downgrade: { status: "failed" } })),
+      ).toContain("Downgrade back to 0.15.0 on the data main wrote: FAILED.");
+      expect(renderUpgradeMarkdown(report())).not.toContain("Downgrade back");
    });
 });

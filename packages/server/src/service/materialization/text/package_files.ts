@@ -15,8 +15,8 @@
 import {
    createModelRuntime,
    type ModelConnectionInput,
-} from "../../model_runtime";
-import { keyedOverlay } from "../../overlay_key";
+} from "../../model/model_runtime";
+import { keyedOverlay } from "../../core/overlay_key";
 import { GeneratedFiles } from "./generated_files";
 
 /**

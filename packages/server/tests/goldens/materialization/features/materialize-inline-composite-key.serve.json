@@ -66,7 +66,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_day",
-            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+            "tableId": "e15bc27fe191036c10c0dbab6fe3419bea6e7ea509dd3a1107308f09527d864b"
           }
         ],
         "notConsidered": [],
@@ -86,7 +86,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+          "tableId": "e15bc27fe191036c10c0dbab6fe3419bea6e7ea509dd3a1107308f09527d864b",
           "tableSql": "sha256:1d6247dfe61b91ee",
           "tier": "database",
           "via": "served_copy"
@@ -146,7 +146,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "orders_day",
-            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+            "tableId": "e15bc27fe191036c10c0dbab6fe3419bea6e7ea509dd3a1107308f09527d864b"
           }
         ],
         "query": {

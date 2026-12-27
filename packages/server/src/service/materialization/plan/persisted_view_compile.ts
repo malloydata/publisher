@@ -24,8 +24,8 @@
  * onto its source's own table.
  */
 
-import { buildTargetsOf } from "../../build_statement";
-import { parseSourceID } from "../../source_identity";
+import { buildTargetsOf } from "../../governance/build_statement";
+import { parseSourceID } from "../../core/source_identity";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -42,32 +42,33 @@ import {
    ownLevelNotes,
    type AnnotationNote,
    type AnnotationsDef,
-} from "../../annotations";
+} from "../../core/annotations/annotations";
 import { plannedSources } from "./addressing";
-import { routeOfNote } from "../../annotation_reader";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
 import {
    buildRowLevelProbe,
    gateFilterText,
    liftProbeFilterCondition,
-} from "../../authorize";
+} from "../../governance/authorize";
 import {
    AUTHORIZE_ROUTE,
    canonicalAuthorizeRoute,
-} from "../../authorize_routes";
-import { collectEntryPointGates } from "../../gate_classification";
+} from "../../governance/authorize_routes";
+import { collectEntryPointGates } from "../../governance/gate_classification";
 import {
    queryGivenUsageIds,
    readPreparedQuery,
-} from "../../governance/ir/prepared_query";
-import { identifier } from "../../malloy_text";
+} from "../../model/ir/prepared_query";
+import { identifier } from "../../core/malloy_text";
 import { pipelineReadsCurrentTime } from "./persist_dynamic_terms";
 import {
    planModelPersistedQueries,
    planModelPersistedViews,
+   queryRefusal,
    READS_A_GIVEN,
-   type PersistedQueryRefusal,
-   type PersistedViewRefusal,
+   viewRefusal,
 } from "./persisted_view";
+import type { QueryRefusal, ViewRefusal } from "./refusal";
 import {
    generatePersistedResultFile,
    persistedViewCompanionHref,
@@ -97,8 +98,8 @@ import {
    type StoredBaseCopy,
    type StoredMaterializeBase,
 } from "./stored_base_copy";
-import { modelDefOf } from "../../governance/ir/compiled_model";
-import { overlayKey } from "../../overlay_key";
+import { modelDefOf } from "../../model/ir/compiled_model";
+import { overlayKey } from "../../core/overlay_key";
 import type { Omission } from "../domain/omitted_sources";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -138,6 +139,12 @@ interface GeneratedPersistedViews {
     * with why: refused at plan (build_plan.ts).
     */
    overStoredUnusable: ReadonlyMap<string, string>;
+   /**
+    * The views and queries over a stored upstream that build from the
+    * original data, since a time zone is set in what they read
+    * (`TablePlan.readsOriginals`), by build sourceID.
+    */
+   overStoredOriginals: ReadonlySet<string>;
 }
 
 interface StageLike {
@@ -474,7 +481,7 @@ async function persistedQueryRefusalReason(
    // has no value at build, so the companion that declares the query's build
    // source would not compile, leaving out every persisted view and query of
    // the model. One with a default is refused by the build target's own
-   // check (persisted_view.ts, `persistedQueryReadsGivenRefusal`).
+   // check (build_plan.ts, `companionBuilds`).
    const declared = (modelDef as { givens?: Record<string, unknown> } | null)
       ?.givens;
    const unvalued = (givens ?? []).some(
@@ -560,19 +567,6 @@ async function persistedQueryRefusalReason(
    return undefined;
 }
 
-/** A planned query's refusal record. */
-function queryRefusalOf(
-   plan: PersistedQueryPlan,
-   refusal: { reason: string; refusal: RefusedReason },
-): PersistedQueryRefusal {
-   return {
-      queryName: plan.queryName,
-      ...refusal,
-      declaringURL: plan.declaringURL,
-      ...(plan.spelling ? { spelling: plan.spelling } : {}),
-   };
-}
-
 /** Why a persisted query over a gated source is not built, naming its gates' kinds. */
 function gatedQueryReason(routes: readonly (string | undefined)[]): string {
    return `it reaches an ${gateKindsName(routes)} gate, and a persisted query is never built over a gated source; it is answered live under the gate`;
@@ -595,8 +589,8 @@ export async function tryCompilePersistedViewCompanion(args: {
    materialized?: MaterializedBases;
 }): Promise<{
    generated?: GeneratedPersistedViews;
-   refused: PersistedViewRefusal[];
-   refusedQueries: PersistedQueryRefusal[];
+   refused: ViewRefusal[];
+   refusedQueries: QueryRefusal[];
    /** The views and queries a failure left out of the plan (see omitted_sources). */
    omitted?: Omission[];
    /** Why the companion failed, for the caller to report. */
@@ -606,8 +600,8 @@ export async function tryCompilePersistedViewCompanion(args: {
    const companionHref = persistedViewCompanionHref(
       pathToFileURL(modelFile).href,
    );
-   const refused: PersistedViewRefusal[] = [];
-   const refusedQueries: PersistedQueryRefusal[] = [];
+   const refused: ViewRefusal[] = [];
+   const refusedQueries: QueryRefusal[] = [];
    // The build sources admitted so far; until planned a failure cannot name them.
    let plannedNames: string[] | undefined;
    try {
@@ -623,11 +617,9 @@ export async function tryCompilePersistedViewCompanion(args: {
          );
          if (reason === undefined) plans.push(plan);
          else {
-            refused.push({
-               ...plan,
-               reason: reason.reason,
-               outcome: { refused: reason.refusal },
-            });
+            refused.push(
+               viewRefusal(plan, reason.reason, { refused: reason.refusal }),
+            );
          }
       }
       const plannedQueries = planModelPersistedQueries(
@@ -649,7 +641,11 @@ export async function tryCompilePersistedViewCompanion(args: {
                  args.materializer,
               );
          if (refusal === undefined) queries.push(plan);
-         else refusedQueries.push(queryRefusalOf(plan, refusal));
+         else {
+            refusedQueries.push(
+               queryRefusal(plan, refusal.reason, refusal.refusal),
+            );
+         }
       }
       plannedNames = [
          ...plans.map((p) => p.buildSourceName),
@@ -669,10 +665,10 @@ export async function tryCompilePersistedViewCompanion(args: {
             "a source-level `#@` line in its files could not be set aside, so its build would read a stored table";
          const refusal = "generated_build_failed" as const;
          for (const plan of plans) {
-            refused.push({ ...plan, reason, outcome: { refused: refusal } });
+            refused.push(viewRefusal(plan, reason, { refused: refusal }));
          }
          for (const plan of queries) {
-            refusedQueries.push(queryRefusalOf(plan, { reason, refusal }));
+            refusedQueries.push(queryRefusal(plan, reason, refusal));
          }
          return { refused, refusedQueries };
       }
@@ -711,6 +707,7 @@ export async function tryCompilePersistedViewCompanion(args: {
             overStoredCandidates: overStored.candidates,
             overStoredUpstreams: overStored.upstreams,
             overStoredUnusable: overStored.unusable,
+            overStoredOriginals: overStored.originals,
          },
          refused,
          refusedQueries,
@@ -754,6 +751,8 @@ function overStoredUpstreamNotes(
    upstreams: Map<string, string[]>;
    /** By build sourceID: why its `#(materialize)` upstream's table is unusable. */
    unusable: Map<string, string>;
+   /** The build sourceIDs that read the original data, for a time zone. */
+   originals: Set<string>;
 } {
    const map = SourceMap.of(modelDef);
    const contents =
@@ -762,6 +761,7 @@ function overStoredUpstreamNotes(
    const candidates = new Set<string>();
    const stored = new Map<string, StoredMaterializeBase[]>();
    const unusable = new Map<string, string>();
+   const originals = new Set<string>();
    const plans: {
       buildSourceID: string;
       root: unknown;
@@ -780,6 +780,10 @@ function overStoredUpstreamNotes(
          { pairs: true },
       );
       if (bases === undefined) continue;
+      if ("readsOriginals" in bases) {
+         originals.add(plan.buildSourceID);
+         continue;
+      }
       if ("unusable" in bases) {
          unusable.set(plan.buildSourceID, bases.unusable);
          continue;
@@ -791,7 +795,7 @@ function overStoredUpstreamNotes(
       stored.set(plan.buildSourceID, bases);
       candidates.add(plan.buildSourceID);
    }
-   return { candidates, stored, upstreams, unusable };
+   return { candidates, stored, upstreams, unusable, originals };
 }
 
 /**

@@ -8,7 +8,7 @@
 // the reopen invalidated it. Malloy reports the loss as a
 // `failed-to-fetch-table-schema` problem quoting the typed error.
 import { describe, expect, it, spyOn } from "bun:test";
-import { DuckLakeCatalogUnavailableError } from "../../ducklake_catalog_unavailable";
+import { DuckLakeCatalogUnavailableError } from "../../duckdb/ducklake_catalog_unavailable";
 import { ServedCopyServe } from "./served_copy_serve";
 
 type LoadCopy = (

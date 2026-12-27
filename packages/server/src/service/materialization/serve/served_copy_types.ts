@@ -10,12 +10,13 @@
  */
 
 import type { ModelMaterializer, QueryMaterializer } from "@malloydata/malloy";
-import type { GraftRuntime } from "../../gate_classification";
-import type { FlatPair } from "../../governance/ir/pair_flat_query";
-import type { readPreparedQuery } from "../../governance/ir/prepared_query";
+import type { GraftRuntime } from "../../governance/gate_classification";
+import type { FlatPair } from "../../model/ir/pair_flat_query";
+import type { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { LegDecline, ServedCopyDeclineCode } from "../domain/leg_decline";
 import type { ServedCopyProblemReason } from "../domain/source_decline";
+import type { JoinedTruncations } from "./served_copy";
 
 export type VirtualMap = Map<string, Map<string, string>>;
 
@@ -149,6 +150,14 @@ export interface Compiled {
     * or one it inherits, read from the author's model ({@link chainZoneOf}).
     */
    builtZones?: ReadonlyMap<string, string | undefined>;
+   /**
+    * The stored sources that declare parameters, as the author wrote them, by
+    * `tablePath`: each table holds the rows of its source's defaults.
+    */
+   parameterized?: ReadonlyMap<
+      string,
+      { sourceID: string; authorDef: unknown }
+   >;
    /** The author's model, whose sources keep the zones they inherit. */
    authorModelDef?: unknown;
    /**
@@ -168,6 +177,12 @@ export interface Compiled {
       string,
       { zone: string | undefined; names: ReadonlySet<string> }
    >;
+   /**
+    * Each re-root's timestamp truncations cut in the query of a source it
+    * joins, by its `sourceID` ({@link JoinedTruncations}): restated, and
+    * read only in the zone they were cut in (`checkZonedColumns`).
+    */
+   joinedTruncations?: ReadonlyMap<string, readonly JoinedTruncations[]>;
    /**
     * The join_ones each table answers from stored columns (an inlined join,
     * {@link InlinedJoin}), by table path, each with the joined fields the
@@ -210,7 +225,7 @@ export interface Compiled {
    sourceDeclines?: ReadonlyMap<string, SourceDeclines>;
    /**
     * The pair tables (inlined join_many) the copy reads flat: a query that
-    * reads one is checked against it (governance/ir/pair_flat_query.ts).
+    * reads one is checked against it (model/ir/pair_flat_query.ts).
     */
    pairs?: readonly {
       sourceID: string;

@@ -91,7 +91,7 @@ for (const label of notAccepted) {
 if (changed.length || removed.length || notAccepted.length) {
    for (const label of changed) {
       console.error(
-         `left unchanged: ${label}. Its file (or a module it imports, such as guards.ts) changed after its checksum was recorded, ` +
+         `left unchanged: ${label}. Its file (or a module it imports, such as introspect.ts) changed after its checksum was recorded, ` +
             "so every store that applied it would refuse to start. Revert the change; a fix belongs in a new migration. " +
             `If ${label} has not shipped in a release, pass --rewrite ${label}; if it has and the change is deliberate and equivalent, pass --accept-previous ${label}.`,
       );

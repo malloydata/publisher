@@ -11,6 +11,10 @@
  * pins what the option changes (the listing, the 404, the withheld text, a query
  * to a hidden file) and that a request without it is answered as before.
  *
+ * The server accepts the option only with `rest.includeHiddenFilesAndSources`
+ * on: off (the default), `true` is a 400 naming the setting on every route that
+ * takes it, and `false` or no value passes.
+ *
  * Over HTTP against the real app, because the option is read at the route.
  */
 
@@ -18,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { installVariables } from "../../../src/test_helpers/settings_env";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -30,9 +35,12 @@ const fixtureDir = path.resolve(
    "../../fixtures/index-convention-test",
 );
 
+const ALLOW = "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES";
+
 describe("includeHiddenFilesAndSources on the model routes", () => {
    let env: (RestE2EEnv & { stop(): Promise<void> }) | null = null;
    let baseUrl: string;
+   let restoreSettings: (() => void) | undefined;
 
    const pkgApi = () =>
       `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${PACKAGE_NAME}`;
@@ -48,6 +56,7 @@ describe("includeHiddenFilesAndSources on the model routes", () => {
    };
 
    beforeAll(async () => {
+      restoreSettings = installVariables({ [ALLOW]: "true" });
       env = await startRestE2E();
       baseUrl = env.baseUrl;
 
@@ -84,6 +93,7 @@ describe("includeHiddenFilesAndSources on the model routes", () => {
       }).catch(() => undefined);
       await env?.stop();
       env = null;
+      restoreSettings?.();
    });
 
    it("lists only the surface by default, and every file when asked", async () => {
@@ -136,5 +146,54 @@ describe("includeHiddenFilesAndSources on the model routes", () => {
       expect((await query("?includeHiddenFilesAndSources=maybe")).status).toBe(
          400,
       );
+   });
+
+   describe("with rest.includeHiddenFilesAndSources off", () => {
+      let restoreOff: (() => void) | undefined;
+      beforeAll(() => {
+         restoreOff = installVariables({ [ALLOW]: undefined });
+      });
+      afterAll(() => restoreOff?.());
+
+      const refusal = (method: string, route: string) =>
+         `includeHiddenFilesAndSources=true is refused on ${method} ${route}: ` +
+         `this server does not accept it. It shows what a package's ` +
+         `index.malloy hides, so it is off unless the server runs with ` +
+         `rest.includeHiddenFilesAndSources ` +
+         `(PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true). ` +
+         `Omit the parameter to read the package's published surface.`;
+
+      it("answers 400 naming the setting on every route that takes it", async () => {
+         const base = `/api/v0/environments/${ENV_NAME}/packages/${PACKAGE_NAME}`;
+         for (const [method, route] of [
+            ["GET", `${base}/models`],
+            ["GET", `${base}/models/internal.malloy`],
+            ["GET", `${base}/entities`],
+            ["POST", `${base}/models/internal.malloy/query`],
+         ] as const) {
+            const res = await fetch(
+               `${baseUrl}${route}?includeHiddenFilesAndSources=true`,
+               method === "POST"
+                  ? {
+                       method,
+                       headers: { "Content-Type": "application/json" },
+                       body: JSON.stringify({
+                          query: "run: internal_scratch -> v",
+                       }),
+                    }
+                  : {},
+            );
+            expect([route, res.status]).toEqual([route, 400]);
+            const body = (await res.json()) as { message: string };
+            expect(body.message).toBe(refusal(method, route));
+         }
+      });
+
+      it("still answers false, and no value, from the surface", async () => {
+         expect(await listing()).toEqual({ "index.malloy": false });
+         expect(await listing("?includeHiddenFilesAndSources=false")).toEqual({
+            "index.malloy": false,
+         });
+      });
    });
 });

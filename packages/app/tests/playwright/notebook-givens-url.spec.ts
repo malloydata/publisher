@@ -119,7 +119,7 @@ test.describe("notebook givens are URL-addressable", () => {
       await expect(
          region.getByRole("textbox", { name: "REGION" }),
       ).toBeVisible();
-      // The `#(description=...)` annotation is the helper text, which is the
+      // The `#(doc)` note is the helper text, which is the
       // only thing telling a reader what a given means.
       await expect(
          region.getByText("Region to focus on — leave empty for all regions"),

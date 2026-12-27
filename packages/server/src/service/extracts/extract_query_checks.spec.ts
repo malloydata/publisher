@@ -16,7 +16,7 @@
  * binding re-roots it, `credible.table('<target>')`.
  */
 
-import { compileFacts } from "../compile_facts";
+import { compileFacts } from "../model/compile_facts";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    API,

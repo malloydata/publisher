@@ -16,7 +16,7 @@ the bind path consults it. This one covers the source the plan never contains at
 
 A source with no `#(materialize)` annotation is never handed to the plan, so it produces
 no plan entry: not a refusal, an absence. Nothing refuses it, because there is nothing
-to refuse. (A `#@ persist` on a shape Malloy does not plan fails the load instead —
+to refuse. (A `#(materialize)` on a shape Malloy does not plan fails the load instead —
 `persist-shape-not-materializable` — so an unannotated source is how a loaded package
 holds one.)
 
@@ -62,7 +62,7 @@ source: all_rows is base -> {
   select: order_id, region, amount
 }
 
-// UNPLANNED. No `#@ persist`, so the plan has no entry for it at all — not a
+// UNPLANNED. No `#(materialize)`, so the plan has no entry for it at all — not a
 // refusal, an absence. Row-level filtered by a given, which is what makes the
 // absence matter.
 source: scoped is base extend {

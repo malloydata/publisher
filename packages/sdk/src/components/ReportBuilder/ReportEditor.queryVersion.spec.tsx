@@ -34,7 +34,15 @@ source: a is scoped_orders extend {
 }`;
 
 const getModel = mock(
-   (_env: string, _pkg: string, path: string, _versionId?: string) =>
+   (
+      _env: string,
+      _pkg: string,
+      path: string,
+      _versionId?: string,
+      _includeHidden?: boolean,
+      _givens?: string,
+      _include?: string[],
+   ) =>
       Promise.resolve({
          data:
             path === REPORT
@@ -205,6 +213,9 @@ describe("queryVersionId", () => {
          "pkg",
          REPORT,
          undefined,
+         undefined,
+         undefined,
+         ["content", "sourceInfos"],
       ]);
       // The queries: the manifest, the listing, the catalog and the tiles.
       expect(getReport.mock.calls[0].slice(0, 4)).toEqual([
@@ -217,7 +228,15 @@ describe("queryVersionId", () => {
       expect(listModels.mock.calls[0]).toEqual(["env", "pkg", "v7"]);
       expect(
          getModel.mock.calls.find((call) => call[2] === "data_app.malloy"),
-      ).toEqual(["env", "pkg", "data_app.malloy", "v7"]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "data_app.malloy",
+         "v7",
+         undefined,
+         undefined,
+         ["modelInfo", "sourceInfos"],
+      ]);
       for (const call of tileCalls()) expect(call[3].versionId).toBe("v7");
    });
 

@@ -20,7 +20,7 @@ Each domain has two targets, and nothing is set per query:
 They live in the set's eval.toml:
 
     [performance]
-    serving = "lake"            # or "warehouse": where stored tables live
+    serving = "lake"            # or "warehouse", or "either": where stored tables may live
     freshness_hours = 24        # every domain, unless it says otherwise
     tail_ms = 1000
 
@@ -48,13 +48,16 @@ from __future__ import annotations
 import math
 import pathlib
 import re
+import sys
 from typing import Any
 
-import rules
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
+import config  # noqa: E402
+import rules  # noqa: E402
 
 DEFAULT_FRESHNESS_HOURS = 24.0
 DEFAULT_TAIL_MS = 1000.0
-SERVINGS = ("lake", "warehouse")
+SERVINGS = config.TABLE_STORAGE
 # A managed-lake worker runs 4 DuckDB threads, so 4 tiles read its tables at once.
 LAKE_SLOTS = 4
 # How many tiles the warehouse runs at once for one report. Not measured: a
@@ -63,7 +66,7 @@ LAKE_SLOTS = 4
 WAREHOUSE_SLOTS = 8
 DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 LOAD_BASIS = "estimate"
-ARTIFACT = re.compile(r"^\s*##\s*artifact\b", re.M)
+ARTIFACT = re.compile(r"^\s*##\|?\s*artifact\b", re.M)
 
 
 def settings(get: Any) -> dict[str, Any]:
@@ -110,9 +113,7 @@ def report_paths(repo: pathlib.Path | None) -> set[str]:
         return set()
     root = pathlib.Path(repo)
     out = set()
-    for f in root.rglob("*.malloy"):
-        if any(p.startswith(".") or p == "node_modules" for p in f.relative_to(root).parts):
-            continue
+    for f in config.malloy_files(root):
         try:
             if ARTIFACT.search(f.read_text()):
                 out.add(str(f.relative_to(root)))
@@ -207,9 +208,9 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
     `rows`: the replay's queries. `preds`: the option's forecast per query
     (simulate.score's predictions: `qid`, `count`, `predicted_ms`,
     `method`, `ran_on`). `builds`: its stored tables, each with `source` and
-    `per_day`. A query forecast measured (unchanged, or a table a replay
-    timed) is judged on its slowest repeat, `max_ms`; a forecast has one
-    number, its predicted time."""
+    `per_day`. A query measured live in this replay (unchanged) is judged on
+    its slowest repeat, `max_ms`; a table a replay timed, or a forecast, has
+    one number, its predicted time."""
     by_qid = {str(r["qid"]): r for r in rows}
     out: dict[str, dict[str, Any]] = {}
     tiles: dict[str, list[tuple[str, float, str]]] = {}
@@ -222,8 +223,11 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
         x["queries"] += 1
         measured = str(p.get("method") or "").startswith("measured")
         x["forecast"] += 0 if measured else 1
+        # The replay's own slowest repeat is this query's only when that replay
+        # is what the forecast measured: not a table timed in another replay.
+        own = measured and not p.get("covered")
         for rep in reports_of(r, reports):
-            slow = max(p["predicted_ms"], r.get("max_ms") or 0) if measured else p["predicted_ms"]
+            slow = max(p["predicted_ms"], r.get("max_ms") or 0) if own else p["predicted_ms"]
             where = "lake" if p.get("ran_on") == rules.LAKE else "warehouse"
             x["tiles"].append((str(p["qid"]), slow, rep))
             tiles.setdefault(rep, []).append((str(p["qid"]), slow, where))
@@ -268,18 +272,9 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
 
 
 def _p95(pairs: list[tuple[float, int]]) -> float | None:
-    """The weighted p95 (rules.weighted_percentile's rule, kept here so
-    this module needs no other)."""
-    xs = sorted(pairs)
-    total = sum(c for _, c in xs)
-    if not total:
-        return None
-    seen = 0
-    for v, c in xs:
-        seen += c
-        if seen >= 0.95 * total:
-            return v
-    return xs[-1][0]
+    """The weighted p95: Measure's rule (boxes/measure_rules.weighted_percentile)."""
+    from boxes.measure_rules import weighted_percentile
+    return weighted_percentile(pairs, 0.95)
 
 
 def misses(results: list[dict[str, Any]]) -> list[str]:

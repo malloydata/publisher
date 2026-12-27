@@ -1,17 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import { API_PREFIX } from "../../constants";
-import type { PackageLookup } from "../../service/environment_ports";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { SkillSetsUnavailableError } from "../../errors";
 import { fileChangedMessage } from "../../service/skills/package_skills";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
 import { jsonResource } from "../tool_response";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
 import {
    INSTALL_RULE,
    restQuery,
@@ -154,12 +157,12 @@ export function registerGetSkillSetTool(
                message: `${unserved.message} No skill set can be listed: ${error.message}`,
             });
          }
-         const id = extra?.requestId;
          // An answer short by nature: sent with the list cut to what is left, whether or not that is enough.
          const send = (payload: Payload) =>
             jsonResource(
                uri,
-               withAvailable(uri, id, SKILL_SETS, available, payload).payload,
+               withAvailable(uri, extra, SKILL_SETS, available, payload)
+                  .payload,
             );
          if (name === undefined) {
             return send({
@@ -197,7 +200,7 @@ export function registerGetSkillSetTool(
                });
             }
             const path = params.skill_path.split("/").map(encodeURIComponent);
-            return sendLadder(uri, id, SKILL_SETS, available, [
+            return sendLadder(uri, extra, SKILL_SETS, available, [
                {
                   view: "file",
                   floor: skillFile.file_contents?.length,
@@ -221,7 +224,7 @@ export function registerGetSkillSetTool(
          const read = `REST has no such limit: GET ${rest}${restQuery(whole.source, "skills=summary")}, and one file is read by skill_path`;
          // The set's size was recorded when its rows were built, so a view it alone overfills is skipped unmeasured.
          const chars = pkg.skillSetChars([name]);
-         return sendLadder(uri, id, SKILL_SETS, available, [
+         return sendLadder(uri, extra, SKILL_SETS, available, [
             ...(params.skills === "summary"
                ? []
                : [

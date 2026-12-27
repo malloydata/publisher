@@ -132,6 +132,7 @@
     },
     "sources": {
       "by_date@<hammer>/rss/rss.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rss_by_date"
         },
@@ -160,7 +161,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "bf6e1986e8e2509ffad74b2fb84b9bffcec6dff7be00f2964010f3d4ed180fbb",
+        "sourceEntityId": "4b025b0a639cb54c099e854b559a49c247e8b076fb2d944b21b621f334f95e2d",
         "sourceID": "by_date@<hammer>/rss/rss.malloy",
         "sql": "sha256:820819be12618edc"
       }

@@ -80,6 +80,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/rtf/rtf.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rtf_daily"
         },
@@ -110,7 +111,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d",
+        "sourceEntityId": "a90c5f8790eb4cfce9a57f53bf1f81987103f921858a4973197a2b947c9251cb",
         "sourceID": "daily@<hammer>/rtf/rtf.malloy",
         "sql": "sha256:fa860ebdaa9ca067"
       }

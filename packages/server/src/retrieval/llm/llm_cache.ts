@@ -16,20 +16,20 @@
  * still answers every question it could answer before.
  */
 
-import { createHash } from "crypto";
 import type { ChatModel } from "./types";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { publicMessage } from "../../service/http_retry";
+import { publicMessage } from "../../http_retry";
 import {
    runPooled,
    SyncBudgetReached,
    type SyncRequestBudget,
 } from "./llm_calls";
+import { sha256Hex } from "../../service/address/digest";
 
 type LlmCacheTable = "doc_parts" | "node_questions";
 
 export function sha256(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
+   return sha256Hex(text);
 }
 
 /** One item a step may send. */
@@ -96,7 +96,11 @@ export async function generateCached<T>(args: {
    );
    const stored = new Map(rows.map((r) => [r.item_key, r]));
    const present = new Set(args.items.map((i) => i.key));
+   // A build that is stopping may hold an older item set than the package
+   // that replaced it under the same name: it deletes nothing. Checked per
+   // key, since the package can be replaced while the deletes run.
    for (const key of stored.keys()) {
+      if (args.shouldStop?.()) break;
       if (!present.has(key)) {
          await db.run(
             `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ? AND item_key = ?`,

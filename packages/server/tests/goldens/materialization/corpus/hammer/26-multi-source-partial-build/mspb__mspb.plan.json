@@ -122,6 +122,7 @@
     "refusedSources": {},
     "sources": {
       "by_date@<hammer>/mspb/mspb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "mspb_by_date"
         },
@@ -150,11 +151,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9",
+        "sourceEntityId": "5742e09d03d26df39c9e547c8fb9917a5d38d3fb4cfd5c20e1fd595d6743a8d3",
         "sourceID": "by_date@<hammer>/mspb/mspb.malloy",
         "sql": "sha256:14c81612d24cc9a4"
       },
       "by_region@<hammer>/mspb/mspb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "mspb_by_region"
         },
@@ -183,7 +185,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231",
+        "sourceEntityId": "7ccae506ab9ea8f543bcedd2d60d98167cd8e6826479c223d3f6ba5d1955adea",
         "sourceID": "by_region@<hammer>/mspb/mspb.malloy",
         "sql": "sha256:21c42cbbc2a373aa"
       }

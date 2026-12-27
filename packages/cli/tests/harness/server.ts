@@ -55,7 +55,7 @@ async function getFreePort(): Promise<number> {
  *
  * The CLI package does not depend on the server package, so the server cannot
  * be booted in-process (the way the server's own tests do). Instead we run it
- * as a subprocess from source (`bun src/server.ts`, no `--watch` so there is
+ * as a subprocess from source (`bun src/boot/server.ts`, no `--watch` so there is
  * no orphaned file watcher to clean up), on OS-assigned free ports, pointed at
  * a temp SERVER_ROOT seeded with the committed `persist-test` fixture.
  *
@@ -104,7 +104,7 @@ export async function startTestServer(): Promise<TestServer> {
     mcpPort = await getFreePort();
   }
   const baseUrl = `http://127.0.0.1:${port}`;
-  const proc = spawn("bun", ["src/server.ts"], {
+  const proc = spawn("bun", ["src/boot/server.ts"], {
     cwd: SERVER_DIR,
     env: {
       ...process.env,

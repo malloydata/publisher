@@ -55,11 +55,11 @@ export interface RunContext {
 // ── k6 summary ────────────────────────────────────────────────────────────
 
 type SummaryMetric = Record<string, number | Record<string, boolean>>;
-interface Summary {
+export interface Summary {
    metrics: Record<string, SummaryMetric>;
 }
 
-interface OpRow {
+export interface OpRow {
    tags: Record<string, string>;
    count: number;
    failRate: number;
@@ -90,7 +90,7 @@ const tagId = (tags: Record<string, string>): string =>
       .map((k) => `${k}=${tags[k]}`)
       .join(",");
 
-function opRows(summary: Summary): OpRow[] {
+export function opRows(summary: Summary): OpRow[] {
    const rows = new Map<string, OpRow>();
    const row = (tags: Record<string, string>): OpRow => {
       const id = tagId(tags);
@@ -144,21 +144,24 @@ const opRank = (op: string | undefined): number => {
    return i < 0 ? OP_ORDER.length : i;
 };
 
-const ms = (n: number): string =>
+export const ms = (n: number): string =>
    n >= 10_000
       ? `${(n / 1000).toFixed(1)}s`
       : n >= 100
         ? n.toFixed(0)
         : n.toFixed(1);
-const pct = (n: number): string => (n === 0 ? "0" : `${(n * 100).toFixed(1)}`);
+export const pct = (n: number): string =>
+   n === 0 ? "0" : `${(n * 100).toFixed(1)}`;
 
-function table(headers: string[], rows: string[][]): string {
+export function table(headers: string[], rows: string[][]): string {
    const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
    return [
       line(headers),
       line(
          headers.map((h) =>
-            /^(target|op|window|loader|item|value|metric|labels)$/.test(h)
+            /^(target|op|window|loader|item|value|metric|labels|run|claim|churner|tier|measured|verdict)$/.test(
+               h,
+            )
                ? "---"
                : "---:",
          ),
@@ -286,7 +289,10 @@ interface ServerRow {
    p95: string;
 }
 
-function serverDeltas(beforeText: string, afterText: string): ServerRow[] {
+export function serverDeltas(
+   beforeText: string,
+   afterText: string,
+): ServerRow[] {
    const before = parseProm(beforeText);
    const after = parseProm(afterText);
    const rows: ServerRow[] = [];

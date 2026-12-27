@@ -47,12 +47,12 @@ sitting in the table.
 
 source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
 
-#@ persist name="fch_deals_tbl"
+#(materialize) name="fch_deals_tbl"
 source: deals is all_deals extend {
   where: not is_deleted
 }
 
-#@ persist name="fch_open_tbl"
+#(materialize) name="fch_open_tbl"
 source: pipeline_now is deals extend {
   where: is_open
 }

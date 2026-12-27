@@ -8,15 +8,23 @@
  * concrete classes, and a spec can hand it a fake of exactly this surface.
  */
 
+import type { BoundBuild } from "./domain/types";
+import type { PlannedReads } from "./domain/compiled_build_plan";
+import type { UpstreamTypes } from "./domain/upstream_schemas";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
-import type { EnvironmentName, PackageName, VersionRef } from "../identity";
-import type { ApiConnection } from "../model";
-import type { ServingReader } from "../versions/materialization_scope";
+import type {
+   EnvironmentName,
+   PackageName,
+   VersionRef,
+} from "../core/identity";
+import type { SourceRefusedError } from "../../errors";
+import type { ApiConnection } from "../package/model";
+import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
 import type { ExtractDescription } from "../extracts/extract_types";
@@ -25,7 +33,12 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
+import type {
+   FetchedManifest,
+   KeptTable,
+   LateRows,
+   MergeKeyNotUnique,
+} from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -73,13 +86,11 @@ export interface BoundTables {
     */
    boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]>;
    /**
-    * Each bound entry's `builtAt` and `ledger`, by content address: the
-    * build an incremental source's step starts from.
+    * Each bound entry's `builtAt`, `ledger`, `generation` and
+    * `builtAddress`, by content address: the build an incremental source's
+    * step starts from.
     */
-   boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   >;
+   boundIncrementalEntries(): ReadonlyMap<string, BoundBuild>;
    /** The column contract bound for the database table of `sourceID`. */
    boundTableContract(sourceID: string): ColumnContract | undefined;
 }
@@ -98,6 +109,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
+   /** The build manifest the package names that this server may read (Package.getReadableManifestLocation), if any. */
+   getReadableManifestLocation(): string | null;
    /**
     * The package's one build plan, extracts included; with `{ mechanism:
     * "stored" }`, its stored entries alone (null when it declares none).
@@ -124,6 +137,24 @@ export interface MaterializationPackage extends BuildPlanPackage {
    extractPackageFilesChanged?(
       planned: PlannedExtract,
    ): Promise<string | undefined>;
+   /**
+    * Why a build of the source `name`, compiled as `root` in
+    * `modelDef`, may not read its inputs: this server's last check found one
+    * that no longer holds what the version needs, or no check has read it
+    * yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
+    * refused.
+    */
+   buildRefusal?(
+      name: string,
+      root: unknown,
+      modelDef: unknown,
+   ): SourceRefusedError | undefined;
+   /** Wait, for a few seconds at most, for the check {@link buildRefusal} may be waiting for. */
+   firstInputCheck?(signal: AbortSignal | undefined): Promise<boolean>;
+   /** {@link buildRefusal}, of an extract's query. */
+   extractBuildRefusal?(
+      planned: PlannedExtract,
+   ): SourceRefusedError | undefined;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its
@@ -183,7 +214,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Hold the tables a standalone run may carry to their contracts as they
     * are now, handing each that moved since the bind to the drift handler,
     * so {@link incompatibleTables} names it (see
-    * PackageMaterialization.holdCarriedToContracts).
+    * BindingLifecycle.holdCarriedToContracts).
     */
    holdCarriedToContracts?(
       prior: Readonly<Record<string, ManifestEntry>>,
@@ -206,6 +237,13 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    boundTables?(): BoundTables;
    /**
+    * The upstream column types a planned table's build reads
+    * (`CompiledBuildPlan.addressReads`), live from the database, or a throw
+    * (run/live_upstream_types.ts). Absent, an incremental refresh compares
+    * and records none.
+    */
+   readLiveUpstreamTypes?(planned: PlannedReads): Promise<UpstreamTypes>;
+   /**
     * What a run found of an incremental source's checks, by content address
     * (IncrementalRunContext.noteIncrementalCheck), which the package warns of.
     */
@@ -221,11 +259,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
    setUnprovenGenerations?(list: readonly UnprovenGeneration[]): void;
    /**
     * A run's outcome, for the materialization summary: the addresses it
-    * built, and the failures it reports, by sourceEntityId.
+    * built, the failures it reports, and the refreshes it skipped, by
+    * sourceEntityId.
     */
    noteRunOutcome?(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      /** Tables that came due and were skipped, with why, by sourceEntityId. */
+      skipped?: Readonly<Record<string, string>>,
    ): void;
    /**
     * Re-derive the package's plan when a run's own plan (`planned`, its
@@ -279,10 +320,22 @@ interface MaterializationVersions {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T>;
+   /** {@link withVersionLock} for a write of the version, counted as one. */
+   withVersionLockForWrite?<T>(
+      packageName: string,
+      versionId: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
    activeVersions(): Promise<Version[]>;
    publishedManifestOf(
       version: Pick<Version, "packageName" | "dirName">,
    ): Promise<Record<string, unknown> | null>;
+}
+
+/** An environment's connections at one moment: their generation and names. */
+export interface ConnectionsAt {
+   readonly generation: number;
+   readonly names: ReadonlySet<string>;
 }
 
 /**
@@ -301,16 +354,38 @@ export interface MaterializationEnvironment {
    ): Promise<void>;
    getEnvironmentName(): string;
    getEnvironmentPath(): string;
+   /** The manifest a copy bound, as fetched (Environment.boundManifestSnapshot); absent where none is kept. */
+   boundManifestSnapshot?(
+      pkg: MaterializationPackage,
+   ): FetchedManifest | undefined;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    /** Every configured storage destination (see `BuildEnvironment`). */
    listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
+   /**
+    * The connections as they are now, and whether an edit since pointed one
+    * `pkg` builds from elsewhere (Environment.connectionsMovedSince). Absent
+    * in test doubles: none did.
+    */
+   connectionsNow?(): ConnectionsAt;
+   connectionsMovedSince?(
+      start: ConnectionsAt,
+      pkg: MaterializationPackage,
+   ): boolean;
 
    getPackage(
       packageName: PackageName,
       reload?: boolean,
       options?: { versionId?: VersionRef },
+   ): Promise<MaterializationPackage>;
+   /**
+    * Check what a version's inputs hold now, before a run builds from it
+    * (Environment.checkInputsForRun): the copy to build. Absent: nothing is
+    * checked.
+    */
+   checkInputsForRun?(
+      pkg: MaterializationPackage,
    ): Promise<MaterializationPackage>;
    getLoadedPackages(): MaterializationPackage[];
    /**
@@ -318,6 +393,8 @@ export interface MaterializationEnvironment {
     * last reload did not compile (a `stale: true` load error).
     */
    getRefusedReloads(): ReadonlyMap<string, unknown>;
+   /** The packages a build refuses up front (see Environment.getBuildRefusingReloads). */
+   getBuildRefusingReloads(): ReadonlySet<string>;
    /**
     * Re-derive the package's plan when a container it refused sources for
     * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
@@ -339,6 +416,18 @@ export interface MaterializationEnvironment {
     * package's tables are the host's to build and bind.
     */
    isHostOwned(pkg: MaterializationPackage): boolean;
+   /**
+    * Whether a host owns a version, read from its row, or from what this
+    * server holds in memory when that says a host does and the row does not
+    * (a host mark whose row write failed). For a version that may not be
+    * loaded, such as the scheduler's.
+    */
+   isVersionHostOwned?(
+      version: Pick<
+         Version,
+         "packageName" | "versionId" | "hostOwned" | "owner"
+      >,
+   ): boolean;
    /** A host's instructed run of the version committed (see isHostOwned). */
    markVersionHostOwned(packageName: string, versionId: string): Promise<void>;
    peekVersion(
@@ -348,6 +437,8 @@ export interface MaterializationEnvironment {
    getLoadedVersionIds(packageName: string): string[];
    /** Hold a version's build open until the returned release is called. */
    registerVersionBuild(packageName: string, versionId: string): () => void;
+   /** As registerVersionBuild, for an unversioned package's build. */
+   registerUnversionedBuild?(packageName: string): () => void;
    versionBuildsSettled(packageName: string, versionId: string): Promise<void>;
 
    /**
@@ -361,12 +452,6 @@ export interface MaterializationEnvironment {
       extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
-   /** Bind a freshly built database manifest into a slot's models. */
-   reloadAllModelsForPackage(
-      packageName: string,
-      manifest: FreshnessManifest,
-      versionId?: string,
-   ): Promise<void>;
    /**
     * Read an unversioned package's tables from the store and bind them, the
     * read and the bind under the package's lock (see
@@ -385,23 +470,61 @@ export interface MaterializationEnvironment {
       read: (reader: ServingReader) => Promise<Record<string, ManifestEntry>>,
       options?: { onlyIfMoved?: boolean; keepServingOnTransient?: boolean },
    ): Promise<boolean>;
+   /**
+    * Every build manifest a registered copy of a package in the environment
+    * binds when it loads, loaded now or not (Environment.registeredManifests):
+    * each registered version's `manifestLocation` (archived ones included,
+    * flagged), and each unversioned package's, from its publisher.json and
+    * its loaded copy. A caller's drop refuses a table one of them names
+    * (Reclaimer.dropRecordedTable), and a superseded-generation reclaim keeps
+    * one an unarchived one names (Reclaimer.reclaimSupersededGenerations).
+    * Required: an environment without it refuses every drop.
+    */
+   registeredManifests(): Promise<RegisteredManifest[]>;
+   /**
+    * The entries of the manifest at `manifestLocation` as its bytes read
+    * now, rejecting after the manifest fetch timeout.
+    */
+   readRegisteredManifest(manifestLocation: string): Promise<{
+      tableNameManifest: FreshnessManifest;
+      extractEntries: Record<string, ManifestEntry>;
+   }>;
+}
+
+/**
+ * A build manifest a registered copy of a package binds when it loads
+ * ({@link MaterializationEnvironment.registeredManifests}).
+ */
+export interface RegisteredManifest {
+   packageName: string;
+   /** The version; absent for the package's unversioned slot. */
+   versionId?: string;
+   manifestLocation: string;
+   /** An archived version's (never served, kept with its row). */
+   archived: boolean;
+   /** A copy of this version (or slot) is in memory now. */
+   loaded: boolean;
+   /**
+    * A location the drop cannot know is complete, such as an unversioned
+    * package's publisher.json that could not be read: refuses every drop.
+    */
+   unreadable?: string;
 }
 
 /**
  * The part of the server's repository a run, a reclaim, the run lifecycle
- * and the table claims read and write: materialization records, the
- * incremental ledger, versions, and the environment lookup by name.
+ * and the table claims read and write: materialization records,
+ * versions, and the environment lookup by name.
  */
 export type RunStore = Pick<
    ResourceRepository,
    | "createMaterialization"
-   | "deleteIncrementalLedgerEntry"
    | "deleteMaterialization"
    | "getActiveMaterialization"
    | "getEnvironmentByName"
-   | "getIncrementalLedgerEntry"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
+   | "newestMaterializationHostFence"
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
@@ -410,8 +533,16 @@ export type RunStore = Pick<
    | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
-   | "upsertIncrementalLedgerEntry"
->;
+   | "writeMaterializationTarget"
+   | "writeMaterializationTargets"
+   | "listMaterializationTargets"
+   | "findSwappedMaterializationTarget"
+   | "writeMaterializationTargetHandles"
+   | "listOwingMaterializationTargets"
+> &
+   // Optional: a store without generation marks mints from its run history
+   // alone, as a release before 0.30.0 does.
+   Partial<Pick<ResourceRepository, "listStoredGenerationMarks">>;
 
 /**
  * The server the materialization module runs in: the run store, and the
@@ -427,6 +558,8 @@ export interface MaterializationHost {
        * a restart) to the run lifecycle. Absent: such runs are not counted.
        */
       onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+      /** Call `listener` once if another process takes this server's store. */
+      onStoreTakenOver?(listener: () => void): void;
    };
    getEnvironment(
       environmentName: EnvironmentName,

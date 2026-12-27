@@ -41,11 +41,12 @@
  * Pure, but for {@link indexReachesYielding}'s yields.
  */
 
-import { parseSourceID } from "../../source_identity";
+import { overlayKey } from "../../core/overlay_key";
+import { parseSourceID } from "../../core/source_identity";
 import type { ModelDef } from "@malloydata/malloy";
 import path from "path";
 import { fileURLToPath } from "url";
-import { resolveStructRefSource } from "../../governance/ir/prepared_query";
+import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type {
    IndexedDimension,
    IndexReach,
@@ -57,6 +58,7 @@ import type {
 import type { BuildPlan } from "../domain/types";
 import { buildIdOf, scanStruct } from "../text/persist_build_ids";
 import { reachableSourceIDs } from "../text/source_map";
+import { yieldToEventLoop } from "../../core/event_loop_yield";
 
 type WireIndexUpstreams = NonNullable<BuildPlan["indexes"]>[number];
 
@@ -357,18 +359,12 @@ export function computeRootReaches(
    return roots.entries();
 }
 
-function yieldToEventLoop(): Promise<void> {
-   return new Promise((resolve) => setImmediate(resolve));
-}
-
 /** What one struct reaches in `modelDef`: its persistent structs' build IDs, the sourceIDs and the tables it reads. */
-type StructReach = RootReach;
-
 function structReachOf(
    struct: object,
    modelDef: ModelDef,
    inputs: Pick<RootReachInputs, "connectionDigests">,
-): StructReach {
+): RootReach {
    const { structs, tooDeep, composite, tablePaths } = scanStruct(struct);
    if (composite) return { unknown: "composite" };
    if (tooDeep) return { unknown: "depth_limit" };
@@ -489,12 +485,12 @@ export function renderIndexes(
       (plan.omittedSources ?? []).map((omission) => omission.sourceID),
    );
    const omittedFiles = new Set(
-      (plan.omittedFiles ?? []).map((omission) => omission.file),
+      (plan.omittedFiles ?? []).map((omission) => overlayKey(omission.file)),
    );
    const lost = (sourceID: string): boolean => {
       if (omitted.has(sourceID)) return true;
       const url = parseSourceID(sourceID)?.url;
-      return url !== undefined && omittedFiles.has(url);
+      return url !== undefined && omittedFiles.has(overlayKey(url));
    };
    const indexes = entries.map(({ dimension, reach }) => {
       const rendered = renderReach(reach, plan, inputs, lost);

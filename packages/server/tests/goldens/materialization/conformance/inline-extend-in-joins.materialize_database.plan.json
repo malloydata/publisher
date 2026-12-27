@@ -98,6 +98,7 @@
     "refusedSources": {},
     "sources": {
       "by_customer@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "by_customer"
         },
@@ -128,7 +129,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99",
+        "sourceEntityId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625",
         "sourceID": "by_customer@<pkg>/m.malloy",
         "sql": "sha256:34fabea786940ecf"
       }

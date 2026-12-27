@@ -186,7 +186,13 @@ describe("ModelCode", () => {
       const keys = cacheKeys("model-viewer-sources");
       expect(keys).toHaveLength(1);
       expect(keys[0]).toContain(TEST_SERVER);
-      const options = getModel.mock.calls[0][6] as { signal?: unknown };
+      // The parts it reads, then the request's options.
+      expect(getModel.mock.calls[0][6]).toEqual([
+         "content",
+         "modelInfo",
+         "sourceInfos",
+      ]);
+      const options = getModel.mock.calls[0][7] as { signal?: unknown };
       expect(options?.signal).toBeInstanceOf(AbortSignal);
    });
 });

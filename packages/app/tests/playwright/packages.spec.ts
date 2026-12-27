@@ -50,6 +50,29 @@ test.describe("packages — mutable CRUD", () => {
       test.skip(!mutable, "publisher is read-only");
    });
 
+   // The lifecycle test deletes its environment as its last step, so a failure
+   // anywhere before that (a slow or failed git clone, most often) would leave
+   // it registered, and every later spec that reads the environment listing
+   // sees an extra row. Delete it here whatever happened; a DELETE of an
+   // environment the test already removed is harmless.
+   let createdEnv: string | undefined;
+   // Playwright needs the fixtures argument to pass testInfo second.
+   // eslint-disable-next-line no-empty-pattern
+   test.afterEach(async ({}, testInfo) => {
+      if (!createdEnv) return;
+      const env = createdEnv;
+      createdEnv = undefined;
+      const baseURL = testInfo.project.use.baseURL ?? "http://localhost:4000";
+      const res = await fetch(
+         `${baseURL}/api/v0/environments/${encodeURIComponent(env)}`,
+         { method: "DELETE" },
+      );
+      expect(
+         res.ok || res.status === 404,
+         `cleanup DELETE of ${env}: ${res.status}`,
+      ).toBe(true);
+   });
+
    test("Add Package button is present on environment page", async ({
       page,
    }) => {
@@ -78,6 +101,7 @@ test.describe("packages — mutable CRUD", () => {
       test.setTimeout(180_000);
 
       const envName = tmpName("env");
+      createdEnv = envName;
       const packageName = "ecommerce";
       const packageLocation =
          "https://github.com/credibledata/malloy-samples/tree/main/ecommerce";

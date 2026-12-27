@@ -13,7 +13,7 @@
  */
 
 import { createRequire } from "node:module";
-import { PublisherSnowflakeConnection } from "../service/snowflake_connection";
+import { PublisherSnowflakeConnection } from "../service/connections/snowflake_connection";
 
 // snowflake-sdk is the connector's dependency, not ours: resolve it from there.
 const sdkRequire = createRequire(

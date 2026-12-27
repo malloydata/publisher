@@ -15,7 +15,7 @@ import {
    type URLReader,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
-import { modelDefOf } from "../../governance/ir/compiled_model";
+import { modelDefOf } from "../../model/ir/compiled_model";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { tableOwnerOf } from "./declaration";
 

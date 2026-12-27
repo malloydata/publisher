@@ -17,7 +17,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import { derivePackagePlan } from "./build_plan";
 import { buildKindOf } from "../run/run_telemetry";
-import { PERSIST_QUERY_NOT_BUILT } from "./persisted_query";
+import { PERSIST_QUERY_NOT_BUILT } from "./refusal";
 
 const TABLE = `duckdb.sql("""
   select * from (values

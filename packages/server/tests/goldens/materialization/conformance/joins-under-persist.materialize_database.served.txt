@@ -22,13 +22,13 @@ type: line_totals__served is {
 import "raw.malloy"
 
 #(materialize)
-source: line_totals is duckdb.virtual('31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816')::line_totals__served
+source: line_totals is duckdb.virtual('abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17')::line_totals__served
 
 #(materialize)
-source: segment_totals is duckdb.virtual('b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206')::segment_totals__served
+source: segment_totals is duckdb.virtual('0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e')::segment_totals__served
 
 #(materialize)
-source: with_lines is duckdb.virtual('4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e')::with_lines__served extend {
+source: with_lines is duckdb.virtual('dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034')::with_lines__served extend {
   private rename:
     id__stored is id
   dimension:

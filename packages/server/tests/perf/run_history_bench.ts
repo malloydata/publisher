@@ -11,7 +11,7 @@
  *   bun tests/perf/run_history_bench.ts [runs] [entries] [loads] [commits]
  */
 
-import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";

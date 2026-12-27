@@ -15,7 +15,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { BadRequestError, InvalidModelPathError } from "../../src/errors";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { linkTextKeptVerbatim } from "../../src/test_helpers/link_text";
 

@@ -25,7 +25,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { ownCompileProofCount } from "../../../src/service/filter_binding_guard";
+import { ownCompileProofCount } from "../../../src/service/governance/filter_binding_guard";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,

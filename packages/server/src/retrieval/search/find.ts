@@ -170,7 +170,7 @@ export function fuseByRank(
 /**
  * Score every node `allow` admits against one target, by the four lists.
  */
-export function rankTarget(
+function rankTarget(
    index: FcjIndex,
    target: Target,
    query: Float32Array | undefined,
@@ -409,7 +409,7 @@ export function search(args: {
  * this is the only way its dimension becomes a hit; box 6 then reads its
  * values through the query path with the caller's givens.
  */
-export function withPinnedDimensions(
+function withPinnedDimensions(
    index: FcjIndex,
    hits: Hits[],
    allow: (node: CatalogNode) => boolean,

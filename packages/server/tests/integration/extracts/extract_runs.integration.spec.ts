@@ -33,12 +33,25 @@ import {
 } from "../../harness/spawn_server";
 
 /**
- * A 409's reason as 0.24.x named it: an extract's refusal answers
- * SOURCE_REFUSED since 0.25.0, its old reason kept on detail.legacyReason.
+ * A 409's reason as 0.24.x named it, from the body: an extract's refusal
+ * answers SOURCE_REFUSED since 0.25.0, told apart by its finding
+ * (`load-table-unbuilt`, `load-table-expired`, or the extract's own code),
+ * and carries no `detail` since 0.26.0.
  */
-function legacyOr(body: unknown): unknown {
-   const b = body as { reason?: unknown; detail?: { legacyReason?: unknown } };
-   return b?.detail?.legacyReason ?? b?.reason;
+function extractReasonOf(body: unknown): unknown {
+   const b = body as {
+      reason?: unknown;
+      finding?: { code?: string };
+      extract?: unknown;
+   };
+   expect(b ?? {}).not.toHaveProperty("detail");
+   if (b?.reason !== "SOURCE_REFUSED") return b?.reason;
+   const code = b.finding?.code;
+   if (code === "load-table-expired") return "EXTRACT_EXPIRED";
+   if (!b.extract) return b.reason;
+   return code === "load-table-unbuilt"
+      ? "EXTRACT_AWAITING_BUILD"
+      : "EXTRACT_REFUSED";
 }
 
 setDefaultTimeout(300_000);
@@ -145,7 +158,8 @@ interface Run {
 
 type Entry = Record<string, unknown> & {
    physicalTableName: string;
-   extract: { generation: number; snapshot?: number; address: string };
+   generation: number;
+   extract: { snapshot?: number; address: string };
 };
 
 describe.skipIf(!url)("extract runs, end to end", () => {
@@ -468,7 +482,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "bad",
                   physicalTableName: `${address}__g2`,
                   destination: "credible",
-                  extract: { generation: 1 },
+                  generation: 1,
+                  extract: {},
                },
             ],
          },
@@ -488,7 +503,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "g1",
                   physicalTableName: `${address}__g1`,
                   destination: "credible",
-                  extract: { generation: 1 },
+                  generation: 1,
+                  extract: {},
                },
             ],
          },
@@ -501,7 +517,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       expect(g1).toMatchObject({
          physicalTableName: `${address}__g1`,
          destination: "credible",
-         extract: { target: "credible.orders", address, generation: 1 },
+         generation: 1,
+         extract: { target: "credible.orders", address },
       });
       expect(typeof g1.dataAsOf).toBe("string");
       // Not bound yet: its readers answer EXTRACT_AWAITING_BUILD.
@@ -510,7 +527,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "hosted.malloy",
          "run: orders -> { aggregate: n }",
       );
-      expect([before.status, legacyOr(before.body)]).toEqual([
+      expect([before.status, extractReasonOf(before.body)]).toEqual([
          409,
          "EXTRACT_AWAITING_BUILD",
       ]);
@@ -578,8 +595,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "g2",
                   physicalTableName: `${address}__g1`,
                   destination: "credible",
+                  generation: 2,
                   extract: {
-                     generation: 2,
                      mode: "incremental",
                      base: { generation: 1, entry: g1 },
                   },
@@ -594,7 +611,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       const g2 = built.manifest!.entries![address] as Entry;
       expect(g2).toMatchObject({
          physicalTableName: `${address}__g1`,
-         extract: { generation: 2, base: { generation: 1 } },
+         generation: 2,
+         extract: { base: { generation: 1 } },
       });
       expect(typeof g2.extract.snapshot).toBe("number");
       await bind("hosted", [g2]);
@@ -652,8 +670,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                   materializedTableId: "g3",
                   physicalTableName: `${address}__g1`,
                   destination: "credible",
+                  generation: 3,
                   extract: {
-                     generation: 3,
                      mode: "incremental",
                      base: { generation: 1, entry: g1 },
                   },
@@ -670,7 +688,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          Object.values(stale.manifest?.entries ?? {}).some(
             (e) =>
                (e as Entry).extract?.address === address &&
-               (e as Entry).extract.generation === 3,
+               (e as Entry).generation === 3,
          ),
       ).toBe(false);
       // And the rolled-back generation still answers.
@@ -712,7 +730,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          null,
       ]);
       const [entry] = Object.values(first.manifest!.entries!) as Entry[];
-      expect(entry.extract.generation).toBe(1);
+      expect(entry.generation).toBe(1);
       const count = async () =>
          (
             await query(
@@ -737,7 +755,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       const [next] = Object.values(second.manifest!.entries!) as Entry[];
       expect(next).toMatchObject({
          physicalTableName: entry.physicalTableName,
-         extract: { generation: 2, base: { generation: 1 } },
+         generation: 2,
+         extract: { base: { generation: 1 } },
       });
       await until(
          async () => (await count())[0]?.n === 4,
@@ -771,7 +790,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                expect(e.rowCount).toBe(0);
                expect(typeof e.extract.snapshot).toBe("number");
             }
-            generations.push(entries.map((e) => e.extract.generation).sort());
+            generations.push(entries.map((e) => e.generation).sort());
             for (const source of sources) {
                const answer = await query(
                   pkg,
@@ -804,7 +823,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          entries.map((e) => [e.extract.target, e]),
       );
       const up = byTarget["credible.duck_orders"];
-      expect(up.extract).toMatchObject({ generation: 1 });
+      expect(up.generation).toBe(1);
       expect(up.extract.upstreams).toBeUndefined();
       // Each chained extract, through .table() or through the upstream's
       // target by name, records the upstream generation it read, and its
@@ -824,7 +843,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          {
             kind: "extract",
             target: "credible.duck_view",
-            generation: view.extract.generation,
+            generation: view.generation,
          },
       ]);
       expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);

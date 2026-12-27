@@ -9,14 +9,28 @@ import {
 import {
    CapturedVersionContract,
    NewVersion,
+   OWES_DROPS_KEY,
    PromoteRule,
    Version,
+   VersionOrigin,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import { revisionOf } from "../revision";
 import { newId } from "./rows";
+import { retiredManifestPath } from "./PackageRepository";
+import {
+   compileColumns,
+   forgetFailedFirstPublish,
+} from "./PackageListRepository";
+import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
+
+/** Whether a `versions.owner` code names a host (decodeOwner's reading). */
+function isHostOwnerCode(code: string | null): boolean {
+   return code !== null && code !== "" && code !== "standalone";
+}
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
@@ -25,13 +39,13 @@ const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
  * as SQL over a `materializations` row.
  */
 const VERSION_OWNED_RUN =
-   "version IS NOT NULL AND coalesce(json_extract_string(metadata, '$.scope'), '') = 'version'";
+   "version IS NOT NULL AND coalesce(scope, '') = 'version'";
 
 /**
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(json_extract_string(metadata, '$.mode'), '') = 'auto'`;
+const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes
@@ -40,14 +54,15 @@ export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(json_extract_
  * version (the caller owns it), and a version's own auto-run is stopped by
  * that delete and settles shortly after.
  */
-export const RUNNING_VERSION_RUN =
+const RUNNING_VERSION_RUN =
    "version IS NOT NULL AND status IN ('PENDING', 'MANIFEST_ROWS_READY')";
 
 /**
  * The run records a publish of a version id clears (see commitPublish), as a
- * WHERE clause over `environment_id`, `package_name` and `version`.
+ * WHERE clause over `environment_id`, `package_name` and `version`. A run
+ * that still owes a table's drop ({@link OWES_DROPS_KEY}) is kept.
  */
-const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN}) AND coalesce(metadata->>'${OWES_DROPS_KEY}', '') <> 'true'`;
 
 /**
  * The `versions` registry: one row per published version, plus the package's
@@ -125,13 +140,16 @@ export class VersionRepository {
       const { environmentId, packageName, versionId } = version;
       return this.db.transaction(async (tx) => {
          const now = new Date().toISOString();
+         let packageInserted = false;
          if (options.createPackage) {
             // A package's first version: its row is written with it, never
             // before it, so no crash leaves a package with no version.
-            await tx.run(
-               `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-                SELECT ?, ?, ?, NULL, '', '{}', ?, ?
-                WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
+            const retired = await retiredManifestPath(tx);
+            const inserted = await tx.all<{ id: string }>(
+               `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
+                SELECT ?, ?, ?, NULL${retired.value}, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
+                RETURNING id`,
                [
                   newId(),
                   environmentId,
@@ -142,20 +160,19 @@ export class VersionRepository {
                   packageName,
                ],
             );
-         }
-         if (options.packageDescription !== undefined) {
-            await tx.run(
-               "UPDATE packages SET description = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
-               [options.packageDescription, now, environmentId, packageName],
-            );
+            packageInserted = inserted.length > 0;
          }
          const current = await readLatest(tx, environmentId, packageName);
          const promoted = current !== versionId && promote(current);
          let row: Row | null;
          try {
             row = await tx.get<Row>(
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?)
+               // seq: the package's highest plus one (docs/publisher-v1.md,
+               // Publish), in this transaction, under the package's lock.
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files, last_compile_result, last_compile_at, last_compile_error)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
+                        (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
+                        'publish', NULL, false, ?, CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR))
                 RETURNING *`,
                [
                   versionId,
@@ -166,10 +183,20 @@ export class VersionRepository {
                   version.sourceLocation,
                   version.manifestPath,
                   version.hostOwned === true,
+                  // Written beside `host_owned`, which the release before
+                  // reads (SD-HO-K9 says when it stops).
+                  version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,
+                  version.gitRef ?? null,
                   now,
                   now,
+                  environmentId,
+                  packageName,
+                  version.fileManifest ?? null,
+                  ...(version.lastCompile
+                     ? compileColumns(version.lastCompile)
+                     : [null, null, null]),
                ],
             );
          } catch (err) {
@@ -183,15 +210,17 @@ export class VersionRepository {
          }
          // A version id deleted and published again starts with none of the
          // old one's own settled runs: their records go (what they owed was
-         // reclaimed before this publish loaded, see reclaimOwedBy; a table
-         // left is written over by a build of the new content), so the new
-         // version never lists or binds them, and no reclaim of the deleted
+         // reclaimed before this publish loaded, see reclaimOwedBy), so the
+         // new version never binds them, and no reclaim of the deleted
          // version runs against the new one. A run still going keeps its
-         // record (RUNNING_VERSION_RUN).
+         // record (RUNNING_VERSION_RUN), and so does one naming only a table
+         // that reclaim could not drop (OWES_DROPS_KEY), marked superseded:
+         // the version's next reclaim tries it again.
          await tx.run(
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         await pruneOrphanTargets(tx, environmentId);
          // Where the version's host keeps its contract, with the row: a
          // capture left for other content is forgotten with it.
          if (options.contractLocation !== undefined) {
@@ -200,8 +229,6 @@ export class VersionRepository {
                 VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
-                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
-                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
                    content_hash = excluded.content_hash,
                    contract_location = excluded.contract_location,
                    updated_at = excluded.updated_at`,
@@ -222,14 +249,12 @@ export class VersionRepository {
          if (options.capturedContract !== undefined) {
             const captured = options.capturedContract;
             await tx.run(
-               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
                    content_hash = excluded.content_hash,
                    contract = excluded.contract,
-                   contracts_malloy = excluded.contracts_malloy,
-                   captured_at = excluded.captured_at,
                    updated_at = excluded.updated_at`,
                [
                   environmentId,
@@ -237,27 +262,36 @@ export class VersionRepository {
                   versionId,
                   version.contentHash,
                   captured.contract,
-                  captured.contractsMalloy,
-                  captured.capturedAt,
                   now,
                ],
             );
          }
-         if (promoted) {
-            await movePointer(
-               tx,
-               environmentId,
-               packageName,
-               current,
-               versionId,
-               now,
-            );
-            row = await tx.get<Row>(`SELECT * FROM versions WHERE ${KEY}`, [
-               environmentId,
-               packageName,
-               versionId,
-            ]);
+         // One write of the package's row, so its revision moves once per
+         // publish, and not at all for a row this publish inserted. The new
+         // version's promoted_at went in with its INSERT.
+         const assignments: string[] = [];
+         const params: unknown[] = [];
+         if (options.packageDescription !== undefined) {
+            assignments.push("description = ?");
+            params.push(options.packageDescription);
          }
+         if (promoted) {
+            assignments.push("latest_version = ?");
+            params.push(versionId);
+         }
+         if (assignments.length > 0) {
+            if (!packageInserted) {
+               assignments.push("revision = coalesce(revision, 1) + 1");
+            }
+            await tx.run(
+               `UPDATE packages SET ${assignments.join(", ")}, updated_at = ? WHERE environment_id = ? AND name = ?`,
+               [...params, now, environmentId, packageName],
+            );
+         }
+         if (promoted && current !== null) {
+            await stampDemoted(tx, environmentId, packageName, current, now);
+         }
+         await forgetFailedFirstPublish(tx, environmentId, packageName);
          return { version: mapRow(row!), promoted };
       });
    }
@@ -331,7 +365,7 @@ export class VersionRepository {
          }
          const now = new Date().toISOString();
          const row = await tx.get<Row>(
-            `UPDATE versions SET archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
+            `UPDATE versions SET revision = coalesce(revision, 1) + 1, archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
             [
                archived ? "archive" : "unarchive",
                archived ? now : null,
@@ -398,12 +432,14 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
-         // Its input contract (migration 0022) goes in the same commit.
-         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
-            environmentId,
-            packageName,
-            versionId,
-         ]);
+         // Its input contract and its last binding check go in the same commit.
+         for (const table of ["version_contracts", "version_input_checks"]) {
+            await tx.run(`DELETE FROM ${table} WHERE ${KEY}`, [
+               environmentId,
+               packageName,
+               versionId,
+            ]);
+         }
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -475,18 +511,21 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
-         // Its versions' input contracts (migration 0022) go in the same commit.
-         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
+         // Its versions' input contracts and binding checks go in the same commit.
+         for (const table of ["version_contracts", "version_input_checks"]) {
+            await tx.run(`DELETE FROM ${table} ${byPackage}`, key);
+         }
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
          );
+         await pruneOrphanTargets(tx, pkg.environment_id);
          const deleted = await tx.all<{ version_id: string }>(
             `DELETE FROM versions ${byPackage} RETURNING version_id`,
             key,
          );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         await forgetFailedFirstPublish(tx, pkg.environment_id, pkg.name);
          // Last, in the same commit: what the caller keyed by this package
          // (retrieval's rows) goes with the row, or stays with it.
          await within?.(tx);
@@ -500,11 +539,12 @@ export class VersionRepository {
       versionId: string,
       manifestPath: string | null,
    ): Promise<Version> {
-      // The mark is set only by a bind that bound (markHostOwned). A row the
-      // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads).
+      // The owner is left as it is: only a bind that bound marks a host's
+      // (markHostOwned). `host_owned` is still written for the release
+      // before, which reads it (#2852): a row the backfill never reached
+      // takes the owner's reading.
       const row = await this.db.get<Row>(
-         `UPDATE versions SET manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -517,6 +557,29 @@ export class VersionRepository {
       return mapRow(row);
    }
 
+   /**
+    * Record the file manifest of a version that has none: a version
+    * published before it was kept, its files written to disk again. Never
+    * replaces one.
+    */
+   async setFiles(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      fileManifest: string,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, files = ?, updated_at = ? WHERE ${KEY} AND files IS NULL`,
+         [
+            fileManifest,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+         ],
+      );
+   }
+
    async setRestoreStatus(
       environmentId: string,
       packageName: string,
@@ -524,7 +587,7 @@ export class VersionRepository {
       status: VersionRestoreStatus | null,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET restore_status = ?, updated_at = ? WHERE ${KEY} AND restore_status IS DISTINCT FROM ?`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, restore_status = ?, updated_at = ? WHERE ${KEY} AND restore_status IS DISTINCT FROM ?`,
          [
             status,
             new Date().toISOString(),
@@ -542,7 +605,8 @@ export class VersionRepository {
       versionId: string,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
+         // A v0 adopt: `host:legacy`, unless a host already owns it.
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, owner = CASE WHEN owner LIKE 'host:%' THEN owner ELSE 'host:legacy' END, updated_at = ? WHERE ${KEY} AND (host_owned IS NOT TRUE OR owner IS NULL OR owner NOT LIKE 'host:%')`,
          [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
@@ -589,19 +653,29 @@ async function movePointer(
    now: string,
 ): Promise<void> {
    await tx.run(
-      "UPDATE packages SET latest_version = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
+      "UPDATE packages SET revision = coalesce(revision, 1) + 1, latest_version = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
       [next, now, environmentId, packageName],
    );
    await tx.run(
-      `UPDATE versions SET promoted_at = ?, updated_at = ? WHERE ${KEY}`,
+      `UPDATE versions SET revision = coalesce(revision, 1) + 1, promoted_at = ?, updated_at = ? WHERE ${KEY}`,
       [now, now, environmentId, packageName, next],
    );
    if (previous !== null) {
-      await tx.run(
-         `UPDATE versions SET demoted_at = ?, updated_at = ? WHERE ${KEY}`,
-         [now, now, environmentId, packageName, previous],
-      );
+      await stampDemoted(tx, environmentId, packageName, previous, now);
    }
+}
+
+async function stampDemoted(
+   tx: CatalogQueries,
+   environmentId: string,
+   packageName: string,
+   versionId: string,
+   now: string,
+): Promise<void> {
+   await tx.run(
+      `UPDATE versions SET revision = coalesce(revision, 1) + 1, demoted_at = ?, updated_at = ? WHERE ${KEY}`,
+      [now, now, environmentId, packageName, versionId],
+   );
 }
 
 function versionNotFound(packageName: string, versionId: string) {
@@ -624,11 +698,14 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // NULL on a row the backfill could not reach: host-owned when it names
-      // a manifest.
-      hostOwned:
-         row.host_owned === true ||
-         (row.host_owned == null && row.manifest_path != null),
+      // Read from the owner alone (#2852): `host_owned` is still written,
+      // for the release before, but no longer read. Migration owner_and_run_columns settled
+      // every row a release before 0.27.0 left without an owner, or with a
+      // mark its owner did not say. Any code but `standalone` (or none) is a
+      // host's, as decodeOwner in service/versions/version_owner reads it.
+      hostOwned: isHostOwnerCode(text(row.owner)),
+      owner: text(row.owner),
+      fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",
@@ -636,10 +713,15 @@ function mapRow(row: Row): Version {
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),
       description: text(row.description),
-      gitCommitSha: text(row.git_commit_sha),
       gitRef: text(row.git_ref),
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),
+      revision: revisionOf(row),
+      seq: row.seq === null || row.seq === undefined ? null : Number(row.seq),
+      // A row the release before inserted has none: a publish.
+      origin: (text(row.origin) ?? "publish") as VersionOrigin,
+      parentVersion: text(row.parent_version),
+      pinned: row.pinned === true,
    };
 }
 
@@ -653,20 +735,20 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
-   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
-   await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
+   for (const table of ["version_contracts", "version_input_checks"]) {
+      await tx.run(`DELETE FROM ${table} ${byPackage}`, [
+         environmentId,
+         packageName,
+      ]);
+   }
    await tx.run(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
    );
+   await pruneOrphanTargets(tx, environmentId);
    await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
       environmentId,
       packageName,
    ]);
+   await forgetFailedFirstPublish(tx, environmentId, packageName);
 }

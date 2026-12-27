@@ -19,5 +19,264 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:39:34Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "d44fdc40defbc6f8",
+  "query": "run: observations -> { where: species.common_name = 'Evening Grosbeak', season = 2020\ngroup_by: observation_month is observation_date.month\naggregate: birds_counted\norder_by: birds_counted desc\nlimit: 1 }\n-> { select: `name` is substr(cast(`observation_month`::date as string), 1, 7), `value` is `birds_counted` }",
+  "costUsd": 0.2443404,
+  "verdict": "confirmed",
+  "why": "January 2021 has the highest sum of valid Evening Grosbeak counts in season 2020, at 19,337 against 18,362 in December 2020. The total holds with no join, with the season set by dates instead of the season field, and with repeated counts removed.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: species.common_name ~ \"%Evening Grosbeak%\", season = 2020\ngroup_by: species.common_name, species_code, observation_month is observation_date.month\naggregate: birds_counted, n is count(), ids is count(checklist_id), checklist_total is checklist_count, biggest is bird_count.max(), null_counts is count() { where: bird_count is null }, d1 is observation_date.min(), d2 is observation_date.max()\norder_by: common_name, observation_month }",
+    "shows": "All six months from November 2020 to April 2021 are present under one name and code, with one row per checklist and no null counts, and January is highest at 19,337; its largest single count is 142, so no outlier drives it.",
+    "rows": [
+     {
+      "common_name": "Evening Grosbeak",
+      "species_code": "evegro",
+      "observation_month": "2020-11-01T00:00:00.000Z",
+      "birds_counted": 12311,
+      "n": 1167,
+      "ids": 1167,
+      "checklist_total": 1167,
+      "biggest": 121,
+      "null_counts": 0,
+      "d1": "2020-11-13T00:00:00.000Z",
+      "d2": "2020-11-30T00:00:00.000Z"
+     },
+     {
+      "common_name": "Evening Grosbeak",
+      "species_code": "evegro",
+      "observation_month": "2020-12-01T00:00:00.000Z",
+      "birds_counted": 18362,
+      "n": 1388,
+      "ids": 1388,
+      "checklist_total": 1388,
+      "biggest": 160,
+      "null_counts": 0,
+      "d1": "2020-12-01T00:00:00.000Z",
+      "d2": "2020-12-31T00:00:00.000Z"
+     },
+     {
+      "common_name": "Evening Grosbeak",
+      "species_code": "evegro",
+      "observation_month": "2021-01-01T00:00:00.000Z",
+      "birds_counted": 19337,
+      "n": 1301,
+      "ids": 1301,
+      "checklist_total": 1301,
+      "biggest": 142,
+      "null_counts": 0,
+      "d1": "2021-01-01T00:00:00.000Z",
+      "d2": "2021-01-31T00:00:00.000Z"
+     },
+     {
+      "common_name": "Evening Grosbeak",
+      "species_code": "evegro",
+      "observation_month": "2021-02-01T00:00:00.000Z",
+      "birds_counted": 15461,
+      "n": 981,
+      "ids": 981,
+      "checklist_total": 981,
+      "biggest": 350,
+      "null_counts": 0,
+      "d1": "2021-02-01T00:00:00.000Z",
+      "d2": "2021-02-28T00:00:00.000Z"
+     },
+     {
+      "common_name": "Evening Grosbeak",
+      "species_code": "evegro",
+      "observation_month": "2021-03-01T00:00:00.000Z",
+      "birds_counted": 12949,
+      "n": 954,
+      "ids": 954,
+      "checklist_total": 954,
+      "biggest": 300,
+      "null_counts": 0,
+      "d1": "2021-03-01T00:00:00.000Z",
+      "d2": "2021-03-31T00:00:00.000Z"
+     },
+     {
+      "common_name": "Evening Grosbeak",
+      "species_code": "evegro",
+      "observation_month": "2021-04-01T00:00:00.000Z",
+      "birds_counted": 8182,
+      "n": 876,
+      "ids": 876,
+      "checklist_total": 876,
+      "biggest": 110,
+      "null_counts": 0,
+      "d1": "2021-04-01T00:00:00.000Z",
+      "d2": "2021-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: common_name ~ \"%Grosbeak%\" or species_level_code = \"evegro\"\ngroup_by: species_code, common_name, species_level_code\naggregate: n is count()\norder_by: species_code }",
+    "shows": "Evening Grosbeak has exactly one row in the species list and no subspecies or other code rolls up to it, so the join cannot double rows and the name filter misses nothing.",
+    "rows": [
+     {
+      "species_code": "bkhgro",
+      "common_name": "Black-headed Grosbeak",
+      "species_level_code": "bkhgro",
+      "n": 1
+     },
+     {
+      "species_code": "blugrb1",
+      "common_name": "Blue Grosbeak",
+      "species_level_code": "blugrb1",
+      "n": 1
+     },
+     {
+      "species_code": "evegro",
+      "common_name": "Evening Grosbeak",
+      "species_level_code": "evegro",
+      "n": 1
+     },
+     {
+      "species_code": "pingro",
+      "common_name": "Pine Grosbeak",
+      "species_level_code": "pingro",
+      "n": 1
+     },
+     {
+      "species_code": "robgro",
+      "common_name": "Rose-breasted Grosbeak",
+      "species_level_code": "robgro",
+      "n": 1
+     },
+     {
+      "species_code": "y00334",
+      "common_name": "Rose-breasted/Black-headed Grosbeak",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "yelgro",
+      "common_name": "Yellow Grosbeak",
+      "species_level_code": "yelgro",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code = \"evegro\", observation_date >= @2020-10-01 and observation_date < @2021-06-01\ngroup_by: season, yr is year(observation_date), mo is month(observation_date)\naggregate: total is bird_count.sum(), n is count(), sites_n is site_count, avg_flock is bird_count.avg()\norder_by: season, yr, mo }",
+    "shows": "Filtering by species code and calendar dates, without the species join or the season filter, gives the same monthly totals, all in season 2020, with January 2021 highest.",
+    "rows": [
+     {
+      "season": 2020,
+      "yr": 2020,
+      "mo": 11,
+      "total": 12311,
+      "n": 1167,
+      "sites_n": 781,
+      "avg_flock": 10.549271636675236
+     },
+     {
+      "season": 2020,
+      "yr": 2020,
+      "mo": 12,
+      "total": 18362,
+      "n": 1388,
+      "sites_n": 670,
+      "avg_flock": 13.229106628242075
+     },
+     {
+      "season": 2020,
+      "yr": 2021,
+      "mo": 1,
+      "total": 19337,
+      "n": 1301,
+      "sites_n": 529,
+      "avg_flock": 14.863182167563412
+     },
+     {
+      "season": 2020,
+      "yr": 2021,
+      "mo": 2,
+      "total": 15461,
+      "n": 981,
+      "sites_n": 410,
+      "avg_flock": 15.760448521916413
+     },
+     {
+      "season": 2020,
+      "yr": 2021,
+      "mo": 3,
+      "total": 12949,
+      "n": 954,
+      "sites_n": 407,
+      "avg_flock": 13.573375262054507
+     },
+     {
+      "season": 2020,
+      "yr": 2021,
+      "mo": 4,
+      "total": 8182,
+      "n": 876,
+      "sites_n": 441,
+      "avg_flock": 9.340182648401827
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code = \"evegro\", season = 2020\ngroup_by: checklist_id, site_id, observation_date\naggregate: n is count(), b is bird_count.sum() }\n-> { group_by: site_id, observation_date, b\naggregate: copies is count(), max_n is n.max() }\n-> { group_by: mo is observation_date.month\naggregate: deduped_total is b.sum(), raw_total is sum(b * copies), extra_copies is sum(copies - 1), max_rows_per_checklist is max_n.max()\norder_by: mo }",
+    "shows": "No checklist has more than one Evening Grosbeak row, and removing same-site, same-date, same-count repeats leaves January at 19,337 and December at 18,362.",
+    "rows": [
+     {
+      "mo": "2020-11-01T00:00:00.000Z",
+      "deduped_total": 12311,
+      "raw_total": 12311,
+      "extra_copies": 0,
+      "max_rows_per_checklist": 1
+     },
+     {
+      "mo": "2020-12-01T00:00:00.000Z",
+      "deduped_total": 18362,
+      "raw_total": 18362,
+      "extra_copies": 0,
+      "max_rows_per_checklist": 1
+     },
+     {
+      "mo": "2021-01-01T00:00:00.000Z",
+      "deduped_total": 19337,
+      "raw_total": 19337,
+      "extra_copies": 0,
+      "max_rows_per_checklist": 1
+     },
+     {
+      "mo": "2021-02-01T00:00:00.000Z",
+      "deduped_total": 15461,
+      "raw_total": 15461,
+      "extra_copies": 0,
+      "max_rows_per_checklist": 1
+     },
+     {
+      "mo": "2021-03-01T00:00:00.000Z",
+      "deduped_total": 12949,
+      "raw_total": 12949,
+      "extra_copies": 0,
+      "max_rows_per_checklist": 1
+     },
+     {
+      "mo": "2021-04-01T00:00:00.000Z",
+      "deduped_total": 8179,
+      "raw_total": 8182,
+      "extra_copies": 2,
+      "max_rows_per_checklist": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

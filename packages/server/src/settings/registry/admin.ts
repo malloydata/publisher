@@ -10,7 +10,7 @@ export const admin = [
       key: "admin.port",
       type: integer({ min: 0, max: 65535 }),
       description: "Port of the admin API; unset turns the listener off.",
-      notes: "Port for the admin API (`admin-api-doc.yaml`): the operator's surface: the DuckLake catalogs in `PUBLISHER_ADMIN_CATALOG_DATABASE` as resources (create a catalog, load a file into a table, list and drop tables, reclaim old snapshots' storage), and watch mode as one resource, `GET`/`PUT`/`DELETE /watch-mode` (the main API's `/watch-mode/status`, `start` and `stop` are deprecated). Off unless set. Unauthenticated, like the main API. See [ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api).",
+      notes: "Port for the admin API (`admin-api-doc.yaml`): the operator's surface: the DuckLake catalogs in `PUBLISHER_ADMIN_CATALOG_DATABASE` as resources (create a catalog, load a file into a table, list and drop tables, reclaim old snapshots' storage), and watch mode as one resource, `GET`/`PUT`/`DELETE /watch-mode`. Off unless set. Unauthenticated, like the main API. See [ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api).",
       defaultText: "_unset_ (off)",
       aliases: {
          env: ["PUBLISHER_ADMIN_PORT"],
@@ -80,10 +80,15 @@ export const admin = [
    }),
    setting({
       key: "admin.storage.provider",
-      type: oneOf(["s3", "s3_credential_chain", "gcs"]),
+      type: oneOf([
+         "s3",
+         "s3_credential_chain",
+         "gcs",
+         "azure_credential_chain",
+      ]),
       description:
          "Object store the catalogs' data paths are read and written with.",
-      notes: "The credential the admin API reads and writes catalogs' data paths with: `s3` (with `PUBLISHER_ADMIN_STORAGE_KEY_ID`, `PUBLISHER_ADMIN_STORAGE_SECRET`, and optionally `PUBLISHER_ADMIN_STORAGE_REGION` and `PUBLISHER_ADMIN_STORAGE_ENDPOINT`), `s3_credential_chain` (the host's identity; optional region), or `gcs` (an HMAC key pair in the key id and secret variables). An unknown value or missing key fails startup.",
+      notes: "The credential the admin API reads and writes catalogs' data paths with: `s3` (with `PUBLISHER_ADMIN_STORAGE_KEY_ID`, `PUBLISHER_ADMIN_STORAGE_SECRET`, and optionally `PUBLISHER_ADMIN_STORAGE_REGION` and `PUBLISHER_ADMIN_STORAGE_ENDPOINT`), `s3_credential_chain` (the host's identity; optional region), `gcs` (an HMAC key pair in the key id and secret variables), or `azure_credential_chain` (Azure Blob Storage through the host's own Azure identity, an AKS pod's workload identity; needs `admin.storage.accountName`, and catalogs' data paths written `abfss://<container>@<account>.dfs.core.windows.net/<path>`). An unknown value or missing key fails startup.",
       defaultText: "_unset_ (local paths)",
       aliases: { env: ["PUBLISHER_ADMIN_STORAGE_PROVIDER"] },
    }),
@@ -113,5 +118,11 @@ export const admin = [
       type: string(),
       description: "Endpoint of an s3-compatible store.",
       aliases: { env: ["PUBLISHER_ADMIN_STORAGE_ENDPOINT"] },
+   }),
+   setting({
+      key: "admin.storage.accountName",
+      type: string(),
+      description:
+         "Azure storage account of the catalogs' data paths (azure_credential_chain).",
    }),
 ];

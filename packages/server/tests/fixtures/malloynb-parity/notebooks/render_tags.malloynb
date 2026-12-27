@@ -15,7 +15,7 @@ Orders (by region
 run: orders -> { aggregate: order_count }
 >>>malloy
 run: orders -> { aggregate: order_count }
-#|(markdown)
+#|(doc)
 then run: orders -> { group_by: brand }
 |#
 source: noted is orders

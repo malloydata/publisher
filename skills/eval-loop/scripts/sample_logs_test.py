@@ -47,6 +47,14 @@ class KindTest(unittest.TestCase):
         self.assertEqual(got["what share of theft incidents ended in an arrest in each year?"], "question")
         self.assertEqual(got["top 10 carriers by flight count"], "question")
 
+    def test_a_verb_that_reads_data_asks_a_question(self):
+        # "find", "check", "query", "use" and "test" open real questions.
+        for q in ("find the top 5 species", "check how many sightings there were in 2023",
+                  "test scores by school", "could you tell me the top species"):
+            self.assertEqual(s.kind_of(q), "question", q)
+        for q in ("please build a dashboard", "can you migrate this report"):
+            self.assertEqual(s.kind_of(q), "instruction", q)
+
 
 class GroupTest(unittest.TestCase):
     def test_wordings_merge_and_asks_add_up(self):
@@ -58,11 +66,11 @@ class GroupTest(unittest.TestCase):
         self.assertEqual(len(top["wordings"]), 5)
 
     def test_different_years_stay_apart(self):
-        self.assertFalse(s.same_question("how many gm recalls were there in 2020",
+        self.assertFalse(s.near_duplicate("how many gm recalls were there in 2020",
                                          "how many gm recalls were there in 2021"))
 
     def test_different_questions_stay_apart(self):
-        self.assertFalse(s.same_question("how many flights were cancelled for each carrier?",
+        self.assertFalse(s.near_duplicate("how many flights were cancelled for each carrier?",
                                          "top 10 carriers by flight count"))
 
 
@@ -201,6 +209,42 @@ class OwnAsksTest(unittest.TestCase):
         summary = json.loads((tmp / "out" / "summary.json").read_text())
         self.assertEqual((summary["covered_groups"], summary["asks_covered_by_set"]), (1, 54))
         self.assertNotIn("covered", summary)
+
+    def test_what_it_set_aside_is_written_and_one_can_be_added_back(self):
+        """Before, summary.json held only counts per kind, and a person had to
+        dig the texts out of questions.json and type a line back by hand."""
+        import contextlib
+        import io
+        import json
+        import tempfile
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        rows = [{"question": "and for 2024?", "asks": 3, "users": 2},
+                {"question": "build me a dashboard of sales", "asks": 1, "users": 1},
+                {"question": "what were total sales by region last year", "asks": 9, "users": 3},
+                {"question": "", "asks": 4, "users": 1}]
+        (tmp / "q.json").write_text(json.dumps(rows))
+        out = tmp / "out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.main(["--rows", str(tmp / "q.json"), "--target", "t", "--since", "2026-12-01",
+                                     "--until", "2026-12-02", "--allow-no-identity", "--out", str(out),
+                                     "--n", "1"]), 0)
+        aside = [json.loads(l) for l in (out / "set_aside.jsonl").read_text().splitlines()]
+        self.assertEqual(sorted((x["question"], x["why"]) for x in aside),
+                         [("", "no_text"), ("and for 2024?", "follow_up"),
+                          ("build me a dashboard of sales", "instruction")])
+        self.assertEqual([json.loads(l)["question"] for l in (out / "candidates.jsonl").read_text().splitlines()],
+                         ["what were total sales by region last year"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.main(["add-back", "--out", str(out), "--question", "and for 2024?"]), 0)
+        last = json.loads((out / "candidates.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((last["question"], last["asks"], last["sampled_because"], last["set_aside_because"]),
+                         ("and for 2024?", 3, "added_back", "follow_up"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(s.main(["add-back", "--out", str(out), "--question", "and for 2024?"]), 1)
+            self.assertEqual(s.main(["add-back", "--out", str(out), "--question", "never asked"]), 1)
+        self.assertIn("already a candidate", err.getvalue())
+        self.assertIn("is not in", err.getvalue())
 
     def test_with_no_out_the_pick_goes_to_the_sets_workdir(self):
         import contextlib

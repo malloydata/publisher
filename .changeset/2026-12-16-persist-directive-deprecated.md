@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A bare `#@ persist` warns `deprecated-persist`; write `#(materialize)` on sources, views and named queries
+
+**[deprecation] Every positive `#@ persist` an author writes, on a source, a view or a named query, now warns `deprecated-persist` (severity `warn`), and 0.28.0 fails the load (`persist-retired`).** It still builds and serves exactly as before: Publisher reads it as the `#(materialize)` line it means. The warning is on the package's `warnings`, names the source, the view (`<source> -> <view>`) or the query, and its rewrite is `#(materialize)` in place of the `#@ persist` line. A line that writes one of Publisher's keys keeps its own code: `deprecated-persist-keys` on a source, whose message now says 0.28.0 fails the load, and `persist-retired-key` on a view or a named query, which already fails it. `#@ -persist` stays valid and is never reported, and neither is a `#@ persist` line Publisher generates for its own builds. Both codes are counted as `publisher_deprecated_usage_total{feature="persist_directive"}`, per package load. The docs and the bundled skills now write `#(materialize)` everywhere. **What to do:** replace each `#@ persist` with `#(materialize)`. A view or a named query moves without a rebuild; a query-shaped source rebuilds once, under the same table name and rows, answered live until it does. See `docs/materialization-migration.md`.

@@ -5,22 +5,8 @@
 -- ==== source batch_totals
 -- sourceID: batch_totals@<hammer>/ivc/ivc.malloy
 -- connection: orders_pg
--- sourceEntityId: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be
--- compiler key: 98a9b66e913464c7653ea2b213b70a5e0b49a6224e5820587102347c6fd459be (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."batch" as "batch",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.ivc_orders as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
-
--- ==== source doubled
--- sourceID: doubled@<hammer>/ivc/ivc.malloy
--- connection: orders_pg
--- reads: batch_totals@<hammer>/ivc/ivc.malloy
--- sourceEntityId: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf
--- compiler key: 9d7e97a0b40f210d3911745033de9529cf5282b33f3eb0f9159568015c305bdf (the sourceEntityId)
+-- sourceEntityId: 887f46643ddf1c62214622ad35ab84c7116f15e250367cd6966941da6e8b1983
+-- compiler key: db06829e2020984518975c45e7d86b59e69b6f6291ba03f2301cb5bf65249165
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -32,36 +18,57 @@ WITH __stage0 AS (
 )
 SELECT 
    base."batch" as "batch",
-   COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
+   base."total_amount" as "total_amount"
 FROM __stage0 as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
--- build SQL with every other planned source built:
+
+-- ==== source doubled
+-- sourceID: doubled@<hammer>/ivc/ivc.malloy
+-- connection: orders_pg
+-- reads: batch_totals@<hammer>/ivc/ivc.malloy
+-- sourceEntityId: c26b83d55aecbc3d7a6371ddc149efddc400d07210dab50d04a963175f248dc9
+-- compiler key: f98411f4e85d956d98e6e6e18241bfc34db4f16ac14406638a783d971bbdec70
+-- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."batch" as "batch",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.ivc_orders as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+, __stage1 AS (
+  SELECT 
+     base."batch" as "batch",
+     base."total_amount" as "total_amount"
+  FROM __stage0 as base
+)
+, __stage2 AS (
+  SELECT 
+     base."batch" as "batch",
+     COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
+  FROM __stage1 as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
 SELECT 
    base."batch" as "batch",
-   COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
-FROM built.batch_totals as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+   base."doubled_total" as "doubled_total"
+FROM __stage2 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     base."batch" as "batch",
+     COALESCE(SUM(base."total_amount"),0)*2 as "doubled_total"
+  FROM built.batch_totals as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
+SELECT 
+   base."batch" as "batch",
+   base."doubled_total" as "doubled_total"
+FROM __stage0 as base
 
 -- generated files
-
--- ==== <hammer>/ivc/ivc.malloy
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.ivc_orders')
-
-                                                                     
-source: batch_totals is orders -> {
-  group_by: batch
-  aggregate: total_amount is amount.sum()
-}
-
-                                                                     
-source: doubled is batch_totals -> {
-  group_by: batch
-  aggregate: doubled_total is total_amount.sum() * 2
-}
 
 -- ==== <hammer>/ivc/ivc.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -69,10 +76,10 @@ source: doubled is batch_totals -> {
 import { batch_totals__mat } from 'ivc.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.ivc_orders')
 
-                                                                     
+#(materialize) name="ivc_batches" refresh="incremental" watermark="batch"
 source: batch_totals is batch_totals__mat
 
-                                                                     
+#(materialize) name="ivc_doubled" refresh="incremental" watermark="batch"
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2
@@ -83,14 +90,22 @@ source: doubled is batch_totals -> {
 import { batch_totals__mat__base is batch_totals } from 'ivc.malloy'
 
 #@ persist name="ivc_batches" refresh="incremental" watermark="batch"
-source: batch_totals__mat is batch_totals__mat__base
+source: batch_totals__mat is batch_totals__mat__base -> {
+  select:
+    batch,
+    total_amount
+}
 
 -- ==== <hammer>/ivc/ivc.malloy.1.materialize-level.malloy
 ##! experimental.persistence
 import { doubled__mat__base is doubled } from 'ivc.malloy.0.materialize-build.malloy'
 
 #@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
-source: doubled__mat is doubled__mat__base
+source: doubled__mat is doubled__mat__base -> {
+  select:
+    batch,
+    doubled_total
+}
 
 -- ==== <hammer>/ivc/ivc.malloy.materialize.malloy
 ##! experimental.persistence

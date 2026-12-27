@@ -5,7 +5,7 @@
 -- ==== source daily_orders
 -- sourceID: daily_orders@<pkg>/persist_incremental_test.malloy
 -- connection: duckdb
--- sourceEntityId: 6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2
+-- sourceEntityId: f3f01b69de677fc0ab74689120a5a4eafcfe3d520226bfcb7f689e3f871bd560
 -- compiler key: bd4bf1bf66c7f354ac260bfb1ef436221f06d4b594e4f1ed2d2e98172df67aa0
 -- build SQL:
 WITH __stage0 AS (

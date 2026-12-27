@@ -17,5 +17,171 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:30:34Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "cc58d0772a9d7b2a",
+  "query": "run: observations -> { where: season = 2023 and sites.has_cats; aggregate: site_count }\n-> { select: `value` is `site_count` }",
+  "costUsd": 0.3033466,
+  "verdict": "confirmed",
+  "why": "5,819 distinct sites both submitted valid counts in season 2023 and described cats in their count area that season. The join adds no duplicates, and starting from the sites table gives the same number. The larger 6,899 includes 1,080 sites that filed a description but have no valid counts, so they were not counting that season.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: sites -> { where: season >= 2020; group_by: season, has_cats; aggregate: site_description_count, described_site_count; order_by: season, has_cats }",
+    "shows": "Season 2023 has one description row per site in each cats group (6,899 rows and 6,899 sites with cats), so the join cannot fan out.",
+    "rows": [
+     {
+      "season": 2020,
+      "has_cats": false,
+      "site_description_count": 7965,
+      "described_site_count": 7965
+     },
+     {
+      "season": 2020,
+      "has_cats": true,
+      "site_description_count": 5381,
+      "described_site_count": 5381
+     },
+     {
+      "season": 2020,
+      "has_cats": null,
+      "site_description_count": 116,
+      "described_site_count": 116
+     },
+     {
+      "season": 2021,
+      "has_cats": false,
+      "site_description_count": 6844,
+      "described_site_count": 6844
+     },
+     {
+      "season": 2021,
+      "has_cats": true,
+      "site_description_count": 4725,
+      "described_site_count": 4725
+     },
+     {
+      "season": 2021,
+      "has_cats": null,
+      "site_description_count": 140,
+      "described_site_count": 140
+     },
+     {
+      "season": 2022,
+      "has_cats": false,
+      "site_description_count": 11101,
+      "described_site_count": 11101
+     },
+     {
+      "season": 2022,
+      "has_cats": true,
+      "site_description_count": 7968,
+      "described_site_count": 7968
+     },
+     {
+      "season": 2022,
+      "has_cats": null,
+      "site_description_count": 278,
+      "described_site_count": 278
+     },
+     {
+      "season": 2023,
+      "has_cats": false,
+      "site_description_count": 9723,
+      "described_site_count": 9723
+     },
+     {
+      "season": 2023,
+      "has_cats": true,
+      "site_description_count": 6899,
+      "described_site_count": 6899
+     },
+     {
+      "season": 2023,
+      "has_cats": null,
+      "site_description_count": 242,
+      "described_site_count": 242
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: cats is sites.has_cats, has_row is sites.site_id is not null; aggregate: site_count, observation_count, distinct_obs is count(checklist_id), first_day is observation_date.min(), last_day is observation_date.max() }",
+    "shows": "Counting sites in season 2023 split into 5,819 with cats, 8,302 without, 94 with cats unanswered and 2,970 with no description, and the dates run from 2023-11-01 to 2024-04-29.",
+    "rows": [
+     {
+      "cats": false,
+      "has_row": true,
+      "site_count": 8302,
+      "observation_count": 1297721,
+      "distinct_obs": 118331,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "cats": true,
+      "has_row": true,
+      "site_count": 5819,
+      "observation_count": 910554,
+      "distinct_obs": 82586,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "cats": null,
+      "has_row": false,
+      "site_count": 2970,
+      "observation_count": 350697,
+      "distinct_obs": 32085,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "cats": null,
+      "has_row": true,
+      "site_count": 94,
+      "observation_count": 7394,
+      "distinct_obs": 748,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: site_id; aggregate: cat_rows is count() { where: sites.has_cats }, all_rows is count() } -> { aggregate: sites_total is count(), cat_sites is count() { where: cat_rows > 0 }, partial is count() { where: cat_rows > 0 and cat_rows < all_rows } }",
+    "shows": "Grouping observations by site first gives 17,185 counting sites, which equals the sum of the four groups, with 5,819 having cats and none only partly flagged.",
+    "rows": [
+     {
+      "sites_total": 17185,
+      "cat_sites": 5819,
+      "partial": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "source: counted is observations -> { where: season = 2023; group_by: site_id; aggregate: n is count() } run: sites extend { join_one: counted on site_id = counted.site_id } -> { where: season = 2023, has_cats; group_by: did_count is counted.site_id is not null; aggregate: rows_n is count(), sites_n is count(site_id) }",
+    "shows": "Starting from the sites table, 5,819 of the 6,899 sites describing cats in season 2023 have valid counts that season and 1,080 do not.",
+    "rows": [
+     {
+      "did_count": true,
+      "rows_n": 5819,
+      "sites_n": 5819
+     },
+     {
+      "did_count": false,
+      "rows_n": 1080,
+      "sites_n": 1080
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

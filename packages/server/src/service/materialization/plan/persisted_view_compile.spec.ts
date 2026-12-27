@@ -45,7 +45,7 @@ source: gated is raw extend {}
 
 source: derived is gated -> { select: cat, amt } extend {
   measure: total is amt.sum()
-  #@ persist
+  #(materialize)
   view: by_cat is { group_by: cat; aggregate: total }
 }
 `);
@@ -60,7 +60,7 @@ source: derived is gated -> { select: cat, amt } extend {
       const { refused, planned } = await planOf(`${RAW}
 source: s is raw extend { measure: total is amt.sum() }
 
-#@ persist
+#(materialize)
 query: nested is s -> {
   group_by: cat
   nest: by_region is { group_by: region; aggregate: total }
@@ -77,11 +77,11 @@ query: nested is s -> {
       const { refused, planned } = await planOf(`${RAW}
 source: s is raw extend {
   measure: total is amt.sum()
-  #@ persist
+  #(materialize)
   view: by_cat is { group_by: cat; aggregate: total }
 }
 
-#@ persist
+#(materialize)
 query: flat is s -> { group_by: cat; aggregate: total }
 `);
       expect(refused).toEqual([]);

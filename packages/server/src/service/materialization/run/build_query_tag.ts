@@ -12,11 +12,14 @@ import { errorCodeOf } from "../../../error_code";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
 import {
+   MAX_PROPERTIES,
+   MAX_SERIALIZED_LENGTH,
    mergeQueryMetadata,
    type QueryContext,
    type QueryMetadata,
-} from "../../query_metadata";
+} from "../../connections/query_metadata";
 import type { BuildEnvironment } from "./build_upstreams";
+import { capabilitiesOf } from "../domain/dialect";
 
 /**
  * What a build needs to tag its statements: the package-level metadata layer
@@ -27,6 +30,48 @@ export interface BuildQueryMetadata {
       | components["schemas"]["PackageMaterializationConfig"]
       | null;
    context: QueryContext;
+   /**
+    * The run's own id (its record's, never a caller's `runContext.runId`),
+    * which its build statements carry as {@link PUBLISHER_RUN_PROPERTY}
+    * whatever `query.metadataEnabled` says.
+    */
+   publisherRunId?: string;
+}
+
+/**
+ * The tag every build statement carries on a warehouse with a native
+ * per-statement tag, naming the run it belongs to, so an operator (or a
+ * later boot) can find a statement a dead process left running: a BigQuery
+ * job label (`INFORMATION_SCHEMA.JOBS`), a Snowflake `QUERY_TAG`
+ * (`QUERY_HISTORY`). Always on, unlike the opt-in query metadata, since it
+ * touches no statement's text. A Postgres build session carries the run in
+ * its `application_name` instead (the build scope's path).
+ */
+export const PUBLISHER_RUN_PROPERTY = "publisher_run";
+
+/**
+ * `metadata` with {@link PUBLISHER_RUN_PROPERTY} naming `runId`, for a
+ * statement in `dialect` when its connector tags natively
+ * (`nativeQueryTag`); as it is otherwise. A bag already at its cap is left
+ * as it is: it carries the same id as `run_id`.
+ */
+export function withPublisherRun(
+   metadata: QueryMetadata | undefined,
+   dialect: string | undefined,
+   runId: string | undefined,
+): QueryMetadata | undefined {
+   if (!runId || !capabilitiesOf(dialect).nativeQueryTag) return metadata;
+   const tagged: QueryMetadata = {
+      ...(metadata ?? {}),
+      [PUBLISHER_RUN_PROPERTY]: runId,
+   };
+   if (
+      Object.keys(tagged).length > MAX_PROPERTIES ||
+      JSON.stringify(tagged).length > MAX_SERIALIZED_LENGTH
+   ) {
+      return metadata;
+   }
+   return tagged;
 }
 
 /**

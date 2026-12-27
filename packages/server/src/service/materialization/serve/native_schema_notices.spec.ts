@@ -32,7 +32,7 @@ describe("nativeSchemaNotices for a swapped v1 database-tier big integer", () =>
                   "file:///m.malloy",
                   `##! experimental.persistence
 source: raw is duckdb.table('raw')
-#@ persist name="sw_c"
+#(materialize) name="sw_c"
 source: sw is raw -> { group_by: sub; aggregate: total is v.sum(), n is count() } extend {
   rename: tmp is total
   rename: total is n

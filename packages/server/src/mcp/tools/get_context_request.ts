@@ -3,7 +3,7 @@
 
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
-import { getDimensionValueSettings } from "../../retrieval/config";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import {
    MAX_LIMIT,
    SEARCH_TARGET_TYPES,

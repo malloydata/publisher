@@ -5,8 +5,8 @@
 -- ==== source batch_totals
 -- sourceID: batch_totals@<hammer>/iv/iv.malloy
 -- connection: orders_pg
--- sourceEntityId: 3ddfe1d6eff9bf21a9363636057c83700dd19d6e3d63d9ba4c7c080fe3721da5
--- compiler key: 3ddfe1d6eff9bf21a9363636057c83700dd19d6e3d63d9ba4c7c080fe3721da5 (the sourceEntityId)
+-- sourceEntityId: 6dad99d1745f4c6d04ec17550cd3541cc8ba68df29ab1f894c2d45bc060aee0a
+-- compiler key: 3ddfe1d6eff9bf21a9363636057c83700dd19d6e3d63d9ba4c7c080fe3721da5
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

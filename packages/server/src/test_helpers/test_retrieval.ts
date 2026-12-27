@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { NO_CATALOG, RetrievalService } from "../retrieval/service";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 
 /**
  * A RetrievalService over `store` with no catalog database, for a spec that

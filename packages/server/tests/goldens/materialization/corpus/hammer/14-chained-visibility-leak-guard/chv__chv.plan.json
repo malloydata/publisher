@@ -1,27 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "chv.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chv_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "chv.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"chv_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -64,7 +43,6 @@
         "persist": {
           "name": "chv_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/chv/chv.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -119,7 +97,6 @@
         "persist": {
           "name": "chv_rollup"
         },
-        "persistSynonym": true,
         "sourceID": "rollup@<hammer>/chv/chv.malloy",
         "sourceName": "rollup",
         "storedColumns": [
@@ -177,6 +154,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/chv/chv.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chv_daily"
         },
@@ -209,11 +187,12 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "dd81ffda61591cfd3fdd71ca8b05a84ef34a4c12e0aff4fa37a29bfefc5097f0",
+        "sourceEntityId": "448707c7b9225c8267044aec5efc74bd0ee652fcad0e3d6460c2fad2f2bf29de",
         "sourceID": "daily@<hammer>/chv/chv.malloy",
-        "sql": "sha256:2129be708a38f3b9"
+        "sql": "sha256:229dac79bc19247b"
       },
       "rollup@<hammer>/chv/chv.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "chv_rollup"
         },
@@ -242,9 +221,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "916655bef3e5990a7592e3ee3b894aa63bafa69315263fd5dda140675acf7581",
+        "sourceEntityId": "ebb319bc22cbced41e00ea8ae87c8f7875767a711e1f3ecf81c5ac40a87e9c0f",
         "sourceID": "rollup@<hammer>/chv/chv.malloy",
-        "sql": "sha256:42c56b3850e482d2"
+        "sql": "sha256:022e5ae462a92efe"
       }
     }
   }

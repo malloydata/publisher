@@ -23,6 +23,7 @@ import type { ModelProps } from "./Model";
 import { ModelExplorerDialog } from "./ModelExplorerDialog";
 import { QueryExplorerResult } from "./SourcesExplorer";
 import { useModelData } from "./useModelData";
+import { compiledModelHasImports } from "../../utils/compiledModelImports";
 
 // Note: For this to properly render outside of publisher,
 // you must explicitly import the styles from the package:
@@ -73,18 +74,10 @@ export function ExplorerPage({
    // Whether the model imports other files — drives the empty-state hint for
    // import-only models, whose discovery surface is legitimately empty (no
    // local sources, no export{}) but whose page would otherwise render blank.
-   // `modelDef` is returned by the server but intentionally absent from the
-   // typed CompiledModel schema (internal compiler blob), hence the cast.
-   const modelDefJson = (data as { modelDef?: string } | undefined)?.modelDef;
-   const hasImports = React.useMemo(() => {
-      if (!modelDefJson) return false;
-      try {
-         const def = JSON.parse(modelDefJson) as { imports?: unknown[] };
-         return Array.isArray(def.imports) && def.imports.length > 0;
-      } catch {
-         return false;
-      }
-   }, [modelDefJson]);
+   const hasImports = React.useMemo(
+      () => compiledModelHasImports(data),
+      [data],
+   );
 
    const namedSourceIndex = (data?.sourceInfos ?? []).findIndex((info) => {
       try {

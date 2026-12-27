@@ -9,7 +9,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# `#(materialize)` over a `#@ persist` base, in the same file and another, in the warehouse
+# `#(materialize)` over a `#(materialize)` base, in the same file and another, in the warehouse
 
 An extension that declares its own `#(materialize)` over a source the persist
 leg owns is the materialize leg's: it gets its own table, built over its base's
@@ -43,7 +43,7 @@ source: west is all_orders extend { where: region = 'west' }
 
 source: orders is orders_pg.table('public.mpd_orders')
 
-#@ persist name="mpd_all"
+#(materialize) name="mpd_all"
 source: all_orders is orders -> { select: * }
 
 #(materialize) name="mpd_east"

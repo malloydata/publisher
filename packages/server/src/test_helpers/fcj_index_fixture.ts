@@ -7,7 +7,7 @@
  * stand-in warehouse for the two `#(index)` dimensions.
  */
 
-import { DEFAULT_FCJ_SETTINGS } from "../service/package_retrieval_settings";
+import { DEFAULT_FCJ_SETTINGS } from "../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../storage/duckdb/schema";
 import { buildFcjIndex, type FcjIndex } from "../retrieval/index/index_build";
 import type { IndexValueFetcher } from "../retrieval/index/values_index";
@@ -15,10 +15,7 @@ import { compileFcjFixture, openTempDb, type FcjFixture } from "./fcj_fixture";
 import { stubEmbeddingProvider } from "./get_context_llm_harness";
 
 /** Stands in for the warehouse: the fixture's two #(index) dimensions. */
-export const FCJ_VALUES: Record<
-   string,
-   Array<{ value: string; count: number }>
-> = {
+const FCJ_VALUES: Record<string, Array<{ value: string; count: number }>> = {
    "cities.city": [
       { value: "Denver", count: 3 },
       { value: "Boulder", count: 1 },

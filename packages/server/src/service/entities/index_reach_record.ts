@@ -23,7 +23,7 @@
  * Never throws: a failure is recorded as unknown.
  */
 
-import { compileFactsNow } from "../compile_facts";
+import { compileFactsNow } from "../model/compile_facts";
 import type {
    InfoConnection,
    LookupConnection,

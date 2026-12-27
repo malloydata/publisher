@@ -92,7 +92,7 @@ def compile_sql(base: str, environment: str, package: str, model: str, malloy: s
         body["givens"] = givens
     req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json",
-                                          **publisher_rest.auth_headers()})
+                                          **publisher_rest.auth_headers(url)})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             d = json.loads(r.read())

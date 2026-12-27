@@ -65,7 +65,7 @@ source: base is raw extend {
          `#(materialize)
 source: base is raw extend {
   measure: total is amt.sum()
-  #@ persist
+  #(materialize)
   view: by_cat is { group_by: cat; aggregate: total }
 }`,
          "base__by_cat__view",
@@ -106,7 +106,7 @@ source: m2 is regions extend { dimension: k2 is 1 }
 source: both is m1 extend {
   join_one: r is m2 on r.region = region
   measure: total is amt.sum()
-  #@ persist
+  #(materialize)
   view: by_cat is { group_by: cat, r.label; aggregate: total }
 }
 `);

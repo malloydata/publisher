@@ -1,0 +1,408 @@
+openapi: 3.1.0
+info:
+  title: Publisher's dlt child protocol
+  version: "3"
+  description: |
+    Status: the contract between Publisher and the hosted dlt child, which a later release adds; `dlt_sync.py sync` in
+    the `dlt-sync` skill is that child.
+
+    Internal. The contract between Publisher (the host) and the dlt child that pulls a run's streams and stages
+    them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `3`: a
+    child and a host of different versions fail the handshake.
+
+    **Transport.** `dlt.command` (planned) will start the child as a process. The host writes one `RunInput` as one JSON line to
+    its stdin and closes it; the child writes `RunEvent`s to stdout as NDJSON (one JSON object per line, each at most
+    1 MiB). Nothing else is a channel. Every line ends with `\n`; a final line without one is dropped. A child's stderr
+    is discarded and its exit code ignored: only a `finished` line ends a run. End of input is not a cancel: the
+    host cancels a run by sending SIGTERM to the child's pid. The child stops at its next safe point, between two
+    events, writes `finished` with an `outcome` of `cancelled` and exits; a child still running 10 seconds later is
+    killed with its process group. A cancel that arrives after `finished` is out writes nothing. The child also leaves, as on a cancel, when the only reader of its stdout goes, and on Linux asks the kernel to kill it if its direct parent dies.
+
+    **Framing.** Every line is one JSON object with a `type`. `started`, `progress`, `node` and `finished` are the
+    lifecycle every pipeline child shares (docs/external-pipelines.md §2); `planned`, `range_complete` and
+    `stream_failed` are this child's own. This child sends no `progress` or `node`, and the host reads nothing from
+    them. A line that is not one JSON object with a known `type` will fail the run `pipeline-protocol-error` (planned), or, before
+    the first `started`, `ingest-child-unavailable`. The version check on `started` is the dlt child's own: a shared
+    child has none. A `started` that names another version than the host's will fail the run
+    `ingest-child-protocol-mismatch` (planned), retryable (the two images come from different releases; fixing that is no event a stop rule sees).
+
+    **Order.** The child's first line is `started`; the host ends a child whose first line is anything else, or
+    another version. A stream's ranges run in index order and its first failure ends the stream. The last line is
+    `finished`, with an `outcome` of `done`, `failed` (with a `code`) or `cancelled`; a child that exits without one is lost.
+
+    **Rules.**
+    - Both sides ignore unknown fields. The host refuses a line with no known `type`, malformed JSON, a `code` outside
+      `^[a-z][a-z0-9-]{0,63}$`, a `stream` the input did not name, and a `planned.cursor` or `planned.key`
+      naming a column the stream's `type` does not declare (except in a preview), and a `planned` that is a merge without a key and a
+      cursor, a replace with other than one range, or a plan of more than one range without a key.
+    - An event is a code, a subject and fields, with no free text: an event that carries a `message` is refused as a
+      protocol violation, and every text a status row or a reader sees is the host's own for the code. A refused
+      request's host name may ride in `detail` (at most 1024 characters), which is for operators: the host redacts it,
+      writes it only to its debug log, and never puts it in an event it forwards. `stream_failed.code` and
+      `finished.code` are an open set; the host maps each code `ChildCode` lists to its `ingest-*` build-failure code and
+      any other to `ingest-source-error`. The host's own verdicts (`ingest-sources-too-large`,
+      `ingest-path-outside-staging`) are never read from a child.
+    - The host never rewrites a field it keeps. An event whose bound or path holds
+      a secret value it set in the child's environment (at any length: a secret is at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
+      across overlaps. The host keeps none of the child's stderr. That catches a secret printed as it is, not one the
+      package encodes first.
+    - A range bound is validated by its stream's `cursorType`, so it holds no text: an integer for `number`, an RFC 3339
+      instant for `timestamp` and `timestamptz`, an instant or an ISO date for `date`, and any of the three when the
+      stream has no `cursorType`. Any other bound fails the event. A `from` of null is no lower bound.
+    - Outside a preview every row of a range has `from <= cursor < to`, with no lower test when `from` is null, or a NULL cursor.
+      A `date` cursor's bounds are compared as dates, rounded up (the wire bounds stay RFC 3339 instants); the run's first `from` is floored to its date instead, so a row
+      that lands late on the previous boundary's day is pulled again, and the keyed merge absorbs the overlap. A merge with
+      a cursor and no key fails `type-mismatch` before any source call, whatever its cursor type: the child is stateless, so
+      only a keyed merge absorbs the overlap each run pulls again.
+    - **Ranges.** With a boundary the span runs from the boundary less the lag to `asOf`: 8 equal ranges when the
+      boundary is over 7 days old, else 1. With no boundary the ranges are cut from 2000-01-01, the first has `from:
+      null` and the source is sent no start parameter (a start written inside a request reads 1970-01-01), so no older
+      row is dropped; the source is sent no end parameter for the last either, and the child drops rows at or past `asOf`
+      itself. A source that can't be asked for an end is one range. A replace is one range with `from: null`. With no
+      boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after `asOf`,
+      fails `type-mismatch`: the cursor is not in unix seconds. A preview of a cursor stream is one range, the 7 days up
+      to `asOf`, whatever the boundary: it asks the source from that range's start, with no end parameter, and drops no
+      row outside it.
+    - The child runs `source` from its own `sources/` and nowhere else: `url` or `rest_api`. It stages only under
+      `staging.dir/out`, which is the child's to write and the host's to remove: create every file and
+      directory group-writable (umask 002) so the host, in the child's group, can.
+    - The host makes every (run, group) directory of a run, `staging.dir` included, before it sends the run's first
+      input, and never reuses a name that already exists: do not create entries in `staging` outside your own
+      `staging.dir`. A group is the streams of a run with equal source, settings and credential. The directory names are random; use the paths in `RunInput`. The host also makes, exclusively,
+      `staging.dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines, `TMPDIR`) and `staging.dir/out` (the staged
+      objects), and between two child calls of one process it empties `staging.dir` and makes them again. The child
+      points `HOME`, dlt's project directory and its working directory at one fresh temporary directory of its own (never staging, never inherited), so no `.dlt/secrets.toml` or `config.toml` of an operator's is read, and removes it on exit.
+    - Keep the staging tree under 32 directory levels: the host removes no deeper.
+    - A source's own temporary directories (under `TMPDIR`, which the child points into `staging.dir/dlt`) must be
+      group-writable, or the host cannot remove them after a kill and a killed run can leave them behind; a temporary
+      file made with `tempfile.mkstemp` directly in `TMPDIR` is fine, since the directory is group-writable.
+    - `staging.maxBytes` bounds the whole run's staging, scratch files included. The host sums the whole directory, files
+      the child never listed included, before it copies each staged object, and stops the child and fails the stream `ingest-staging-full`
+      past the bound; the run's other streams run again in a new child. Stop before passing it and fail the stream `staging-full`. dlt normalizes a range beside its extracted
+      files, so the disk needs `maxBytes` plus up to one range's normalized files.
+    - Every `objects[].path` is absolute and inside `staging.dir/out`. The host checks it after the range completes and
+      fails the range `ingest-path-outside-staging`; it is not refused when the line is read. The host moves each
+      object out of `staging.dir` into a directory the child cannot reach (a copy, when another user owns it), and checks it there, before reading it:
+      a symbolic link, or a file replaced by one, fails the range, and so does a file with other links (`st_nlink != 1`).
+    - Stateless and pure: nothing is held between runs, and a rerun of one input plans the same ranges.
+paths: {}
+components:
+  schemas:
+    Bound:
+      description: A range bound. RFC 3339 UTC in whole seconds, or integer unix seconds (before 1970 too), by the cursor's type; a `boundary` of a `date` cursor may also be an ISO date, its midnight UTC.
+      oneOf:
+        - type: string
+        - type: integer
+    ColumnType:
+      type: string
+      enum: [number, string, boolean, date, timestamp, timestamptz]
+    CursorType:
+      description: The cursor's type, which fixes the form of its bounds. A child refuses another value.
+      type: string
+      enum: [number, date, timestamp, timestamptz]
+    RunInputStream:
+      type: object
+      required: [name, type, cursorType, boundary]
+      properties:
+        name:
+          type: string
+          pattern: "^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$"
+        type:
+          description: The stream's top-level fields, in Malloy's names, which the child hints and stages.
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [name, type]
+            properties:
+              name:
+                description: >-
+                  A name dlt's snake_case leaves as it is, since a row's field is matched after it: no `__`, and no `_`
+                  at the end. Any other is `type-mismatch` before the first range.
+                type: string
+                pattern: "^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$"
+              type:
+                $ref: "#/components/schemas/ColumnType"
+        cursorType:
+          oneOf:
+            - $ref: "#/components/schemas/CursorType"
+            - type: "null"
+        boundary:
+          description: "The table's `max(cursor)`, or null. A stream with no boundary is pulled whole, and one with it from the boundary less the cursor's lag. A stream with a boundary names its `cursorType`."
+          oneOf:
+            - $ref: "#/components/schemas/Bound"
+            - type: "null"
+    RunInput:
+      description: The one line the host writes to the child.
+      type: object
+      required: [runId, asOf, protocol, network, source, settings, secrets, staging, streams]
+      properties:
+        runId:
+          type: string
+        asOf:
+          description: The host's clock at run start, RFC 3339 UTC. No range ends after it.
+          type: string
+        protocol:
+          const: 3
+        network:
+          description: >-
+            `public`: the child refuses connections to non-public addresses that are made through Python's `socket`
+            module (requests, urllib3, dlt's REST client, asyncio), checked on each connect and each
+            redirect hop. It defends against untrusted data steering a connection (a URL, a redirect, a name that
+            rebinds), not against the source's own code: Python or native, that code can reach any address, by
+            calling `_socket.socket.connect` directly, by assigning it back over `socket.socket.connect`, or through
+            a native library's own sockets. Names are resolved through the system resolver, and the address it
+            returns is what is checked. In a runner the egress boundary is the network policy and per-UID egress
+            rules, not this setting. `any`: the same guard with only the metadata floor (link-local, the cloud metadata addresses and name; port 53 of those aside), which every network refuses. The host sends `public` when its `role` is `build`, else `any`.
+          type: string
+          enum: [public, any]
+        source:
+          description: >-
+            `builtin:<name>`, one of the child's own sources: `url` or `rest_api`. Any other value fails the run
+            `source-error` before any stream is planned.
+          type: string
+        settings:
+          description: >-
+            The source's parameters, as the tag wrote them. Every run checks them against the source's manifest: a key it
+            does not declare as a setting, a value that breaks the key's rule, or a key that is missing fails the run
+            `source-error`.
+          type: object
+          additionalProperties: true
+        credential:
+          description: >-
+            The credential's `hosts` and `auth`; absent when the tag names none. Beside `settings`, so a digest of them
+            stays the tag's. A secret is sent only to these hosts and to `accessTokenUrl`.
+          type: object
+          required: [hosts]
+          properties:
+            hosts:
+              description: Exact hosts, as `api.example.com` (port 443) or `api.example.com:8443`.
+              type: array
+              minItems: 1
+              maxItems: 10
+              items:
+                type: string
+            auth:
+              type: object
+              properties:
+                type:
+                  description: How the secret is sent; `bearer` when absent. `url` is for a `url` source only.
+                  type: string
+                  enum: [bearer, api_key, http_basic, oauth2_client_credentials, url]
+                name:
+                  description: The header or query parameter of an `api_key`.
+                  type: string
+                location:
+                  description: Where an `api_key` goes.
+                  type: string
+                  enum: [header, query]
+                accessTokenUrl:
+                  description: An `oauth2_client_credentials` token endpoint, `https` with no userinfo, query or fragment.
+                  type: string
+                accessTokenRequestData:
+                  type: object
+                  additionalProperties:
+                    type: string
+        secrets:
+          description: >-
+            Each secret's name, and the environment variable of the child that holds its value:
+            `DLT_SECRET_<n>`. The host sets the values in the child's environment when it starts it and never writes
+            one on stdin; the child reads them from there, and redacts them from anything it keeps. Never logged. The
+            names are the ones `credential.auth.type` takes: `token` for `bearer`, `apiKey` for `api_key`, `username` and
+            an optional `password` for `http_basic`, `clientId` and `clientSecret` for `oauth2_client_credentials`, and
+            `url` for `url`. A missing one fails the run `credential-rejected`; another name, or any with no
+            `credential`, fails it `source-error`.
+          type: object
+          additionalProperties:
+            type: string
+            pattern: "^DLT_SECRET_[0-9]+$"
+        preview:
+          description: >-
+            Absent in a pull. `true` stages one range of at most 1,000 rows, with every field the source sends and not
+            only the declared ones, less any that holds a secret, which `range_complete.omitted` names.
+          const: true
+        staging:
+          type: object
+          required: [dir, maxBytes]
+          properties:
+            maxBytes:
+              description: >-
+                The most the child may keep under `staging.dir` in this run, in bytes on disk (blocks of 512, links not followed), the staged
+                objects and the child's own scratch files together; past it, fail the stream `staging-full`.
+              type: integer
+              minimum: 1
+            dir:
+              description: Absolute; one directory per (run, group), created by the host before the first child of the run starts and writable by the child. A child the host starts again for the same group is given the same directory, emptied, so no directory the child can see is made after any child has started.
+              type: string
+        streams:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunInputStream"
+    StartedEvent:
+      description: The child's first line, carrying the protocol version (this child's own check).
+      type: object
+      required: [type, version]
+      properties:
+        type:
+          const: started
+        version:
+          type: integer
+    ProgressEvent:
+      description: The shared lifecycle's progress line. This child sends none; the host reads nothing from it.
+      type: object
+      required: [type]
+      properties:
+        type:
+          const: progress
+    NodeEvent:
+      description: The shared lifecycle's node line. This child sends none; the host reads nothing from it.
+      type: object
+      required: [type]
+      properties:
+        type:
+          const: node
+    PlannedRange:
+      type: object
+      required: [range, from, to]
+      properties:
+        range:
+          type: integer
+          minimum: 0
+        from:
+          oneOf:
+            - $ref: "#/components/schemas/Bound"
+            - type: "null"
+        to:
+          $ref: "#/components/schemas/Bound"
+    PlannedEvent:
+      description: The stream's plan, a pure function of the request.
+      type: object
+      required: [type, stream, mode, cursor, key, ranges]
+      properties:
+        type:
+          const: planned
+        stream:
+          type: string
+        mode:
+          type: string
+          enum: [merge, replace]
+        cursor:
+          description: A column the stream's `type` declares (a preview's `type` may lack it), or null.
+          type: [string, "null"]
+        key:
+          description: Columns the stream's `type` declares (a preview's `type` may lack them), or null.
+          type: [array, "null"]
+          items:
+            type: string
+        ranges:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlannedRange"
+    RangeCompleteEvent:
+      description: The range is staged as Parquet under `staging.dir`.
+      type: object
+      required: [type, stream, range, from, to, objects]
+      properties:
+        type:
+          const: range_complete
+        stream:
+          type: string
+        range:
+          type: integer
+          minimum: 0
+        from:
+          oneOf:
+            - $ref: "#/components/schemas/Bound"
+            - type: "null"
+        to:
+          $ref: "#/components/schemas/Bound"
+        omitted:
+          description: In a preview, the fields left out because they hold a secret.
+          type: array
+          items:
+            type: string
+        objects:
+          type: array
+          items:
+            type: object
+            required: [path, rows, bytes]
+            properties:
+              path:
+                description: Absolute, inside `staging.dir`.
+                type: string
+              rows:
+                type: integer
+                minimum: 0
+              bytes:
+                type: integer
+                minimum: 0
+    StreamFailedEvent:
+      description: The stream ends; the run goes on with its other streams.
+      type: object
+      required: [type, stream, code]
+      properties:
+        type:
+          const: stream_failed
+        stream:
+          type: string
+        range:
+          type: [integer, "null"]
+          minimum: 0
+        code:
+          $ref: "#/components/schemas/ChildCode"
+        detail:
+          description: The host a request was refused for, for operators only; at most 1024 characters. Never forwarded.
+          type: string
+          maxLength: 1024
+    FinishedEvent:
+      description: >-
+        The last line of a run. `outcome` is `done` when it went through, `failed` when it cannot go on (and `code`
+        says why), or `cancelled` when a cancel reached it.
+      type: object
+      required: [type, outcome]
+      if:
+        properties:
+          outcome:
+            const: failed
+      then:
+        required: [code]
+      properties:
+        type:
+          const: finished
+        outcome:
+          enum: [done, failed, cancelled]
+        code:
+          description: Required when `outcome` is `failed`.
+          $ref: "#/components/schemas/ChildCode"
+        detail:
+          description: The host a request was refused for, for operators only; at most 1024 characters. Never forwarded.
+          type: string
+          maxLength: 1024
+    ChildCode:
+      description: >-
+        An open set. The host maps each code to the `ingest-` code of the same name. Not retryable:
+        `credential-rejected` (a 401 from the source; a 400, 401 or 403 from an `oauth2_client_credentials` token endpoint,
+        or a 2xx with no access token; or a secret that is missing), `source-inaccessible` (a 403 or 404 from the source, or
+        a 404 from the token endpoint; from either, a 403 with `Retry-After` or a `*-ratelimit-remaining` of 0 is a rate
+        limit, so `source-error`; or a `POST` redirected other than by 307 or 308), `source-address-refused` (the source's
+        address is not public),
+        `credential-host-refused` (a request the run's checks refuse: to a host outside the credential's `hosts` or off
+        `base_url`, over unverified or plain HTTP with a credential, or redirected to another host with one),
+        `secret-in-rows` (a row the source sent holds the secret), `stream-unknown`,
+        `stream-too-large` (the stream's data, or the memory to read it, is past what one run takes) and
+        `type-mismatch`. Retryable: `source-error` (anything else about the source or the request: a setting the manifest
+        refuses, and a 401 on an issued access token once a request with that token got a 2xx in the same pull,
+        since the next pull asks for a new token) and `staging-full`. Any other code is `ingest-source-error`. Codes the
+        host decides itself (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
+      type: string
+      pattern: "^[a-z][a-z0-9-]{0,63}$"
+    RunEvent:
+      description: One line the child writes.
+      oneOf:
+        - $ref: "#/components/schemas/StartedEvent"
+        - $ref: "#/components/schemas/ProgressEvent"
+        - $ref: "#/components/schemas/NodeEvent"
+        - $ref: "#/components/schemas/FinishedEvent"
+        - $ref: "#/components/schemas/PlannedEvent"
+        - $ref: "#/components/schemas/RangeCompleteEvent"
+        - $ref: "#/components/schemas/StreamFailedEvent"

@@ -69,8 +69,6 @@ extend {
 }
 ```
 
-> **Every `dimension:` needs `name is expr`.** A bare column name like `dimension: species` is a parse error (`unexpected '}'`, or `missing 'is' before 'measure:'` when another declaration follows). Raw columns are already usable in `group_by` / `select` without any declaration, so only add a `dimension:` when deriving or renaming a field (e.g. `revenue is price * quantity`).
-
 ### Base Source (Curated Mode with Access Modifiers)
 
 ```malloy
@@ -171,10 +169,9 @@ gets unwieldy.
 
 ## Key Rules
 
-- **Every `dimension:` needs `name is expr`**: a bare `dimension: species` is a parse error. Raw columns are queryable directly in `group_by` / `select`; only declare a `dimension:` to derive or rename a field.
+- **Every `dimension:` needs `name is expr`**: a bare `dimension: species` is a parse error (`unexpected '}'`). Raw columns are queryable directly in `group_by` / `select`; only declare a `dimension:` to derive or rename a field.
 - **Define joined tables before referencing them**, use `import` statements in multi-file architecture
 - **Use `nullif(denominator, 0)` for all division**
-- **Alias joined fields before using in `order_by`**: `group_by: yr is table.year`
 - **Verify join paths** exist before referencing `a.b.field` (each hop needs explicit join)
 - **Pick syntax**: value BEFORE condition, `pick 'Small' when size < 10`
 - **`where:` vs `having:`**: Use `where:` for row filters, `having:` for aggregate filters
@@ -183,6 +180,8 @@ gets unwieldy.
 - **Check for duplicate rows** before building measures
 - When both a combined table (all types) and filtered/split tables exist, prefer the split tables
 - **DRY: define measures/dimensions in base source files, not inline in views**
+- **Add a column with `extend`, not a query stage**: `a -> { select: * }` drops `a`'s measures, joins and views (`reference/query-sources.md`).
+- **Read a decision the data already holds** (an order's status, whether a step passed) from its column. Rebuilding it from events copies the rule, and the copies drift. Counts and sums stay in the model. With no such column, derive it once and say in its `#(doc)` which rule it copies.
 - **Lay out a new file the same way throughout**: two-space indentation, no tabs, one blank line between top-level declarations (consecutive `import` lines stay together), no trailing whitespace, and a long line broken after a comma or before an operator, at whatever width the project keeps to. In a project whose files already use another layout (tabs, four spaces), a new file matches them.
 - **An edit keeps the file's own layout**: change only the lines the request needs, and never reindent or rewrap a line you weren't asked to change, so the diff shows the change and nothing else.
 - **Never write a threshold, tier boundary, or bucket cutoff you chose yourself.** Every boundary in a `pick` expression or filtered measure is user-supplied, distribution-derived (query `min`/`p25`/`p50`/`p75`/`p95` first and show the evidence; Malloy has no `percentile` function, so use the two-stage query in `skill:malloy-discover` § Example Queries; see `skill:malloy-define` § Data-driven proposals), or explicitly flagged as an assumption in its `#(doc)`. A hardcoded cutoff nobody confirmed is a business decision shipped as fact.

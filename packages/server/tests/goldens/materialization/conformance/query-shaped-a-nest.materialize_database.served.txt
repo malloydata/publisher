@@ -12,4 +12,4 @@ type: nested__served is {
 import "raw.malloy"
 
 #(materialize)
-source: nested is duckdb.virtual('2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c')::nested__served
+source: nested is duckdb.virtual('548a5cd701d198558032a076ae46e8c77ca59cdd2b2d81423779a674ddde0a22')::nested__served

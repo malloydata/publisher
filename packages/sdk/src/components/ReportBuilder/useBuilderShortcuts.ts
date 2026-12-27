@@ -9,7 +9,8 @@ import { useEffect, useRef, useState } from "react";
  * Undo and redo on the platform's usual keys, save on ⌘S / Ctrl+S (which the
  * browser would otherwise take), Escape to drop the selection, and the arrow
  * keys to nudge the selected tile's width a column at a time; with Option/Alt
- * held, they move a placed tile one cell.
+ * held, they move a placed tile one cell, or a tile of a report that flows one
+ * place in reading order.
  *
  * Nothing but Escape and save fires while a text field has focus, so typing
  * into a title never undoes a layout. Save leaves the field first, so its
@@ -23,10 +24,11 @@ export interface BuilderShortcutHandlers {
    /** Nudge the selected tile's width by ±1 column. Absent, the arrow keys are left alone. */
    nudge?: (delta: 1 | -1) => void;
    /**
-    * Move the selected tile one cell with Option/Alt and an arrow key, on a
-    * report whose tiles are placed. Answers whether it moved one: when it did
-    * not (nothing placed is selected), the key is left to the browser, which
-    * uses Alt with an arrow for Back and Forward.
+    * Move the selected tile with Option/Alt and an arrow key: one cell on a
+    * report whose tiles are placed, one place in reading order on one whose
+    * tiles flow. Answers whether the key was taken: when it was not (no tile
+    * is selected), it is left to the browser, which uses Alt with an arrow
+    * for Back and Forward.
     */
    move?: (rows: -1 | 0 | 1, cols: -1 | 0 | 1) => boolean;
    /** A modal owns the keyboard: no shortcut fires, so none can open a second dialog over it. */

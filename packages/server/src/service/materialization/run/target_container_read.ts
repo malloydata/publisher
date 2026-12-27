@@ -30,14 +30,19 @@
  * refuses nothing: it is logged, and the build finds out. Never throws.
  */
 
-import { trackBackgroundWork } from "../../background_work";
+import { trackBackgroundWork } from "../../core/background_work";
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { logger } from "../../../logger";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import { runAsInternalStatement } from "../../duckdb/duckdb_lockdown";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionWaitDeadline,
+   withStatementDeadline,
+} from "../../sessions/scope";
 import { capabilitiesOf } from "../domain/dialect";
 import {
    type TargetContainer,
@@ -46,7 +51,7 @@ import {
    type TargetContainerReading,
    type TargetContainerReadings,
 } from "../domain/target_containers";
-import { doubledQuoteString, quoteIdentifier } from "../../quoting";
+import { doubledQuoteString, quoteIdentifier } from "../../core/quoting";
 
 /** How long one container read may take: the upstream schema read's bound. */
 const CONTAINER_READ_TIMEOUT_MS = 15_000;
@@ -445,7 +450,12 @@ class ContainerReadTimeout extends Error {
 function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
    return withStatementDeadline(
       ms,
-      () => inMetadataLane("container", read),
+      () =>
+         withSessionWaitDeadline(
+            ms,
+            () => inMetadataLane("container", read),
+            WAIT_DEADLINE_GRACE_MS,
+         ),
       (waitingForSession) => new ContainerReadTimeout(ms, waitingForSession),
    );
 }

@@ -59,8 +59,8 @@ source: nums is duckdb.sql("SELECT 1 as one, 2 as two") extend {
   // them and reports each as `Unknown render tag` at WARN, which was invisible
   // while load-time validation filtered to errors and becomes a finding on
   // every dashboard file the moment it stops. filterPublisherOwnedRenderLogs
-  // has to drop them, so this view must report nothing.
-  # artifact { title="Publisher owned" }
+  // has to drop them, so this view must report nothing. (`# artifact` is not
+  // here: on a view it fails the load, which annotation_d1_load.spec covers.)
   # dashboard { columns=2 }
   view: publisher_owned_tags is {
     nest:

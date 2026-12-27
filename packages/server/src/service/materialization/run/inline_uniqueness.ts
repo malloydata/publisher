@@ -30,8 +30,7 @@ import {
 import { readTableCollations } from "./database_column_read";
 import { mixedKeyTypes } from "./key_type_probe";
 import { logger } from "../../../logger";
-import { runInternalSQL } from "../../duckdb_lockdown";
-import { createHash } from "node:crypto";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -43,6 +42,7 @@ import {
    type KeyTypeProbe,
    type MaterializePlan,
 } from "../domain/table_plans";
+import { sha256Stream } from "../../address/digest";
 
 /**
  * A `#(materialize)` source inlines a join_one (`inline=["j"]`) whose joined
@@ -364,11 +364,8 @@ export interface StoredJoin {
  * and name) and the exact SQL it runs, which names the join's key.
  */
 function checkDigest(table: string, sql: string): string {
-   return createHash("sha256")
-      .update(table)
-      .update("\u0000")
-      .update(sql)
-      .digest("hex");
+   // Its own NUL framing, kept: a run's metadata stores it.
+   return sha256Stream().update(table).update("\u0000").update(sql).hex();
 }
 
 /**
@@ -524,6 +521,9 @@ export function withoutUniquenessPasses(
  * the parent's build reads as a persisted table runs over that table, and is
  * skipped when the ledger holds a pass that still describes it. Every other
  * check runs as compiled.
+ *
+ * `findsRow` answers whether a check's SQL finds a row: a build reads one
+ * row; a simulated build counts them, so no key value comes back.
  */
 export async function assertInlinedJoinsUnique(
    plan: MaterializePlan | undefined,
@@ -538,6 +538,9 @@ export async function assertInlinedJoinsUnique(
     * without it such a check fails closed.
     */
    readCollations?: CollationReader,
+   findsRow: (sql: string) => Promise<boolean> = async (sql) =>
+      // One row answers: any row is a repeated key.
+      (await connection.runSQL(sql, { rowLimit: 1 })).rows.length > 0,
 ): Promise<void> {
    await assertKeyTypes(plan?.sourceName ?? "", plan?.keyTypeProbe, connection);
    for (const check of plan?.uniquenessChecks ?? []) {
@@ -586,15 +589,14 @@ export async function assertInlinedJoinsUnique(
          });
          continue;
       }
-      let result;
+      let found: boolean;
       try {
-         // One row answers: any row is a repeated key.
-         result = await connection.runSQL(sql, { rowLimit: 1 });
+         found = await findsRow(sql);
       } catch (err) {
          recordKeyCheck("inline_join", "not_run");
          throw err;
       }
-      if (result.rows.length > 0) {
+      if (found) {
          recordKeyCheck("inline_join", "not_unique");
          throw new InlinedJoinNotUniqueError(
             plan?.sourceName ?? "",
@@ -709,7 +711,7 @@ export async function runGrainJoinKeyCheck(
 export function uncontestedAutoRun<
    R extends {
       status: string;
-      metadata?: Record<string, unknown> | null;
+      mode?: string | null;
       createdAt?: Date | string | null;
       startedAt?: Date | string | null;
       completedAt?: Date | string | null;
@@ -722,10 +724,7 @@ export function uncontestedAutoRun<
    const previous = runs.reduce((a, b) =>
       at(b.createdAt) > at(a.createdAt) ? b : a,
    );
-   if (
-      previous.status !== "MANIFEST_FILE_READY" ||
-      previous.metadata?.mode !== "auto"
-   ) {
+   if (previous.status !== "MANIFEST_FILE_READY" || previous.mode !== "auto") {
       return undefined;
    }
    const began = at(previous.startedAt ?? previous.createdAt);

@@ -99,6 +99,19 @@ const TYPES: ExoticType[] = [
       ],
    },
    {
+      // A zoned timestamp in a struct: declared as a record holding a
+      // `timestamptz`, as live types it.
+      label: "STRUCT with a TIMESTAMPTZ",
+      value: (i) =>
+         i === 2
+            ? "NULL::STRUCT(t TIMESTAMPTZ, s VARCHAR)"
+            : `{'t': TIMESTAMPTZ '2024-0${i}-02 03:04:05+00', 's': 'v${i}'}`,
+      declared: true,
+      reads: [
+         "run: s -> { timezone: 'America/Los_Angeles'; group_by: d is x.t.day; aggregate: n is count(); order_by: d }",
+      ],
+   },
+   {
       // Integers past 2^53 in a list, or in a struct: live (DuckDB) keeps
       // every digit and a declared `number` would round them, and no cast
       // reads a nested value exactly, so each is left out.
@@ -195,7 +208,7 @@ function seed(t: ExoticType): string[] {
 const MODEL = `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist
+#(materialize)
 source: s is base -> { select: * }
 `;
 
@@ -205,6 +218,7 @@ for (const t of TYPES) {
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": MODEL },
+            materialize: true,
             seedSql: seed(t),
          });
       });
@@ -287,6 +301,7 @@ describe("R4: a stored list or struct whose field live types as sql native is le
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
+         materialize: true,
          seedSql: seed(blob),
       });
       for (const b of fixture.bindings) {
@@ -331,6 +346,7 @@ describe("R4: a stored struct holding a field live types as sql native is left o
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },
+         materialize: true,
          seedSql: seed({
             label: "STRUCT holding a BLOB",
             value: (i) => `{'a': ${i}, 'b': '\\x0${i}'::BLOB}`,
@@ -370,7 +386,7 @@ describe("R4: a stored struct holding a field live types as sql native is left o
 });
 
 /**
- * The same rules for a `#(materialize)` table, whose served copy
+ * The same rules for a table-rooted `#(materialize)` source, whose served copy
  * declares the plan's columns: a UUID live types as `sql native` is left out
  * per query, and a zoned timestamp is declared `timestamptz`, as live types
  * it.
@@ -497,6 +513,44 @@ source: s is duckdb.table('ex') extend {
    },
 );
 
+describe("R4: a stored table whose only column is a TIMESTAMPTZ[] serves it", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: {
+            "m.malloy": `##! experimental { persistence }
+source: base is duckdb.table('ex')
+
+#(materialize)
+source: s is base -> { select: x }
+`,
+         },
+         seedSql: seed(
+            TYPES.find((t) => t.label === "TIMESTAMPTZ[]") as ExoticType,
+         ),
+         materialize: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   itLeavesNoServedCopyProblem(() => fixture);
+
+   it.each([
+      "run: s -> { select: x }",
+      "run: s -> { timezone: 'America/Los_Angeles'; group_by: d is x.each.day; order_by: d }",
+   ])("serves, equal to live: %s", async (malloy) => {
+      const run = await fixture.run({ name: malloy, malloy });
+      expect(run.live.length).toBeGreaterThan(0);
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(comparableFields(run.servedFields)).toEqual(
+         comparableFields(run.liveFields),
+      );
+      expect(run.servedVia).toBe("served_copy");
+   });
+});
+
 describe("R4: a stored table whose every column is left out builds, and its source answers live", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
@@ -505,13 +559,14 @@ describe("R4: a stored table whose every column is left out builds, and its sour
             "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist
+#(materialize)
 source: s is base -> { select: x }
 `,
          },
          seedSql: [
             "CREATE TABLE ex AS SELECT * FROM (VALUES (1, MAP {'k': 1}), (2, MAP {'k': 2})) AS t(id, x)",
          ],
+         materialize: true,
       });
    });
    afterAll(async () => {

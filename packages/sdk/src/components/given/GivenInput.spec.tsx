@@ -177,6 +177,67 @@ describe("GivenInput: helper text", () => {
       expect(screen.queryByText("doc) Sales region")).toBeNull();
    });
 
+   it("prefers a #(doc) note to the older description spellings", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "region",
+               type: "string",
+               description: "From the tag",
+               annotations: [
+                  '#(description="From the old note")',
+                  "#(doc) From the doc note",
+                  '# description="From the tag"',
+               ],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.getByText("From the doc note")).toBeDefined();
+      expect(screen.queryByText("From the tag")).toBeNull();
+      expect(screen.queryByText("From the old note")).toBeNull();
+   });
+
+   it("prefers the `# description=` tag to the older #(description=) note", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "region",
+               type: "string",
+               description: "From the tag",
+               annotations: [
+                  '#(description="From the old note")',
+                  '# description="From the tag"',
+               ],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.getByText("From the tag")).toBeDefined();
+      expect(screen.queryByText("From the old note")).toBeNull();
+   });
+
+   it("shows no other note as helper text", () => {
+      render(
+         <GivenInput
+            given={{
+               name: "region",
+               type: "string",
+               annotations: ["#(secure)", "#(classification) pii"],
+            }}
+            value={undefined}
+            onChange={() => {}}
+         />,
+      );
+
+      expect(screen.queryByText("secure")).toBeNull();
+      expect(screen.queryByText(/classification/)).toBeNull();
+   });
+
    it("shows an explicit empty-string default as (empty), not as no default", () => {
       render(
          <GivenInput

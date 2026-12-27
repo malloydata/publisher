@@ -16,10 +16,10 @@ import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
 import { declaringFileOf } from "../../src/service/governance/query_governor";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { testFileURL } from "../../src/test_helpers/test_file_url";
 

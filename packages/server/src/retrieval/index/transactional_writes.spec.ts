@@ -7,34 +7,15 @@
  * turn (failNthWrite), so a statement added later is covered too.
  */
 
-import {
-   afterEach,
-   beforeAll,
-   beforeEach,
-   describe,
-   expect,
-   it,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { initializeSchema } from "../../storage/duckdb/schema";
-import {
-   compileFcjFixture,
-   FCJ_PAYMENTS_FILES,
-} from "../../test_helpers/fcj_fixture";
 import { failNthWrite } from "../../test_helpers/write_failure";
-import type { Catalog } from "../model/catalog";
-import { deleteEngineRows, ENGINE_TABLES, saveCatalog } from "./catalog_store";
+import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
 import { deleteEnvironmentEmbeddings, deletePackageEmbeddings } from "./purge";
-
-let catalog: Catalog;
-let payments: Catalog;
-beforeAll(async () => {
-   ({ catalog } = await compileFcjFixture());
-   ({ catalog: payments } = await compileFcjFixture(FCJ_PAYMENTS_FILES, {}));
-});
 
 let dir: string;
 let db: DuckDBConnection;
@@ -49,8 +30,6 @@ afterEach(async () => {
    await fs.rm(dir, { recursive: true, force: true });
 });
 
-const textOf = (k: string) => `text of ${k}`;
-
 async function counts(tables: readonly string[]): Promise<number[]> {
    const out: number[] = [];
    for (const table of tables) {
@@ -62,56 +41,58 @@ async function counts(tables: readonly string[]): Promise<number[]> {
    return out;
 }
 
-const PURGED = [
-   ...ENGINE_TABLES,
-   "entity_embeddings",
-   "entity_keyphrases",
-   "source_summaries",
-];
+const PURGED = [...ENGINE_TABLES, "source_summaries"];
+
+/** A value of `dataType` for a seeded row. */
+function sample(dataType: string): unknown {
+   if (dataType.endsWith("[]")) return "[0.5]";
+   switch (dataType) {
+      case "TIMESTAMP":
+      case "TIMESTAMP WITH TIME ZONE":
+         return new Date().toISOString();
+      case "BOOLEAN":
+         return false;
+      case "INTEGER":
+      case "BIGINT":
+      case "DOUBLE":
+      case "FLOAT":
+         return 1;
+      case "JSON":
+         return "[]";
+      default:
+         return "v";
+   }
+}
 
 /** One row in every table a delete owes, for package `pkg` of `env`. */
 async function seedEveryTable(env: string, pkg: string): Promise<void> {
-   await saveCatalog(db, env, pkg, catalog, textOf);
-   const now = new Date().toISOString();
-   await db.run(
-      `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
-       VALUES (?, ?, 'k', 'a warehouse value', 'a warehouse value', 1, 'index', ?)`,
-      [env, pkg, now],
-   );
+   for (const table of PURGED) {
+      const cols = await db.all<{ column_name: string; data_type: string }>(
+         `SELECT column_name, data_type FROM duckdb_columns()
+          WHERE table_name = ? AND database_name = current_database()
+          ORDER BY column_index`,
+         [table],
+      );
+      const params = cols.map((c) =>
+         c.column_name === "environment_name"
+            ? env
+            : c.column_name === "package_name"
+              ? pkg
+              : sample(c.data_type),
+      );
+      await db.run(
+         `INSERT INTO "${table}" (${cols.map((c) => `"${c.column_name}"`).join(", ")})
+          VALUES (${cols.map((c) => (c.data_type.endsWith("[]") ? `?::${c.data_type}` : "?")).join(", ")})`,
+         params,
+      );
+   }
 }
-
-describe("saveCatalog", () => {
-   it("a failure at any write leaves the catalog the package had", async () => {
-      await saveCatalog(db, "env", "fixture", catalog, textOf);
-      const before = await counts(["catalog_nodes", "catalog_edges"]);
-      expect(before[0]).toBeGreaterThan(0);
-
-      // The number of writes one save issues.
-      const probe = failNthWrite(db, Number.MAX_SAFE_INTEGER);
-      await saveCatalog(db, "env", "fixture", payments, textOf);
-      const writes = probe.statements();
-      probe.restore();
-      expect(writes).toBeGreaterThanOrEqual(4);
-
-      for (let nth = 1; nth <= writes; nth++) {
-         await saveCatalog(db, "env", "fixture", catalog, textOf);
-         const failing = failNthWrite(db, nth);
-         await expect(
-            saveCatalog(db, "env", "fixture", payments, textOf),
-         ).rejects.toThrow(`injected failure at write ${nth}`);
-         failing.restore();
-         expect(await counts(["catalog_nodes", "catalog_edges"])).toEqual(
-            before,
-         );
-      }
-   });
-});
 
 describe("deleteEngineRows", () => {
    it("a failure at any table's delete removes none of the package's rows", async () => {
       await seedEveryTable("env", "pkg");
       const before = await counts(ENGINE_TABLES);
-      expect(before.filter((n) => n > 0).length).toBeGreaterThanOrEqual(3);
+      expect(before).toEqual(ENGINE_TABLES.map(() => 1));
 
       for (let nth = 1; nth <= ENGINE_TABLES.length; nth++) {
          const failing = failNthWrite(db, nth);
@@ -142,12 +123,12 @@ describe("the purge a delete owes", () => {
       }
       await deletePackageEmbeddings(db, "env", "pkg");
       const [values] = await db.all<{ n: number }>(
-         "SELECT CAST(count(*) AS INTEGER) AS n FROM dimension_values WHERE package_name = 'pkg'",
+         "SELECT CAST(count(*) AS INTEGER) AS n FROM dimension_value_reads WHERE package_name = 'pkg'",
       );
       expect(values.n).toBe(0);
       // The other package's rows stay.
       const [other] = await db.all<{ n: number }>(
-         "SELECT CAST(count(*) AS INTEGER) AS n FROM dimension_values WHERE package_name = 'other'",
+         "SELECT CAST(count(*) AS INTEGER) AS n FROM dimension_value_reads WHERE package_name = 'other'",
       );
       expect(other.n).toBe(1);
    });
@@ -163,5 +144,24 @@ describe("the purge a delete owes", () => {
          failing.restore();
          expect(await counts(PURGED)).toEqual(before);
       }
+   });
+});
+
+describe("the retired copies a 0.28.x rollback writes", () => {
+   it("a package delete clears them while they exist, and skips them once dropped", async () => {
+      await db.run(
+         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
+          VALUES ('env', 'pkg', 'k', 'a warehouse value', 'a warehouse value', 1, 'data', now())`,
+      );
+      await deletePackageEmbeddings(db, "env", "pkg");
+      expect(await counts(["dimension_values"])).toEqual([0]);
+      for (const table of [
+         "catalog_nodes",
+         "catalog_edges",
+         "dimension_values",
+      ]) {
+         await db.run(`DROP TABLE ${table}`);
+      }
+      await deletePackageEmbeddings(db, "env", "pkg");
    });
 });

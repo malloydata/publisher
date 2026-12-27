@@ -76,9 +76,11 @@ export default defineConfig({
               cwd: "../../",
               // Every package is an immutable published version, except in
               // the environments the authoring specs write into, which are
-              // mounted in place.
+              // mounted in place. An author's server, so the Console may read
+              // the files a package hides there.
               env: {
                  PUBLISHER_WATCH_ENVIRONMENTS: AUTHORING_ENVS.join(","),
+                 PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
               },
               url: `${BASE_URL}/api/v0/status`,
               reuseExistingServer: true,

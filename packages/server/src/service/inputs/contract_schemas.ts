@@ -4,9 +4,8 @@
 /**
  * The contract-backed connection's answers (docs/inputs.md, §8): a served
  * version compiles a table or `.sql()` read its stored contract holds
- * against the schema captured for it, under enforce. In observe mode a load
- * compiles live, exactly as before contracts, and the stored schema is only
- * compared against (the package-load worker). Malloy fetches every
+ * against the schema captured for it, whether or not drift refuses
+ * (`refuseOnDrift`). Malloy fetches every
  * table schema through `fetchSchemaForTables` and every `.sql()` output
  * through `fetchSchemaForSQLStruct`; the package-load worker's connection
  * answers both from here, so the version compiles as it did when the
@@ -24,15 +23,47 @@
 
 import { getDialect } from "@malloydata/malloy";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
-import { inputKey } from "../governance/ir/column_reads";
+import { extractTargetTableOf } from "../extracts/extract_scan";
+import { inputKey } from "../model/ir/column_reads";
+import {
+   destinationTablePath,
+   type DestinationMove,
+} from "../materialization/domain/destination_table_path";
 import type { VersionContract } from "./contract";
 import { schemaRefusal } from "./schema_shape";
 
+/** What says where a connection reads the table a compile asks it for. */
+export interface ConnectionReads {
+   name: string;
+   connectionType?: string;
+   /** How it moves an ordinary table to its storage destination, when it does. */
+   movesTo?: DestinationMove;
+   /**
+    * The path it answers each of its package's extract targets at, by target
+    * (`extractTargetTableOf`), both lower case.
+    */
+   extractAddresses: ReadonlyMap<string, string>;
+}
+
+/** Where the contract holds the table a compile asked for. */
+interface HeldTable {
+   handle: string;
+   /** It is an extract's target, whose state is the extract binder's. */
+   extractTarget?: true;
+}
+
 export class ContractSchemas {
    private readonly tables = new Map<string, unknown>();
+   /** The handles held for a path another than the handle, by the path asked. */
+   private readonly readElsewhere = new Map<string, string[]>();
    private readonly sql = new Map<string, unknown>();
+   /** The connections of the inputs the contract could not store. */
+   private readonly incomplete: ReadonlySet<string>;
 
    constructor(contract: VersionContract) {
+      this.incomplete = new Set(
+         contract.unstorable?.map((u) => u.connectionName),
+      );
       for (const input of contract.inputs) {
          if (input.schema === undefined) continue;
          if (input.kind === "table") {
@@ -40,6 +71,22 @@ export class ContractSchemas {
                inputKey(input.connectionName, input.handle),
                input.schema,
             );
+            const name = (input.schema as { name?: unknown } | null)?.name;
+            const prefix = `${input.connectionName}:`;
+            if (
+               typeof name === "string" &&
+               name.startsWith(prefix) &&
+               name !== prefix + input.handle
+            ) {
+               const asked = inputKey(
+                  input.connectionName,
+                  name.slice(prefix.length),
+               );
+               this.readElsewhere.set(asked, [
+                  ...(this.readElsewhere.get(asked) ?? []),
+                  input.handle,
+               ]);
+            }
          } else if (input.kind === "sql" && input.selectStr !== undefined) {
             this.sql.set(
                inputKey(input.connectionName, input.selectStr),
@@ -49,9 +96,49 @@ export class ContractSchemas {
       }
    }
 
+   /** Whether an input of `connectionName` was left out because a contract cannot store it. */
+   leavesOutOn(connectionName: string): boolean {
+      return this.incomplete.has(connectionName);
+   }
+
    /** Whether the contract holds table `tablePath` on `connectionName`. */
    holdsTable(connectionName: string, tablePath: string): boolean {
       return this.tables.has(inputKey(connectionName, tablePath));
+   }
+
+   /**
+    * Where the contract holds the compile's read of `path` on connection
+    * `on`: at `path` itself, or at the path the connection reads `path` at,
+    * derived from the connection, never from the contract alone. An extract's
+    * target is held at that extract's own address and nowhere else, so a
+    * contract that names another table for it leaves the read to the extract
+    * binder. Any other table: on a connection with a storage destination,
+    * where it moves the table to (`destinationTablePath`); on any other
+    * DuckLake connection, under its own catalog (`<connection>.<path>`). Only
+    * when the contract holds the table there as read for `path` (named, as
+    * Malloy names every table read, `<connection>:<path>`). Undefined when it
+    * does not hold the read.
+    */
+   heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
+      const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];
+      const target = extractTargetTableOf(on.name, path);
+      const address =
+         target === undefined ? undefined : on.extractAddresses.get(target);
+      if (address !== undefined) {
+         const handle = held.find((h) => h.toLowerCase() === address);
+         return handle === undefined
+            ? undefined
+            : { handle, extractTarget: true };
+      }
+      if (this.holdsTable(on.name, path)) return { handle: path };
+      const readAt = on.movesTo
+         ? destinationTablePath(path, on.movesTo)
+         : on.connectionType === "ducklake"
+           ? `${on.name}.${path}`
+           : undefined;
+      return readAt !== undefined && held.includes(readAt)
+         ? { handle: readAt }
+         : undefined;
    }
 
    /** Whether the contract holds the `.sql()` read of `selectStr` on `connectionName`. */
@@ -63,20 +150,23 @@ export class ContractSchemas {
     * The contract's answer for table `tablePath` (the path the compile asks
     * for, canonical), on `connectionName` in `dialectName`: its captured
     * schema, or why it may not answer. Undefined when the contract does not
-    * hold the table.
+    * hold the table. `handle` is the path the connection reads `tablePath`
+    * at, when that is another ({@link heldTable}).
     */
    answerTable(
       connectionName: string,
       dialectName: string,
       tablePath: string,
+      handle: string = tablePath,
    ): { schema: TableSourceDef } | { refused: string } | undefined {
-      const schema = this.tables.get(inputKey(connectionName, tablePath));
+      const schema = this.tables.get(inputKey(connectionName, handle));
       if (schema === undefined) return undefined;
       const refused = refusedAnswer(schema, {
          type: "table",
          connectionName,
          dialectName,
          tablePath,
+         ...(handle !== tablePath ? { readAt: handle } : {}),
       });
       // A copy: the compile may annotate the object it is answered.
       return refused
@@ -122,6 +212,8 @@ function refusedAnswer(
       connectionName: string;
       dialectName: string;
       tablePath?: string;
+      /** The path the connection reads `tablePath` at, when another. */
+      readAt?: string;
       selectStr?: string;
    },
 ): string | undefined {
@@ -129,6 +221,7 @@ function refusedAnswer(
       type?: unknown;
       connection?: unknown;
       dialect?: unknown;
+      name?: unknown;
       tablePath?: unknown;
       selectStr?: unknown;
       fields?: unknown;
@@ -143,10 +236,17 @@ function refusedAnswer(
       return refuse(`it names another dialect`);
    }
    if (asked.tablePath !== undefined) {
-      if (s.tablePath !== asked.tablePath) {
+      const readAt = asked.readAt ?? asked.tablePath;
+      if (s.tablePath !== readAt) {
          return refuse(
             `it answers table ${JSON.stringify(asked.tablePath)} with ${JSON.stringify(s.tablePath)}, which is not the table asked for`,
          );
+      }
+      if (
+         asked.readAt !== undefined &&
+         s.name !== `${asked.connectionName}:${asked.tablePath}`
+      ) {
+         return refuse(`it is not named for the table asked for`);
       }
       let dialect;
       try {

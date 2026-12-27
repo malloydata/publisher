@@ -5,14 +5,8 @@ import { describe, expect, it } from "bun:test";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import { openTempDb } from "../../test_helpers/fcj_fixture";
-import type { Catalog } from "../model/catalog";
-import { saveCatalog } from "./catalog_store";
-import {
-   saveReads,
-   saveValues,
-   type IndexedValue,
-   type StoredRead,
-} from "./values_index";
+import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
+import { saveReads, type StoredRead } from "./values_index";
 
 const ENV = "env";
 const PKG = "pkg";
@@ -48,39 +42,75 @@ function spied(db: DuckDBConnection, failOn?: RegExp) {
    return { db: spy, writes };
 }
 
-type Node = { key: string; text: string; kind?: string };
-
-function catalogOf(
-   nodes: Node[],
-   edges: Array<[string, string]> = [],
-): [Catalog, (k: string) => string] {
-   const catalog = {
-      nodes: new Map(
-         nodes.map((n) => [
-            n.key,
-            {
-               key: n.key,
-               id: `id:${n.key}`,
-               kind: n.kind ?? "dimension",
-               sourceKey: "s@m.malloy",
-               name: n.key,
-               modelPaths: ["m.malloy"],
-            },
-         ]),
-      ),
-      edges: edges.map(([from, to]) => ({ kind: "of", from, to })),
-   } as unknown as Catalog;
-   const text = new Map(nodes.map((n) => [n.key, n.text]));
-   return [catalog, (k) => text.get(k) ?? ""];
-}
-
 const dump = (db: DuckDBConnection, sql: string) =>
    db.all<Record<string, unknown>>(sql);
 
+/**
+ * Two tables of the shapes the diff serves: one keyed, with a value column
+ * and a stamp, and one whose columns are all key (an edge list). Test-only,
+ * so the diff is checked apart from any table a release writes.
+ */
+async function createTestTables(db: DuckDBConnection): Promise<void> {
+   await createCatalogTables(db);
+   await db.run(`CREATE TABLE t_nodes (
+      environment_name VARCHAR NOT NULL,
+      package_name VARCHAR NOT NULL,
+      node_key VARCHAR NOT NULL,
+      text VARCHAR,
+      count BIGINT,
+      updated_at TIMESTAMP
+   )`);
+   await db.run(`CREATE TABLE t_edges (
+      environment_name VARCHAR NOT NULL,
+      package_name VARCHAR NOT NULL,
+      from_key VARCHAR NOT NULL,
+      to_key VARCHAR NOT NULL
+   )`);
+}
+
+const NODE_SPEC: RowDiffSpec = {
+   table: "t_nodes",
+   keyColumns: ["node_key"],
+   valueColumns: [{ name: "text" }, { name: "count" }],
+   stampColumns: ["updated_at"],
+};
+
+const EDGE_SPEC: RowDiffSpec = {
+   table: "t_edges",
+   keyColumns: ["from_key", "to_key"],
+   valueColumns: [],
+};
+
+type Node = [key: string, text: string, count?: number];
+
+/** Make both test tables equal `nodes` and `edges`, in one transaction. */
+async function save(
+   db: DuckDBConnection,
+   nodes: Node[],
+   edges: Array<[string, string]> = [],
+): Promise<void> {
+   const nodeRows: DesiredRow[] = nodes.map(([key, text, count]) => ({
+      key: [key],
+      params: [text, count ?? 1],
+   }));
+   const edgeRows: DesiredRow[] = edges.map((e) => ({ key: e, params: [] }));
+   const now = new Date().toISOString();
+   await db.transaction(async (tx) => {
+      await writeRowDiff(
+         tx,
+         { ...NODE_SPEC, stampParams: [now] },
+         ENV,
+         PKG,
+         nodeRows,
+      );
+      await writeRowDiff(tx, EDGE_SPEC, ENV, PKG, edgeRows);
+   });
+}
+
 const BASE_NODES: Node[] = [
-   { key: "a", text: "alpha" },
-   { key: "b", text: "beta" },
-   { key: "c", text: "gamma" },
+   ["a", "alpha"],
+   ["b", "beta"],
+   ["c", "gamma"],
 ];
 const BASE_EDGES: Array<[string, string]> = [
    ["a", "b"],
@@ -95,22 +125,21 @@ async function seedEmbedding(db: DuckDBConnection, table: string, key: string) {
    );
 }
 
-describe("catalog rows are written as a diff", () => {
+describe("rows are written as a diff", () => {
    it("writes no row when nothing changed, and leaves the embeddings alone", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { db, close } = await openTempDb(createTestTables);
       try {
-         const [catalog, textOf] = catalogOf(BASE_NODES, BASE_EDGES);
-         await saveCatalog(db, ENV, PKG, catalog, textOf);
+         await save(db, BASE_NODES, BASE_EDGES);
          await seedEmbedding(db, "catalog_embeddings", "a");
          const before = await dump(
             db,
-            "SELECT * FROM catalog_nodes ORDER BY node_key",
+            "SELECT * FROM t_nodes ORDER BY node_key",
          );
          const s = spied(db);
-         await saveCatalog(s.db, ENV, PKG, catalog, textOf);
+         await save(s.db, BASE_NODES, BASE_EDGES);
          expect(s.writes).toEqual([]);
          expect(
-            await dump(db, "SELECT * FROM catalog_nodes ORDER BY node_key"),
+            await dump(db, "SELECT * FROM t_nodes ORDER BY node_key"),
          ).toEqual(before);
          expect(
             await dump(db, "SELECT node_key FROM catalog_embeddings"),
@@ -120,47 +149,43 @@ describe("catalog rows are written as a diff", () => {
       }
    });
 
-   it("touches only the node that changed, the one added and the one removed", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+   it("touches only the row that changed, the one added and the one removed", async () => {
+      const { db, close } = await openTempDb(createTestTables);
       try {
-         await saveCatalog(db, ENV, PKG, ...catalogOf(BASE_NODES, BASE_EDGES));
+         await save(db, BASE_NODES, BASE_EDGES);
          const before = new Map(
             (
                await dump(
                   db,
-                  "SELECT node_key, CAST(updated_at AS VARCHAR) AS at FROM catalog_nodes",
+                  "SELECT node_key, CAST(updated_at AS VARCHAR) AS at FROM t_nodes",
                )
             ).map((r) => [r.node_key, r.at]),
          );
          await new Promise((r) => setTimeout(r, 5));
          const s = spied(db);
-         await saveCatalog(
+         await save(
             s.db,
-            ENV,
-            PKG,
-            ...catalogOf(
-               [
-                  { key: "a", text: "alpha" },
-                  { key: "b", text: "beta, edited" },
-                  { key: "d", text: "delta" },
-               ],
-               [
-                  ["a", "b"],
-                  ["b", "d"],
-               ],
-            ),
+            [
+               ["a", "alpha"],
+               ["b", "beta, edited"],
+               ["d", "delta"],
+            ],
+            [
+               ["a", "b"],
+               ["b", "d"],
+            ],
          );
          expect(s.writes.sort()).toEqual([
-            "DELETE FROM catalog_edges",
-            "DELETE FROM catalog_nodes",
-            "INSERT INTO catalog_edges",
-            "INSERT INTO catalog_nodes",
+            "DELETE FROM t_edges",
+            "DELETE FROM t_nodes",
+            "INSERT INTO t_edges",
+            "INSERT INTO t_nodes",
          ]);
          const after = await dump(
             db,
-            "SELECT node_key, derived_text, CAST(updated_at AS VARCHAR) AS at FROM catalog_nodes ORDER BY node_key",
+            "SELECT node_key, text, CAST(updated_at AS VARCHAR) AS at FROM t_nodes ORDER BY node_key",
          );
-         expect(after.map((r) => [r.node_key, r.derived_text])).toEqual([
+         expect(after.map((r) => [r.node_key, r.text])).toEqual([
             ["a", "alpha"],
             ["b", "beta, edited"],
             ["d", "delta"],
@@ -170,7 +195,7 @@ describe("catalog rows are written as a diff", () => {
          expect(
             await dump(
                db,
-               "SELECT from_key, to_key FROM catalog_edges ORDER BY from_key",
+               "SELECT from_key, to_key FROM t_edges ORDER BY from_key",
             ),
          ).toEqual([
             { from_key: "a", to_key: "b" },
@@ -181,158 +206,66 @@ describe("catalog rows are written as a diff", () => {
       }
    });
 
-   it("leaves the previous rows when the write fails part-way", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+   it("leaves the previous rows of every table when the write fails part-way", async () => {
+      const { db, close } = await openTempDb(createTestTables);
       try {
-         await saveCatalog(db, ENV, PKG, ...catalogOf(BASE_NODES, BASE_EDGES));
+         await save(db, BASE_NODES, BASE_EDGES);
          const nodes = await dump(
             db,
-            "SELECT * FROM catalog_nodes ORDER BY node_key",
+            "SELECT * FROM t_nodes ORDER BY node_key",
          );
          const edges = await dump(
             db,
-            "SELECT * FROM catalog_edges ORDER BY from_key",
+            "SELECT * FROM t_edges ORDER BY from_key",
          );
-         const s = spied(db, /INSERT INTO catalog_edges/);
+         const s = spied(db, /INSERT INTO t_edges/);
          await expect(
-            saveCatalog(
-               s.db,
-               ENV,
-               PKG,
-               ...catalogOf([{ key: "z", text: "zeta" }], [["z", "z"]]),
-            ),
+            save(s.db, [["z", "zeta"]], [["z", "z"]]),
          ).rejects.toThrow("injected failure");
          expect(
-            await dump(db, "SELECT * FROM catalog_nodes ORDER BY node_key"),
+            await dump(db, "SELECT * FROM t_nodes ORDER BY node_key"),
          ).toEqual(nodes);
          expect(
-            await dump(db, "SELECT * FROM catalog_edges ORDER BY from_key"),
+            await dump(db, "SELECT * FROM t_edges ORDER BY from_key"),
          ).toEqual(edges);
-      } finally {
-         await close();
-      }
-   });
-});
-
-const val = (
-   dimension: string,
-   value: string,
-   count: number,
-   origin: "data" | "doc" = "data",
-): IndexedValue => ({
-   dimension,
-   value,
-   normalized: value.toLowerCase(),
-   count,
-   origin,
-});
-
-const BASE_VALUES = [
-   val("d1", "Red", 5),
-   val("d1", "Blue", 3),
-   val("d2", "Oslo", 1),
-];
-
-describe("dimension values are written as a diff", () => {
-   it("writes no row when nothing changed, and leaves the embeddings alone", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
-      try {
-         await saveValues(db, ENV, PKG, BASE_VALUES);
-         await seedEmbedding(db, "value_embeddings", "Red");
-         const s = spied(db);
-         await saveValues(s.db, ENV, PKG, BASE_VALUES);
-         expect(s.writes).toEqual([]);
-         expect(
-            await dump(db, "SELECT node_key FROM value_embeddings"),
-         ).toEqual([{ node_key: "Red" }]);
       } finally {
          await close();
       }
    });
 
    it("stores a value cut through a surrogate pair, with U+FFFD for the lone half, rather than failing the write", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { db, close } = await openTempDb(createTestTables);
       try {
          const cut = "Caf\u00e9 \ud83d"; // the first half of an emoji
-         await saveValues(db, ENV, PKG, [
-            val("d1", cut, 1),
-            val("d1", "ok", 1),
+         await save(db, [
+            ["k1", cut],
+            ["k2", "ok"],
          ]);
          expect(
-            await dump(db, "SELECT value FROM dimension_values ORDER BY value"),
-         ).toEqual([{ value: "Caf\u00e9 \ufffd" }, { value: "ok" }]);
+            await dump(db, "SELECT text FROM t_nodes ORDER BY node_key"),
+         ).toEqual([{ text: "Caf\u00e9 \ufffd" }, { text: "ok" }]);
       } finally {
          await close();
       }
    });
 
-   it("touches exactly the value that changed, the one added and the one removed", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+   it("rewrites many changed rows in a few batched statements, not one per row", async () => {
+      const { db, close } = await openTempDb(createTestTables);
       try {
-         await saveValues(db, ENV, PKG, BASE_VALUES);
+         const many = (count: number): Node[] =>
+            Array.from({ length: 1000 }, (_, i) => [`v${i}`, "x", count]);
+         await save(db, many(1));
          const s = spied(db);
-         await saveValues(s.db, ENV, PKG, [
-            val("d1", "Red", 9), // count changed
-            val("d1", "Blue", 3), // unchanged
-            val("d2", "Bergen", 2), // added; Oslo removed
-         ]);
-         expect(s.writes.sort()).toEqual([
-            "DELETE FROM dimension_values",
-            "INSERT INTO dimension_values",
-         ]);
-         expect(
-            await dump(
-               db,
-               "SELECT dimension_key, value, CAST(count AS INTEGER) AS count FROM dimension_values ORDER BY dimension_key, value",
-            ),
-         ).toEqual([
-            { dimension_key: "d1", value: "Blue", count: 3 },
-            { dimension_key: "d1", value: "Red", count: 9 },
-            { dimension_key: "d2", value: "Bergen", count: 2 },
-         ]);
-      } finally {
-         await close();
-      }
-   });
-
-   it("rewrites many changed values in a few batched statements, not one per row", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
-      try {
-         const many = (count: number) =>
-            Array.from({ length: 1000 }, (_, i) => val("d1", `v${i}`, count));
-         await saveValues(db, ENV, PKG, many(1));
-         const s = spied(db);
-         // A re-read that changes every row's count.
-         await saveValues(s.db, ENV, PKG, many(2));
-         // 1,000 rows in batches of 200: five deletes and five inserts.
+         // A rebuild that changes every row's count.
+         await save(s.db, many(2));
          expect(s.writes.filter((w) => w.startsWith("UPDATE"))).toEqual([]);
          expect(s.writes.length).toBeLessThanOrEqual(10);
          expect(
             await dump(
                db,
-               "SELECT count(*)::INTEGER AS n, min(count)::INTEGER AS lo, max(count)::INTEGER AS hi FROM dimension_values",
+               "SELECT count(*)::INTEGER AS n, min(count)::INTEGER AS lo, max(count)::INTEGER AS hi FROM t_nodes",
             ),
          ).toEqual([{ n: 1000, lo: 2, hi: 2 }]);
-      } finally {
-         await close();
-      }
-   });
-
-   it("leaves the previous rows when the write fails part-way", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
-      try {
-         await saveValues(db, ENV, PKG, BASE_VALUES);
-         const before = await dump(
-            db,
-            "SELECT * FROM dimension_values ORDER BY value",
-         );
-         const s = spied(db, /INSERT INTO dimension_values/);
-         await expect(
-            saveValues(s.db, ENV, PKG, [val("d9", "New", 1)]),
-         ).rejects.toThrow("injected failure");
-         expect(
-            await dump(db, "SELECT * FROM dimension_values ORDER BY value"),
-         ).toEqual(before);
       } finally {
          await close();
       }
@@ -404,59 +337,41 @@ describe("dimension value reads are written as a diff", () => {
 
 describe("a diff rebuild stores what a full rewrite stores", () => {
    it("ends with the same rows in every table as a write into an empty store", async () => {
-      const staleNodes = catalogOf(
-         [
-            { key: "a", text: "old" },
-            { key: "gone", text: "gone" },
-         ],
-         [["a", "gone"]],
-      );
-      const target = catalogOf(BASE_NODES, BASE_EDGES);
-      const targetValues = [
-         val("d1", "Red", 5),
-         val("d1", "Blue", 3),
-         val("d2", "Oslo", 1),
-      ];
       const targetReads = [read("d1", "k1", 5000), read("d2", "k2", 5000)];
       const rows = async (db: DuckDBConnection) => ({
          nodes: await dump(
             db,
-            "SELECT node_key, entity_id, kind, source_key, name, model_paths, derived_text FROM catalog_nodes ORDER BY node_key",
+            "SELECT node_key, text, count FROM t_nodes ORDER BY node_key",
          ),
          edges: await dump(
             db,
-            "SELECT * FROM catalog_edges ORDER BY kind, from_key, to_key, path",
-         ),
-         values: await dump(
-            db,
-            "SELECT dimension_key, value, normalized, count, origin FROM dimension_values ORDER BY dimension_key, value",
+            "SELECT * FROM t_edges ORDER BY from_key, to_key",
          ),
          reads: await dump(
             db,
             "SELECT dimension_key, givens, read_key, truncated, read_values, epoch_ms(read_at) AS ms FROM dimension_value_reads ORDER BY dimension_key",
          ),
       });
-      const fresh = await openTempDb(createCatalogTables);
-      const stale = await openTempDb(createCatalogTables);
+      const fresh = await openTempDb(createTestTables);
+      const stale = await openTempDb(createTestTables);
       try {
-         for (const [d, nodes, values, reads] of [
-            [fresh.db, target, targetValues, targetReads],
-            [stale.db, target, targetValues, targetReads],
-         ] as const) {
+         for (const d of [fresh.db, stale.db]) {
             if (d === stale.db) {
-               await saveCatalog(d, ENV, PKG, ...staleNodes);
-               await saveValues(d, ENV, PKG, [
-                  val("d1", "Red", 1),
-                  val("old", "Z", 1),
-               ]);
+               await save(
+                  d,
+                  [
+                     ["a", "old"],
+                     ["gone", "gone"],
+                  ],
+                  [["a", "gone"]],
+               );
                await saveReads(d, ENV, PKG, [
                   read("d1", "old", 1),
                   read("old", "o", 1),
                ]);
             }
-            await saveCatalog(d, ENV, PKG, ...nodes);
-            await saveValues(d, ENV, PKG, values);
-            await saveReads(d, ENV, PKG, reads);
+            await save(d, BASE_NODES, BASE_EDGES);
+            await saveReads(d, ENV, PKG, targetReads);
          }
          const expected = await rows(fresh.db);
          expect(expected.nodes).toHaveLength(3);

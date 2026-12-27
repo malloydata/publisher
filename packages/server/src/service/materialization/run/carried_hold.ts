@@ -7,7 +7,7 @@
  * carried or advanced by a delta), and when the run is derived again (one
  * moved, or an advanced one went unread). Pure over its callbacks apart from
  * one log line: the reads, and the drift handler a moved table goes to, are
- * `hold`'s (PackageMaterialization.holdCarriedToContracts).
+ * `hold`'s (BindingLifecycle.holdCarriedToContracts).
  */
 
 import { logger } from "../../../logger";

@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/cbc/cbc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cbc_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "91b786d69efc27908e4e4bb40fdbcda2f82d71ba0eba6e37d5c61b8902b50f5d",
+        "sourceEntityId": "84363728cc1feff1295dceaddb9c676931bd436736b17cd6600fc1c6212ff15f",
         "sourceID": "daily@<hammer>/cbc/cbc.malloy",
         "sql": "sha256:58fad9966cd7e43e"
       }

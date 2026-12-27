@@ -236,7 +236,7 @@ function withReferences(text: string, style: "markdown" | "text"): string {
    });
 }
 
-/** `--port <n>`, or a boolean's switches: `--serving-api-enabled`, `--no-...`. */
+/** `--port <n>`, or a boolean's switches: `--admin-api-enabled`, `--no-...`. */
 function flagSpecs(entry: RegisteredSetting): string[] {
    const flags = namesOf(entry)
       .flags.filter(({ old }) => !old)

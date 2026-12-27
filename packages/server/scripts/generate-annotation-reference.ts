@@ -3,8 +3,8 @@
 
 /**
  * Rewrites the generated part of docs/annotation-reference.md from the route
- * registry (`PUBLISHER_ROUTES`, src/service/annotation_reader.ts).
- * src/service/annotation_reference.spec.ts fails until this has been run
+ * registry (`PUBLISHER_ROUTES`, src/service/core/annotations/annotation_reader.ts).
+ * src/service/core/annotations/annotation_reference.spec.ts fails until this has been run
  * after a registry change.
  */
 import fs from "fs";
@@ -14,7 +14,7 @@ import {
    ANNOTATION_REFERENCE_END,
    ANNOTATION_REFERENCE_START,
    withAnnotationReference,
-} from "../src/service/annotation_reference";
+} from "../src/service/core/annotations/annotation_reference";
 
 const repo = path.resolve(
    path.dirname(fileURLToPath(import.meta.url)),

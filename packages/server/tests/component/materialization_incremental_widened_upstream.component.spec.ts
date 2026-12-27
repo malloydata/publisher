@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental `#@ persist` source whose upstream column is widened after
+ * An incremental `#(materialize)` source whose upstream column is widened after
  * its table was built, its table in a Postgres warehouse.
  *
  * Malloy reads an INTEGER and a BIGINT, a REAL and a DOUBLE PRECISION, all
@@ -26,11 +26,11 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,

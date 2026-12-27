@@ -14,12 +14,12 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
-import { TablePath } from "../../quoting";
+import { TablePath } from "../../core/quoting";
 import {
    capturedOfNative,
    storedColumnsOfOutput,
 } from "../stored_column_types";
-import { outputColumnsOf } from "../../governance/ir/compiled_model";
+import { outputColumnsOf } from "../../model/ir/compiled_model";
 import { capabilitiesOf } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
 

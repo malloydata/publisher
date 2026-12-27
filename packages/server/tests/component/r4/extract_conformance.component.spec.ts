@@ -350,7 +350,7 @@ async function goldenOf(
             ? {
                  refused:
                     /\b(EXTRACT_[A-Z_]+)\b/.exec(o.served.error)?.[1] ??
-                    o.served.error.split("\n")[0].slice(0, 160),
+                    o.served.error.split(/\r?\n/)[0].slice(0, 160),
               }
             : {
                  servedBy: o.served.answer.servedBy,

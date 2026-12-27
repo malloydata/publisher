@@ -5,8 +5,8 @@
 -- ==== source mzn_orders
 -- sourceID: mzn_orders@<hammer>/mzn/mzn.malloy
 -- connection: orders_pg
--- sourceEntityId: 62a03346515f7c1bd0c7749571ae4aac5e2144815737b41cac465a4459e428ec
--- compiler key: 62a03346515f7c1bd0c7749571ae4aac5e2144815737b41cac465a4459e428ec (the sourceEntityId)
+-- sourceEntityId: a60b430f5df854f8a30fdc654a2a099a95f3f952643bebb0ec847bf990df3597
+-- compiler key: 62a03346515f7c1bd0c7749571ae4aac5e2144815737b41cac465a4459e428ec
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",

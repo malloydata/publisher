@@ -1,41 +1,17 @@
 {
  "qid": "feederwatch-birds-by-month-2024",
- "truthQuery": "run: t_observations -> { where: `Year` = 2024 and `Month` <= 4; group_by: name is concat('2024-0', cast(`Month` as string)); aggregate: value is HOW_MANY.sum(); order_by: value desc }",
- "verifyQuery": "run: t_observations -> { group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date; aggregate: n is HOW_MANY.sum() } -> { where: d ? @2024-01 to @2024-05; group_by: m is d.month; aggregate: value is n.sum(); order_by: value desc }",
+ "truthQuery": "run: t_observations -> { where: `Year` = 2024 and `Month` <= 4; group_by: name is concat('2024-0', cast(`Month` as string)); aggregate: value is HOW_MANY.sum(); order_by: value desc; limit: 1 }",
+ "verifyQuery": "run: t_observations -> { group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date; aggregate: n is HOW_MANY.sum() } -> { where: d ? @2024-01 to @2024-05; group_by: m is d.month; aggregate: value is n.sum(); order_by: value desc; limit: 1 }",
  "truthRows": [
   {
    "name": "2024-01",
    "value": 1904084
-  },
-  {
-   "name": "2024-02",
-   "value": 1547200
-  },
-  {
-   "name": "2024-03",
-   "value": 1496673
-  },
-  {
-   "name": "2024-04",
-   "value": 996955
   }
  ],
  "verifyRows": [
   {
    "m": "2024-01-01T00:00:00.000Z",
    "value": 1904084
-  },
-  {
-   "m": "2024-02-01T00:00:00.000Z",
-   "value": 1547200
-  },
-  {
-   "m": "2024-03-01T00:00:00.000Z",
-   "value": 1496673
-  },
-  {
-   "m": "2024-04-01T00:00:00.000Z",
-   "value": 996955
   }
  ],
  "agreement": {
@@ -43,5 +19,240 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T16:53:32Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "4bba9fb5883b55fe",
+  "query": "run: observations -> { where: observation_date ? @2024-01 to @2024-05; group_by: name is substr(cast(observation_date as string), 1, 7); aggregate: value is birds_counted; order_by: value desc; limit: 1 }",
+  "costUsd": 0.24828840000000002,
+  "verdict": "confirmed",
+  "why": "January 2024 has the highest total of valid birds counted, at 1,904,084, ahead of February (1,547,200), March (1,496,673) and April (996,955). No exact duplicate rows, null counts or outsized single counts affect the ranking, and the date filter takes in all four months.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-01 or observation_date is null; group_by: m is observation_date.month; aggregate: n is count(), birds_counted, checklist_count, birds_per_checklist, dmin is min(observation_date), dmax is max(observation_date), nulls is count() {where: bird_count is null}, mx is max(bird_count); order_by: m }",
+    "shows": "The four monthly totals put January first by about 357,000 birds. January, February and March run to their last day and April to the 29th, there are no null counts or null dates, and January also leads on checklists and birds per checklist.",
+    "rows": [
+     {
+      "m": "2023-11-01T00:00:00.000Z",
+      "n": 400865,
+      "birds_counted": 1264879,
+      "checklist_count": 41773,
+      "birds_per_checklist": 30.27982189452517,
+      "dmin": "2023-11-01T00:00:00.000Z",
+      "dmax": "2023-11-30T00:00:00.000Z",
+      "nulls": 0,
+      "mx": 1000
+     },
+     {
+      "m": "2023-12-01T00:00:00.000Z",
+      "n": 432578,
+      "birds_counted": 1529507,
+      "checklist_count": 43292,
+      "birds_per_checklist": 35.33001478333179,
+      "dmin": "2023-12-01T00:00:00.000Z",
+      "dmax": "2023-12-31T00:00:00.000Z",
+      "nulls": 0,
+      "mx": 400
+     },
+     {
+      "m": "2024-01-01T00:00:00.000Z",
+      "n": 479695,
+      "birds_counted": 1904084,
+      "checklist_count": 43911,
+      "birds_per_checklist": 43.36234656464212,
+      "dmin": "2024-01-01T00:00:00.000Z",
+      "dmax": "2024-01-31T00:00:00.000Z",
+      "nulls": 0,
+      "mx": 500
+     },
+     {
+      "m": "2024-02-01T00:00:00.000Z",
+      "n": 427262,
+      "birds_counted": 1547200,
+      "checklist_count": 38521,
+      "birds_per_checklist": 40.1651047480595,
+      "dmin": "2024-02-01T00:00:00.000Z",
+      "dmax": "2024-02-29T00:00:00.000Z",
+      "nulls": 0,
+      "mx": 500
+     },
+     {
+      "m": "2024-03-01T00:00:00.000Z",
+      "n": 458124,
+      "birds_counted": 1496673,
+      "checklist_count": 37658,
+      "birds_per_checklist": 39.743826013064954,
+      "dmin": "2024-03-01T00:00:00.000Z",
+      "dmax": "2024-03-31T00:00:00.000Z",
+      "nulls": 0,
+      "mx": 450
+     },
+     {
+      "m": "2024-04-01T00:00:00.000Z",
+      "n": 367842,
+      "birds_counted": 996955,
+      "checklist_count": 28595,
+      "birds_per_checklist": 34.86466165413534,
+      "dmin": "2024-04-01T00:00:00.000Z",
+      "dmax": "2024-04-29T00:00:00.000Z",
+      "nulls": 0,
+      "mx": 175
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date ? @2024-01 to @2024-05; group_by: checklist_id, species_code, m is observation_date.month, bird_count; aggregate: c is count() } -> { group_by: m; aggregate: g is count(), extra is sum(c - 1), dup_birds is sum((c-1)*bird_count), dedup is sum(bird_count); order_by: m }",
+    "shows": "No checklist, species and count combination repeats in any of the four months, so neither exact duplicate rows nor the joins inflate the totals, and the sum over the distinct combinations gives the same 1,904,084 for January.",
+    "rows": [
+     {
+      "m": "2024-01-01T00:00:00.000Z",
+      "g": 479695,
+      "extra": 0,
+      "dup_birds": 0,
+      "dedup": 1904084
+     },
+     {
+      "m": "2024-02-01T00:00:00.000Z",
+      "g": 427262,
+      "extra": 0,
+      "dup_birds": 0,
+      "dedup": 1547200
+     },
+     {
+      "m": "2024-03-01T00:00:00.000Z",
+      "g": 458124,
+      "extra": 0,
+      "dup_birds": 0,
+      "dedup": 1496673
+     },
+     {
+      "m": "2024-04-01T00:00:00.000Z",
+      "g": 367842,
+      "extra": 0,
+      "dup_birds": 0,
+      "dedup": 996955
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date ? @2024-01 to @2024-05; group_by: bird_count, m is observation_date.month, species_code, checklist_id; aggregate: n is count(); order_by: bird_count desc, checklist_id, species_code; limit: 15 }",
+    "shows": "The largest single counts are 500 birds and are spread over several months, so no outlier explains January's lead.",
+    "rows": [
+     {
+      "bird_count": 500,
+      "m": "2024-01-01T00:00:00.000Z",
+      "species_code": "eursta",
+      "checklist_id": "S158435141",
+      "n": 1
+     },
+     {
+      "bird_count": 500,
+      "m": "2024-01-01T00:00:00.000Z",
+      "species_code": "bohwax",
+      "checklist_id": "S158739230",
+      "n": 1
+     },
+     {
+      "bird_count": 500,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "blackb",
+      "checklist_id": "S164272435",
+      "n": 1
+     },
+     {
+      "bird_count": 450,
+      "m": "2024-01-01T00:00:00.000Z",
+      "species_code": "cangoo",
+      "checklist_id": "S158926788",
+      "n": 1
+     },
+     {
+      "bird_count": 450,
+      "m": "2024-03-01T00:00:00.000Z",
+      "species_code": "comred",
+      "checklist_id": "S163654410",
+      "n": 1
+     },
+     {
+      "bird_count": 400,
+      "m": "2024-01-01T00:00:00.000Z",
+      "species_code": "gcrfin",
+      "checklist_id": "S159374407",
+      "n": 1
+     },
+     {
+      "bird_count": 400,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "eursta",
+      "checklist_id": "S163206757",
+      "n": 1
+     },
+     {
+      "bird_count": 309,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "bnhcow",
+      "checklist_id": "S161313319",
+      "n": 1
+     },
+     {
+      "bird_count": 306,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "bnhcow",
+      "checklist_id": "S161220866",
+      "n": 1
+     },
+     {
+      "bird_count": 300,
+      "m": "2024-01-01T00:00:00.000Z",
+      "species_code": "bohwax",
+      "checklist_id": "S160273946",
+      "n": 1
+     },
+     {
+      "bird_count": 300,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "bohwax",
+      "checklist_id": "S161639279",
+      "n": 1
+     },
+     {
+      "bird_count": 300,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "mallar3",
+      "checklist_id": "S162989738",
+      "n": 1
+     },
+     {
+      "bird_count": 300,
+      "m": "2024-03-01T00:00:00.000Z",
+      "species_code": "bohwax",
+      "checklist_id": "S163599912",
+      "n": 1
+     },
+     {
+      "bird_count": 275,
+      "m": "2024-02-01T00:00:00.000Z",
+      "species_code": "mallar3",
+      "checklist_id": "S160634388",
+      "n": 1
+     },
+     {
+      "bird_count": 260,
+      "m": "2024-01-01T00:00:00.000Z",
+      "species_code": "mallar3",
+      "checklist_id": "S160014824",
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

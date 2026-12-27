@@ -29,7 +29,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { parseEnvironmentName } from "../../../src/service/identity";
+import { parseEnvironmentName } from "../../../src/service/core/identity";
 
 const ENV_NAME = "empty-version-id-env";
 const VERSIONED = "versioned";
@@ -510,6 +510,8 @@ describe("an empty versionId answers as no versionId", () => {
                body: {
                   code: 409,
                   message: `Materialization ${built.id} is MANIFEST_FILE_READY, cannot stop`,
+                  retry: "none",
+                  scope: "all",
                },
             });
             expect(await stop("&versionId=")).toEqual(stopNone);

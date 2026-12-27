@@ -1,9 +1,9 @@
 ---
 id: admin-listener
 paths:
-  - "packages/server/src/admin_server.ts"
+  - "packages/server/src/boot/admin_server.ts"
   - "packages/server/src/routes/admin.ts"
-  - "packages/server/src/host_origin_guard.ts"
+  - "packages/server/src/routes/host_origin_guard.ts"
 ---
 <!--
 Copyright (c) Credible Data Inc.

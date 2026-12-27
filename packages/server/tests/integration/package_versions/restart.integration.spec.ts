@@ -103,7 +103,7 @@ class Server {
       this.exited = false;
       // Again here: teardown can land during the port lookups above.
       if (this.closed) throw new Error("server closed");
-      this.proc = spawn("bun", ["src/server.ts"], {
+      this.proc = spawn("bun", ["src/boot/server.ts"], {
          cwd: SERVER_DIR,
          env: {
             ...inheritedEnv(),

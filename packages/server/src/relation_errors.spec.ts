@@ -3,9 +3,14 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+   isContainerGone,
+   isDuckDBCatalogMissing,
+   isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
    isTableAbsent,
+   isTypeRejection,
+   startsInputRecheck,
 } from "./relation_errors";
 
 describe("isMissingRelation: a stored read's drift trigger and an input re-check's", () => {
@@ -46,6 +51,63 @@ describe("isMissingRelation: a stored read's drift trigger and an input re-check
       ]) {
          expect(isMissingRelation(new Error(message))).toBe(false);
       }
+   });
+});
+
+describe("isTypeRejection: a query's type error, which also starts an input re-check", () => {
+   it.each([
+      [
+         "DuckDB, an aggregate over a retyped column",
+         "Binder Error: No function matches the given name and argument types 'sum(VARCHAR)'. You might need to add explicit type casts.",
+      ],
+      [
+         "DuckDB, a comparison",
+         "Binder Error: Cannot compare values of type VARCHAR and type INTEGER_LITERAL - an explicit cast is required",
+      ],
+      [
+         "DuckDB, a cast of its values",
+         "Conversion Error: Could not convert string 'a' to INT32 when casting from source column amount",
+      ],
+      ["Postgres, by message", "function sum(text) does not exist"],
+      ["Postgres, an operator", "operator does not exist: text > integer"],
+      [
+         "BigQuery",
+         "No matching signature for aggregate function SUM for argument types: STRING.",
+      ],
+      ["Snowflake", "Numeric value 'abc' is not recognized"],
+   ])("%s", (_what, message) => {
+      expect(isTypeRejection(new Error(message))).toBe(true);
+      expect(startsInputRecheck(new Error(message))).toBe(true);
+   });
+
+   it("reads Postgres's SQLSTATE and Snowflake's sqlState", () => {
+      for (const code of ["42883", "42804"]) {
+         expect(isTypeRejection(Object.assign(new Error("x"), { code }))).toBe(
+            true,
+         );
+      }
+      expect(
+         isTypeRejection(Object.assign(new Error("x"), { sqlState: "22018" })),
+      ).toBe(true);
+   });
+
+   it("is not a failure that says nothing of a column's type", () => {
+      for (const message of [
+         "permission denied for table orders",
+         "Catalog Error: Scalar Function with name nope_fn does not exist!",
+         'Parser Error: syntax error at or near "FROM"',
+         "getaddrinfo ENOTFOUND db.example.com",
+         "Out of Memory Error: failed to allocate",
+      ]) {
+         expect(isTypeRejection(new Error(message))).toBe(false);
+         expect(startsInputRecheck(new Error(message))).toBe(false);
+      }
+      // A missing column still starts one.
+      expect(
+         startsInputRecheck(
+            new Error('Binder Error: Referenced column "amount" not found'),
+         ),
+      ).toBe(true);
    });
 });
 
@@ -178,10 +240,7 @@ describe("isTableAbsent: what the binding check refuses as load-table-missing", 
          "BigQuery table grant",
          "Access Denied: Table p:d.t: User does not have permission to query table p:d.t",
       ],
-      [
-         "BigQuery dataset",
-         "Not found: Dataset proj:analytics was not found in location US",
-      ],
+      ["BigQuery dataset", "Not found: Dataset proj:analytics"],
       [
          "BigQuery dataset, other location",
          "Not found: Dataset proj:analytics was not found in location EU",
@@ -260,5 +319,98 @@ describe("isTableAbsent: what the binding check refuses as load-table-missing", 
       ["unreachable", "getaddrinfo ENOTFOUND db.example.com"],
    ])("%s: not a missing table", (_what, message) => {
       expect(isTableAbsent(message)).toBe(false);
+   });
+});
+
+describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", () => {
+   it("reads a definitive missing container", () => {
+      for (const message of [
+         "Not found: Dataset proj:analytics",
+         "Catalog Error: Schema with name analytics does not exist!",
+         'Catalog Error: Table with name "s.t" does not exist because schema "s" does not exist.',
+         'ERROR: schema "analytics" does not exist',
+         "Unknown database 'analytics'",
+         "[SCHEMA_NOT_FOUND] The schema `analytics` cannot be found.",
+      ]) {
+         expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
+            { message, gone: true },
+         );
+      }
+   });
+
+   it("never reads a permission, a missing table, or a transient failure", () => {
+      for (const message of [
+         "Schema 'ANALYTICS' does not exist or not authorized.",
+         "Access Denied: Dataset proj:analytics: Permission denied",
+         "Not found: Table proj:analytics.t was not found",
+         "Connection reset by peer",
+         // BigQuery's job location mismatch: the dataset may be there.
+         "Not found: Dataset proj:analytics was not found in location US",
+         // DuckDB's missing attach, not a database that is gone.
+         "Catalog Error: Catalog with name lake does not exist!",
+         // The same as DuckDB 2.0 words it, for a three-part name.
+         'Catalog Error: Table with name "lake.s.t" does not exist because schema "lake.s" does not exist.',
+         "ECONNREFUSED",
+      ]) {
+         expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
+            { message, gone: false },
+         );
+      }
+   });
+});
+
+describe("isDuckDBSqlRefused: an error of the SQL itself", () => {
+   it.each([
+      'Parser Error: syntax error at or near "WHERE"',
+      "Binder Error: Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax",
+   ])("is one, wherever the SQL ran: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(true);
+      expect(isDuckDBSqlRefused(message, false)).toBe(true);
+   });
+
+   it.each([
+      "Binder Error: No function matches the given name and argument types '~~(TIMESTAMP WITH TIME ZONE, STRING_LITERAL)'. You might need to add explicit type casts.",
+      "Binder Error: Cannot compare values of type INTEGER and type INTEGER[] - an explicit cast is required",
+      "Catalog Error: Table Function with name nofn does not exist!",
+   ])("is one only of SQL that ran on DuckDB 1.x: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(true);
+      expect(isDuckDBSqlRefused(message, false)).toBe(false);
+   });
+
+   it.each([
+      'Binder Error: Referenced column "c" not found in FROM clause!',
+      'Binder Error: Catalog "c" does not exist!',
+      "Catalog Error: Table with name t does not exist!",
+      'Catalog Error: Scalar Function with name "st_point" is not in the catalog, but it exists in the spatial extension.',
+      "IO Error: Permission denied",
+      "HTTP Error: HTTP GET error (HTTP 403 Forbidden)",
+      "Out of Memory Error: failed to allocate data",
+   ])("may pass: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(false);
+   });
+});
+
+describe("isDuckDBCatalogMissing", () => {
+   it("is not a missing relation, so it starts no input re-check", () => {
+      const error = new Error(
+         'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+      );
+      expect(isMissingRelation(error)).toBe(false);
+      expect(startsInputRecheck(error)).toBe(false);
+   });
+
+   it("reads DuckDB 2.0's dotted schema as a missing catalog, and a bare one as a missing schema", () => {
+      expect(
+         isDuckDBCatalogMissing(
+            'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+         ),
+      ).toBe(true);
+      for (const message of [
+         'Catalog Error: Table with name "nos.t" does not exist because schema "nos" does not exist.',
+         "Catalog Error: Table with name t does not exist!",
+         'Binder Error: Referenced column "x" not found in FROM clause!',
+      ]) {
+         expect(isDuckDBCatalogMissing(message)).toBe(false);
+      }
    });
 });

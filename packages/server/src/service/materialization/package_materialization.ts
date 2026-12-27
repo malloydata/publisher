@@ -28,8 +28,9 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { connectionConfigNamed } from "../connections/connection_type";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
-import { mkSourceID, parseSourceID } from "../source_identity";
+import { mkSourceID, parseSourceID } from "../core/source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -44,8 +45,8 @@ import { callerVisibleText } from "../../package_relative_text";
 import { logger } from "../../logger";
 import { outsideQueryPin } from "../extracts/extract_pin";
 import { errorCodeOf } from "../../error_code";
-import { type TableReadTrigger } from "../../materialization_metrics";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import { BuildPlanRefreshingError } from "../../errors";
+import { redactSecrets } from "../../redaction";
 import {
    materializationDigest,
    extractBoundKey,
@@ -55,21 +56,31 @@ import {
    type MaterializationSummary,
    type MaterializationSummaryInput,
 } from "./materialization_summary";
-import type { Model } from "../model";
-import type { PackageModelPolicy } from "../model_policy";
+import type { VersionContract } from "../inputs/contract";
+import type { Model } from "../package/model";
+import type { PackageModelPolicy } from "../model/model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
+   freshnessGateFindings,
+   freshnessGateLines,
    invalidFindingLines,
    loadGateText,
    nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
+import { indexFreshnessFactsOf } from "../core/annotations/annotation_facts";
+import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
+import { withDeclaredFreshness } from "./domain/freshness";
+import type { FreshnessFacts } from "./domain/freshness_facts";
+import { tableFreshnessStatus } from "./freshness_status";
+import { getMaterializationSchedulerConfig } from "../../config";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -93,16 +104,17 @@ import {
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { servedFreshnessIndex } from "./run/freshness_stamp";
+import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
-import { type UnprovenGeneration } from "./run/incremental_upstream";
+import { type UnprovenGeneration } from "./domain/incremental";
 import { splitManifestEntries } from "./run/manifest_loader";
+import { readableManifestLocation } from "../package_sources/https_fetch";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
-   BuildManifest,
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
-   ObservedColumns,
 } from "./domain/types";
 
 type ApiPackage = components["schemas"]["Package"];
@@ -124,7 +136,6 @@ import type { BoundTables, StoredEntriesOnly } from "./host";
 import {
    BindingLifecycle,
    type BindUpdate,
-   type CarriedHold,
    REREAD_REFUSALS,
    simulatedColumns,
    warehouseColumns,
@@ -138,6 +149,8 @@ export interface PackageMaterializationOwner {
    /** The environment that holds the package, for the logs. */
    environmentName?(): string | undefined;
    versionId(): string | undefined;
+   /** The published version's input contract, which its compiles answer from. */
+   inputContract?(): VersionContract | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
    models(): Map<string, Model>;
@@ -170,14 +183,71 @@ export interface PackageMaterializationOwner {
 /** How long a `/status` digest is reused while what it reads stands. */
 const DIGEST_TTL_MS = 5_000;
 
-/** The facade as `Package.materialization()` hands it out: without the plan's state. */
-export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
+/**
+ * The plan lifecycle's members a caller outside `Package` reaches, through
+ * `Package.materialization().plan`. The rest (load, mark stale, the setters
+ * a load writes) is `Package`'s alone.
+ */
+export const PLAN_VIEW_MEMBERS = [
+   "connectionNames",
+   "isStale",
+   "lastRefreshFailedTransiently",
+   "refresh",
+   "whenCurrent",
+] as const;
+
+/**
+ * The binding lifecycle's members a caller outside `Package` reaches,
+ * through `Package.materialization().binding`. A bind goes through the
+ * facade's `bindCompiled`, which tells its bound-data listeners; the
+ * lifecycle's own `bindCompiled`, `publish`, `dispose` and the like are
+ * `Package`'s alone.
+ */
+export const BINDING_VIEW_MEMBERS = [
+   "bindingState",
+   "boundManifestKey",
+   "forgetKeyUniqueness",
+   "getBuildManifestEntries",
+   "getFreshCompilerManifest",
+   "hasBoundTableNameManifest",
+   "hasUnreadDatabaseTables",
+   "holdBindingState",
+   "markManifestBindFailed",
+   "markServingLive",
+   "markStoreBound",
+   "readDatabaseColumns",
+   "recordManifestBound",
+   "releaseBindingState",
+   "servedTableIds",
+   "snapshot",
+   "widenedTables",
+] as const;
+
+/**
+ * The facade as `Package.materialization()` hands it out: its plan and
+ * binding narrowed to {@link PLAN_VIEW_MEMBERS} and
+ * {@link BINDING_VIEW_MEMBERS}.
+ */
+export type PackageMaterializationView = Omit<
+   PackageMaterialization,
+   "plan" | "binding"
+> & {
+   readonly plan: Pick<PlanLifecycle, (typeof PLAN_VIEW_MEMBERS)[number]>;
+   readonly binding: Pick<
+      BindingLifecycle,
+      (typeof BINDING_VIEW_MEMBERS)[number]
+   >;
+};
+
+/** No planned extracts: one list, so a memo over it holds. */
+const NO_PLANNED_EXTRACTS: readonly PlannedExtract[] = Object.freeze([]);
 
 export class PackageMaterialization {
    /**
-    * The plan, and everything compiled beside it. Read by the facade's
-    * collaborators; `Package`'s test hooks set its eligibility through it,
-    * and `Package.materialization()` leaves it out.
+    * The plan, and everything compiled beside it: its derivation, refresh
+    * and staleness. `Package` reaches all of it here; a caller outside it,
+    * through `Package.materialization()`, only {@link PLAN_VIEW_MEMBERS}.
+    * The facade does not forward it.
     */
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
@@ -235,6 +305,12 @@ export class PackageMaterialization {
     * failure is forgotten ({@link pruneSupersededExtractFailures}).
     */
    private extractFailureGenerations = new Map<string, number>();
+   /**
+    * Why this server's last run skipped each table's due refresh, by
+    * sourceEntityId: a run that builds a table clears it
+    * (skip_unchanged_inputs.ts).
+    */
+   private skippedRefreshes: Record<string, string> = {};
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -247,8 +323,13 @@ export class PackageMaterialization {
       | { plan: BuildPlan | null; ids: ReadonlySet<string> }
       | undefined;
 
-   /** The binding over its life: bind, commit, lapse, retries, holds. */
-   private readonly binding: BindingLifecycle;
+   /**
+    * The binding over its life: bind, commit, lapse, retries, holds.
+    * `Package` reaches all of it here; a caller outside it, through
+    * `Package.materialization()`, only {@link BINDING_VIEW_MEMBERS}. The
+    * facade does not forward it.
+    */
+   readonly binding: BindingLifecycle;
    /** Each indexed dimension's reach (`recordIndexUpstreams`); unset before. */
    private indexEntries: IndexUpstreamsEntry[] | undefined;
    /** Each wire plan with its `indexes`, rendered once. */
@@ -259,7 +340,7 @@ export class PackageMaterialization {
    >();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
-      this.plan = new PlanLifecycle(owner, () => this.binding.publish());
+      this.plan = new PlanLifecycle(owner, () => this.binding.planChanged());
       this.binding = new BindingLifecycle({
          owner,
          plan: this.plan,
@@ -267,7 +348,10 @@ export class PackageMaterialization {
          columns: warehouseColumns({
             plan: this.plan,
             connection: (name) => owner.connection(name),
+            connectionConfig: (name) =>
+               connectionConfigNamed(owner.malloyConfig?.(), name),
          }),
+         planInstaller: () => this.deploymentFacts?.planInstaller?.(),
       });
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
@@ -307,23 +391,6 @@ export class PackageMaterialization {
       return this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
-   }
-
-   /** See PlanLifecycle.extractPlan. */
-   getExtractPlan(): readonly PlannedExtract[] {
-      return this.plan.extractPlan;
-   }
-
-   /** See PlanLifecycle.refreshExtractPlan. */
-   refreshExtractPlan(
-      plan: () => Promise<readonly PlannedExtract[]>,
-   ): Promise<void> {
-      return this.plan.refreshExtractPlan(plan);
-   }
-
-   /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
-   isBuildPlanUnavailable(): boolean {
-      return this.plan.failed;
    }
 
    /**
@@ -371,7 +438,14 @@ export class PackageMaterialization {
             inputs,
             fromWorker,
          );
-      } catch {
+      } catch (err) {
+         logger.warn(
+            "Package index reaches could not be recorded; each reads unknown",
+            {
+               packageName: this.owner.packageName(),
+               code: errorCodeOf(err),
+            },
+         );
          this.indexEntries = dimensions.map(
             ({ recorded: _, ...dimension }) => ({
                dimension,
@@ -406,7 +480,28 @@ export class PackageMaterialization {
       const persist = this.plan.buildPlan ?? EMPTY_PLAN;
       try {
          return this.plan.servedBuildPlan(persist);
-      } catch {
+      } catch (err) {
+         // Still being made: expected, and read again once it is. Anything
+         // else is a fault the persist-only plan would otherwise hide.
+         if (!(err instanceof BuildPlanRefreshingError)) {
+            const versionId = this.owner.versionId();
+            const name = err instanceof Error ? err.name : typeof err;
+            // Masked as every other log line's text is.
+            const masked = redactSecrets(
+               err instanceof Error ? err.message : String(err),
+               "operator",
+            );
+            logger.warn(
+               "The served build plan could not be read; indexes are read against the persist plan alone",
+               {
+                  packageName: this.owner.packageName(),
+                  ...(versionId ? { versionId } : {}),
+                  name,
+                  code: errorCodeOf(err),
+                  message: masked,
+               },
+            );
+         }
          return persist;
       }
    }
@@ -425,45 +520,6 @@ export class PackageMaterialization {
          resolvedConnections: new Set(Object.keys(this.plan.connectionDigests)),
          rollupBases: this.plan.rollupBases,
       });
-   }
-
-   /** See {@link PlanLifecycle.load}. */
-   applyLoadBuildPlan(
-      workerPlan: LoadPackageOutcome["buildPlan"],
-   ): Promise<number | undefined> {
-      return this.plan.load(workerPlan);
-   }
-
-   /** See {@link PlanLifecycle.markStale}. */
-   markBuildPlanStale(changedConnections: Iterable<string> = []): void {
-      this.plan.markStale(changedConnections);
-   }
-
-   lastBuildPlanRefreshFailedTransiently(): boolean {
-      return this.plan.lastRefreshFailedTransiently();
-   }
-
-   isBuildPlanStale(): boolean {
-      return this.plan.isStale();
-   }
-
-   /**
-    * See {@link PlanLifecycle.refresh}; publishes the snapshot after. A plan
-    * it derived is checked against the string capabilities read on this
-    * thread ({@link BindingLifecycle.replanOnCapabilityChange}), as a load's is: a connection
-    * edit's re-derivation runs in the load worker, which reads none, so it
-    * judges every unbound upstream unread, and nothing else re-checks until
-    * the next bind or load.
-    */
-   async refreshBuildPlan(
-      derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
-      options: {
-         retryFailed?: boolean;
-         isStale?: () => boolean;
-         keepOnFailure?: boolean;
-      } = {},
-   ): Promise<boolean> {
-      return this.plan.refresh(derive, options);
    }
 
    /**
@@ -513,62 +569,24 @@ export class PackageMaterialization {
       return [...out.values()];
    }
 
-   /** See {@link PlanLifecycle.whenCurrent}. */
-   whenBuildPlanCurrent(timeoutMs?: number): Promise<void> {
-      return this.plan.whenCurrent(timeoutMs);
-   }
-
-   /** See {@link PlanLifecycle.connectionNames}. */
-   planConnectionNames(): ReadonlySet<string> | null {
-      return this.plan.connectionNames();
-   }
-
    // ---- Bindings and the snapshot -----------------------------------------
-
-   /** See {@link BindingLifecycle.bindingState}. */
-   bindingState(): ReturnType<BindingLifecycle["bindingState"]> {
-      return this.binding.bindingState();
-   }
-
-   /** See {@link BindingLifecycle.holdBindingState}. */
-   holdBindingState(state: ReturnType<BindingLifecycle["bindingState"]>): void {
-      this.binding.holdBindingState(state);
-   }
-
-   /** See {@link BindingLifecycle.releaseBindingState}. */
-   releaseBindingState(): void {
-      this.binding.releaseBindingState();
-   }
-
-   /** See {@link BindingLifecycle.getBuildManifestEntries}. */
-   getBuildManifestEntries(): BuildManifest["entries"] | undefined {
-      return this.binding.getBuildManifestEntries();
-   }
-
-   /** See {@link BindingLifecycle.hasBoundTableNameManifest}. */
-   hasBoundTableNameManifest(): boolean {
-      return this.binding.hasBoundTableNameManifest();
-   }
 
    /** Whether an extract generation is bound. */
    hasBoundExtractEntries(): boolean {
       return this.binding.boundExtractEntries().length > 0;
    }
 
-   /** See {@link BindingLifecycle.getFreshCompilerManifest}. */
-   getFreshCompilerManifest(
-      now: number = Date.now(),
-   ): BuildManifest["entries"] | undefined {
-      return this.binding.getFreshCompilerManifest(now);
-   }
-
    /** Point every model's policy at this package's snapshot; idempotent. */
-   wireServingResolvers(): void {
-      this.owner.modelPolicy().setServingResolvers({
+   wireServingResolvers(
+      policy: PackageModelPolicy = this.owner.modelPolicy(),
+   ): void {
+      policy.setServingResolvers({
          snapshot: () => this.binding.servedSnapshot(),
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
+         versionId: () => this.owner.versionId(),
+         inputContract: () => this.owner.inputContract?.(),
       });
    }
 
@@ -578,16 +596,6 @@ export class PackageMaterialization {
     */
    boundTables(): BoundTables {
       return this.binding;
-   }
-
-   /** See {@link BindingLifecycle.reportIncompatible}. */
-   reportIncompatible(handles: readonly string[]): void {
-      this.binding.reportIncompatible(handles);
-   }
-
-   /** See {@link BindingLifecycle.snapshot}. */
-   snapshot(): Snapshot {
-      return this.binding.snapshot();
    }
 
    /**
@@ -627,8 +635,12 @@ export class PackageMaterialization {
     * the entry count (a bind may carry no database entries); called after both
     * tiers apply.
     */
-   markManifestBound(uri: string, digest?: string): void {
-      this.binding.markManifestBound(uri, digest);
+   markManifestBound(
+      uri: string,
+      digest?: string,
+      held?: ReadonlyMap<string, string>,
+   ): void {
+      this.binding.markManifestBound(uri, digest, held);
       this.clearFailuresOfBoundTables();
    }
 
@@ -638,11 +650,6 @@ export class PackageMaterialization {
     */
    private clearFailuresOfBoundTables(): void {
       this.noteRunOutcome(this.binding.boundAddresses(), {});
-   }
-
-   /** See {@link BindingLifecycle.markServingLive}. */
-   markServingLive(): void {
-      this.binding.markServingLive();
    }
 
    /**
@@ -656,7 +663,7 @@ export class PackageMaterialization {
 
    /**
     * Take `build` as this package's simulated build: from now on the bind's
-    * reads ({@link readDatabaseColumns}) answer
+    * reads ({@link BindingLifecycle.readDatabaseColumns}) answer
     * its predicted columns for every table, for the bind, the rebind from
     * the catalog and the retries alike, and the package's mode is
     * `simulated`. The caller binds `build`'s entries after.
@@ -691,7 +698,7 @@ export class PackageMaterialization {
     */
    markManifestSkippedUnderSimulation(): void {
       this.manifestSkippedUnderSimulation = true;
-      this.markServingLive();
+      this.binding.markServingLive();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -702,11 +709,6 @@ export class PackageMaterialization {
    /** Whether a host owns this version's binding ({@link hostOwned}). */
    isHostOwned(): boolean {
       return this.hostOwned;
-   }
-
-   /** See {@link BindingLifecycle.markManifestBindFailed}. */
-   markManifestBindFailed(): void {
-      this.binding.markManifestBindFailed();
    }
 
    /**
@@ -786,77 +788,6 @@ export class PackageMaterialization {
       }
    }
 
-   /** See {@link BindingLifecycle.recordManifestBound}. */
-   recordManifestBound(key: string): void {
-      this.binding.recordManifestBound(key);
-   }
-
-   /** See {@link BindingLifecycle.servedTableIds}. */
-   servedTableIds(): ReadonlySet<string> {
-      return this.binding.servedTableIds();
-   }
-
-   /** See {@link BindingLifecycle.boundManifestKey}. */
-   boundManifestKey(): string | undefined {
-      return this.binding.boundManifestKey();
-   }
-
-   /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
-   manifestRebindUnchanged(key: string): boolean {
-      return this.binding.manifestRebindUnchanged(key);
-   }
-
-   /** See {@link BindingLifecycle.hasUnreadDatabaseTables}. */
-   hasUnreadDatabaseTables(): boolean {
-      return this.binding.hasUnreadDatabaseTables();
-   }
-
-   /**
-    * The package is released: no timer, retry or capability read outlives
-    * it ({@link BindingLifecycle.dispose}).
-    */
-   dispose(): void {
-      this.binding.dispose();
-   }
-
-   /** See {@link BindingLifecycle.readDatabaseColumns}. */
-   readDatabaseColumns(
-      entries: FreshnessManifest,
-      trigger?: TableReadTrigger,
-   ): Promise<ReadonlyMap<string, ObservedColumns>> {
-      return this.binding.readDatabaseColumns(entries, trigger);
-   }
-
-   /** See {@link BindingLifecycle.holdCarriedToContracts}. */
-   holdCarriedToContracts(
-      prior: Readonly<Record<string, ManifestEntry>>,
-      options: { budgetMs?: number; signal?: AbortSignal } = {},
-   ): Promise<CarriedHold> {
-      return this.binding.holdCarriedToContracts(prior, options);
-   }
-
-   /** See {@link BindingLifecycle.incompatibleTables}. */
-   incompatibleTables(
-      prior?: Readonly<Record<string, ManifestEntry>>,
-   ): ReadonlySet<string> {
-      return this.binding.incompatibleTables(prior);
-   }
-
-   /** See {@link BindingLifecycle.forgetKeyUniqueness}. */
-   forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
-      this.binding.forgetKeyUniqueness(sourceEntityIds);
-   }
-
-   /** See {@link BindingLifecycle.pushServedCopyContextToModels}. */
-   pushServedCopyContextToModels(): void {
-      this.binding.pushServedCopyContextToModels();
-   }
-
-   /** See {@link BindingLifecycle.recordStringCapabilitiesAtLoad}. */
-   recordStringCapabilitiesAtLoad(): Promise<void> {
-      return this.binding.recordStringCapabilitiesAtLoad();
-   }
-
    /**
     * Give the package the environment's deployment facts its publish warnings
     * read, read live on every package read, so a connection edited after the
@@ -876,24 +807,158 @@ export class PackageMaterialization {
     */
    serveVerdicts(): ServeVerdict[] {
       return this.withExtractVerdicts(
-         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.withFreshnessStatus(this.withAsOfBuild(this.verdicts.verdicts())),
          this.plannedExtracts(),
       );
+   }
+
+   /**
+    * Each planned table's verdict with its freshness status
+    * (freshness_status.ts): its window and where it came from, its state
+    * while bound, when it is next due, and why its last refresh was skipped.
+    */
+   private withFreshnessStatus(verdicts: ServeVerdict[]): ServeVerdict[] {
+      // Status only adds to the verdicts: a plan or binding that cannot be
+      // read leaves them as they are.
+      let sources: NonNullable<BuildPlan["sources"]>;
+      let bound: FreshnessManifest;
+      let materialization: ApiPackage["materialization"];
+      let declared: ReturnType<typeof servedFreshnessIndex>;
+      let facts: FreshnessFacts;
+      try {
+         sources = this.plan.buildPlan?.sources ?? {};
+         bound = this.binding.boundDatabaseEntries() ?? {};
+         materialization = this.owner.metadata?.().materialization;
+         // A bound entry carries only its `dataAsOf`: held to the
+         // declarations serving holds it to (binding_lifecycle.ts).
+         declared = servedFreshnessIndex(
+            this.plan.servingPlan(),
+            this.simulated,
+         );
+         facts = this.plan.freshnessFacts;
+      } catch {
+         return verdicts;
+      }
+      const schedule = this.armedSchedule(materialization?.schedule);
+      const now = new Date();
+      return verdicts.map((verdict) => {
+         const source = sources[verdict.sourceID];
+         if (!source) return verdict;
+         const entry = bound[source.sourceEntityId];
+         // Where the planner resolved the window from: the table's own
+         // declaration, or the stored base a rollup follows.
+         const follows = facts.follows[verdict.sourceID];
+         const ownWindow =
+            facts.declared[verdict.sourceID]?.window ??
+            (follows ? facts.declared[follows]?.window : undefined);
+         const status = tableFreshnessStatus({
+            window: source.freshness?.window,
+            ownWindow,
+            packageWindow: materialization?.freshness?.window,
+            schedule,
+            simulated: this.simulated,
+            bound: entry
+               ? withDeclaredFreshness(
+                    entry,
+                    declared.factsAt(source.sourceEntityId),
+                 )
+               : undefined,
+            skipReason: this.skippedRefreshes[source.sourceEntityId],
+            now,
+         });
+         return { ...verdict, ...status };
+      });
    }
 
    // ---- The materialization summary ---------------------------------------
 
    /**
+    * The package schedule when this server's scheduler arms it, else
+    * undefined: the scheduler is off, or {@link scheduleDisarmedReason}
+    * names why it is not armed.
+    */
+   private armedSchedule(
+      schedule: string | null | undefined,
+   ): string | undefined {
+      if (!schedule || getMaterializationSchedulerConfig() === null) {
+         return undefined;
+      }
+      try {
+         // Until the version rows are read, which version is `latest` is
+         // not known, so no package-scoped due time is claimed.
+         return this.disarmedReason() === undefined ? schedule : undefined;
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * Why a scheduler would not arm this package's declared schedule, read
+    * from the package alone; undefined when it would. `host_owned`: a host
+    * owns the binding (a manifest location, or one bound before).
+    * `invalid_policy`: the persistence policy disarms it (a schedule beside
+    * a window). `not_latest`: a published version that is not its package's
+    * `latest`, under a package-scoped schedule, which arms only for
+    * `latest`; a version-scoped one arms on every version
+    * (schedule_eligibility.ts, as the scheduler reads it). Until the
+    * version rows are read, which version is `latest` is not known: no
+    * reason is given, and the scheduler's own sweep answers. Throws when
+    * the package's metadata cannot be read.
+    */
+   scheduleDisarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | undefined {
+      const reason = this.disarmedReason();
+      return reason === "latest_unknown" ? undefined : reason;
+   }
+
+   /** {@link scheduleDisarmedReason}, with an unread `latest` named. */
+   private disarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | "latest_unknown"
+      | undefined {
+      if (this.hostOwned) return "host_owned";
+      const metadata = this.owner.metadata();
+      if (metadata.manifestLocation) return "host_owned";
+      if (this.persistencePolicyWarnings().length > 0) return "invalid_policy";
+      const versionId = this.owner.versionId();
+      if (versionId === undefined) return undefined;
+      const scope = scopeOf(metadata.scope, metadata.materialization);
+      if (scope === null) return "invalid_policy";
+      if (scope === "version") return undefined;
+      const packageName = this.owner.packageName();
+      const versions = this.deploymentFacts?.versionsOf?.(packageName);
+      if (versions === undefined) return "latest_unknown";
+      const latest = scheduledVersions(
+         versions.filter((v) => !v.archived),
+         (name) => this.deploymentFacts?.latestOf?.(name),
+      ).get(packageName)?.versionId;
+      return latest === versionId ? undefined : "not_latest";
+   }
+
+   /** The addresses built since this copy loaded: a target warning on one is over. */
+   private readonly builtSinceLoad = new Set<string>();
+
+   /**
     * Record a run's outcome for the summary: the addresses it built clear
-    * any failure recorded for them, and its failures are recorded.
+    * any failure or skip recorded for them, and its failures and skips are
+    * recorded.
     */
    noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped: Readonly<Record<string, string>> = {},
    ): void {
       const next = { ...this.buildFailures };
+      const skips = { ...this.skippedRefreshes, ...skipped };
       for (const sourceEntityId of built) {
+         this.builtSinceLoad.add(sourceEntityId);
          delete next[sourceEntityId];
+         delete skips[sourceEntityId];
          this.extractFailureGenerations.delete(sourceEntityId);
       }
       const extracts = Object.keys(failures).length
@@ -901,6 +966,8 @@ export class PackageMaterialization {
          : [];
       for (const [sourceEntityId, failure] of Object.entries(failures)) {
          next[sourceEntityId] = { reason: failure.reason };
+         // A table this run tried to build was not skipped.
+         delete skips[sourceEntityId];
          const extract = extracts.find(
             (p) => p.sourceEntityId === sourceEntityId,
          );
@@ -912,6 +979,7 @@ export class PackageMaterialization {
          }
       }
       this.buildFailures = next;
+      this.skippedRefreshes = skips;
    }
 
    /**
@@ -952,7 +1020,7 @@ export class PackageMaterialization {
       if (!accepts.call(this.owner, entries, extract)) return 0;
       let generation = 0;
       for (const entry of entries) {
-         const g = entry.extract?.generation;
+         const g = entryGeneration(entry);
          if (
             typeof g === "number" &&
             g > generation &&
@@ -1168,7 +1236,7 @@ export class PackageMaterialization {
       this.pruneSupersededExtractFailures();
       const key = [
          this.plan.buildPlan,
-         this.snapshot(),
+         this.binding.snapshot(),
          this.buildFailures,
          this.materializationMode(),
       ];
@@ -1205,7 +1273,8 @@ export class PackageMaterialization {
       try {
          return this.plan.extractPlan;
       } catch {
-         return [];
+         // One empty list, so a memo over it holds while the plan is made.
+         return NO_PLANNED_EXTRACTS;
       }
    }
 
@@ -1254,7 +1323,7 @@ export class PackageMaterialization {
             verdict: serves ? "serves" : "awaiting_build",
             message: serves
                ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
-               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.`,
+               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
          });
       }
       return added.length > 0 ? [...verdicts, ...added] : verdicts;
@@ -1291,12 +1360,13 @@ export class PackageMaterialization {
       return [
          ...this.dataInliningWarnings(),
          ...this.nativeSchemaWarnings(),
-         ...this.databaseTableUnreadWarnings(),
+         ...this.binding.databaseTableUnreadWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
          ...this.simulationManifestWarnings(),
+         ...this.contentManifestWarnings(),
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),
          ...this.keptTableWarnings(),
@@ -1311,7 +1381,26 @@ export class PackageMaterialization {
    }
 
    annotationFindingWarnings(): ApiPackageWarning[] {
-      return warnings.annotationFindingWarnings(this.plan.annotationFindings);
+      const sources = this.plan.buildPlan?.sources ?? {};
+      return warnings.annotationFindingWarnings(
+         this.plan.annotationFindings.filter(({ plannedSourceID }) => {
+            const address = plannedSourceID
+               ? sources[plannedSourceID]?.sourceEntityId
+               : undefined;
+            return !address || !this.builtSinceLoad.has(address);
+         }),
+         this.extractPlanSoFar(),
+         sources,
+      );
+   }
+
+   /** The extract plan, or none while it is still being made. */
+   extractPlanSoFar(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         return [];
+      }
    }
 
    /**
@@ -1320,12 +1409,7 @@ export class PackageMaterialization {
     * say, once made).
     */
    private extractRefusalWarnings(): ApiPackageWarning[] {
-      let extracts: readonly PlannedExtract[];
-      try {
-         extracts = this.plan.extractPlan;
-      } catch {
-         return [];
-      }
+      const extracts = this.extractPlanSoFar();
       // A refusal can quote the warehouse's error, which can name a place
       // the server keeps files: shown package-relative, as every caller
       // surface shows it.
@@ -1401,6 +1485,15 @@ export class PackageMaterialization {
       );
    }
 
+   /** See package_warnings.ts, `contentManifestWarnings`. */
+   private contentManifestWarnings(): ApiPackageWarning[] {
+      const named = this.owner.metadata().manifestLocation;
+      return warnings.contentManifestWarnings(
+         Boolean(named) &&
+            readableManifestLocation(this.owner.versionId(), named) === null,
+      );
+   }
+
    /** See package_warnings.ts, `lateRowWarnings`. */
    private lateRowWarnings(): ApiPackageWarning[] {
       return warnings.lateRowWarnings(
@@ -1429,6 +1522,7 @@ export class PackageMaterialization {
             persistedQueries: this.plan.persistedQueries,
          },
          only,
+         this.plan.neverLiveUnknown,
       );
    }
 
@@ -1486,14 +1580,9 @@ export class PackageMaterialization {
       return warnings.servedCopyWarnings(this.owner.models());
    }
 
-   /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */
-   databaseTableUnreadWarnings(): ApiPackageWarning[] {
-      return this.binding.databaseTableUnreadWarnings();
-   }
-
    private nativeSchemaWarnings(): ApiPackageWarning[] {
       return warnings.nativeSchemaWarnings(
-         this.snapshot().bindings,
+         this.binding.snapshot().bindings,
          this.owner.models(),
          this.plan.materializePlans,
       );
@@ -1508,6 +1597,98 @@ export class PackageMaterialization {
    incrementalPolicyAdvisories(): ApiPackageWarning[] {
       return incrementalPolicyAdvisories(this.plan.incrementalPolicySources);
    }
+
+   /**
+    * The freshness checks' findings (plan/freshness_checks.ts) over the
+    * plan in force, its facts, the package's `materialization` and its
+    * models' `#(index)` dimensions that only warn: a structural chain link.
+    * Every other one fails the load ({@link loadGateText}), so one here was
+    * found after the gate, and is a warning too.
+    */
+   freshnessCheckWarnings(): ApiPackageWarning[] {
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings(), {
+         servedLate: true,
+      });
+   }
+
+   /**
+    * The findings behind {@link freshnessCheckWarnings} and the load gate,
+    * each with whether it fails the load (a structural chain link never
+    * does). None while the plan is failed: a package whose plan
+    * fails is not checked. Over the stored entries and the planned
+    * extracts: the plan the memo holds changes when either does.
+    */
+   freshnessCheckFindings(): FreshnessCheckFinding[] {
+      if (this.plan.failed) return [];
+      const stored = this.plan.buildPlan;
+      // The checks read the extracts' entries too (check 9 holds an
+      // extract's freshness.max to the schedule as a stored table's), once
+      // they are planned; until then the stored entries alone.
+      const extracts = this.plannedExtracts();
+      const plan =
+         extracts.length > 0
+            ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
+            : stored;
+      const facts = this.plan.freshnessFacts;
+      const models = this.owner.models();
+      const materialization = this.owner.metadata().materialization;
+      // Once per plan generation: a package read lists its warnings, and
+      // the checks walk every model's index notes and a schedule's gaps.
+      const memo = this.freshnessFindingsMemo;
+      const config = JSON.stringify(materialization ?? null);
+      if (
+         memo &&
+         memo.plan === plan &&
+         memo.extracts === extracts &&
+         memo.facts === facts &&
+         memo.models === models &&
+         memo.config === config
+      ) {
+         return memo.findings;
+      }
+      const findings = freshnessGateFindings(
+         { plan, freshnessFacts: facts },
+         materialization,
+         indexFreshnessFactsOf(models, stored, facts),
+         warnings.scheduleGapSeconds,
+         // The metadata may be a PATCH's, newer than the policy the plan
+         // was derived under: judge the policy in the metadata, the
+         // extracts' own freshness.max included, which the extract scan
+         // judged under publisher.json.
+         true,
+         extracts,
+      );
+      this.freshnessFindingsMemo = {
+         plan,
+         extracts,
+         facts,
+         models,
+         config,
+         findings,
+      };
+      return findings;
+   }
+
+   /**
+    * The enforceable freshness findings, one coded line each, or "" when
+    * there is none: the freshness part of {@link loadGateText}, which a
+    * PATCH that edits the policy is judged by.
+    */
+   formatFreshnessGateText(): string {
+      return freshnessGateLines(this.freshnessCheckFindings()).join("\n");
+   }
+
+   /** {@link freshnessCheckFindings}' last answer, and what it was over. */
+   private freshnessFindingsMemo:
+      | {
+           plan: unknown;
+           extracts: unknown;
+           facts: unknown;
+           models: unknown;
+           config: string;
+           findings: FreshnessCheckFinding[];
+        }
+      | undefined;
 
    /** See `persistencePolicyWarnings` in package_warnings.ts. */
    persistencePolicyWarnings(): string[] {
@@ -1541,10 +1722,13 @@ export class PackageMaterialization {
     * The load gate's text, or "" when the package is valid: the one text
     * (plan/load_gate_text.ts) over this load's plan, its models' own lines
     * and the raw text's `name=` problems, the same a run over the files, a
-    * re-derivation and a package compile read off the plan they derive.
+    * re-derivation and a package compile read off the plan they derive;
+    * then each enforceable freshness finding ({@link freshnessCheckFindings}),
+    * which reads the package's `materialization` too, as a package compile
+    * does (`loadVerdictOfPlan`).
     */
    loadGateText(nameProblems: readonly PersistNameProblem[]): string {
-      return loadGateText(
+      const plan = loadGateText(
          {
             plan: this.plan.buildPlan,
             annotationFindings: this.plan.annotationFindings,
@@ -1561,6 +1745,9 @@ export class PackageMaterialization {
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
+      return [plan, ...freshnessGateLines(this.freshnessCheckFindings())]
+         .filter(Boolean)
+         .join("\n");
    }
 
    /** Each model's misspelled materialization routes, one line each. */

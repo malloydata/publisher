@@ -5,8 +5,8 @@
 -- ==== source enriched
 -- sourceID: enriched@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909
--- compiler key: 58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909 (the sourceEntityId)
+-- sourceEntityId: 64438bff59e433c426211119683da04258c6156074f6f19854c5dd57f688db62
+-- compiler key: 58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909
 -- build SQL:
 SELECT 
    base."id" as "id",

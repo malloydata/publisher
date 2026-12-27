@@ -4,8 +4,8 @@
 /**
  * Which stored relations that read the current time build as of their
  * build, and which are still refused (`current_time`), through the real
- * package path with PUBLISHER_MATERIALIZE on. Ungated v1 `#@ persist`
- * sources (read as `#(materialize)`), persisted views and persisted named
+ * package path with PUBLISHER_MATERIALIZE on. Ungated `#(materialize)`
+ * sources, persisted views and persisted named
  * queries build, serve from their tables and carry a `*-reads-current-time`
  * warning. A source
  * with its own row-level gate, a persisted view over a gated source, and a
@@ -38,34 +38,34 @@ given: ORG :: number
 
 source: ev is duckdb.sql("SELECT id, org, ts FROM read_csv_auto('data/ev.csv')")
 
-#@ persist name="recent"
+#(materialize) name="recent"
 source: recent is ev -> { where: ts ~ f'last 7 days'; select: id, org }
 
-#@ persist
+#(materialize)
 query: recent_q is ev -> { where: ts ~ f'last 7 days'; group_by: id }
 
 source: ev_views is ev extend {
   measure: n is count()
-  #@ persist
+  #(materialize)
   view: last7 is { where: ts ~ f'last 7 days'; group_by: id; aggregate: n }
 }
 
 #(access_filter) org = $ORG
-#@ persist name="gated_recent"
+#(materialize) name="gated_recent"
 source: gated_recent is ev -> { where: ts ~ f'last 7 days'; select: id, org } extend {}
 
 #(access_filter) org = $ORG
 source: gated_views is ev extend {
   measure: n is count()
-  #@ persist
+  #(materialize)
   view: last7 is { where: ts ~ f'last 7 days'; group_by: id; aggregate: n }
 }
 
-#@ persist name="grants"
+#(materialize) name="grants"
 source: grants is ev -> { where: ts ~ f'last 7 days'; select: id }
 
 #(access_filter) g.id = $ORG
-#@ persist name="visible"
+#(materialize) name="visible"
 source: visible is ev -> { select: id, org } extend {
   join_one: g is grants on g.id = id
 }
@@ -125,17 +125,11 @@ describe("stored relations that read the current time, by route", () => {
       Object.values(fixture.pkg.getBuildPlan()?.refusedSources ?? {}).find(
          (r) => r.name === name,
       )?.reason;
-   // A source's `#@ persist` is `#(materialize)`'s synonym, and warns as
-   // `#(materialize)` does; a view or query's keeps its own code.
-   const SOURCES = new Set(["recent", "gated_recent"]);
    const asOfBuild = (subject: string) =>
       fixture.warnings.find(
          (w) =>
             w.subject === subject &&
-            w.code ===
-               (SOURCES.has(subject)
-                  ? "materialize-reads-current-time"
-                  : "persist-reads-current-time"),
+            w.code === "materialize-reads-current-time",
       );
 
    it("builds an ungated source, view and query, each with a warning", () => {
@@ -206,7 +200,7 @@ describe("stored relations that read the current time, by route", () => {
    it("refuses a persisted view over a gated source as current_time", () => {
       const warning = fixture.warnings.find(
          (w) =>
-            w.code === "persist-view-not-built" &&
+            w.code === "materialize-view-not-built" &&
             w.subject === "gated_views -> last7",
       );
       expect(warning?.message).toContain("reads the current time");

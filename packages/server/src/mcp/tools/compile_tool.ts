@@ -1,14 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import type { CompileController } from "../../controller/compile.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
-import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
+import type {
+   QuerySlotHandle,
+   QuerySlots,
+} from "../../service/query/query_concurrency";
 import { jsonResource } from "../tool_response";
 
 const compileShape = {

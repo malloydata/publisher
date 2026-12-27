@@ -12,10 +12,7 @@
 import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 /** Why a dead instance was kept for good. */
-export type DuckDBAbandonCause =
-   | "catalog"
-   | "failed_disconnect"
-   | "failed_close";
+export type DuckDBAbandonCause = "failed_disconnect" | "failed_close";
 
 const deaths = lazyCounter(
    "publisher_duckdb_instance_deaths_total",
@@ -24,7 +21,7 @@ const deaths = lazyCounter(
 
 const abandons = lazyCounter(
    "publisher_duckdb_instance_abandons_total",
-   "DuckDB instances kept for good because DuckDB cannot free them safely. Label: cause ('catalog'|'failed_disconnect'|'failed_close'). Past the cap, the connection is held down until a restart (/status unrecoverable).",
+   "DuckDB instances kept for good because DuckDB cannot free them safely. Label: cause ('failed_disconnect'|'failed_close'). Past the cap, the connection is held down until a restart (/status unrecoverable).",
 );
 
 const replacements = lazyCounter(
@@ -118,7 +115,7 @@ export function recordPackageSandboxOpen(trigger: string): void {
 }
 
 /** What one memory read of the open DuckDB instances found (duckdb_instance_memory.ts). */
-export interface DuckDBMemoryReading {
+interface DuckDBMemoryReading {
    /** By owner; an owner whose memory is unknown (no instance has any reading) is absent. */
    bytesByOwner: Map<string, number>;
    /** Instances not read now, by owner, every owner present. */

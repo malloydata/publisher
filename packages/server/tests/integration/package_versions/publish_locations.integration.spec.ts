@@ -26,6 +26,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
+import { Readable } from "stream";
 import { simpleGit, type SimpleGitOptions } from "simple-git";
 import { bootMainServer } from "../../harness/main_server";
 import { PackageSources } from "../../../src/service/package_sources";
@@ -55,6 +56,9 @@ let clones = 0;
 const fakeSimpleGit = (options?: Partial<SimpleGitOptions>) => {
    const real = simpleGit(options ?? {});
    return {
+      env() {
+         return this;
+      },
       clone: (
          repoUrl: string,
          dir: string,
@@ -103,13 +107,14 @@ function keysUnder(bucket: string, prefix: string): string[] {
       .map((k) => k.slice(bucket.length + 1));
 }
 
-/** A GCS client over the buckets, shaped as the store calls it. */
+/** A GCS client over the buckets, shaped as the store calls it: each object is read as a stream. */
 const fakeGcs = {
    bucket: (bucket: string) => ({
       getFiles: async ({ prefix }: { prefix: string }) => [
          keysUnder(bucket, prefix).map((name) => ({
             name,
-            download: async () => [objects.get(`${bucket}/${name}`)!],
+            createReadStream: () =>
+               Readable.from([objects.get(`${bucket}/${name}`)!]),
          })),
       ],
    }),

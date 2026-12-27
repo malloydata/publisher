@@ -5,8 +5,8 @@
 -- ==== source from_view
 -- sourceID: from_view@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 9ed55dbb1432fac7ffd6246709050d36f20372cdc3def07717591f4f42623980
--- compiler key: 9ed55dbb1432fac7ffd6246709050d36f20372cdc3def07717591f4f42623980 (the sourceEntityId)
+-- sourceEntityId: 40929d95cdf41c202514229eb3aab49117bc0864a393753e94f0178948c95877
+-- compiler key: 9ed55dbb1432fac7ffd6246709050d36f20372cdc3def07717591f4f42623980
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

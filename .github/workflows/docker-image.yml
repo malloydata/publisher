@@ -30,6 +30,11 @@ on:
         description: "Tags to point at the signed digest once it verifies, space-separated; empty for none"
         required: false
         type: string
+      update_description:
+        description: "Copy README.md at `ref` to the Docker Hub page once the image verifies; a release sets it, a canary does not"
+        required: false
+        type: boolean
+        default: false
     outputs:
       digest:
         description: "The signed manifest list's digest"
@@ -60,7 +65,7 @@ jobs:
       - name: Prepare
         run: |
           platform=${{ matrix.platform }}
-          echo "PLATFORM_PAIR=${platform//\//-}" >> $GITHUB_ENV
+          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
 
       - name: Install iptables
         run: |
@@ -208,9 +213,12 @@ jobs:
         env:
           STAGE_TAG: ${{ inputs.stage_tag }}
         run: |
+          # One source per platform digest; each file here is named for one.
+          sources=()
+          for digest in *; do sources+=("${REGISTRY_IMAGE}@sha256:${digest}"); done
           docker buildx imagetools create -t "${REGISTRY_IMAGE}:${STAGE_TAG}" \
             --metadata-file "${{ runner.temp }}/imagetools-metadata.json" \
-            $(printf "${REGISTRY_IMAGE}@sha256:%s " *)
+            "${sources[@]}"
 
       # The digest of the manifest list just pushed, read from what `imagetools
       # create` wrote rather than by resolving a tag, which could move between the
@@ -258,3 +266,35 @@ jobs:
         run: |
           read -ra tags <<<"$TAGS"
           scripts/release/tag-image.sh "$REGISTRY_IMAGE" "$DIGEST" "${tags[@]}"
+
+      # The Docker Hub page is the README of the commit a release is built from,
+      # written with its image, so the page says what the released code says.
+      # A canary leaves it alone: it is ahead of what `latest` ships. It needs
+      # the token's Read, Write, Delete scope, and a failure here leaves the
+      # signed image as it is.
+      #
+      # The action's URL completion rewrites only Markdown links, so a relative
+      # HTML href or src in the README (the AGENTS.md link, the demo GIF) is
+      # made absolute first, at the release's commit, in this job's checkout.
+      - name: Make the README's HTML links absolute
+        if: inputs.update_description
+        continue-on-error: true
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          REF: ${{ inputs.ref }}
+        run: |
+          perl -pi -e 's{\b(href|src)="(?![a-z][a-z0-9+.-]*:|#|/)([^"]+)"}{"$1=\"$ENV{REPO_URL}/" . (lc($1) eq "src" ? "raw" : "blob") . "/$ENV{REF}/$2\""}gie' README.md
+
+      - name: Update the Docker Hub description
+        if: inputs.update_description
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.REGISTRY_IMAGE }}
+          short-description: "Open-source semantic model server for Malloy, maintained by Credible."
+          readme-filepath: ./README.md
+          # Makes the README's relative Markdown links and images absolute,
+          # pointing at the repository on GitHub.
+          enable-url-completion: true

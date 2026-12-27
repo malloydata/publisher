@@ -72,6 +72,9 @@ export function useDocumentChoices({
                   packageName,
                   path,
                   versionId,
+                  undefined,
+                  undefined,
+                  ["modelInfo"],
                )
             ).data,
          enabled,

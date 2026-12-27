@@ -70,8 +70,8 @@ Unknown top-level keys are ignored and preserved. Inside `retrieval` they are no
 package load with a message naming the valid ones. `version` is read when the package is published
 from a location (`POST …/packages` with a `location`): it numbers the immutable version that publish
 creates, and a publish without one is refused. A package in `publisher.config.json` is published
-the same way, unless its environment is watched (`--watch-env`), which mounts it in place and
-ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
+the same way, unless its environment is watched (`--watch-env`), which serves it from its source
+directory and ignores it. See [package-versions.md](package-versions.md). (One more field, `manifestLocation`, exists for orchestrated
 control-plane deployments; a locally authored package never needs it. It is deprecated and goes
 away with the package `PATCH` that writes it: bind a version's build manifest with
 `PUT …/versions/{v}/manifest` instead. See [#1540](https://github.com/malloydata/publisher/issues/1540).)
@@ -311,18 +311,173 @@ A package cannot declare its own warehouse connection. Connections to BigQuery, 
 Postgres, and the rest are defined per environment, in the server's config; the name `duckdb` is
 reserved for the per-package sandbox. See [connections.md](connections.md).
 
+**Keep secrets out of a model's text.** A model is content: its text is copied with the package, and
+the API returns it as written. Put a password or a token into the settings of a connection, which
+holds credentials as [write-only fields](connections.md#credentials-in-api-responses), and let the
+model name that connection. This holds for a path in `table()`, for the SQL in `.sql()` and for
+comments. For files in a private bucket, use an environment-level DuckDB connection with the bucket's
+credentials in its [`attachedDatabases`](connections.md#environment-level-duckdb-connections), not a
+signed link in the model.
+
+### DuckDB SQL that a later release reads otherwise
+
+DuckDB 2, which Publisher runs since 0.30.0, reads three forms of SQL otherwise than DuckDB 1.5.
+Publisher keeps the old reading with DuckDB's own settings, which DuckDB marks as deprecated. A later
+release of Publisher drops them. Until then each use gets a package warning that says what to write:
+
+| In your SQL                                    | Now                               | In a later release                   | Write                                  | Warning                      |
+| ---------------------------------------------- | --------------------------------- | ------------------------------------ | -------------------------------------- | ---------------------------- |
+| `text ~ pattern`                               | true when the whole text matches  | true when any part matches, no error | `regexp_full_match(text, pattern)`     | `duckdb-regex-partial-match` |
+| `text !~ pattern`                              | true when the whole text does not | true when no part matches, no error  | `NOT regexp_full_match(text, pattern)` | `duckdb-regex-partial-match` |
+| `list_transform(l, x -> x + 1)`                | a lambda                          | the SQL is refused                   | `list_transform(l, lambda x: x + 1)`   | `duckdb-arrow-lambda`        |
+| `a // d`, `a % d`, `mod(a, d)`, `divide(a, d)` | null when `d` is zero             | the query fails when `d` is zero     | `a // nullif(d, 0)`, and so on         | `duckdb-division-by-zero`    |
+
+For a match of any part of the text, write `regexp_matches(text, pattern)`. `~*` and `!~*`, new in
+DuckDB 2, follow `~` and `!~`: write the functions with `'i'` as a third argument. A divisor that is a
+number other than zero, `nullif(…)`, or anything inside `TRY(…)` gets no warning. `/` does not change, and
+neither do `SIMILAR TO` of a text, the `LIKE` operators (`~~`, `!~~`), the bitwise `~5` and JSON's `->`.
+
+The load, a publish, a `package`-scope compile and `--check` report them (each a `warn` in the
+package's `warnings`) for the package's own SQL that DuckDB runs, with the file, line and column:
+`.sql()` on a DuckDB-backed connection, and the `sql_*` functions (`sql_boolean("…")`) on its sources.
+A use in a `.malloynb` cell has no line. A warning refuses nothing. At most 20 uses of
+each warning are listed for a package; one more counts the rest and names their files.
+
+Search these yourself, because no warning covers them:
+
+- a connection's `setupSQL`, which belongs to the server's config
+- SQL inside a string, as in `query('SELECT …')`, and the views and macros stored in a database
+- Malloy's own `%` on a DuckDB source. In a later release it fails when the right side is zero: write
+  `x % nullif(d, 0)`. Malloy's own `~` and `/` do not change.
+
+#### Columns picked by a pattern
+
+`SELECT * ~ 'x'`, `t.* ~ 'x'` and `* SIMILAR TO 'x'` take the columns whose name matches. **This one
+changed in 0.30.0:** 0.29.x took a name with a match in any part, and 0.30.0 takes only a name that
+matches as a whole, so columns can be missing with no error from the query. Each use gets a
+`duckdb-star-regex-match` warning that names the source. A model that uses a missing column does not load,
+and the error says what to write. A version published on 0.29.x answers 409 `SOURCE_REFUSED` for that source,
+which says only that a column is missing. Write:
+
+| In your SQL                                        | Write, for a match in any part as in 0.29.x                                |
+| -------------------------------------------------- | -------------------------------------------------------------------------- |
+| `* ~ 'x'`, `* SIMILAR TO 'x'`                      | `COLUMNS('x')`                                                             |
+| `t.* ~ 'x'`, when the query reads other tables too | `COLUMNS('x')` in a subquery of `t` alone, since it picks from every table |
+
+`* !~ 'x'` and `* EXCLUDE (a) ~ 'x'` still match the whole name, as in 0.29.x, and a later release will
+match any part of it. They get the same warning. Write `COLUMNS(lambda c: NOT regexp_full_match(c, 'x'))`
+and `COLUMNS(lambda c: c <> 'a' AND regexp_full_match(c, 'x'))`.
+
+#### Operators read in another order
+
+**This changed in 0.30.0.** DuckDB 2 reads some operators in another order than DuckDB 1.5 when no brackets
+say which part belongs together, and no setting brings the old order back. The answer, and the rows a filter
+keeps, can change with no error. Each such expression gets a `duckdb-operator-order` warning:
+
+| In your SQL                                                                                                          | Read in 0.29.x      | Read since 0.30.0   | Write                                         |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------- | --------------------------------------------- |
+| `a = j ->> 'k'`, and `->` or `->>` after any comparison, `AND`, `OR`, `NOT`, `LIKE`, `~`, `IN` or `BETWEEN` | `(a = j) ->> 'k'`   | `a = (j ->> 'k')`   | `a = (j ->> 'k')`                             |
+| `a == b IN (c)`, and `==` before `BETWEEN`, `LIKE`, `~`, `\|\|` and most other operators                         | `(a == b) IN (c)`   | `a == (b IN (c))`   | the one you mean, or `=`, read alike on both  |
+| `a LIKE b == c`                                                                                                      | `a LIKE (b == c)`   | `(a LIKE b) == c`   | the one you mean                              |
+| `a ~ b \|\| c`                                                                                                       | `(a ~ b) \|\| c`    | `a ~ (b \|\| c)`    | the one you mean                              |
+| `a IN l \|\| m`, `a IN l::INT[]`                                                                                    | `(a IN l) \|\| m`   | `a IN` all of it    | `list_contains(l, a)`                         |
+
+Brackets are read alike on both.
+
+#### Expressions without a name
+
+DuckDB makes up a name for an expression that the SQL does not name, and since 0.30.0 it makes up some
+others: `SELECT trim(name)` gave a column `main."trim"("name")`, and now gives `"trim"("name")`. A model
+that uses the old name does not load, and a version published on 0.29.x answers 409 `SOURCE_REFUSED` for
+that source. Give the expression a name, `SELECT trim(name) AS name`, and use that name in the model.
+
+### Symbolic links in a package
+
+A published version holds only regular files and directories. When a version is published (or
+its files are fetched again after they went missing), Publisher makes its tree plain before it
+places it:
+
+- a link that leads to a file or a directory inside the package becomes a copy of what it points
+  at, so the version serves the file itself;
+- a link that leads out of the package, a link to nothing, a link that leads back into itself,
+  and any special file (a socket, a FIFO) are removed. Each one is reported as a
+  `package-link-dropped` package warning naming its path, never where it pointed. Every link
+  removed is reported the same way, whatever it led to, so a publish never says whether a path
+  outside the package exists.
+
+To serve such a file, put the file itself in the package. A link is judged where the package
+was fetched to, so an absolute link to a path in the package's source directory leads out of the
+package and is removed; write it relative.
+
+The copies the links make are held to the fixed limits an archive is: 100,000 entries and 8 GiB.
+A package whose links copy past them (links to directories that hold links to directories, say)
+answers `413` and nothing is placed.
+
+The version's content hash is taken before the tree is made plain, so publishing the same source
+again is the same version. A version placed before 0.28.0 keeps its folder as it was, links
+included, until its files are fetched again. A package served from a directory in place (not a
+published version) is read as it is on disk, links included.
+
 ## Serving a package
 
 There is no directory scan: a package on disk serves only once it is registered. Two main ways:
 
 - A `{ "name": "...", "location": "..." }` entry under an environment in `publisher.config.json`.
   The `location` can be a local path (absolute, `~/`, or relative to the config file, written
-  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL. See
+  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL, or an `https://` URL of a `.zip`
+  (a short-lived signed URL, for a caller with no cloud identity; it is fetched once and an
+  https redirect is followed). Publisher answers and records a location without its userinfo, query
+  and fragment, since a signed URL's query is a credential, so a package installed from one cannot be
+  fetched again: publish it again. A `manifestLocation` may be an `https://` URL the same way: the
+  request that names it reads it once.
+  The server keeps the manifest that request read in memory only: [after a restart a signed link must be
+  bound again](#a-signed-link-after-a-restart).
+  An Azure Blob URL (`https://<account>.blob.core.windows.net/<container>/<blob>.zip`) with a SAS query is
+  such a signed link, and installs and binds the same way, with the same recording without the query. One in its plain
+  form, with no query (`https://<account>.blob.core.windows.net/<container>/<blob>`), is read as the server's own Azure
+  identity (see [configuration.md](configuration.md#bring-your-own-config)).
+  An `https://` manifest (any but an Azure identity URL in that plain form, which is read as the server's own identity; a `:443` or trailing-dot spelling of the host is not that plain form, so a package with no versions does not bind it, though a version's bind reads it through the server's Azure identity) binds to a published
+  version only, and only a request to this server names it: a publish, `PUT …/manifest` or the versioned
+  `PATCH`. A package's own `publisher.json` never causes a fetch of one (a load, a reload, a drop's check and an orchestrated build's upstream reuse included): a version binds the manifest its
+  request named and does not read the field, and a package with no versions does not bind it (its `PATCH` naming
+  one answers `400`, "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)", before the package is loaded; one in its `publisher.json` is
+  logged, the package serves live, reports `bind_failed` after a load (`unbound` where no bind ran), and carries a `content-manifest-not-bound` warning, which a package added by `POST` with no bind shows too).
+  The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
+  egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
+  download that trickles bytes past that, redirects included, is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
+  connection (five minutes) does. An archive download, over https or from a `gs://` or `s3://` `.zip`, is also capped at 2 GiB (`413`); the extract limits (8 GiB and 100,000
+  entries) apply to every zip. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
 - On a running server, `POST /api/v0/environments/{env}/packages` with
   `{"name": "...", "location": "/absolute/path"}`. See [api-overview.md](api-overview.md). Like
   the rest of the API this endpoint is unauthenticated, so keep the server on localhost or behind
   a gateway.
+
+### A signed link after a restart
+
+Publisher keeps no signature. It records a signed link's location without its userinfo, query and
+fragment, and keeps the manifest a signed request read in memory only, and may drop it: a reload or an unload
+under memory pressure binds from that copy while it is kept, and deleting the package or version drops it. A restart, an
+archive, an eviction or a first signed bind that failed transiently leaves none, and a signed read that failed is never
+retried by reading the bare URL: the binding stays `bind_failed` until the host binds again. A `PUT` of the bare URL that the host refuses (`400`) leaves the version bound from the kept copy, loaded or not.
+
+**After a restart, a version bound from a signed link must be bound again by the host with a
+fresh link, and so must one whose binding reports `bind_failed`.** What the server does meanwhile is a fallback, not
+part of the contract, and a later release may refuse it instead (for example, once installs record that they were
+signed). Today a lazy load reads the bare recorded URL: a host that needs the signature refuses it and the version
+serves live, reporting `bind_failed`, and one that does not binds what the URL serves. A version installed from a signed `.zip` is not fetched
+again to restore its files: the restore answers the files-missing `424` (no `reason`), "installed from an https URL:
+publish it again", as an Azure SAS link's does (its recorded location is the bare blob URL, which a restore reads through
+the server's Azure identity when it has one with access, and answers that `424` when the fetch fails). A manifest read with
+no identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
+
+`PUT …/versions/{version}/manifest` reads the location it is sent, every time. Naming a recorded location again that the
+server can no longer read unsigned (after a restart, say) answers as any read the host refuses (`400` or `503`), and a
+fresh signed link reads and binds the new bytes. The copy the server keeps of a signed read serves a version's loads, never a request's own read, by whichever path the PUT loads the version (a contract location or a binding record that loads it again, a lazy load already running). To change only the contract of a version bound from a signed link, send a fresh link: the bare URL reads bare. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
+sent back unchanged: an `https://` location equal to the recorded one, with no query, fragment or userinfo and not an Azure
+identity URL in its plain form, is no change. Nothing is read, its other fields apply, and the binding stays as it
+is. Any other location, a fresh signed link, and a `gs://`, `s3://`, `file://`, path or Azure identity one even when equal, is
+read as before. To re-read an equal `https://` location, `PUT` it; to bind a rebuilt signed manifest, send a fresh signed link, or a different location.
 
 ### Annotations that do nothing
 
@@ -333,7 +488,21 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it.
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.32.0 refuses a new publish with it, and a version
+  already published keeps loading.
+- `annotation-access-near-miss`, after `annotation-near-miss` in the warning's `codes`: the near miss
+  is of a route that governs access or classification (`#(authorize)`, `#(access_filter)`,
+  `#(secure)`, `#(classification)`, `#(carries)`), or the note is a word that sounds like one:
+  `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
+  [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
+  load on one about access, and 0.32.0 on one about classification (`#(classification)`, `#(carries)`
+  or a word such as `pii`), versions already published included. An annotation another tool reads keeps its word
+  with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
+  model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
+  those five routes spelled right has these codes too when it is written inside a query, where
+  annotations of its kind do not go (`#(secure)` in a view's stage): the warning names the place to put it.
+- `annotation-rule-in-text` (a `warn`): one of those five routes, with a payload that would work, inside
+  the text of another annotation (`#(doc) Orders. #(authorize) false`). Put it on a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
@@ -384,9 +553,10 @@ are the exceptions, because a declaration loaded inert builds nothing, and a gat
 leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`, `# (authorize)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
-edits of `authorize` or `access_filter`, on a source, a field or a named query. A word that contains
-a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another application's route and
-only warns. Each model reports only the annotations in its own file, so a file several models import
+edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
+or a named query outputs, where no gate goes, it warns. A longer
+word is not refused: `#(authorized)` is one of the words that sound like an access rule, so it warns,
+and 0.31.0 fails the load on it, and `#(reauthorize)` reads as another application's route. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
 their line, and a misspelled gate or materialization route as an `error` (code
 `annotation-gate-near-miss` or `materialization-near-miss`), so an editor sees the refusal before a
@@ -410,12 +580,12 @@ Some older spellings of Publisher's annotation keys and values fail the publish 
 | Old form | Write instead |
 | --- | --- |
 | `merge_key="a,b"` | `merge_key=["a","b"]` |
-| `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
 | `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
+| `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
 | a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a tile entry's `rowspan="2"`, `row="1"` or `col="1"`, a given's `range_min="0"` or `range_max="100"` | the number unquoted: `lookback=100`, `columns=12`, `colspan=6`, `rowspan=2`, `range_min=0` |
 | `lookback="2 days"` | `lookback="2d"` |
 
-An old form on `#@ persist` is rewritten to `#(materialize)`, where Publisher's keys go. Names the
+A positive `#@ persist` is retired and fails the load (`persist-retired`); write `#(materialize)`, where Publisher's keys go. Names the
 author chooses keep any spelling: a given's name under `givens { }`, and the `<name>` of a
 `query_metadata.<name>`. JSON is not annotation text: `publisher.json` and connection
 `queryMetadata` keep their camelCase. `compile_model` at `file` scope reports each old form as an
@@ -437,8 +607,8 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
   nothing, and neither does a reload: `GET …/packages/{pkg}?reload=true` or `reload_package`
   answers the version unchanged. To ship an edit, bump `version` in `publisher.json` and publish
   again. See [package-versions.md](package-versions.md).
-- In watch mode (`--watch-env <env>`), the environment's local packages are mounted in place as
-  symlinks instead, with no versions, and an edit is read: reload the package to recompile it,
+- In watch mode (`--watch-env <env>`), the environment's local packages are served from their
+  source directories instead, where they are, with no versions, and an edit is read: reload the package to recompile it,
   `GET /api/v0/environments/{env}/packages/{pkg}?reload=true` over REST or the `reload_package`
   MCP tool. A reload that fails to compile leaves the files alone and keeps serving the previous
   model.
@@ -472,8 +642,9 @@ follow from how an install is recorded:
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
   fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
-  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what is there is not a build
-  manifest, 503 when it failed on a transient database error (send it again shortly), and
+  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
+  expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
+  could not be reached or the bind failed on a transient database error (send it again shortly), and
   otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.

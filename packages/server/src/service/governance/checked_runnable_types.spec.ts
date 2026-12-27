@@ -11,7 +11,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { compiledSQL, prepareAndRun, preparedSQL } from "../query_execution";
+import {
+   compiledSQL,
+   prepareAndRun,
+   preparedSQL,
+} from "../query/query_execution";
 import type { CallerRunnable, CheckedRunnable } from "./governed_runnable";
 
 /** Never called: it exists for the typecheck. */

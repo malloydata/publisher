@@ -8,7 +8,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError, InputsGenerationStaleError } from "../../errors";
+import {
+   BadRequestError,
+   CompileSupersededError,
+   InputsGenerationStaleError,
+   internalErrorToHttpError,
+} from "../../errors";
 import { VersionController } from "../../controller/version.controller";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type {
@@ -19,18 +24,23 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { Environment } from "../environment";
-import { parsePackageName, VersionRef } from "../identity";
-import { Package } from "../package";
+import { Environment } from "../environment/environment";
+import { parsePackageName, VersionRef } from "../core/identity";
+import { Package } from "../package/package";
 import {
    BUILT_TABLE_HANDLE_PREFIX,
    parseBindingRecord,
 } from "./binding_record";
 import type { LoadFinding } from "./binding_check";
 import * as refusal from "./refusal";
-import { unrecordedAudit } from "../access_record";
-import { QueryPrivileges } from "../model_query_request";
+import { unrecordedAudit } from "../governance/access_record";
+import { QueryPrivileges } from "../query/model_query_request";
+import {
+   peekVersionSlot,
+   versionSlotField,
+} from "../../test_helpers/version_slot_state";
 
 const ENV_ID = "env-1";
 const ENV_NAME = "testEnv";
@@ -70,21 +80,24 @@ async function newEnvironment(): Promise<Environment> {
 }
 
 async function publish(env: Environment, location: string): Promise<Package> {
-   return (
-      await env.getVersionService()!.publish(
-         PKG,
-         async (stagingPath) => {
-            await fs.promises.cp(location, stagingPath, { recursive: true });
-         },
-         { sourceLocation: location, promotion: "on-publish" },
-      )
-   ).loaded;
+   const { loaded } = await env.getVersionService()!.publish(
+      PKG,
+      async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      { sourceLocation: location, promotion: "on-publish" },
+   );
+   await inputChecksSettled(env, PKG, loaded.getVersionId()!);
+   return loaded;
 }
 
+/** The version, loaded, once the background check of its inputs has ended. */
 async function version(env: Environment, versionId: string): Promise<Package> {
-   return env.getPackage(parsePackageName(PKG), false, {
+   const loaded = await env.getPackage(parsePackageName(PKG), false, {
       versionId: VersionRef.parse(versionId),
    });
+   await inputChecksSettled(env, PKG, versionId);
+   return loaded;
 }
 
 /** A published, loaded version 1.0.0 and the handle its source reads. */
@@ -160,12 +173,12 @@ async function reachedOrSettled(
    ]);
 }
 
-function finding(): LoadFinding {
+function finding(code = "load-table-missing"): LoadFinding {
    return {
       id: "0123456789abcdef",
       scope: "source",
       cause: "origin",
-      code: "load-table-missing",
+      code,
       severity: "error",
       message: "The input of source t does not exist.",
       why: "Found by another replica.",
@@ -180,6 +193,7 @@ function record(
    handle: string,
    verdict: "bound" | "refused",
    extra: Record<string, unknown> = {},
+   code?: string,
 ) {
    return parseBindingRecord({
       generation,
@@ -189,7 +203,7 @@ function record(
             handle,
             verdict,
             reason: verdict === "refused" ? "refused" : "healed",
-            ...(verdict === "refused" ? { findings: [finding()] } : {}),
+            ...(verdict === "refused" ? { findings: [finding(code)] } : {}),
             ...extra,
          },
       ],
@@ -197,14 +211,11 @@ function record(
 }
 
 /** `env`'s timed re-checks of refused tables, by `<package>@<version>` key. */
-function refusedRechecksOf(
-   env: Environment,
-): Map<string, { copy: WeakRef<Package> }> {
-   return (
-      env as unknown as {
-         refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
-      }
-   ).refusedRechecks;
+function refusedRechecksOf(env: Environment) {
+   return versionSlotField<{ copy: WeakRef<Package> }>(env, {
+      get: (slot) => slot.inputs.refusedRecheck,
+      set: () => {},
+   });
 }
 
 /** The controller over `env`, as the routes call it. */
@@ -380,8 +391,9 @@ describe("a host's push of a version's binding record", () => {
       // The host owns the refusal: a timer would reload the version for
       // nothing until the host heals it.
       expect(timers.has(key)).toBe(false);
-      // A reload whose check does not finish keeps the host's refusal, and
+      // A load whose check does not finish keeps the host's refusal, and
       // still starts no timer.
+      loaded.bindingFacts.storeUnread = true;
       const original = refusal.verdictsOf;
       const verdicts = spyOn(refusal, "verdictsOf").mockImplementation(
          (contract, findings, previous, at) =>
@@ -396,6 +408,34 @@ describe("a host's push of a version's binding record", () => {
          verdicts.mockRestore();
       }
    });
+
+   it.each(["load-type-field-missing", "load-type-field-mismatch"])(
+      "starts no timed re-check for a column's refusal a push set (%s)",
+      async (code) => {
+         const { env, loaded, connectionName, handle } = await served();
+         Object.assign(env as unknown as Record<string, number>, {
+            refusedRecheckBaseMs: 50,
+            refusedRecheckMaxMs: 50,
+         });
+         const recheck = spyOn(env, "recheckVersion");
+         const timers = refusedRechecksOf(env);
+         await controllerFor(env).putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            record(1, connectionName, handle, "refused", {}, code),
+         );
+         expect(loaded.refusedInputCount()).toBe(1);
+         // The host owns the refusal: the column reads as the contract
+         // says, yet no timer re-checks the version to heal it against the
+         // host.
+         expect(timers.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
+         await new Promise((resolve) => setTimeout(resolve, 300));
+         expect(recheck).not.toHaveBeenCalled();
+         expect(loaded.refusedInputCount()).toBe(1);
+      },
+      60_000,
+   );
 
    it("keeps a host's refusal across an eviction whose reload's check finishes, until a newer record heals it", async () => {
       const { env, loaded, connectionName, handle } = await served();
@@ -412,9 +452,8 @@ describe("a host's push of a version's binding record", () => {
       /** Memory pressure takes the copy, and the next request loads it again. */
       const evictAndReload = async (): Promise<Package> => {
          env.getVersionService()!.cache.evict(PKG, "1.0.0");
-         (
-            env as unknown as { compiledCopies: Map<string, unknown> }
-         ).compiledCopies.delete(key);
+         const slot = peekVersionSlot(env, PKG, "1.0.0");
+         if (slot) slot.copies.accepted = undefined;
          return version(env, "1.0.0");
       };
       const reloaded = await evictAndReload();
@@ -492,9 +531,8 @@ describe("a host's push of a version's binding record", () => {
       const key = JSON.stringify([PKG, "1.0.0"]);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
       // Nor a compiled copy waiting to serve.
-      (
-         env as unknown as { compiledCopies: Map<string, unknown> }
-      ).compiledCopies.delete(key);
+      const slot = peekVersionSlot(env, PKG, "1.0.0");
+      if (slot) slot.copies.accepted = undefined;
       expect(timers.has(key)).toBe(false);
       // No copy takes the record (the evicted one, whose contract it is
       // checked against, takes nothing): the verdicts the next load keeps do.
@@ -562,6 +600,35 @@ describe("a host's push of a version's binding record", () => {
          );
       }
       expect(loaded.refusedInputCount()).toBe(0);
+      expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(5);
+   });
+
+   it("answers a retry of the record applied, at its generation, with nothing applied again", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      const controller = controllerFor(env);
+      const applied = record(5, connectionName, handle, "refused");
+      await controller.putInputs(ENV_NAME, PKG, "1.0.0", applied);
+      const apply = spyOn(loaded, "applyRecordedVerdicts");
+      try {
+         // The same record again, its keys in another order: a 200.
+         const again = await controller.putInputs(
+            ENV_NAME,
+            PKG,
+            "1.0.0",
+            JSON.parse(
+               JSON.stringify({
+                  handles: applied.handles,
+                  generation: applied.generation,
+               }),
+            ),
+         );
+         expect(again.appliedGeneration).toBe(5);
+         expect(again.inputs[0]).toMatchObject({ verdict: "refused" });
+         expect(apply).not.toHaveBeenCalled();
+      } finally {
+         apply.mockRestore();
+      }
+      expect(loaded.refusedInputCount()).toBe(1);
       expect(env.appliedGenerationOf(PKG, "1.0.0")).toBe(5);
    });
 
@@ -642,6 +709,39 @@ describe("a host's push of a version's binding record", () => {
       } finally {
          release();
          await loading.catch(() => {});
+         creates.mockRestore();
+      }
+   });
+});
+
+describe("a load newer binding records keep superseding", () => {
+   it("gives up with 409 COMPILE_SUPERSEDED after its last compile again", async () => {
+      const { env, loaded, connectionName, handle } = await served();
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      const original = Package.create.bind(Package);
+      let generation = 0;
+      // Every compile is superseded by a push that lands while it runs.
+      const creates = spyOn(Package, "create").mockImplementation(
+         async (...args: Parameters<typeof Package.create>) => {
+            const pkg = await original(...args);
+            await env.pushBindingRecord(
+               PKG,
+               "1.0.0",
+               record(++generation, connectionName, handle, "refused"),
+               loaded,
+            );
+            return pkg;
+         },
+      );
+      try {
+         const error = await version(env, "1.0.0").catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(CompileSupersededError);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(409);
+         expect(answer.json.reason).toBe("COMPILE_SUPERSEDED");
+      } finally {
          creates.mockRestore();
       }
    });
@@ -780,6 +880,8 @@ describe("a later check of a copy that captured its contract", () => {
       const bound = await env
          .getVersionService()!
          .setManifest(PKG, "1.0.0", manifest);
+      // The bind answers first; the check of what it installed follows it.
+      await inputChecksSettled(env, PKG, "1.0.0");
       expect(bound.refusedInputCount()).toBe(1);
    });
 });

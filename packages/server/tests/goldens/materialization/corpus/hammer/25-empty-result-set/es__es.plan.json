@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "big_orders@<hammer>/es/es.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "es_big"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a",
+        "sourceEntityId": "ba109ae8d02323d272bf58efacdfc58f67e1f9a1919ccb86fbe4765186774ba7",
         "sourceID": "big_orders@<hammer>/es/es.malloy",
         "sql": "sha256:5427fc8e153fe4fa"
       }

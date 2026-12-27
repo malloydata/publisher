@@ -87,7 +87,7 @@ function usage(pid: number): { threads: number; rssMiB: number } | undefined {
          execFileSync("ps", ["-M", "-p", String(pid)])
             .toString()
             .trim()
-            .split("\n").length - 1;
+            .split(/\r?\n/).length - 1;
       const rssKiB = Number(
          execFileSync("ps", ["-o", "rss=", "-p", String(pid)])
             .toString()

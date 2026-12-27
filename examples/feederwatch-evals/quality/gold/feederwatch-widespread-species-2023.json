@@ -80,5 +80,362 @@
   "note": "agree on name, value; the independent derivation agrees too"
  },
  "derivedAt": "2026-12-10",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:06Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "014d5119f98c36de",
+  "query": "run: observations extend { join_one: full_species is species on species.species_level_code = full_species.species_code } -> { where: season = 2023 and species.species_level_code is not null\n group_by: species is full_species.common_name\n aggregate: site_count\n order_by: site_count desc\n limit: 5 }\n-> { select: `name` is `species`, `value` is `site_count`; order_by: `value` desc }",
+  "costUsd": 0.3394962,
+  "verdict": "confirmed",
+  "why": "Counting distinct sites by full-species code, with the season set by observation dates instead of the season field and without the query's extra join, gives the same five species and values. Sixth place, Blue Jay at 12,092, is below Northern Cardinal at 12,173.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-10-01 and observation_date < @2024-06-01\n group_by: species.species_level_code\n aggregate: sites_n is count(site_id), rows_n is count(), names is count(species.common_name), first_day is min(observation_date), last_day is max(observation_date), min_season is min(season), max_season is max(season), nonpositive is count() { where: bird_count <= 0 or bird_count is null }\n order_by: sites_n desc\n limit: 12 }",
+    "shows": "Filtering by dates from October 2023 through May 2024 gives the same top five and site counts, all in season 2023 with no zero or null bird counts, and Blue Jay is sixth at 12,092.",
+    "rows": [
+     {
+      "species_level_code": "daejun",
+      "sites_n": 14180,
+      "rows_n": 155599,
+      "names": 8,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "houfin",
+      "sites_n": 13276,
+      "rows_n": 145377,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "dowwoo",
+      "sites_n": 13260,
+      "rows_n": 145180,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "moudov",
+      "sites_n": 12576,
+      "rows_n": 134838,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "norcar",
+      "sites_n": 12173,
+      "rows_n": 142664,
+      "names": 2,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "blujay",
+      "sites_n": 12092,
+      "rows_n": 122377,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "amegfi",
+      "sites_n": 11836,
+      "rows_n": 112667,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "whbnut",
+      "sites_n": 10582,
+      "rows_n": 103357,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "amerob",
+      "sites_n": 10469,
+      "rows_n": 56203,
+      "names": 2,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "bkcchi",
+      "sites_n": 10416,
+      "rows_n": 118054,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "rebwoo",
+      "sites_n": 9469,
+      "rows_n": 93236,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     },
+     {
+      "species_level_code": "houspa",
+      "sites_n": 9410,
+      "rows_n": 95092,
+      "names": 1,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z",
+      "min_season": 2023,
+      "max_season": 2023,
+      "nonpositive": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species.common_name ~ r'Junco|House Finch|Downy|Mourning Dove|Cardinal|Chickadee|Goldfinch|Blue Jay'\n group_by: species.species_level_code, species_code, species.common_name\n aggregate: sites_n is count(site_id), rows_n is count()\n order_by: sites_n desc\n limit: 100 }",
+    "shows": "Dark-eyed Junco's subspecies groups and Northern Cardinal (Common) roll up to their parent species, so junco is 14,180 distinct sites rather than 13,951 for its own code alone, and the Carolina/Black-capped Chickadee slash entry has no species code.",
+    "rows": [
+     {
+      "species_level_code": "daejun",
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "sites_n": 13951,
+      "rows_n": 150231
+     },
+     {
+      "species_level_code": "houfin",
+      "species_code": "houfin",
+      "common_name": "House Finch",
+      "sites_n": 13276,
+      "rows_n": 145377
+     },
+     {
+      "species_level_code": "dowwoo",
+      "species_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "sites_n": 13260,
+      "rows_n": 145180
+     },
+     {
+      "species_level_code": "moudov",
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "sites_n": 12576,
+      "rows_n": 134838
+     },
+     {
+      "species_level_code": "norcar",
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "sites_n": 12172,
+      "rows_n": 142659
+     },
+     {
+      "species_level_code": "blujay",
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "sites_n": 12092,
+      "rows_n": 122377
+     },
+     {
+      "species_level_code": "amegfi",
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "sites_n": 11836,
+      "rows_n": 112667
+     },
+     {
+      "species_level_code": "bkcchi",
+      "species_code": "bkcchi",
+      "common_name": "Black-capped Chickadee",
+      "sites_n": 10416,
+      "rows_n": 118054
+     },
+     {
+      "species_level_code": "carchi",
+      "species_code": "carchi",
+      "common_name": "Carolina Chickadee",
+      "sites_n": 3902,
+      "rows_n": 40283
+     },
+     {
+      "species_level_code": null,
+      "species_code": "y00033",
+      "common_name": "Carolina/Black-capped Chickadee",
+      "sites_n": 1713,
+      "rows_n": 13451
+     },
+     {
+      "species_level_code": "lesgol",
+      "species_code": "lesgol",
+      "common_name": "Lesser Goldfinch",
+      "sites_n": 1426,
+      "rows_n": 12146
+     },
+     {
+      "species_level_code": "chbchi",
+      "species_code": "chbchi",
+      "common_name": "Chestnut-backed Chickadee",
+      "sites_n": 1160,
+      "rows_n": 12205
+     },
+     {
+      "species_level_code": "mouchi",
+      "species_code": "mouchi",
+      "common_name": "Mountain Chickadee",
+      "sites_n": 711,
+      "rows_n": 6008
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "sites_n": 255,
+      "rows_n": 2553
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "sites_n": 249,
+      "rows_n": 1977
+     },
+     {
+      "species_level_code": "borchi2",
+      "species_code": "borchi2",
+      "common_name": "Boreal Chickadee",
+      "sites_n": 186,
+      "rows_n": 1023
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "sites_n": 56,
+      "rows_n": 455
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "sites_n": 29,
+      "rows_n": 311
+     },
+     {
+      "species_level_code": "lawgol",
+      "species_code": "lawgol",
+      "common_name": "Lawrence's Goldfinch",
+      "sites_n": 27,
+      "rows_n": 43
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "rebjun1",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "sites_n": 7,
+      "rows_n": 61
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "whwjun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "sites_n": 3,
+      "rows_n": 10
+     },
+     {
+      "species_level_code": "reccar",
+      "species_code": "reccar",
+      "common_name": "Red-crested Cardinal",
+      "sites_n": 2,
+      "rows_n": 24
+     },
+     {
+      "species_level_code": "daejun",
+      "species_code": "daejun1",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "sites_n": 1,
+      "rows_n": 1
+     },
+     {
+      "species_level_code": "norcar",
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "sites_n": 1,
+      "rows_n": 5
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023\n aggregate: rows_n is count(), sites_n is count(site_id), null_site is count() { where: site_id is null }, no_species is count() { where: species.species_code is null }, not_species is count() { where: species.species_level_code is null }, first_day is min(observation_date), last_day is max(observation_date) }",
+    "shows": "Season 2023 runs from 2023-11-01 to 2024-04-29 over 17,185 sites, with no null site ids and no observation missing a species match.",
+    "rows": [
+     {
+      "rows_n": 2566366,
+      "sites_n": 17185,
+      "null_site": 0,
+      "no_species": 0,
+      "not_species": 14097,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { aggregate: rows_n is count(), codes is count(species_code), names is count(common_name) }",
+    "shows": "The species list has 1,092 rows, 1,092 distinct codes and 1,092 distinct names, so the join cannot repeat rows and grouping by name cannot merge two species.",
+    "rows": [
+     {
+      "rows_n": 1092,
+      "codes": 1092,
+      "names": 1092
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

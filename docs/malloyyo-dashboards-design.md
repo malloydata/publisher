@@ -44,9 +44,9 @@ a shortcut for those, not an inventory of the design:
 | Part of the design                        | Lives in                                                                                                |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Given control contract, wire half         | the control fields on `Given` in `api-doc.yaml`                                                         |
-| Given control contract, derived from tags | `readGivenControlSpec` in `packages/server/src/service/given.ts`                                        |
-| `dashboards/` discovery and the manifest  | `packages/server/src/service/report_manifest.ts`                                                        |
-| The artifact / MOTLY tag primitives       | `packages/server/src/service/motly.ts`                                                                  |
+| Given control contract, derived from tags | `readGivenControlSpec` in `packages/server/src/service/governance/given.ts`                                        |
+| `dashboards/` discovery and the manifest  | `packages/server/src/service/reports/report_manifest.ts`                                                        |
+| The artifact / MOTLY tag primitives       | `packages/server/src/service/core/annotations/motly.ts`                                                                  |
 | The dashboard REST surface                | `packages/server/src/controller/dashboard.controller.ts`, plus its `dashboards` paths in `api-doc.yaml` |
 | The viewer                                | `packages/sdk/src/components/Dashboard/`                                                                |
 
@@ -144,7 +144,7 @@ dashboard UI surface.
 | Givens: declaration, REST forwarding, form UI                     | [givens.md](givens.md); `givens` on query/compile endpoints; `GivensPanel` / `GivenInput` / `useGivensState` in the SDK, shared by both surfaces                                                                                                    | Have, control-tag enrichment included            |
 | Render-tag validation at load and query time                      | `@malloydata/render-validator` in the server                                                                                                                                                                                                        | Have                                             |
 | Iframe + postMessage plumbing                                     | `DataAppViewer` + `packages/sdk/src/utils/dataAppEmbed.ts` (HTML data apps)                                                                                                                                                                         | Have; unused by dashboards, which render in-page |
-| `# artifact` discovery, given/control specs                       | Ported from Malloyyo's `@malloyyo/mcp-engine` (`artifacts.ts`, `given-specs.ts`) into `service/report_manifest.ts` + `service/motly.ts` + `service/given.ts`. Its `frame-runtime/` and `bundle.ts` are **not** ported (§Custom JSX components: cut) | Ported (MIT)                                     |
+| `# artifact` discovery, given/control specs                       | Ported from Malloyyo's `@malloyyo/mcp-engine` (`artifacts.ts`, `given-specs.ts`) into `service/reports/report_manifest.ts` + `service/core/annotations/motly.ts` + `service/governance/given.ts`. Its `frame-runtime/` and `bundle.ts` are **not** ported (§Custom JSX components: cut) | Ported (MIT)                                     |
 
 **Sourcing strategy:** port the small MIT-licensed Malloyyo modules (with attribution) rather
 than depending on `@malloyyo/mcp-engine`, which is a private workspace package. The grammar is the
@@ -370,7 +370,7 @@ opaque-origin iframe, is not ported (§Custom JSX components: cut).
 
 ### Discovery and manifest
 
-`packages/server/src/service/report_manifest.ts`, run at package load:
+`packages/server/src/service/reports/report_manifest.ts`, run at package load:
 
 1. Glob `dashboards/*.malloy`. Each file compiles **as its own entry** (Malloyyo "structure v2"
    — model annotations don't cross imports, so the artifact tag is only readable when the
@@ -381,7 +381,7 @@ opaque-origin iframe, is not ported (§Custom JSX components: cut).
    `autorun`, and the given specs below.
 3. A `dashboards/*.malloy` with no artifact tag is a shared include — skipped, not an error.
 
-The MOTLY parsing primitives the tags are read with live in `service/motly.ts` rather than in the
+The MOTLY parsing primitives the tags are read with live in `service/core/annotations/motly.ts` rather than in the
 dashboard service, because a notebook needs them too: `## autorun=@false` and `## givens { … }` are
 read by the same `readAutorun` and `readStartingGivens` a dashboard's
 `# artifact { autorun=@false givens { … } }` goes through.
@@ -393,10 +393,10 @@ and, from each declaration's tags, the control spec: name, type (`filter<…>`),
 kind, range bounds, and the `suggest` query. Composite dashboards get the **union** across
 tiles for their control row, and each tile also records the given names _it_ references, so a
 viewer can re-run only the tiles a changed control affects. This builds on the given extraction
-in `packages/server/src/service/source_extraction.ts`.
+in `packages/server/src/service/model/source_extraction.ts`.
 
 Per the guiding principle, the control spec is **not** a dashboard-shaped type. Deriving it lives
-in `service/given.ts` (`readGivenControlSpec`) and its fields ride on every `Given` the API
+in `service/governance/given.ts` (`readGivenControlSpec`) and its fields ride on every `Given` the API
 returns, so `CompiledModel.givens`, `Source.givens`, and `DashboardManifest.givens` all carry
 the same contract and a notebook's Parameters panel reads it off the same declaration a
 dashboard's control row does.
@@ -632,7 +632,7 @@ covers **tables only**, in both products, since chart marks have no cell to mark
 _dimension_, and Malloy carries a dimension's annotations through to the query result's output
 field — so the tag is already on the clicked field, and resolution is a browser-side read of it
 (`components/drill/resolveDrill.ts`). That property is the load-bearing one, so it is pinned
-against the real compiler in `packages/server/src/service/drill_probe.spec.ts` and again on the
+against the real compiler in `packages/server/src/service/query/drill_probe.spec.ts` and again on the
 served response in the dashboards integration suite; if a Malloy upgrade stopped propagating
 dimension annotations, drill would stop firing everywhere at once and those tests are what would
 say so.

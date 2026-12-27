@@ -176,8 +176,13 @@ describe("Schedule Commands", () => {
     await expect(
       scheduleCommands.setSchedule(mockClient, "env", "orders", "0 6 * * *"),
     ).rejects.toThrow(
-      /published versions, which are immutable\. .*publisher\.json.*"materialization": \{ "scope": "version", "schedule"/s,
+      /published versions, which are immutable\. .*publisher\.json.*"materialization": \{ "schedule": "<cron>" \}.*keep the package's scope/s,
     );
+    // A schedule holds in either scope: the hint never steers a package-scoped
+    // package into a scope change, which its next publish would refuse.
+    await expect(
+      scheduleCommands.setSchedule(mockClient, "env", "orders", "0 6 * * *"),
+    ).rejects.not.toThrow(/"scope": "version"/);
     expect(mockClient.updatePackage).toHaveBeenCalled();
   });
 

@@ -59,7 +59,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "by_customer",
-            "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99"
+            "tableId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625"
           }
         ],
         "notConsidered": [],
@@ -79,7 +79,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99",
+          "tableId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625",
           "tableSql": "sha256:8572958afaa64ad8",
           "tier": "database",
           "via": "served_copy"
@@ -137,7 +137,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "by_customer",
-            "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99"
+            "tableId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625"
           }
         ],
         "notConsidered": [],
@@ -157,7 +157,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99",
+          "tableId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625",
           "tableSql": "sha256:feb8ed88cc384ccf",
           "tier": "database",
           "via": "served_copy"
@@ -216,7 +216,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "by_customer",
-            "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99"
+            "tableId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625"
           }
         ],
         "notConsidered": [],
@@ -236,7 +236,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99",
+          "tableId": "423763370d0cbda312f230564da50e98c62442bf6b1d3ec93ffc052c04c3a625",
           "tableSql": "sha256:b5168547dbb12336",
           "tier": "database",
           "via": "served_copy"

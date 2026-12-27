@@ -2,27 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `rename:` in a persisted query's trailing `extend`: the build stores the
- * columns under the names its SELECT outputs, and the serve side renames
- * them again (P2-45, #1438).
+ * A `rename:` in a stored query's trailing `extend`: the build stores the
+ * source after its renames, its dimensions included, and the served copy
+ * reads each field from its stored column (P2-45).
  *
  * End to end through a real Environment and MaterializationService, each
- * table built in its source's own DuckDB warehouse: a `#@ persist` source, a
- * `#(materialize)` source and a rollup over a renamed base each build,
- * serve from the table, and equal live, a renamed date and a renamed sum
- * past 2^53 included.
+ * table built in its source's own DuckDB warehouse: two `#(materialize)`
+ * sources and a rollup over a renamed base each build, serve from the
+ * table, and equal live, a renamed date and a renamed sum past 2^53
+ * included.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -54,7 +54,7 @@ source: raw is warehouse.sql("""
 // The P2-45 shape: a trailing extend renames a grouped column, a date the
 // build casts (a day truncation the warehouse returns as a timestamp), and
 // a 128-bit sum.
-#@ persist
+#(materialize)
 source: daily is raw -> {
   group_by: sub, d is ts::date + 1 month
   aggregate: n is count(), total is v.sum()
@@ -87,13 +87,13 @@ source: r_daily is raw -> {
 /** Each query, and the column every row of it holds as SUM. */
 const CASES: { name: string; malloy: string; column: string }[] = [
    {
-      name: "P2-45 #@ persist: renamed columns, a renamed date and a renamed 128-bit sum",
+      name: "P2-45 #(materialize): renamed columns, a renamed date and a renamed 128-bit sum",
       malloy:
          "run: daily -> { select: kind, kind2, on_day, n, amount; order_by: kind }",
       column: "amount",
    },
    {
-      name: "P2-45 #(materialize): renamed columns",
+      name: "P2-45 #(materialize): renamed columns only",
       malloy: "run: m_daily -> { select: kind, amount; order_by: kind }",
       column: "amount",
    },
@@ -228,7 +228,7 @@ describe("P2-45: a rename: in a trailing extend builds and serves from the table
       }
    });
 
-   it("builds every table, the columns under the names the SELECT outputs", async () => {
+   it("builds every table, the columns under the names the source gives them", async () => {
       const run = await build();
       expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
       const entries = Object.values(
@@ -245,14 +245,16 @@ describe("P2-45: a rename: in a trailing extend builds and serves from the table
          ).entries,
       );
       const daily = entries.find((e) => e.sourceName === "daily")!;
-      // Under the names the SELECT outputs, as the warehouse types them.
+      // Under the source's names after its renames, its dimension included,
+      // as the warehouse types them.
       expect(
          [...(daily.schema ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
       ).toEqual([
-         { name: "d", type: "TIMESTAMP" },
+         { name: "amount", type: "BIGINT" },
+         { name: "kind", type: "VARCHAR" },
+         { name: "kind2", type: "VARCHAR" },
          { name: "n", type: "BIGINT" },
-         { name: "sub", type: "VARCHAR" },
-         { name: "total", type: "BIGINT" },
+         { name: "on_day", type: "TIMESTAMP" },
       ]);
    });
 

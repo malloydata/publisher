@@ -131,8 +131,8 @@
   "doubtedGoldens": [
     {
       "qid": "feederwatch-woodpecker-share-2023",
-      "gold_status": "suspect",
-      "declaredBy": "judge"
+      "declaredBy": "judge",
+      "judge_doubt": "suspect"
     }
   ],
   "truncated": [],

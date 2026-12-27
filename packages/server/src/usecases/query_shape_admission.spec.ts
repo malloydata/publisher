@@ -14,11 +14,11 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { internalErrorToHttpError } from "../errors";
 import { logger } from "../logger";
 import { registerExecuteQueryTool } from "../mcp/tools/execute_query_tool";
-import { QuerySlots } from "../query_concurrency";
+import { QuerySlots } from "../service/query/query_concurrency";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../service/environment_ports";
+} from "../service/server_root/environment_ports";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { fakeOf } from "../test_helpers/store_fakes";

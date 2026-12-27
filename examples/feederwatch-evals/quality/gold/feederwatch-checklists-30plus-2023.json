@@ -17,5 +17,562 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:31:33Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "3eab2c651cd499d9",
+  "query": "run: checklists -> { where: season = 2023 and species_on_checklist > 30\n aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.3415284,
+  "verdict": "confirmed",
+  "why": "The query counts season 2023 checklists with more than 30 distinct full species, using valid rows only, which is what the question and definitions ask. Rebuilding the per-checklist species count from the observations also gives 231, with no duplicate rows, split checklists or unmatched species codes.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season; aggregate: checklist_count, observation_count, first is observation_date.min(), last is observation_date.max(), no_species is count() {where: species.species_code is null}, null_id is count() {where: checklist_id is null} }",
+    "shows": "Season 2023 covers 2023-11-01 to 2024-04-29, with 233,750 checklists, no unmatched species codes and no null checklist ids.",
+    "rows": [
+     {
+      "season": 2020,
+      "checklist_count": 253167,
+      "observation_count": 2940981,
+      "first": "2020-11-07T00:00:00.000Z",
+      "last": "2021-04-30T00:00:00.000Z",
+      "no_species": 0,
+      "null_id": 0
+     },
+     {
+      "season": 2022,
+      "checklist_count": 249604,
+      "observation_count": 2842952,
+      "first": "2022-11-01T00:00:00.000Z",
+      "last": "2023-04-29T00:00:00.000Z",
+      "no_species": 0,
+      "null_id": 0
+     },
+     {
+      "season": 2021,
+      "checklist_count": 234659,
+      "observation_count": 2635275,
+      "first": "2021-11-12T00:00:00.000Z",
+      "last": "2022-10-31T00:00:00.000Z",
+      "no_species": 0,
+      "null_id": 0
+     },
+     {
+      "season": 2023,
+      "checklist_count": 233750,
+      "observation_count": 2566366,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z",
+      "no_species": 0,
+      "null_id": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: checklists -> { where: season = 2023 and species_on_checklist > 30; group_by: species_on_checklist; aggregate: checklist_count, ids is count(checklist_id), sites is count(site_id), first is observation_date.min(), last is observation_date.max() }",
+    "shows": "The qualifying checklists, broken down by species count from 31 to 47, add up to 231, and distinct checklist ids equal the row count in every group.",
+    "rows": [
+     {
+      "species_on_checklist": 31,
+      "checklist_count": 73,
+      "ids": 73,
+      "sites": 52,
+      "first": "2023-11-01T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 32,
+      "checklist_count": 53,
+      "ids": 53,
+      "sites": 41,
+      "first": "2023-11-07T00:00:00.000Z",
+      "last": "2024-04-27T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 33,
+      "checklist_count": 29,
+      "ids": 29,
+      "sites": 19,
+      "first": "2023-11-25T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 34,
+      "checklist_count": 26,
+      "ids": 26,
+      "sites": 20,
+      "first": "2023-11-03T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 35,
+      "checklist_count": 21,
+      "ids": 21,
+      "sites": 18,
+      "first": "2023-11-25T00:00:00.000Z",
+      "last": "2024-04-24T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 36,
+      "checklist_count": 11,
+      "ids": 11,
+      "sites": 10,
+      "first": "2024-01-13T00:00:00.000Z",
+      "last": "2024-04-28T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 37,
+      "checklist_count": 6,
+      "ids": 6,
+      "sites": 4,
+      "first": "2023-11-17T00:00:00.000Z",
+      "last": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 39,
+      "checklist_count": 4,
+      "ids": 4,
+      "sites": 4,
+      "first": "2024-02-17T00:00:00.000Z",
+      "last": "2024-04-13T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 38,
+      "checklist_count": 2,
+      "ids": 2,
+      "sites": 2,
+      "first": "2024-03-23T00:00:00.000Z",
+      "last": "2024-04-28T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 41,
+      "checklist_count": 2,
+      "ids": 2,
+      "sites": 2,
+      "first": "2024-02-05T00:00:00.000Z",
+      "last": "2024-03-17T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 47,
+      "checklist_count": 1,
+      "ids": 1,
+      "sites": 1,
+      "first": "2024-04-23T00:00:00.000Z",
+      "last": "2024-04-23T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 42,
+      "checklist_count": 1,
+      "ids": 1,
+      "sites": 1,
+      "first": "2024-03-02T00:00:00.000Z",
+      "last": "2024-03-02T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 46,
+      "checklist_count": 1,
+      "ids": 1,
+      "sites": 1,
+      "first": "2023-12-23T00:00:00.000Z",
+      "last": "2023-12-23T00:00:00.000Z"
+     },
+     {
+      "species_on_checklist": 44,
+      "checklist_count": 1,
+      "ids": 1,
+      "sites": 1,
+      "first": "2023-11-24T00:00:00.000Z",
+      "last": "2023-11-24T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: checklist_id; aggregate: spp is species_richness, codes is count(species_code), n is count(), dates is count(observation_date), locs is count(site_id), states is count(state_province) } -> { aggregate: checklists is count(), over30 is count() {where: spp > 30}, atleast30 is count() {where: spp >= 30}, codes_over30 is count() {where: codes > 30}, rows_over30 is count() {where: n > 30}, dup_rows is count() {where: n > codes}, split_lists is count() {where: dates > 1 or locs > 1 or states > 1}, max_spp is spp.max() }",
+    "shows": "Regrouping observations by checklist id alone gives 231 checklists over 30 full species, with no duplicate species rows and no checklist split across dates, sites or states; counting raw codes instead would give 241.",
+    "rows": [
+     {
+      "checklists": 233750,
+      "over30": 231,
+      "atleast30": 339,
+      "codes_over30": 241,
+      "rows_over30": 241,
+      "dup_rows": 0,
+      "split_lists": 0,
+      "max_spp": 47
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023, species.species_level_code is null or species.species_level_code != species_code; group_by: species_code, species.common_name, species.species_level_code; aggregate: observation_count; limit: 200 }",
+    "shows": "In season 2023, subspecies groups and domestic types map to a parent species, while hybrids, slashes and \"sp.\" entries map to null, as the definition requires.",
+    "rows": [
+     {
+      "species_code": "y00033",
+      "common_name": "Carolina/Black-capped Chickadee",
+      "species_level_code": null,
+      "observation_count": 13451
+     },
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "species_level_code": "rocpig",
+      "observation_count": 7973
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "species_level_code": "daejun",
+      "observation_count": 2553
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "species_level_code": "daejun",
+      "observation_count": 1977
+     },
+     {
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "species_level_code": "norfli",
+      "observation_count": 628
+     },
+     {
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "species_level_code": "daejun",
+      "observation_count": 455
+     },
+     {
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "species_level_code": "daejun",
+      "observation_count": 311
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "species_level_code": "norfli",
+      "observation_count": 301
+     },
+     {
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "species_level_code": null,
+      "observation_count": 266
+     },
+     {
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "species_level_code": "yerwar",
+      "observation_count": 234
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "species_level_code": "mallar3",
+      "observation_count": 230
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "species_level_code": "yerwar",
+      "observation_count": 206
+     },
+     {
+      "species_code": "musduc3",
+      "common_name": "Muscovy Duck (Domestic type)",
+      "species_level_code": "musduc",
+      "observation_count": 138
+     },
+     {
+      "species_code": "foxsp2",
+      "common_name": "Fox Sparrow (Sooty)",
+      "species_level_code": "foxspa",
+      "observation_count": 98
+     },
+     {
+      "species_code": "y00327",
+      "common_name": "Tufted/Black-crested Titmouse",
+      "species_level_code": null,
+      "observation_count": 96
+     },
+     {
+      "species_code": "scrjay",
+      "common_name": "Aphelocoma sp.",
+      "species_level_code": null,
+      "observation_count": 78
+     },
+     {
+      "species_code": "rebjun1",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "species_level_code": "daejun",
+      "observation_count": 61
+     },
+     {
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "species_level_code": "grbher3",
+      "observation_count": 57
+     },
+     {
+      "species_code": "rosfin",
+      "common_name": "rosy-finch sp.",
+      "species_level_code": null,
+      "observation_count": 57
+     },
+     {
+      "species_code": "redpol",
+      "common_name": "Common/Hoary Redpoll",
+      "species_level_code": null,
+      "observation_count": 40
+     },
+     {
+      "species_code": "foxsp1",
+      "common_name": "Fox Sparrow (Red)",
+      "species_level_code": "foxspa",
+      "observation_count": 37
+     },
+     {
+      "species_code": "reshaw4",
+      "common_name": "Red-shouldered Hawk (elegans)",
+      "species_level_code": "reshaw",
+      "observation_count": 34
+     },
+     {
+      "species_code": "erthaw1",
+      "common_name": "Red-tailed Hawk (borealis)",
+      "species_level_code": "rethaw",
+      "observation_count": 34
+     },
+     {
+      "species_code": "hummin",
+      "common_name": "hummingbird sp.",
+      "species_level_code": null,
+      "observation_count": 34
+     },
+     {
+      "species_code": "rxyfli",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "species_level_code": "norfli",
+      "observation_count": 34
+     },
+     {
+      "species_code": "reshaw5",
+      "common_name": "Red-shouldered Hawk (lineatus Group)",
+      "species_level_code": "reshaw",
+      "observation_count": 23
+     },
+     {
+      "species_code": "rewbla1",
+      "common_name": "Red-winged Blackbird (Red-winged)",
+      "species_level_code": "rewbla",
+      "observation_count": 22
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "species_level_code": null,
+      "observation_count": 22
+     },
+     {
+      "species_code": "blackb",
+      "common_name": "blackbird sp.",
+      "species_level_code": null,
+      "observation_count": 19
+     },
+     {
+      "species_code": "palwar4",
+      "common_name": "Palm Warbler (Yellow)",
+      "species_level_code": "palwar",
+      "observation_count": 15
+     },
+     {
+      "species_code": "grwher",
+      "common_name": "Great Blue Heron (Great White)",
+      "species_level_code": "grbher3",
+      "observation_count": 15
+     },
+     {
+      "species_code": "greegr2",
+      "common_name": "Great Egret (American)",
+      "species_level_code": "greegr",
+      "observation_count": 14
+     },
+     {
+      "species_code": "wrthaw1",
+      "common_name": "Red-tailed Hawk (calurus/alascensis)",
+      "species_level_code": "rethaw",
+      "observation_count": 11
+     },
+     {
+      "species_code": "whwjun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "species_level_code": "daejun",
+      "observation_count": 10
+     },
+     {
+      "species_code": "x00051",
+      "common_name": "Western x Glaucous-winged Gull (hybrid)",
+      "species_level_code": null,
+      "observation_count": 8
+     },
+     {
+      "species_code": "y00600",
+      "common_name": "Mallard/American Black Duck",
+      "species_level_code": null,
+      "observation_count": 7
+     },
+     {
+      "species_code": "crecar1",
+      "common_name": "Crested Caracara (Northern)",
+      "species_level_code": "y00678",
+      "observation_count": 6
+     },
+     {
+      "species_code": "y00338",
+      "common_name": "House/Purple Finch",
+      "species_level_code": null,
+      "observation_count": 6
+     },
+     {
+      "species_code": "reshaw2",
+      "common_name": "Red-shouldered Hawk (extimus)",
+      "species_level_code": "reshaw",
+      "observation_count": 5
+     },
+     {
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "species_level_code": "norcar",
+      "observation_count": 5
+     },
+     {
+      "species_code": "pramer1",
+      "common_name": "Merlin (Prairie)",
+      "species_level_code": "merlin",
+      "observation_count": 4
+     },
+     {
+      "species_code": "selasp",
+      "common_name": "Selasphorus sp.",
+      "species_level_code": null,
+      "observation_count": 4
+     },
+     {
+      "species_code": "orcwar1",
+      "common_name": "Orange-crowned Warbler (celata)",
+      "species_level_code": "orcwar",
+      "observation_count": 4
+     },
+     {
+      "species_code": "amhgul1",
+      "common_name": "Herring Gull (American)",
+      "species_level_code": "hergul",
+      "observation_count": 4
+     },
+     {
+      "species_code": "categr",
+      "common_name": "Western/Eastern Cattle Egret",
+      "species_level_code": null,
+      "observation_count": 4
+     },
+     {
+      "species_code": "amekes1",
+      "common_name": "American Kestrel (Northern)",
+      "species_level_code": "amekes",
+      "observation_count": 4
+     },
+     {
+      "species_code": "blkmer1",
+      "common_name": "Merlin (Black)",
+      "species_level_code": "merlin",
+      "observation_count": 3
+     },
+     {
+      "species_code": "eastow1",
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "species_level_code": "eastow",
+      "observation_count": 2
+     },
+     {
+      "species_code": "hawk",
+      "common_name": "hawk sp.",
+      "species_level_code": null,
+      "observation_count": 2
+     },
+     {
+      "species_code": "dove1",
+      "common_name": "pigeon/dove sp.",
+      "species_level_code": null,
+      "observation_count": 2
+     },
+     {
+      "species_code": "foxsp3",
+      "common_name": "Fox Sparrow (Slate-colored)",
+      "species_level_code": "foxspa",
+      "observation_count": 2
+     },
+     {
+      "species_code": "palwar3",
+      "common_name": "Palm Warbler (Western)",
+      "species_level_code": "palwar",
+      "observation_count": 1
+     },
+     {
+      "species_code": "monpar1",
+      "common_name": "Monk Parakeet (Monk)",
+      "species_level_code": "monpar",
+      "observation_count": 1
+     },
+     {
+      "species_code": "norhar",
+      "common_name": "Hen/Northern Harrier",
+      "species_level_code": null,
+      "observation_count": 1
+     },
+     {
+      "species_code": "amerob1",
+      "common_name": "American Robin (migratorius Group)",
+      "species_level_code": "amerob",
+      "observation_count": 1
+     },
+     {
+      "species_code": "daejun1",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "species_level_code": "daejun",
+      "observation_count": 1
+     },
+     {
+      "species_code": "sancra5",
+      "common_name": "Sandhill Crane (pratensis)",
+      "species_level_code": "sancra",
+      "observation_count": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { aggregate: n is count(), codes is count(species_code), names is count(common_name), null_names is count() {where: common_name is null}, parents is count(species_level_code) }",
+    "shows": "The species list has 1,092 rows and 1,092 distinct codes, so the species join cannot multiply rows.",
+    "rows": [
+     {
+      "n": 1092,
+      "codes": 1092,
+      "names": 1092,
+      "null_names": 0,
+      "parents": 738
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

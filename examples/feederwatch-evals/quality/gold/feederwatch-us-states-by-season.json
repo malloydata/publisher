@@ -43,5 +43,368 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:34:31Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "d141bf117d59bc82",
+  "query": "run: observations -> { where: country = 'US', season >= 2020 and season <= 2023; group_by: season; aggregate: state_count; order_by: season }\n-> { select: `name` is concat(substr(cast(`season` as string), 1, 4), '-', substr(cast(`season` + 1 as string), 3, 2)), `value` is `state_count`; order_by: `name` }",
+  "costUsd": 0.2177482,
+  "verdict": "confirmed",
+  "why": "All 50 states plus DC have valid counts in each of the four seasons, so 51 is right every time. The codes are distinct, real state codes with no nulls, malformed values or territories, and each state has at least 210 valid rows in every season.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season >= 2020 and season <= 2023, country = \"US\"; group_by: state_province; aggregate: n is count(), seasons is count(season); order_by: state_province; limit: 200 }",
+    "shows": "Exactly 51 distinct US codes appear, the 50 states plus US-DC with no territories or junk codes, and each one is present in all 4 seasons.",
+    "rows": [
+     {
+      "state_province": "US-AK",
+      "n": 21219,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-AL",
+      "n": 57860,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-AR",
+      "n": 37685,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-AZ",
+      "n": 99017,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-CA",
+      "n": 433656,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-CO",
+      "n": 235549,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-CT",
+      "n": 253870,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-DC",
+      "n": 8802,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-DE",
+      "n": 50725,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-FL",
+      "n": 176502,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-GA",
+      "n": 184549,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-HI",
+      "n": 949,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-IA",
+      "n": 67330,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-ID",
+      "n": 39003,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-IL",
+      "n": 257616,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-IN",
+      "n": 187760,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-KS",
+      "n": 61211,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-KY",
+      "n": 70053,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-LA",
+      "n": 19065,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MA",
+      "n": 446066,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MD",
+      "n": 312172,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-ME",
+      "n": 193669,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MI",
+      "n": 349531,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MN",
+      "n": 264818,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MO",
+      "n": 170931,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MS",
+      "n": 13972,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-MT",
+      "n": 43992,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NC",
+      "n": 368282,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-ND",
+      "n": 6704,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NE",
+      "n": 39683,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NH",
+      "n": 123602,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NJ",
+      "n": 309963,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NM",
+      "n": 82209,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NV",
+      "n": 17922,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-NY",
+      "n": 909109,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-OH",
+      "n": 435517,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-OK",
+      "n": 27755,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-OR",
+      "n": 257546,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-PA",
+      "n": 674944,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-RI",
+      "n": 40955,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-SC",
+      "n": 127903,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-SD",
+      "n": 19061,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-TN",
+      "n": 150026,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-TX",
+      "n": 383964,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-UT",
+      "n": 29329,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-VA",
+      "n": 683595,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-VT",
+      "n": 97170,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-WA",
+      "n": 299268,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-WI",
+      "n": 276842,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-WV",
+      "n": 58791,
+      "seasons": 4
+     },
+     {
+      "state_province": "US-WY",
+      "n": 12127,
+      "seasons": 4
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season >= 2020 and season <= 2023; group_by: season, season_label; aggregate: first_date is observation_date.min(), last_date is observation_date.max(), n is count(), null_state is count() { where: state_province is null }, bad_us is count() { where: country = \"US\" and length(state_province) != 5 }, other_country is count() { where: country != \"US\" and country != \"CA\" }; order_by: season }",
+    "shows": "Seasons 2020 to 2023 carry the labels 2020-21 to 2023-24 and start in November of the named year, with no null state codes and no malformed US codes.",
+    "rows": [
+     {
+      "season": 2020,
+      "season_label": "2020-21",
+      "first_date": "2020-11-07T00:00:00.000Z",
+      "last_date": "2021-04-30T00:00:00.000Z",
+      "n": 2940981,
+      "null_state": 0,
+      "bad_us": 0,
+      "other_country": 1109
+     },
+     {
+      "season": 2021,
+      "season_label": "2021-22",
+      "first_date": "2021-11-12T00:00:00.000Z",
+      "last_date": "2022-10-31T00:00:00.000Z",
+      "n": 2635275,
+      "null_state": 0,
+      "bad_us": 0,
+      "other_country": 1363
+     },
+     {
+      "season": 2022,
+      "season_label": "2022-23",
+      "first_date": "2022-11-01T00:00:00.000Z",
+      "last_date": "2023-04-29T00:00:00.000Z",
+      "n": 2842952,
+      "null_state": 0,
+      "bad_us": 0,
+      "other_country": 1030
+     },
+     {
+      "season": 2023,
+      "season_label": "2023-24",
+      "first_date": "2023-11-01T00:00:00.000Z",
+      "last_date": "2024-04-29T00:00:00.000Z",
+      "n": 2566366,
+      "null_state": 0,
+      "bad_us": 0,
+      "other_country": 969
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season >= 2020 and season <= 2023, country = \"US\"; group_by: season, state_province; aggregate: n is count(), in_window is count() { where: month(observation_date) >= 11 or month(observation_date) <= 4 }, birds is birds_counted } -> { group_by: season; aggregate: states is count(), states_in_window is count() { where: in_window > 0 }, states_with_birds is count() { where: birds > 0 }, fewest_in_window is in_window.min(), off_season_rows is n.sum() - in_window.sum(); order_by: season }",
+    "shows": "Regrouping by season and state gives 51 states each season, all with birds counted and at least 210 rows dated November to April, and no US rows fall outside those months.",
+    "rows": [
+     {
+      "season": 2020,
+      "states": 51,
+      "states_in_window": 51,
+      "states_with_birds": 51,
+      "fewest_in_window": 223,
+      "off_season_rows": 0
+     },
+     {
+      "season": 2021,
+      "states": 51,
+      "states_in_window": 51,
+      "states_with_birds": 51,
+      "fewest_in_window": 241,
+      "off_season_rows": 0
+     },
+     {
+      "season": 2022,
+      "states": 51,
+      "states_in_window": 51,
+      "states_with_birds": 51,
+      "fewest_in_window": 210,
+      "off_season_rows": 0
+     },
+     {
+      "season": 2023,
+      "states": 51,
+      "states_in_window": 51,
+      "states_with_birds": 51,
+      "fewest_in_window": 275,
+      "off_season_rows": 0
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

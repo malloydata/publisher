@@ -34,7 +34,7 @@ import {
 import {
    flatPairQueryRefusal,
    pairConditionReads,
-} from "../../../src/service/governance/ir/pair_flat_query";
+} from "../../../src/service/model/ir/pair_flat_query";
 import {
    buildScenario,
    disposeScenarios,

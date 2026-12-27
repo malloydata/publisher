@@ -1,5 +1,6 @@
 {
  "joins": {"tags": ["join", "join-depth"], "description": "questions whose answer crosses a join"},
  "conventions": {"tags": ["convention", "unmodeled-convention", "unmodelled-convention"], "description": "questions that turn on a house convention the agent must read"},
- "search-targets": {"qids": ["storefront-tour-top-category", "storefront-tour-top-margin-brand", "storefront-tour-net-sales-2025"], "description": "the cases with golden searchTargets; replayable with eval.py replay"}
+ "search-misses": {"tags": ["search-miss"], "description": "questions that name a field with a word the model does not use, so search by that word misses it"},
+ "search-targets": {"qids": ["storefront-tour-top-category", "storefront-tour-top-margin-brand", "storefront-tour-net-sales-2025", "storefront-tour-transactions-2025", "storefront-tour-avg-price-paid", "storefront-tour-top-label-items"], "description": "the cases with golden searchTargets; replayable with eval.py replay"}
 }

@@ -8,7 +8,7 @@
  * comparator and the strict one, with the tier it must report and the code a
  * refusal carries.
  *
- *  - Naming: two `#@ persist name=` values that differ only in case, on a
+ *  - Naming: two `#(materialize) name=` values that differ only in case, on a
  *    warehouse that folds case, and two persisted views that resolve to
  *    one table, each failing the load.
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
@@ -32,7 +32,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
-import { formatPublishRejections } from "../../../src/service/publish_checks";
+import { formatPublishRejections } from "../../../src/service/package/publish_checks";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,
@@ -562,12 +562,12 @@ given: ROLE :: string
 #(authorize) $ROLE = 'admin'
 source: locked_customers is customers_raw extend {}
 
-#@ persist name="plain_join"
+#(materialize) name="plain_join"
 source: plain_join is orders_raw extend {
   join_one: c is locked_customers on c.id = customer_id
 } -> { group_by: segment is c.segment; aggregate: total is amount.sum() }
 
-#@ persist name="tagged_join"
+#(materialize) name="tagged_join"
 source: tagged_join is orders_raw extend {
   # label="Customer"
   join_one: c is locked_customers on c.id = customer_id
@@ -599,7 +599,7 @@ source: tagged_join is orders_raw extend {
             "plain_join:live:refused",
             "tagged_join:serves",
          ]);
-         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         // `#(materialize)` on a source is `#(materialize)`'s synonym.
          const refused = codes(l, "materialize-not-built").filter(
             (w) => w.subject === "plain_join",
          );

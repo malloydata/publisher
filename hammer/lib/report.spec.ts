@@ -2,16 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { Assert, KNOWN_RED_TAG } from "../scenarios/framework";
 import { buildReport, renderMarkdown, type ResultLike } from "./report";
+import { closeStep } from "./scenario_md";
 
 const result = (
    id: string,
-   checks: [string, boolean, string?][],
+   checks: [string, boolean, string?, boolean?][],
    extra: Partial<ResultLike> & { tags?: string[] } = {},
 ): ResultLike => ({
    scenario: { id, title: `title of ${id}`, tags: extra.tags ?? [] },
    assert: {
-      checks: checks.map(([name, ok, detail]) => ({ name, ok, detail })),
+      checks: checks.map(([name, ok, detail, knownRed]) => ({
+         name,
+         ok,
+         detail,
+         ...(knownRed ? { knownRed } : {}),
+      })),
    },
    ...extra,
 });
@@ -27,7 +34,9 @@ describe("buildReport", () => {
                ["a", true],
                ["b", false, "expected 1, got 2"],
             ]),
-            result("debt", [["a", false]], { tags: ["known-red"] }),
+            result("debt", [["a", false, undefined, true]], {
+               tags: ["known-red"],
+            }),
             result("now-holds", [["a", true]], { tags: ["known-red"] }),
             result("skipped", [], { skipped: "needs dialect:snowflake" }),
          ],
@@ -54,11 +63,86 @@ describe("buildReport", () => {
       );
    });
 
+   it("fails a known-red that threw", () => {
+      const report = buildReport({
+         results: [
+            result("threw", [["scenario threw", false, "boom"]], {
+               tags: ["known-red"],
+               error: "Error: boom",
+            }),
+         ],
+         knownRedTag: "known-red",
+         startedAt: at(0),
+         finishedAt: at(1),
+      });
+      expect(report.counts.fail).toBe(1);
+      expect(report.counts["known-red"]).toBe(0);
+      expect(report.ok).toBe(false);
+   });
+
+   it("fails a known-red whose unmarked check fails", () => {
+      const report = buildReport({
+         results: [
+            result(
+               "debt-and-regression",
+               [
+                  ["upstreams reused", false, "absent", true],
+                  ["w: row 1 col total", false, "expected 350, got 1350"],
+               ],
+               { tags: ["known-red"] },
+            ),
+            result(
+               "debt-only",
+               [
+                  ["upstreams reused", false, "absent", true],
+                  ["w: 1 row(s) match", true],
+               ],
+               { tags: ["known-red"] },
+            ),
+         ],
+         knownRedTag: "known-red",
+         startedAt: at(0),
+         finishedAt: at(1),
+      });
+      expect(report.scenarios.map((s) => [s.id, s.status])).toEqual([
+         ["debt-and-regression", "fail"],
+         ["debt-only", "known-red"],
+      ]);
+      expect(report.ok).toBe(false);
+   });
+
+   it("fails a known-red whose marked step asserted nothing", () => {
+      // Step 1 records the debt; step 2, marked whole, records nothing. The
+      // mark must not cover the harness's "asserted nothing" check.
+      const assert = new Assert("hollow");
+      assert.fail("built w: upstreams reused", "absent");
+      closeStep(assert, "orchestratedBuild", 0, "upstreams");
+      closeStep(assert, "query", assert.checks.length, true);
+      const report = buildReport({
+         results: [
+            {
+               scenario: { id: "hollow", title: "t", tags: [KNOWN_RED_TAG] },
+               assert,
+            },
+         ],
+         knownRedTag: KNOWN_RED_TAG,
+         startedAt: at(0),
+         finishedAt: at(1),
+      });
+      expect(report.scenarios[0].status).toBe("fail");
+      expect(report.scenarios[0].failedChecks.map((c) => c.name)).toContain(
+         'step "query" asserted nothing',
+      );
+      expect(report.ok).toBe(false);
+   });
+
    it("is ok with only passes, known-reds and skips", () => {
       const report = buildReport({
          results: [
             result("green", [["a", true]]),
-            result("debt", [["a", false]], { tags: ["known-red"] }),
+            result("debt", [["a", false, undefined, true]], {
+               tags: ["known-red"],
+            }),
          ],
          knownRedTag: "known-red",
          startedAt: at(0),

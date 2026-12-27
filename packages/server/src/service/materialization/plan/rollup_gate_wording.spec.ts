@@ -62,7 +62,7 @@ source: orders is gated extend {
    });
 });
 
-describe("a rollup on an extension that only inherits #@ persist and declares its own gate", () => {
+describe("a rollup on an extension that only inherits #(materialize) and declares its own gate", () => {
    const MODEL = `##! experimental.givens
 ##! experimental.persistence
 #(secure)
@@ -70,7 +70,7 @@ given: TENANTS :: string[]
 given: ROLE :: string
 source: raw is duckdb.sql("""select 1 as id, 'acme' as tenant, 'east' as region, 10.0 as amount""")
 
-#@ persist name="sb_tbl"
+#(materialize) name="sb_tbl"
 source: sbase is raw -> { select: * }
 
 source: s1 is sbase extend {
@@ -102,7 +102,7 @@ source: s4 is sbase extend {
     total is amount.sum()
 }
 
-#@ persist name="db_tbl"
+#(materialize) name="db_tbl"
 source: dbase is raw -> { select: * }
 
 #(access_filter) tenant in $TENANTS
@@ -115,7 +115,7 @@ source: d2 is dbase extend {
    {
       const packages = planPackages({});
       it("is planned over the base's table, its gate kept at read, as over any #(materialize) base", async () => {
-         // `#@ persist` on sbase and dbase is `#(materialize)`'s synonym: each
+         // `#(materialize)` on sbase and dbase is `#(materialize)`'s synonym: each
          // rollup is planned over its base's table and its gate classified,
          // as a rollup over a `#(materialize)` base's extension is.
          const { c } = await packages.plan(MODEL);

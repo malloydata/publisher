@@ -10,7 +10,7 @@ import { describe, expect, it } from "bun:test";
 import sinon from "sinon";
 import request from "supertest";
 import { BadRequestError } from "../errors";
-import type { ConnectionAdmin } from "../service/environment_ports";
+import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";

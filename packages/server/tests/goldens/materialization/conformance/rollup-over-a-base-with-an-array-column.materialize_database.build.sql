@@ -5,8 +5,8 @@
 -- ==== source listed__rollup__g__572f91d6
 -- sourceID: listed__rollup__g__572f91d6@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: b906e0e0262575336fd7818bd022af2ec363e5c343e122a47563845a657351bd
--- compiler key: b906e0e0262575336fd7818bd022af2ec363e5c343e122a47563845a657351bd (the sourceEntityId)
+-- sourceEntityId: 1d052426ed184bc8a61168a601f23fd22ed3cc5dc1372c3ea8d98aababbf8f88
+-- compiler key: b906e0e0262575336fd7818bd022af2ec363e5c343e122a47563845a657351bd
 -- build SQL:
 SELECT 
    base."g" as "g",

@@ -9,10 +9,17 @@
 
 import { MalloyConfig } from "@malloydata/malloy";
 import {
+   connectionAsConfigured,
+   recordConnectionsAsConfigured,
+} from "../../connections/connection_type";
+import {
    extractRerooterOf,
    registerExtractRerooter,
 } from "../../extracts/extract_rerooter";
-import { toMalloyConfig, type ModelConnectionInput } from "../../model_runtime";
+import {
+   toMalloyConfig,
+   type ModelConnectionInput,
+} from "../../model/model_runtime";
 
 /**
  * The config a served copy compiles with: the package's connections, under a
@@ -30,7 +37,14 @@ export function servedCopyConfig(
       lookupConnection: (name?: string) =>
          base.connections.lookupConnection(name),
    }));
-   const guard = extractRerooterOf(base)?.unboundGuard?.();
+   const binder = extractRerooterOf(base);
+   // One the package extracts into is looked up: its targets are the binder's.
+   recordConnectionsAsConfigured(config, async (name) =>
+      (await binder?.bindsConnection?.(name))
+         ? undefined
+         : connectionAsConfigured(base, name),
+   );
+   const guard = binder?.unboundGuard?.();
    if (guard) registerExtractRerooter(config, guard);
    return config;
 }

@@ -17,5 +17,194 @@
   "note": "488970.53999999806 vs 488970.53999999806"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:14:09Z",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "toldSha": "066c517194216d99",
+  "query": "run: order_items -> { where: customers.signup_date ? @2025; aggregate: cohort_revenue is total_sales }",
+  "costUsd": 0.2617458,
+  "verdict": "confirmed",
+  "why": "The query sums the model's defined revenue (total_sales) over every order line from customers with a 2025 signup date, which is the plain reading of the question. The joins do not double count, the total matches when rebuilt per customer, and the four signup years cover all lines. $367,278.90 of the $488,970.54 is dated before the customer's signup date, but the question sets no limit on order date.",
+  "modelFinding": {
+   "field": "customers.signup_date",
+   "what": "Many orders are dated before the customer's signup date (4,383 of 5,850 lines for the 2025 cohort), so the field is inconsistent with order dates, and the model does not document this."
+  },
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: signup_year is year(customers.signup_date); aggregate: n is count(), ids is count(id), custs is count(customer_id), rev is sale_price.sum(), null_price is count() { where: sale_price is null }, min_price is min(sale_price), max_price is max(sale_price), before_signup is count() { where: created_at::date < customers.signup_date::date }, rev_before is sale_price.sum() { where: created_at::date < customers.signup_date::date }, first_order is min(created_at), last_order is max(created_at) }",
+    "shows": "The 2025 cohort has 5,850 lines with 5,850 distinct ids, no null prices and revenue of 488,970.54; there is no null signup year, and 4,383 of its lines predate signup.",
+    "rows": [
+     {
+      "signup_year": 2022,
+      "n": 6705,
+      "ids": 6705,
+      "custs": 265,
+      "rev": 554501.1099999968,
+      "null_price": 0,
+      "min_price": 11.96,
+      "max_price": 298.07,
+      "before_signup": 0,
+      "rev_before": 0,
+      "first_order": "2023-01-01T00:00:00.000Z",
+      "last_order": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "signup_year": 2024,
+      "n": 6647,
+      "ids": 6647,
+      "custs": 242,
+      "rev": 544573.4299999999,
+      "null_price": 0,
+      "min_price": 11.96,
+      "max_price": 298.07,
+      "before_signup": 2453,
+      "rev_before": 201085.60999999984,
+      "first_order": "2023-01-01T00:00:00.000Z",
+      "last_order": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "signup_year": 2023,
+      "n": 6154,
+      "ids": 6154,
+      "custs": 220,
+      "rev": 510132.89,
+      "null_price": 0,
+      "min_price": 11.96,
+      "max_price": 298.07,
+      "before_signup": 724,
+      "rev_before": 59030.99000000006,
+      "first_order": "2023-01-01T00:00:00.000Z",
+      "last_order": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "signup_year": 2025,
+      "n": 5850,
+      "ids": 5850,
+      "custs": 247,
+      "rev": 488970.53999999806,
+      "null_price": 0,
+      "min_price": 11.96,
+      "max_price": 298.07,
+      "before_signup": 4383,
+      "rev_before": 367278.8999999991,
+      "first_order": "2023-01-02T00:00:00.000Z",
+      "last_order": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { where: year(customers.signup_date) = 2025; group_by: status; aggregate: n is count(), rev is sale_price.sum(), all_rev is all(sale_price.sum()) }",
+    "shows": "Revenue by status adds up to 488,970.54, including 24,994.83 Returned and 18,656.99 Cancelled, which the model's total_sales does not exclude.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 3779,
+      "rev": 316262.9299999994,
+      "all_rev": 488970.53999999806
+     },
+     {
+      "status": "Shipped",
+      "n": 855,
+      "rev": 71003.34000000007,
+      "all_rev": 488970.53999999806
+     },
+     {
+      "status": "Processing",
+      "n": 705,
+      "rev": 58052.45000000004,
+      "all_rev": 488970.53999999806
+     },
+     {
+      "status": "Returned",
+      "n": 294,
+      "rev": 24994.829999999973,
+      "all_rev": 488970.53999999806
+     },
+     {
+      "status": "Cancelled",
+      "n": 217,
+      "rev": 18656.989999999994,
+      "all_rev": 488970.53999999806
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: customers -> { group_by: signup_year is year(signup_date); aggregate: n is count(), ids is count(customer_id), names is count(full_name), first_signup is min(signup_date), last_signup is max(signup_date) }",
+    "shows": "Customer ids are unique in every signup year, so the customer join cannot duplicate lines; 253 customers signed up in 2025, from 2025-01-03 to 2025-12-30.",
+    "rows": [
+     {
+      "signup_year": 2022,
+      "n": 272,
+      "ids": 272,
+      "names": 255,
+      "first_signup": "2022-01-01T00:00:00.000Z",
+      "last_signup": "2022-12-30T00:00:00.000Z"
+     },
+     {
+      "signup_year": 2025,
+      "n": 253,
+      "ids": 253,
+      "names": 240,
+      "first_signup": "2025-01-03T00:00:00.000Z",
+      "last_signup": "2025-12-30T00:00:00.000Z"
+     },
+     {
+      "signup_year": 2024,
+      "n": 249,
+      "ids": 249,
+      "names": 234,
+      "first_signup": "2024-01-02T00:00:00.000Z",
+      "last_signup": "2024-12-31T00:00:00.000Z"
+     },
+     {
+      "signup_year": 2023,
+      "n": 226,
+      "ids": 226,
+      "names": 217,
+      "first_signup": "2023-01-01T00:00:00.000Z",
+      "last_signup": "2023-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { where: year(customers.signup_date) = 2025; group_by: customer_id, signup is customers.signup_date; aggregate: rev is sale_price.sum(), n is count() } -> { aggregate: custs is count(), total is rev.sum(), lines is n.sum(), lo is min(signup), hi is max(signup) }",
+    "shows": "Summing per customer first gives the same 488,970.54 across 247 purchasing customers and 5,850 lines.",
+    "rows": [
+     {
+      "custs": 247,
+      "total": 488970.5400000001,
+      "lines": 5850,
+      "lo": "2025-01-03T00:00:00.000Z",
+      "hi": "2025-12-30T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { where: year(customers.signup_date) = 2025; group_by: order_id, product_id, sale_price, created_at, status; aggregate: n is count(), rev is sale_price.sum() } -> { group_by: n; aggregate: grps is count(), r is rev.sum() }",
+    "shows": "Only 11 pairs of 2025-cohort lines (1,536.58 in total) match on order, product, price, date and status; check 2 shows every line has its own id, so they count as separate lines.",
+    "rows": [
+     {
+      "n": 1,
+      "grps": 5828,
+      "r": 487433.95999999973
+     },
+     {
+      "n": 2,
+      "grps": 11,
+      "r": 1536.58
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 3
+ }
 }

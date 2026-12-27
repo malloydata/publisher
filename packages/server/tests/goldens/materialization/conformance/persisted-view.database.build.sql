@@ -5,8 +5,8 @@
 -- ==== source ov__by_region__view
 -- sourceID: ov__by_region__view@<pkg>/m.malloy.persist-view.malloy
 -- connection: duckdb
--- sourceEntityId: 35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533
--- compiler key: 35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533 (the sourceEntityId)
+-- sourceEntityId: c56e5df3ab014d1dc643fff25cd8d657363fbd93bd0e5f19a0c7be095f1fa54a
+-- compiler key: 35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533
 -- build SQL:
 SELECT 
    base."region" as "region",

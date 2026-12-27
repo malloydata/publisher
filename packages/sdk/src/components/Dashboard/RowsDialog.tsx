@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type * as Malloy from "@malloydata/malloy-interfaces";
 import CloseIcon from "@mui/icons-material/Close";
 import {
    Box,
@@ -23,7 +24,12 @@ import type { DrillRowsRequest } from "../drill/resolveDrill";
 import { type RowsTarget } from "../drill/rowsTarget";
 import { malloyLiteral } from "../../utils/malloyLiteral";
 import { escapeMalloyString } from "../../utils/malloyString";
-import { isBareName, isIdentifier, tileSteps } from "../../utils/malloyText";
+import {
+   isBareName,
+   isIdentifier,
+   malloyPath,
+   tileSteps,
+} from "../../utils/malloyText";
 import { usePublisherTheme } from "../../theme/ThemeContext";
 import { ResultPanel } from "../RenderedResult/ResultPanel";
 import { withPreamble } from "./textSource";
@@ -98,7 +104,8 @@ export function rowsQuery(
 ): string | undefined {
    const values = dimensionFilters(request);
    if (values === undefined) return undefined;
-   const where = [...request.target.filters, ...values].join(", ");
+   const conditions = [...request.target.filters, ...values];
+   const where = conditions.length ? `where: ${conditions.join(", ")}; ` : "";
    // A timestamp is truncated in the query's zone, so a tile with its own
    // `timezone:` is filtered in that zone or matches nothing.
    const zone = request.timezone
@@ -107,7 +114,7 @@ export function rowsQuery(
    const cap = limit === null ? "" : `; limit: ${limit}`;
    const source = sourceName(request.target.source);
    if (source === undefined) return undefined;
-   return `run: ${source} -> { ${zone}where: ${where}; select: *${cap} }`;
+   return `run: ${source} -> { ${zone}${where}select: *${cap} }`;
 }
 
 /** A source name as `run:` reads it: back-quoted unless it stands bare. */
@@ -119,12 +126,30 @@ function sourceName(name: string): string | undefined {
 /**
  * A dimension's code as an operand: parenthesized unless it is a plain name
  * or dotted path, since `region = 'East' or region = 'West' = false` binds
- * the `=` to the last disjunct only.
+ * the `=` to the last disjunct only. A lone name that is a reserved word
+ * (`timestamp`) is back-quoted, or it does not compile (#2043). The server
+ * back-quotes a column named like a keyword, so a bare `true`, `false` or
+ * `null` is a constant group-by's own text and stays verbatim: back-quoted,
+ * it names a field that does not exist.
  */
 function operand(code: string): string {
-   return /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(code)
-      ? code
-      : `(${code})`;
+   if (/^(true|false|null)$/i.test(code)) return code;
+   const segment = "(?:[A-Za-z_][A-Za-z0-9_]*|`[^`\\\\]+`)";
+   if (!new RegExp(`^${segment}(\\.${segment})*$`).test(code))
+      return `(${code})`;
+   return malloyPath(code);
+}
+
+/**
+ * Whether a dimension's code is a bare `now`, which no rows query can be
+ * written for. It is a constant group-by (`t is now`), whose value is the
+ * instant the tile ran, or, from a server older than the one that
+ * back-quotes a column named `now`, that column. The result cannot say
+ * which, so rows are not offered rather than guessed: dropped, a column's
+ * value filter would show too many rows; kept, a constant's would show none.
+ */
+function isBareNow(code: string): boolean {
+   return /^now$/i.test(code);
 }
 
 /** Each dimension at its value; undefined if any one cannot be written. */
@@ -132,6 +157,7 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
    if (request.dimensions) {
       const out: string[] = [];
       for (const { code, value } of request.dimensions) {
+         if (isBareNow(code)) return undefined;
          // A row whose dimension is null is the rows where it is null.
          if (value.kind === "null_literal") {
             out.push(`${operand(code)} is null`);
@@ -139,14 +165,48 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
          }
          const literal = literalText(value, request.timezone);
          if (literal === undefined) return undefined;
-         out.push(`${operand(code)} = ${literal}`);
+         const upper = nextMillisecond(value, request.timezone);
+         out.push(
+            upper === undefined
+               ? `${operand(code)} = ${literal}`
+               : `${operand(code)} ? ${literal} to ${upper}`,
+         );
       }
       return out;
    }
+   if (request.code !== undefined && isBareNow(request.code)) return undefined;
    const literal = malloyLiteral(request.rawValue);
    return request.code !== undefined && literal
       ? [`${operand(request.code)} = ${literal}`]
       : undefined;
+}
+
+/**
+ * The end of the millisecond a timestamp value starts, as a literal, when the
+ * value is carried no finer than a millisecond: the database may hold more
+ * digits (`22:01:22.100438`) than the result does (`.100`), so `=` would match
+ * nothing, and the rows are the half-open range `value to value + 1 ms`
+ * instead (#2043). Undefined for anything else, a truncation included, which
+ * `=` matches exactly.
+ */
+function nextMillisecond(
+   value: Malloy.LiteralValue,
+   timezone: string | undefined,
+): string | undefined {
+   // A truncation's value is exact: the database truncated it too.
+   if (value.kind !== "timestamp_literal" || value.granularity !== undefined)
+      return undefined;
+   const digits = /:\d{2}\.(\d+)/.exec(value.timestamp_value)?.[1] ?? "";
+   if (digits.length > 3) return undefined;
+   const instant = new Date(value.timestamp_value).getTime();
+   if (Number.isNaN(instant)) return undefined;
+   return literalText(
+      {
+         kind: "timestamp_literal",
+         timestamp_value: new Date(instant + 1).toISOString(),
+      },
+      timezone,
+   );
 }
 
 /** What the dialog says when a request has no query. */

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A gated extension that only inherits `#@ persist` has no table of its own:
+ * A gated extension that only inherits `#(materialize)` has no table of its own:
  * it is served through its ungated base's stored table, with its own gate
  * grafted and proven at read. The persisted-view leg and the rollup leg are
  * handed the pinned manifest too, so each is tried here on

@@ -3,8 +3,8 @@
 
 /**
  * The binding record a host pushes to a published version (docs/inputs.md,
- * §3, "The binding record"; I13): `{generation, handles}`, the same object a
- * placement and a manifest bind carry as `bindingRecord` (I16). `generation`
+ * §3, "The binding record"): `{generation, handles}`, the same object a
+ * placement and a manifest bind carry as `bindingRecord`. `generation`
  * is the host's, a monotonic integer per version: a push no newer than the
  * one applied is stale and applies nothing.
  *
@@ -18,7 +18,7 @@
  */
 
 import { BadRequestError } from "../../errors";
-import { inputKey } from "../governance/ir/column_reads";
+import { inputKey } from "../model/ir/column_reads";
 import type { LoadFinding } from "./binding_check";
 import type { VersionContract } from "./contract";
 import type { InputVerdict } from "./refusal";
@@ -33,7 +33,7 @@ import { markRecorded } from "./verdict";
  */
 export const BUILT_TABLE_HANDLE_PREFIX = "stored:";
 
-export interface BindingRecordHandle {
+interface BindingRecordHandle {
    connectionName: string;
    handle: string;
    verdict: "bound" | "refused";

@@ -8,7 +8,7 @@
  *
  * Held as text rather than committed `.malloy` files on purpose: the model
  * frees `org_id` and declares it again, the very shape under test, which the
- * committed-file sweep in `src/service/compile_restriction.spec.ts` refuses
+ * committed-file sweep in `src/service/compile/compile_restriction.spec.ts` refuses
  * for any `.malloy` file in the tree. Specs write it to a temp package
  * ({@link writeOwnLockInheritedFilterPackage}).
  */

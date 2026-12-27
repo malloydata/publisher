@@ -17,5 +17,1223 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:50Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "ecf50d2b0d34e0ac",
+  "query": "run: observations -> { where: state_province = 'CA-ON' and season = 2021 aggregate: species_richness }\n-> { select: `value` is `species_richness` }",
+  "costUsd": 0.37287479999999995,
+  "verdict": "confirmed",
+  "why": "Listing every species code in valid Ontario rows for season 2021 gives 130 codes: 7 hybrid, slash or \"sp.\" entries that do not count, and 13 subspecies or domestic codes whose parent is also listed. That leaves 110 full species, and the filters, dates and join hold up.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: state_province = \"CA-ON\" and season = 2021 group_by: species_code, species.common_name, lvl is species.species_level_code aggregate: n is count(), lo is observation_date.min(), hi is observation_date.max() order_by: lvl limit: 199 }",
+    "shows": "The 130 codes reported in Ontario roll up to 110 distinct full species, and only hybrid, slash and \"sp.\" entries have an empty species.",
+    "rows": [
+     {
+      "species_code": "ambduc",
+      "common_name": "American Black Duck",
+      "lvl": "ambduc",
+      "n": 20,
+      "lo": "2022-01-08T00:00:00.000Z",
+      "hi": "2022-04-01T00:00:00.000Z"
+     },
+     {
+      "species_code": "amecro",
+      "common_name": "American Crow",
+      "lvl": "amecro",
+      "n": 3810,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "amegfi",
+      "common_name": "American Goldfinch",
+      "lvl": "amegfi",
+      "n": 15293,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "amekes1",
+      "common_name": "American Kestrel (Northern)",
+      "lvl": "amekes",
+      "n": 3,
+      "lo": "2021-11-22T00:00:00.000Z",
+      "hi": "2022-04-25T00:00:00.000Z"
+     },
+     {
+      "species_code": "amekes",
+      "common_name": "American Kestrel",
+      "lvl": "amekes",
+      "n": 8,
+      "lo": "2021-11-16T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "amerob",
+      "common_name": "American Robin",
+      "lvl": "amerob",
+      "n": 4663,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "amtspa",
+      "common_name": "American Tree Sparrow",
+      "lvl": "amtspa",
+      "n": 4475,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "baleag",
+      "common_name": "Bald Eagle",
+      "lvl": "baleag",
+      "n": 52,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "balori",
+      "common_name": "Baltimore Oriole",
+      "lvl": "balori",
+      "n": 1,
+      "lo": "2022-04-23T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "barswa",
+      "common_name": "Barn Swallow",
+      "lvl": "barswa",
+      "n": 1,
+      "lo": "2022-04-27T00:00:00.000Z",
+      "hi": "2022-04-27T00:00:00.000Z"
+     },
+     {
+      "species_code": "belkin1",
+      "common_name": "Belted Kingfisher",
+      "lvl": "belkin1",
+      "n": 1,
+      "lo": "2021-12-16T00:00:00.000Z",
+      "hi": "2021-12-16T00:00:00.000Z"
+     },
+     {
+      "species_code": "bkbmag1",
+      "common_name": "Black-billed Magpie",
+      "lvl": "bkbmag1",
+      "n": 38,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "bkcchi",
+      "common_name": "Black-capped Chickadee",
+      "lvl": "bkcchi",
+      "n": 19477,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "blujay",
+      "common_name": "Blue Jay",
+      "lvl": "blujay",
+      "n": 14931,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "bnhcow",
+      "common_name": "Brown-headed Cowbird",
+      "lvl": "bnhcow",
+      "n": 1711,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "bohwax",
+      "common_name": "Bohemian Waxwing",
+      "lvl": "bohwax",
+      "n": 43,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-16T00:00:00.000Z"
+     },
+     {
+      "species_code": "borchi2",
+      "common_name": "Boreal Chickadee",
+      "lvl": "borchi2",
+      "n": 115,
+      "lo": "2021-11-15T00:00:00.000Z",
+      "hi": "2022-04-26T00:00:00.000Z"
+     },
+     {
+      "species_code": "brdowl",
+      "common_name": "Barred Owl",
+      "lvl": "brdowl",
+      "n": 54,
+      "lo": "2021-11-20T00:00:00.000Z",
+      "hi": "2022-04-25T00:00:00.000Z"
+     },
+     {
+      "species_code": "brebla",
+      "common_name": "Brewer's Blackbird",
+      "lvl": "brebla",
+      "n": 1,
+      "lo": "2021-11-27T00:00:00.000Z",
+      "hi": "2021-11-27T00:00:00.000Z"
+     },
+     {
+      "species_code": "brncre",
+      "common_name": "Brown Creeper",
+      "lvl": "brncre",
+      "n": 406,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "brnthr",
+      "common_name": "Brown Thrasher",
+      "lvl": "brnthr",
+      "n": 47,
+      "lo": "2022-01-15T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "buffle",
+      "common_name": "Bufflehead",
+      "lvl": "buffle",
+      "n": 22,
+      "lo": "2021-12-06T00:00:00.000Z",
+      "hi": "2022-04-24T00:00:00.000Z"
+     },
+     {
+      "species_code": "buwtea",
+      "common_name": "Blue-winged Teal",
+      "lvl": "buwtea",
+      "n": 1,
+      "lo": "2022-04-05T00:00:00.000Z",
+      "hi": "2022-04-05T00:00:00.000Z"
+     },
+     {
+      "species_code": "cangoo",
+      "common_name": "Canada Goose",
+      "lvl": "cangoo",
+      "n": 219,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "carwre",
+      "common_name": "Carolina Wren",
+      "lvl": "carwre",
+      "n": 740,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "cedwax",
+      "common_name": "Cedar Waxwing",
+      "lvl": "cedwax",
+      "n": 180,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "chispa",
+      "common_name": "Chipping Sparrow",
+      "lvl": "chispa",
+      "n": 530,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "comgol",
+      "common_name": "Common Goldeneye",
+      "lvl": "comgol",
+      "n": 31,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "comgra",
+      "common_name": "Common Grackle",
+      "lvl": "comgra",
+      "n": 3636,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "comloo",
+      "common_name": "Common Loon",
+      "lvl": "comloo",
+      "n": 1,
+      "lo": "2021-11-16T00:00:00.000Z",
+      "hi": "2021-11-16T00:00:00.000Z"
+     },
+     {
+      "species_code": "commer",
+      "common_name": "Common Merganser",
+      "lvl": "commer",
+      "n": 15,
+      "lo": "2021-11-20T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "comrav",
+      "common_name": "Common Raven",
+      "lvl": "comrav",
+      "n": 658,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "comred",
+      "common_name": "Common Redpoll",
+      "lvl": "comred",
+      "n": 1697,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "coohaw",
+      "common_name": "Cooper's Hawk",
+      "lvl": "coohaw",
+      "n": 1330,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "lvl": "daejun",
+      "n": 17321,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "lvl": "daejun",
+      "n": 13,
+      "lo": "2021-11-15T00:00:00.000Z",
+      "hi": "2022-04-20T00:00:00.000Z"
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "lvl": "daejun",
+      "n": 167,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-27T00:00:00.000Z"
+     },
+     {
+      "species_code": "dickci",
+      "common_name": "Dickcissel",
+      "lvl": "dickci",
+      "n": 1,
+      "lo": "2021-11-22T00:00:00.000Z",
+      "hi": "2021-11-22T00:00:00.000Z"
+     },
+     {
+      "species_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "lvl": "dowwoo",
+      "n": 15651,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "easblu",
+      "common_name": "Eastern Bluebird",
+      "lvl": "easblu",
+      "n": 127,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "easmea",
+      "common_name": "Eastern Meadowlark",
+      "lvl": "easmea",
+      "n": 1,
+      "lo": "2022-03-10T00:00:00.000Z",
+      "hi": "2022-03-10T00:00:00.000Z"
+     },
+     {
+      "species_code": "easowl1",
+      "common_name": "Eastern Screech-Owl",
+      "lvl": "easowl1",
+      "n": 34,
+      "lo": "2021-11-20T00:00:00.000Z",
+      "hi": "2022-04-09T00:00:00.000Z"
+     },
+     {
+      "species_code": "easpho",
+      "common_name": "Eastern Phoebe",
+      "lvl": "easpho",
+      "n": 57,
+      "lo": "2021-11-16T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "eastow1",
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "lvl": "eastow",
+      "n": 6,
+      "lo": "2022-03-30T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "eastow",
+      "common_name": "Eastern Towhee",
+      "lvl": "eastow",
+      "n": 32,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-11T00:00:00.000Z"
+     },
+     {
+      "species_code": "eursta",
+      "common_name": "European Starling",
+      "lvl": "eursta",
+      "n": 7092,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "evegro",
+      "common_name": "Evening Grosbeak",
+      "lvl": "evegro",
+      "n": 659,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "fiespa",
+      "common_name": "Field Sparrow",
+      "lvl": "fiespa",
+      "n": 6,
+      "lo": "2022-01-11T00:00:00.000Z",
+      "hi": "2022-02-02T00:00:00.000Z"
+     },
+     {
+      "species_code": "foxspa",
+      "common_name": "Fox Sparrow",
+      "lvl": "foxspa",
+      "n": 155,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "gockin",
+      "common_name": "Golden-crowned Kinglet",
+      "lvl": "gockin",
+      "n": 30,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "grbher3",
+      "common_name": "Great Blue Heron",
+      "lvl": "grbher3",
+      "n": 18,
+      "lo": "2021-12-17T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "lvl": "grbher3",
+      "n": 4,
+      "lo": "2022-01-04T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "grhowl",
+      "common_name": "Great Horned Owl",
+      "lvl": "grhowl",
+      "n": 6,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-03-13T00:00:00.000Z"
+     },
+     {
+      "species_code": "grycat",
+      "common_name": "Gray Catbird",
+      "lvl": "grycat",
+      "n": 20,
+      "lo": "2021-12-13T00:00:00.000Z",
+      "hi": "2022-04-25T00:00:00.000Z"
+     },
+     {
+      "species_code": "gryjay",
+      "common_name": "Canada Jay",
+      "lvl": "gryjay",
+      "n": 349,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-27T00:00:00.000Z"
+     },
+     {
+      "species_code": "haiwoo",
+      "common_name": "Hairy Woodpecker",
+      "lvl": "haiwoo",
+      "n": 7923,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "hergul",
+      "common_name": "Herring Gull",
+      "lvl": "hergul",
+      "n": 10,
+      "lo": "2021-12-11T00:00:00.000Z",
+      "hi": "2022-04-16T00:00:00.000Z"
+     },
+     {
+      "species_code": "herthr",
+      "common_name": "Hermit Thrush",
+      "lvl": "herthr",
+      "n": 25,
+      "lo": "2021-11-15T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "hoared",
+      "common_name": "Hoary Redpoll",
+      "lvl": "hoared",
+      "n": 153,
+      "lo": "2021-11-28T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "houfin",
+      "common_name": "House Finch",
+      "lvl": "houfin",
+      "n": 8419,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "houspa",
+      "common_name": "House Sparrow",
+      "lvl": "houspa",
+      "n": 8825,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "houwre",
+      "common_name": "House Wren",
+      "lvl": "houwre",
+      "n": 12,
+      "lo": "2021-11-26T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "killde",
+      "common_name": "Killdeer",
+      "lvl": "killde",
+      "n": 12,
+      "lo": "2021-11-20T00:00:00.000Z",
+      "hi": "2022-04-27T00:00:00.000Z"
+     },
+     {
+      "species_code": "mallar3",
+      "common_name": "Mallard",
+      "lvl": "mallar3",
+      "n": 287,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "lvl": "mallar3",
+      "n": 52,
+      "lo": "2021-11-14T00:00:00.000Z",
+      "hi": "2022-04-28T00:00:00.000Z"
+     },
+     {
+      "species_code": "pramer1",
+      "common_name": "Merlin (Prairie)",
+      "lvl": "merlin",
+      "n": 2,
+      "lo": "2021-11-29T00:00:00.000Z",
+      "hi": "2022-02-14T00:00:00.000Z"
+     },
+     {
+      "species_code": "merlin",
+      "common_name": "Merlin",
+      "lvl": "merlin",
+      "n": 11,
+      "lo": "2022-01-01T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "moudov",
+      "common_name": "Mourning Dove",
+      "lvl": "moudov",
+      "n": 15737,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "mutswa",
+      "common_name": "Mute Swan",
+      "lvl": "mutswa",
+      "n": 1,
+      "lo": "2022-01-18T00:00:00.000Z",
+      "hi": "2022-01-18T00:00:00.000Z"
+     },
+     {
+      "species_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "lvl": "norcar",
+      "n": 15041,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "lvl": "norcar",
+      "n": 25,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-10T00:00:00.000Z"
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "lvl": "norfli",
+      "n": 12,
+      "lo": "2021-12-18T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "norfli",
+      "common_name": "Northern Flicker",
+      "lvl": "norfli",
+      "n": 494,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "norgos",
+      "common_name": "American Goshawk",
+      "lvl": "norgos",
+      "n": 11,
+      "lo": "2021-12-06T00:00:00.000Z",
+      "hi": "2022-04-12T00:00:00.000Z"
+     },
+     {
+      "species_code": "norhar2",
+      "common_name": "Northern Harrier",
+      "lvl": "norhar2",
+      "n": 27,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "normoc",
+      "common_name": "Northern Mockingbird",
+      "lvl": "normoc",
+      "n": 42,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "norshr4",
+      "common_name": "Northern Shrike",
+      "lvl": "norshr4",
+      "n": 141,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-16T00:00:00.000Z"
+     },
+     {
+      "species_code": "nswowl",
+      "common_name": "Northern Saw-whet Owl",
+      "lvl": "nswowl",
+      "n": 2,
+      "lo": "2022-01-20T00:00:00.000Z",
+      "hi": "2022-04-02T00:00:00.000Z"
+     },
+     {
+      "species_code": "pilwoo",
+      "common_name": "Pileated Woodpecker",
+      "lvl": "pilwoo",
+      "n": 1035,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "pingro",
+      "common_name": "Pine Grosbeak",
+      "lvl": "pingro",
+      "n": 1017,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-26T00:00:00.000Z"
+     },
+     {
+      "species_code": "pinsis",
+      "common_name": "Pine Siskin",
+      "lvl": "pinsis",
+      "n": 1719,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "pinwar",
+      "common_name": "Pine Warbler",
+      "lvl": "pinwar",
+      "n": 25,
+      "lo": "2021-12-23T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "purfin",
+      "common_name": "Purple Finch",
+      "lvl": "purfin",
+      "n": 2433,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "purmar",
+      "common_name": "Purple Martin",
+      "lvl": "purmar",
+      "n": 3,
+      "lo": "2022-04-15T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rebnut",
+      "common_name": "Red-breasted Nuthatch",
+      "lvl": "rebnut",
+      "n": 9363,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rebwoo",
+      "common_name": "Red-bellied Woodpecker",
+      "lvl": "rebwoo",
+      "n": 5599,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "redcro",
+      "common_name": "Red Crossbill",
+      "lvl": "redcro",
+      "n": 1,
+      "lo": "2022-03-01T00:00:00.000Z",
+      "hi": "2022-03-01T00:00:00.000Z"
+     },
+     {
+      "species_code": "rehwoo",
+      "common_name": "Red-headed Woodpecker",
+      "lvl": "rehwoo",
+      "n": 18,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-22T00:00:00.000Z"
+     },
+     {
+      "species_code": "reshaw",
+      "common_name": "Red-shouldered Hawk",
+      "lvl": "reshaw",
+      "n": 2,
+      "lo": "2021-12-25T00:00:00.000Z",
+      "hi": "2022-01-25T00:00:00.000Z"
+     },
+     {
+      "species_code": "rethaw",
+      "common_name": "Red-tailed Hawk",
+      "lvl": "rethaw",
+      "n": 306,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rethaw4",
+      "common_name": "Red-tailed Hawk (abieticola)",
+      "lvl": "rethaw",
+      "n": 3,
+      "lo": "2021-12-18T00:00:00.000Z",
+      "hi": "2022-01-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "erthaw1",
+      "common_name": "Red-tailed Hawk (borealis)",
+      "lvl": "rethaw",
+      "n": 32,
+      "lo": "2021-11-20T00:00:00.000Z",
+      "hi": "2022-04-22T00:00:00.000Z"
+     },
+     {
+      "species_code": "rewbla",
+      "common_name": "Red-winged Blackbird",
+      "lvl": "rewbla",
+      "n": 3446,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rewbla1",
+      "common_name": "Red-winged Blackbird (Red-winged)",
+      "lvl": "rewbla",
+      "n": 2,
+      "lo": "2022-03-05T00:00:00.000Z",
+      "hi": "2022-03-21T00:00:00.000Z"
+     },
+     {
+      "species_code": "ribgul",
+      "common_name": "Ring-billed Gull",
+      "lvl": "ribgul",
+      "n": 15,
+      "lo": "2021-11-15T00:00:00.000Z",
+      "hi": "2022-04-25T00:00:00.000Z"
+     },
+     {
+      "species_code": "rinphe1",
+      "common_name": "Ring-necked Pheasant",
+      "lvl": "rinphe1",
+      "n": 8,
+      "lo": "2021-11-16T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "robgro",
+      "common_name": "Rose-breasted Grosbeak",
+      "lvl": "robgro",
+      "n": 21,
+      "lo": "2022-03-16T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "lvl": "rocpig",
+      "n": 1443,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rolhaw",
+      "common_name": "Rough-legged Hawk",
+      "lvl": "rolhaw",
+      "n": 4,
+      "lo": "2021-12-11T00:00:00.000Z",
+      "hi": "2022-03-12T00:00:00.000Z"
+     },
+     {
+      "species_code": "ruckin",
+      "common_name": "Ruby-crowned Kinglet",
+      "lvl": "ruckin",
+      "n": 40,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rufgro",
+      "common_name": "Ruffed Grouse",
+      "lvl": "rufgro",
+      "n": 434,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "rusbla",
+      "common_name": "Rusty Blackbird",
+      "lvl": "rusbla",
+      "n": 17,
+      "lo": "2021-11-27T00:00:00.000Z",
+      "hi": "2022-04-26T00:00:00.000Z"
+     },
+     {
+      "species_code": "sancra",
+      "common_name": "Sandhill Crane",
+      "lvl": "sancra",
+      "n": 3,
+      "lo": "2021-12-25T00:00:00.000Z",
+      "hi": "2022-03-13T00:00:00.000Z"
+     },
+     {
+      "species_code": "savspa",
+      "common_name": "Savannah Sparrow",
+      "lvl": "savspa",
+      "n": 1,
+      "lo": "2022-04-24T00:00:00.000Z",
+      "hi": "2022-04-24T00:00:00.000Z"
+     },
+     {
+      "species_code": "shshaw",
+      "common_name": "Sharp-shinned Hawk",
+      "lvl": "shshaw",
+      "n": 588,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "snobun",
+      "common_name": "Snow Bunting",
+      "lvl": "snobun",
+      "n": 68,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "sonspa",
+      "common_name": "Song Sparrow",
+      "lvl": "sonspa",
+      "n": 2273,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "sprgro",
+      "common_name": "Spruce Grouse",
+      "lvl": "sprgro",
+      "n": 6,
+      "lo": "2021-11-27T00:00:00.000Z",
+      "hi": "2022-03-26T00:00:00.000Z"
+     },
+     {
+      "species_code": "swaspa",
+      "common_name": "Swamp Sparrow",
+      "lvl": "swaspa",
+      "n": 7,
+      "lo": "2022-01-22T00:00:00.000Z",
+      "hi": "2022-02-12T00:00:00.000Z"
+     },
+     {
+      "species_code": "treswa",
+      "common_name": "Tree Swallow",
+      "lvl": "treswa",
+      "n": 26,
+      "lo": "2021-12-04T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "tuftit",
+      "common_name": "Tufted Titmouse",
+      "lvl": "tuftit",
+      "n": 264,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "turvul",
+      "common_name": "Turkey Vulture",
+      "lvl": "turvul",
+      "n": 67,
+      "lo": "2022-01-07T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "varthr",
+      "common_name": "Varied Thrush",
+      "lvl": "varthr",
+      "n": 13,
+      "lo": "2021-12-24T00:00:00.000Z",
+      "hi": "2022-04-11T00:00:00.000Z"
+     },
+     {
+      "species_code": "whbnut",
+      "common_name": "White-breasted Nuthatch",
+      "lvl": "whbnut",
+      "n": 10952,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "whcspa",
+      "common_name": "White-crowned Sparrow",
+      "lvl": "whcspa",
+      "n": 525,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "whtspa",
+      "common_name": "White-throated Sparrow",
+      "lvl": "whtspa",
+      "n": 2034,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "whwcro",
+      "common_name": "White-winged Crossbill",
+      "lvl": "whwcro",
+      "n": 18,
+      "lo": "2021-11-14T00:00:00.000Z",
+      "hi": "2022-03-06T00:00:00.000Z"
+     },
+     {
+      "species_code": "wiltur",
+      "common_name": "Wild Turkey",
+      "lvl": "wiltur",
+      "n": 589,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "winwre3",
+      "common_name": "Winter Wren",
+      "lvl": "winwre3",
+      "n": 7,
+      "lo": "2022-01-02T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "wooduc",
+      "common_name": "Wood Duck",
+      "lvl": "wooduc",
+      "n": 41,
+      "lo": "2021-11-16T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "yebsap",
+      "common_name": "Yellow-bellied Sapsucker",
+      "lvl": "yebsap",
+      "n": 155,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "yerwar",
+      "common_name": "Yellow-rumped Warbler",
+      "lvl": "yerwar",
+      "n": 29,
+      "lo": "2021-11-14T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "lvl": "yerwar",
+      "n": 2,
+      "lo": "2022-04-23T00:00:00.000Z",
+      "hi": "2022-04-24T00:00:00.000Z"
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "lvl": null,
+      "n": 16,
+      "lo": "2021-11-29T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "species_code": "y00226",
+      "common_name": "Spotted/Eastern Towhee (Rufous-sided Towhee)",
+      "lvl": null,
+      "n": 25,
+      "lo": "2021-12-14T00:00:00.000Z",
+      "hi": "2022-04-03T00:00:00.000Z"
+     },
+     {
+      "species_code": "blackb",
+      "common_name": "blackbird sp.",
+      "lvl": null,
+      "n": 2,
+      "lo": "2021-12-27T00:00:00.000Z",
+      "hi": "2022-02-28T00:00:00.000Z"
+     },
+     {
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "lvl": null,
+      "n": 35,
+      "lo": "2021-11-20T00:00:00.000Z",
+      "hi": "2022-04-22T00:00:00.000Z"
+     },
+     {
+      "species_code": "hawk",
+      "common_name": "hawk sp.",
+      "lvl": null,
+      "n": 2,
+      "lo": "2022-01-23T00:00:00.000Z",
+      "hi": "2022-01-23T00:00:00.000Z"
+     },
+     {
+      "species_code": "y00338",
+      "common_name": "House/Purple Finch",
+      "lvl": null,
+      "n": 1,
+      "lo": "2022-01-08T00:00:00.000Z",
+      "hi": "2022-01-08T00:00:00.000Z"
+     },
+     {
+      "species_code": "y00471",
+      "common_name": "Trumpeter/Tundra Swan",
+      "lvl": null,
+      "n": 61,
+      "lo": "2021-12-03T00:00:00.000Z",
+      "hi": "2022-04-12T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"CA-ON\" and season = 2021 aggregate: n is count(), zero_or_null is count() { where: bird_count <= 0 or bird_count is null }, richness_positive is species_richness { where: bird_count > 0 }, codes is count(species_code), unmatched is count() { where: species.species_code is null }, names is count(species.common_name) { where: species.species_level_code = species_code }, lo is observation_date.min(), hi is observation_date.max() }",
+    "shows": "No Ontario row has a zero or null count or lacks a species match, dates run 2021-11-13 to 2022-04-29, and 109 species appear under their own code, with Rock Pigeon (reported only as Feral Pigeon) making 110.",
+    "rows": [
+     {
+      "n": 218019,
+      "zero_or_null": 0,
+      "richness_positive": 110,
+      "codes": 130,
+      "unmatched": 0,
+      "names": 109,
+      "lo": "2021-11-13T00:00:00.000Z",
+      "hi": "2022-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2021 and country != \"US\" group_by: state_province aggregate: n is count(), lat_lo is latitude.min(), lat_hi is latitude.max(), lon_lo is longitude.min(), lon_hi is longitude.max() }",
+    "shows": "Ontario appears under the single code CA-ON, with coordinates that fit the province; the only unknown-location code is a separate \"XX-\" group of 1,167 rows.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "n": 218019,
+      "lat_lo": 41.7627399,
+      "lat_hi": 51.2726824,
+      "lon_lo": -94.565377,
+      "lon_hi": -74.4790745
+     },
+     {
+      "state_province": "CA-BC",
+      "n": 53427,
+      "lat_lo": 48.392834,
+      "lat_hi": 58.8096845,
+      "lon_lo": -132.1415522,
+      "lon_hi": -115.4453444
+     },
+     {
+      "state_province": "CA-QC",
+      "n": 49609,
+      "lat_lo": 45.0234584,
+      "lat_hi": 49.214107,
+      "lon_lo": -79.1972481,
+      "lon_hi": -61.866667
+     },
+     {
+      "state_province": "CA-AB",
+      "n": 18774,
+      "lat_lo": 49.0102753,
+      "lat_hi": 56.7096646,
+      "lon_lo": -119.5697316,
+      "lon_hi": -110.11996
+     },
+     {
+      "state_province": "CA-NS",
+      "n": 12495,
+      "lat_lo": 43.4988769,
+      "lat_hi": 46.669355,
+      "lon_lo": -66.3501048,
+      "lon_hi": -59.9670696
+     },
+     {
+      "state_province": "CA-MB",
+      "n": 10917,
+      "lat_lo": 49.2003618,
+      "lat_hi": 55.7354559,
+      "lon_lo": -101.4015341,
+      "lon_hi": -95.1930141
+     },
+     {
+      "state_province": "CA-NB",
+      "n": 7256,
+      "lat_lo": 44.7063915,
+      "lat_hi": 47.732988,
+      "lon_lo": -67.753973,
+      "lon_hi": -64.3397141
+     },
+     {
+      "state_province": "CA-SK",
+      "n": 5992,
+      "lat_lo": 49.1092481,
+      "lat_hi": 55.0899551,
+      "lon_lo": -109.9329275,
+      "lon_hi": -102.198926
+     },
+     {
+      "state_province": "CA-NL",
+      "n": 1592,
+      "lat_lo": 46.9245347,
+      "lat_hi": 53.3010724,
+      "lon_lo": -60.282433,
+      "lon_hi": -52.7072118
+     },
+     {
+      "state_province": "CA-PE",
+      "n": 1551,
+      "lat_lo": 46.208,
+      "lat_hi": 46.4761279,
+      "lon_lo": -63.8143399,
+      "lon_hi": -62.1807504
+     },
+     {
+      "state_province": "XX-",
+      "n": 1167,
+      "lat_lo": 34.6944616,
+      "lat_hi": 46.0578052,
+      "lon_lo": -81.7176443,
+      "lon_hi": -66.6811523
+     },
+     {
+      "state_province": "CA-YT",
+      "n": 452,
+      "lat_lo": 60.6839388,
+      "lat_hi": 64.05693,
+      "lon_lo": -139.0974,
+      "lon_hi": -135.014611
+     },
+     {
+      "state_province": "CA-NT",
+      "n": 188,
+      "lat_lo": 60.0034518,
+      "lat_hi": 65.2703126,
+      "lon_lo": -126.7620643,
+      "lon_hi": -111.8680201
+     },
+     {
+      "state_province": "PM-",
+      "n": 165,
+      "lat_lo": 46.7709032,
+      "lat_hi": 46.7709032,
+      "lon_lo": -56.1834774,
+      "lon_hi": -56.1834774
+     },
+     {
+      "state_province": "MN-061",
+      "n": 31,
+      "lat_lo": 47.2100943,
+      "lat_hi": 47.2100943,
+      "lon_lo": 114.9468184,
+      "lon_hi": 114.9468184
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"CA-ON\" and observation_date >= @2021-10-01 and observation_date < @2022-07-01 group_by: season aggregate: n is count(), species_richness }",
+    "shows": "Selecting Ontario by calendar dates from October 2021 to June 2022 instead of by season gives the same 218,019 rows, all in season 2021, and 110 species.",
+    "rows": [
+     {
+      "season": 2021,
+      "n": 218019,
+      "species_richness": 110
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -1,13 +1,27 @@
 # Planning `#@ persist` natively in the v2 planner
 
-Status: **decided, not yet implemented.** Requested by Kyle Nesbit, 2026-11-28. Kyle took
-decisions D1–D10 the same day; they are recorded in [Decisions (Kyle, 2026-11-28)](#decisions-kyle-2026-11-28).
+> **Status (2026-12-17): shipped.** The persist flip this page designs has landed:
+>
+> - #2085 planned `#@ persist` in the v2 planner and deleted the v1 walk.
+> - #2395 made `#@ persist` on a source a synonym of `#(materialize)` and deleted the flip's
+>   parity specs; 0.28.0 fails the load on a positive `#@ persist`.
+>
+> The parts marked "in progress on #2078" are on `main` as well.
+>
+> **Its gate labels are this flip's alone.** Step G1 and step G4 are steps of the 0.13 cutover. G3 is
+> Credible's GC review, which is recorded below as confirmed. None of them is a gate of the 0.28.0
+> **address flip**, whose gates G1–G3 are in [addressing-design.md](addressing-design.md).
+>
+> Below is the design as decided, unchanged.
+
+Original status: **decided, not yet implemented.** Requested 2026-11-28. Decisions
+D1–D10 were taken the same day; they are recorded in [Decisions (2026-11-28)](#decisions-2026-11-28).
 Re-checked against `origin/main` at `35dcd26d2` (after #2072, #2073, #2075 and #2076). Code is
 cited by file and symbol; a line number is given only where a symbol does not pin the spot, and is
 correct at that commit. Paths are under `packages/server/src/service/materialization/` unless they
 name another root.
 
-Items marked **Signed off** are new contract values or behaviour changes that Kyle approved with the
+Items marked **Signed off** are new contract values or behaviour changes approved with the
 decisions. Section 7 lists all of them.
 
 ## Summary
@@ -50,11 +64,11 @@ source that cannot be built never omits its siblings.
 There is **no runtime switch** (D3). The v1-to-v2 comparison runs only in CI and in the service's
 conformance job:
 
-- the required `--plan-diff` on the service PR that bumps `publisher_version`;
+- the required `--plan-diff` on the managed host's PR that bumps `publisher_version`;
 - a `publisher_ref` dispatch input for shadowing candidates;
 - the daily job on Publisher `main` as the early warning.
 
-The flip is a code change in one release, **the flip release**. Kyle does not consider any part of
+The flip is a code change in one release, **the flip release**. The maintainers do not consider any part of
 this design breaking, D9 included. Everything pending ships in that release: the gtme fixes
 (#2075 and #2076, merged; #2077, open), the harness and containment from #2078, and the flip. That release also carries:
 
@@ -143,7 +157,7 @@ The release notes record the result (`RELEASE_NOTES.md`, the three `[0.13.0]` v1
 3. **The flag, and blast radius.** The build copy fixes the flag. If the copy fails to compile, the
    file's sources are omitted (`v1_build_companion_failed`, `OmittedSource.reason` in `api-doc.yaml`). Any throw
    in `collectModelBuildPlan` still discards the whole package plan:
-   - On the load worker, one model's error becomes `planError` (`src/package_load/package_load_worker.ts`,
+   - On the load worker, one model's error becomes `planError` (`src/service/package/load/package_load_worker.ts`,
      where the model's plan is collected), and that error then fails the whole plan when the parts
      are merged.
    - On the main thread, `collectPackageParts` (`plan/build_plan_compile.ts`) has no
@@ -163,7 +177,7 @@ The release notes record the result (`RELEASE_NOTES.md`, the three `[0.13.0]` v1
 
 ## 2. Fixed positions
 
-These are Kyle's, and the design treats them as constraints:
+These are the maintainers', and the design treats them as constraints:
 
 - `#@ persist` on a query-shaped source, a named query and a view is correct and supported
   indefinitely. Sources are materialized with `#(materialize)`. Metrics roll up with `#(rollup)`.
@@ -174,7 +188,7 @@ These are Kyle's, and the design treats them as constraints:
   Only an **own** `#@ persist` on a table-shaped source produces it.
 - One leg per `sourceID`. An inherited-only `#@ persist` never creates a table.
   `inherited_persist` goes away, except where ownership is genuinely ambiguous.
-- Kyle's general rule: an invalid annotation fails publish and load. Only a valid declaration that
+- The general rule: an invalid annotation fails publish and load. Only a valid declaration that
   cannot be built is refused.
 
 ## 3. The design
@@ -205,13 +219,13 @@ attributed or throws on read. Such a source falls through to the later rows.
 
 | Own notes, and the chain                                                                                                                                            | Shape        | Owner and outcome                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the chain declares `persist` (`declares(chain, "@", "persist")`), and own and inherited notes cannot be told apart                                                  | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
+| the chain declares `persist` (`declares(chain, "@", "persist")`), and own and inherited notes cannot be told apart                                                  | any          | refused alone, answered live (see decision [D5](#decisions-2026-11-28))                                                                                                  |
 | own `#(materialize)`, and no own `#@` note writing the word `persist`                                                                                               | any          | materialize leg (unchanged). This holds whatever other own `#@` keys it carries (`queryMetadata`, `name=`), even when its chain declares `persist`                            |
 | own `#(materialize)`, and an own `#@` note writing the word `persist`                                                                                               | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`), keyed on the word `persist`, unchanged                                    |
 | no own `#(materialize)`; the chain declares `persist`; an own `#@` note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
 | the same                                                                                                                                                            | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                                                                                      |
 | no own table-changing note, and the chain reaches a stored source                                                                                                   | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain                                                          |
-| anything else: own notes write only `queryMetadata` or nothing, and no stored source is reached                                                                     | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/model.ts`) |
+| anything else: own notes write only `queryMetadata` or nothing, and no stored source is reached                                                                     | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/package/model.ts`) |
 
 The "cannot be told apart" row is the only "genuinely ambiguous" case. It happens when an annotation can be read but
 its notes cannot be attributed to the source's own statement. That is the identity rule in
@@ -233,7 +247,7 @@ and so the persist leg's, when both hold:
   `plan/declaration.ts`. That is `routeHasKey`, the reader `inheritedPersist` and
   `notesDeclarePersist` already use. It is Malloy's own parse of the whole route (`parseAsTag`),
   so a `#@ -persist` is honoured as core honours it, and a line that reads the environment still
-  counts. It is **not** `readRouteIfAny`: `parseRouteTag` (`service/motly.ts`) drops the whole
+  counts. It is **not** `readRouteIfAny`: `parseRouteTag` (`service/core/annotations/motly.ts`) drops the whole
   `#@` route when any line has an `@env.` reference. A source with `#@ persist name=@env.X` would
   then read as not own, never be validated, and load, where v1 fails it
   (`persistDeclarationProblems` → `ENV_REFERENCE_REASON` → `persist-invalid`). `readRouteIfAny` is
@@ -552,7 +566,7 @@ These are deleted:
 - `persistOverMaterializedReason` (D6);
 - the internal `droppedPersistSources` field (`domain/compiled_build_plan.ts:94`,
   `domain/package_plan.ts`) and its golden key;
-- the `inherited_persist` refusal, apart from decision [D5](#decisions-kyle-2026-11-28);
+- the `inherited_persist` refusal, apart from decision [D5](#decisions-2026-11-28);
 - the five copies of the ownership rule;
 - the v1 `#@ preaggregate` synthesis, classifier and validation (D8). The line itself is still read,
   by the rollup leg, as a `#(rollup)` synonym;
@@ -590,10 +604,10 @@ off:** v2 takes them from the declaring file, a behaviour change for an imported
 | Physical table names                                                                                      | `readableTableName` (`domain/table_name.ts:269`), `namingSources` (`run/run_instructions.ts:327`), sticky by address (`tableNameDecision`, `:603-670`)                                                                                     | Unchanged for retained sources. A shared address that an inherited-only extension named keeps its recorded name through the sticky rule. Hosted names are not sticky; reuse is by address, and only the next generation may be renamed (4.1)                                                                                                                                                                                       |
 | Table ownership (author `name=`)                                                                          | `hasAuthorTableName` (`run/table_ownership.ts:174-187`), table claims, reclaimer                                                                                                                                                           | Unchanged: they read the kind and the annotation                                                                                                                                                                                                                                                                                                                                                                                   |
 | GC: standalone                                                                                            | Reclaimer, the rename rule (`docs/materialization.md`, "The rename rule")                                                                                                                                                                  | Unchanged. An inherited-only extension had no table of its own: it shared its base's address, so nothing is orphaned                                                                                                                                                                                                                                                                                                               |
-| GC: hosted                                                                                                | The control plane's `AnchorRetirementPolicy` (service repo, `controlplane/.../services/AnchorRetirementPolicy.java`) retires an anchor that is absent from a complete plan                                                                 | **Changed on the wire:** the inherited-only extension's anchor leaves the plan and retires as `absent_from_complete_plan`. It drops no physical table that its base's anchor still holds at the same address: confirmed by the service review (`MaterializationGarbageCollector.isCollectible` refcounts the serving table and the address; gate G3)                                                                               |
+| GC: hosted                                                                                                | The control plane retires an anchor that is absent from a complete plan                                                                                                                                                                    | **Changed on the wire:** the inherited-only extension's anchor leaves the plan and retires as `absent_from_complete_plan`. It drops no physical table that its base's anchor still holds at the same address: confirmed by the service review (the control plane's collector counts references to both the serving table and the address; gate G3)                                                                                 |
 | Run telemetry                                                                                             | `buildKindOf` (`run/run_telemetry.ts:89`) reads `table.kind`                                                                                                                                                                               | Unchanged: the kind stays `persist`                                                                                                                                                                                                                                                                                                                                                                                                |
 | Refusal and finding codes                                                                                 | `persist-invalid`, `persist-not-built`, `persist-unparseable`, `persist-unknown-key`, `persist-retired-key` (`annotation_reader.ts:444-767`), `persist-not-materializable`, `incremental-*`, `persist-reads-current-time`          | Unchanged codes. `persist-unparseable` comes from the leg's own `readNotes` rather than from core's `tagParseLog`; the plan-diff compares the finding sets                                                                                                                                                                                                                                                                         |
-| Wire: `PersistSourcePlan` (`origin`, `name`, `sourceID`, `sql`, `sourceEntityId`, `refresh`, `freshness`) | `deriveBuildPlan` and `wireSourceOf` (`plan/build_plan.ts`), `origin: originOfTable` (`domain/table_plans.ts`), `sql: addressSQL`                                                                                                          | Unchanged: `origin` stays `persist` (`PersistSourcePlan.origin` in `api-doc.yaml`), and the control plane's `Materialization.origin` default `persist` stays true (`MaterializationDao.java:163-171`)                                                                                                                                                                                                                              |
+| Wire: `PersistSourcePlan` (`origin`, `name`, `sourceID`, `sql`, `sourceEntityId`, `refresh`, `freshness`) | `deriveBuildPlan` and `wireSourceOf` (`plan/build_plan.ts`), `origin: originOfTable` (`domain/table_plans.ts`), `sql: addressSQL`                                                                                                          | Unchanged: `origin` stays `persist` (`PersistSourcePlan.origin` in `api-doc.yaml`), and the control plane's default origin of `persist` stays true                                                                                                                                                                                                                                                                                |
 | Wire: `buildPlan.graphs` and `dependsOn`                                                                  | `sourceBuildsOf` (`plan/addressing.ts:106`)                                                                                                                                                                                                | Unchanged among retained sources. Inherited-only extensions leave the graph. New edges to `#(materialize)` upstreams (D6) and persisted `.sql()` upstreams (D10)                                                                                                                                                                                                                                                                   |
 | Wire: `refusedSources`                                                                                    | Per-table verdicts                                                                                                                                                                                                                         | Unchanged reasons. **Changed:** no entry for an inherited-only extension. `inherited_persist` stops being produced (`RefusedSource.reason` in `api-doc.yaml`); the control plane does not branch on it (service review)                                                                                                                                                                                                            |
 | Wire: `omittedSources` and `omittedFiles`                                                                 | `v1_build_companion_failed`, `unkeyable` (`deriveBuildPlan`, `plan/build_plan.ts`)                                                                                                                                                         | **New value** `persist_companion_failed` (**Signed off**). `unkeyable` is unchanged                                                                                                                                                                                                                                                                                                                                                |
@@ -645,7 +659,7 @@ fleet and re-seeds every incremental source on it.
      (`bindStorageEntries` in `serve/bind.ts`, from #1713).
    - So, in both modes: once an inherited-only extension that names a shared entry leaves the plan,
      the base's table is declined and serves live until a replan rewrites the manifest.
-   - The fix is decision [D4](#decisions-kyle-2026-11-28), signed off: a temporary bind rule that accepts an
+   - The fix is decision [D4](#decisions-2026-11-28), signed off: a temporary bind rule that accepts an
      entry whose named source is absent from the plan when a persist-leg source holds the entry's
      address. It needs no control-plane change, and it covers standalone and hosted manifests alike.
      It ships in the flip release and is deleted once every cell has replanned. **Deleted:** it
@@ -738,7 +752,7 @@ each fixture with a base and a candidate Publisher.
 **The bases for the flip.** No released Publisher carries `--plan-snapshot` before the flip, so the
 flip's bump PR diffs against two bases:
 
-- **A `main` commit.** Credible's service#8131 reads `.github/publisher-plan-diff-base`, a file
+- **A `main` commit.** The managed host's plan-diff check reads `.github/publisher-plan-diff-base`, a file
   holding one line: a 40-hex SHA. That commit is a `main` commit after #2078 merges and before the
   flip lands.
 - **The pinned release tag, with `--plan-snapshot` cherry-picked onto it.** The `main` base alone
@@ -793,7 +807,7 @@ Phase 2 adds comparisons of its own:
   checkout is `[]`, and a spec runs it. `packages/server/scripts/README.md` documents the runner.
 
 It prints classed rows per fixture, and the Python wrapper fails on any diff outside the expected
-classes. **Each class matches its definition, not something near it.** Kyle accepted imprecision
+classes. **Each class matches its definition, not something near it.** The maintainers accepted imprecision
 about own versus inherited, not classes that ignore their definitions; #2078 is being tightened to
 match:
 
@@ -839,7 +853,7 @@ therefore checked for equal answers, not only equal plans.
 
 **Where it runs** (settled by Credible):
 
-- **The gate is the bump PR.** The plan-diff runs in the service PR that bumps `publisher_version`
+- **The gate is the bump PR.** The plan-diff runs in the managed host's PR that bumps `publisher_version`
   in `infrastructure/malloy-versions.json`. The base is the version being replaced and the candidate
   is the new one, so it runs exactly the release under test. It is required on every PR that touches
   that file.
@@ -869,7 +883,7 @@ refusal, and phase 2.
    - the conformance runner's `--plan-diff` and `--plan-snapshot` (the interface above).
 
    On the service side: the required bump-PR check, the `publisher_ref` input and
-   `.github/publisher-plan-diff-base` (service#8131).
+   `.github/publisher-plan-diff-base` (the managed host's plan-diff check).
 
 1. **★ `StoredParent`, the persist companion generator, and two baselines.** `chainVerdict` and the
    cross-file walk take `StoredParent` (3.3); with no persist parent planned yet, this changes
@@ -935,8 +949,8 @@ refusal, and phase 2.
      The live leg compiles with `EMPTY_BUILD_MANIFEST`, so it is safe.
 
    - **Goldens:** regenerated only after address parity is green, and differing only by E1–E10.
-   - **Heuristic classes get a human look.** E1, E3, E5 and E8 are matched heuristically, and Kyle
-     accepted that. Any flip-time diff in those four classes is reviewed by a person before it is
+   - **Heuristic classes get a human look.** E1, E3, E5 and E8 are matched heuristically, and that
+     was accepted. Any flip-time diff in those four classes is reviewed by a person before it is
      accepted.
    - **Unexported sources (decision A):** the `export { r }` case plans `q` and `r`, and one
      unbuildable source does not omit its siblings (4.1, item 6).
@@ -948,12 +962,10 @@ refusal, and phase 2.
    - **Preaggregate parity:** every `#@ preaggregate` case plans the same rollups under the synonym
      as under the v1 reader (see the preaggregate section).
    - **Service, already confirmed** (G3, Credible's review): retiring an inherited-only anchor
-     (`AnchorRetirementPolicy.REASON_ABSENT`) drops nothing its base holds.
-     `MaterializationGarbageCollector.isCollectible` drops a table only when
-     `countByServingTableId == 0` and no binding remains at the content address. Retirement teardown
-     passes the same refcount, so same-name dedup and the package-wide refusal still hold
-     (`MaterializationCommandService`, around lines 1738–1830). Hosted names are not sticky, which
-     is harmless (4.1, item 4).
+     (absent from a complete plan) drops nothing its base holds. The control plane's collector drops
+     a table only when no serving row references it and no binding remains at the content address.
+     Retirement teardown passes the same reference count, so same-name dedup and the package-wide
+     refusal still hold. Hosted names are not sticky, which is harmless (4.1, item 4).
    - **Before cells take it:** a green bump-PR plan-diff for the release.
 
    The release notes name every **Signed off** item in section 7.
@@ -978,7 +990,7 @@ refusal, and phase 2.
 
 ### `#@ preaggregate` as a synonym of `#(rollup)`
 
-**Signed off ([D8](#decisions-kyle-2026-11-28), revised):** `#@ preaggregate` is not retired and
+**Signed off ([D8](#decisions-2026-11-28), revised):** `#@ preaggregate` is not retired and
 does not fail the load. It becomes a pure synonym of `#(rollup)`. It behaves identically and shares
 one implementation, the v2 rollup leg, and using it warns. The authoring rule is unchanged: docs,
 skills and examples write `#(rollup)` only.
@@ -1008,7 +1020,7 @@ fails today therefore fails the same way, and a valid one plans the same rollup.
 - the classifier (`preaggregation_classifier.ts`);
 - v1's validation (`preaggregation_validation.ts`, `preaggregateGateLines` and `PREAGG_WARN_ONLY` in
   `plan/load_gate_text.ts:372-420`, `v1RollupRefusals` in `plan/build_plan.ts`, and the
-  model-level import of `preaggregation_validation` in `service/model.ts`);
+  model-level import of `preaggregation_validation` in `service/package/model.ts`);
 - v1's reader (`preaggregation_annotation.ts`), whose two rules above move into the normalizer.
 
 The helpers `rollup_plan.ts` took from those modules move out first, in phase 0 (#2078, a pure
@@ -1027,7 +1039,7 @@ Today's message is:
 
 > Measure M on source S uses #@ preaggregate, which is deprecated: its v2 spelling is #(rollup) grain=[…] (see …). Until you switch, #@ preaggregate still builds and serves its rollups.
 
-**The message (signed off by Kyle, 2026-11-28).** It names the exact rewrite and drops "until you switch",
+**The message (signed off 2026-11-28).** It names the exact rewrite and drops "until you switch",
 since the synonym is not retired:
 
 > Measure `total` on source `orders` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=["category", "order_day"]`. Write `#(rollup)` instead (see docs/materialization-migration.md#preaggregate).
@@ -1037,7 +1049,7 @@ when the line has one. There is one warning per measure and line, with `subject`
 
 `#(preaggregate)`, the existing route alias of `#(rollup)` (`plan/rollup_plan.ts:877-884`), keeps
 working the same way under the same code. Its text says "one release", which is no longer true, so it
-is reworded to match. **Signed off** (Kyle, 2026-11-28): `#(preaggregate)` stays a synonym under the
+is reworded to match. **Signed off** (2026-11-28): `#(preaggregate)` stays a synonym under the
 same code, with its "one release" wording replaced, rather than being retired on its own.
 
 **Addresses stay the same, and how that is proven.** A rollup's name, and so its readable table
@@ -1141,7 +1153,7 @@ None is treated as breaking.
     its **declaring file's** `##` layers, not the last importing model's (decision B). The flip's
     release notes say so, and the plan-diff shows it as `E10_declaring_file_layers`.
 
-## Decisions (Kyle, 2026-11-28)
+## Decisions (2026-11-28)
 
 Several choices differ from this doc's earlier recommendations. The design above follows the
 choices.
@@ -1167,7 +1179,7 @@ The flip is a code change in one release. A cell takes it only after a green bum
 
 **D4. Manifest entries named after an inherited-only extension: (b), the temporary bind rule.** The
 bind accepts an entry whose named source is absent from the plan when a persist-leg source holds the
-entry's address. It ships in the flip release and is deleted once every cell has replanned. Kyle
+entry's address. It ships in the flip release and is deleted once every cell has replanned. The maintainers
 signed off on this temporary relaxation of the bind's same-name check. The alternatives, (a) with a
 control-plane `inheritsPersist` flag and (c) accepting live serving, are not taken.
 
@@ -1183,7 +1195,7 @@ expected class E7. There is no "lift after" follow-up.
 inherited-only extension's gate refusal. An adversarial security review of the read path, a gated
 extension over an ungated base's stored table, is a flip gate.
 
-**D8. `#@ preaggregate`: revised by Kyle, a synonym, not a retirement.** `#@ preaggregate` does
+**D8. `#@ preaggregate`: revised, a synonym, not a retirement.** `#@ preaggregate` does
 not fail the load. It is a pure synonym of `#(rollup)`: it behaves identically and shares the v2
 rollup leg's implementation. The line is read as `#(rollup)`, and the v1 synthesis and classifier
 are deleted with the v1 walk. Using it warns that it is deprecated and to write `#(rollup)`, with the
@@ -1193,8 +1205,8 @@ wording replaced (signed off). The authoring rule is unchanged: docs, skills and
 `#(rollup)` only. This replaces the earlier choice of `rollup-retired-annotation` and its
 counter-triggered fallback.
 
-**D9. `materialize.enabled`: (a).** Its off position is removed first, in the flip release. Kyle
-does not treat this as a break.
+**D9. `materialize.enabled`: (a).** Its off position is removed first, in the flip release. It is
+not treated as a break.
 
 **D10. One shape predicate: (a), in the flip.** Core's `query_source` or `sql_select` is used
 everywhere. A persisted `.sql()` source becomes a stored upstream, and the plans that moves are
@@ -1205,9 +1217,9 @@ through `tableOwnerOf`, and removes the option. #2077 (open, stacked on #2076) a
 and the run-time `upstream_contract_unread` failure. Those are run-time `SourceFailure` codes, never a
 plan refusal, so they move no plan and need no plan-diff class.
 
-## Review items decided (Kyle, 2026-11-28)
+## Review items decided (2026-11-28)
 
-An independent review raised two items that needed Kyle's call. He decided both.
+An independent review raised two items that needed a maintainer's call. Both were decided.
 
 **A. Exports and isolation granularity: (a).** The companion is compiled within the declaring
 file's own scope, not through `import { … }`, which `export {}` curation can hide (3.2, step 3).

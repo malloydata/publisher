@@ -19,7 +19,7 @@ import {
    allowUnverifiedHostKey,
    openProxy,
    type ProxyEndpoint,
-} from "../../../src/service/proxy";
+} from "../../../src/service/connections/proxy";
 import { logger } from "../../../src/logger";
 import {
    clientPrivatePem,

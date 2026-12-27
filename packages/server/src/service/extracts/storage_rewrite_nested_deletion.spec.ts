@@ -19,7 +19,7 @@ afterEach(() => {
 const ROWS =
    "source: orders is pg.table('public.orders') -> { select: id, seq }";
 
-async function rewritten(notes: string) {
+async function retired(notes: string) {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-nested-del-"));
    dirs.push(dir);
    fs.writeFileSync(path.join(dir, "m.malloy"), `${notes}\n${ROWS}\n`);
@@ -32,13 +32,13 @@ async function rewritten(notes: string) {
    });
    return {
       s,
-      note: s.texts?.get("m.malloy")?.split("\n")[0],
+      message: s.findings[0]?.message,
       into: `#(extract) into="credible.${generatedTableName("m.malloy", { name: "orders" })}"`,
    };
 }
 
 describe("a later note's nested deletion on a storage= declaration", () => {
-   it("removes the key it deletes from the extract the rewrite writes", async () => {
+   it("removes the key it deletes from the #(extract) its refusal names", async () => {
       for (const [notes, rest] of [
          [
             '#@ persist storage="lake" freshness.window="1h" freshness.max="1d"\n#@ -freshness.window',
@@ -63,15 +63,20 @@ describe("a later note's nested deletion on a storage= declaration", () => {
             ' freshness.window="2h"',
          ],
       ]) {
-         const { s, note, into } = await rewritten(notes);
-         expect([notes, s.findings]).toEqual([notes, []]);
-         expect([notes, s.storageWarnings ?? []]).toEqual([notes, []]);
-         expect([notes, note]).toEqual([notes, `${into}${rest}`]);
+         const { s, message, into } = await retired(notes);
+         expect([notes, s.findings.map((f) => f.code)]).toEqual([
+            notes,
+            ["storage-retired"],
+         ]);
+         expect([notes, message]).toEqual([
+            notes,
+            expect.stringContaining(`write \`${into}${rest}\` in its place`),
+         ]);
       }
    });
 });
 
-describe("a rollup's storage= over a base that is not rewritten", () => {
+describe("a rollup's storage=", () => {
    async function rollup(notes: string) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rollup-"));
       dirs.push(dir);
@@ -86,46 +91,30 @@ describe("a rollup's storage= over a base that is not rewritten", () => {
             sourceRoots: async () => new Map(),
          },
       });
-      return {
-         warnings: (s.storageWarnings ?? []).map((w) => w.code),
-         text: s.texts
-            ?.get("m.malloy")
-            ?.split("\n")
-            .slice(1, -3)
-            .map((line) => line.trimEnd()),
-      };
+      return s.findings.map((f) => f.code);
    }
 
-   it("is dropped with a warning, unless a later line deletes it", async () => {
-      expect(await rollup('  #(rollup) grain=["id"] storage="lake"')).toEqual({
-         warnings: ["storage-rewritten"],
-         text: ['  #(rollup) grain=["id"]'],
-      });
+   it("fails the load, unless a later line deletes it", async () => {
+      expect(await rollup('  #(rollup) grain=["id"] storage="lake"')).toEqual([
+         "storage-retired",
+      ]);
       expect(
          await rollup(
             '  #(rollup) grain=["id"] storage="lake"\n  #(rollup) -storage',
          ),
-      ).toEqual({
-         warnings: [],
-         text: [
-            '  #(rollup) grain=["id"] storage="lake"',
-            "  #(rollup) -storage",
-         ],
-      });
+      ).toEqual([]);
    });
 
-   it("is dropped when written storage:=, as the warning says", async () => {
-      expect(await rollup('  #(rollup) grain=["id"] storage:="lake"')).toEqual({
-         warnings: ["storage-rewritten"],
-         text: ['  #(rollup) grain=["id"]'],
-      });
+   it("fails the load when written storage:=", async () => {
+      expect(await rollup('  #(rollup) grain=["id"] storage:="lake"')).toEqual([
+         "storage-retired",
+      ]);
    });
 
    it("is found by the tag parser, never inside a quoted value", async () => {
-      const { warnings } = await rollup(
-         '  #(rollup) grain=["id"] name="s.storage=a"',
-      );
-      expect(warnings).toEqual([]);
+      expect(
+         await rollup('  #(rollup) grain=["id"] name="s.storage=a"'),
+      ).toEqual([]);
    });
 });
 

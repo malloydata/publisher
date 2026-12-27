@@ -1,12 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { runInternalSQL } from "../../../duckdb_lockdown";
+import { runInternalSQL } from "../../../duckdb/duckdb_lockdown";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { equalityOnlyExpr, gateReadsOfQuery } from "../../reads/gate_reads";
+import { gateReadsOfQuery } from "../../reads/gate_reads";
+import { equalityOnlyExpr } from "../../reads/string_uses";
 import { resultReadsOfQuery } from "../../reads/result_reads";
 import { catalogIO } from "./catalog_io";
 import { lookupStoredRefusal } from "../admission_lookup";
@@ -322,6 +323,25 @@ describe.skipIf(!url)("a Postgres column's collation", () => {
             unfinalizedPostgresSQL(sql),
          ),
       ).toBe("binary");
+   });
+
+   it("reads a column without running the source", async () => {
+      // The WHERE raises only if the source runs (c_bin holds 'a').
+      const failing = (col: string) =>
+         `SELECT ${col} AS probe_value FROM gate_coll_t WHERE c_bin::int = 1`;
+      const conn = pg as unknown as Connection;
+      await expect(pg.runSQL(failing("c_bin"))).rejects.toThrow();
+      expect(await postgresCollation(conn, failing("c_bin"))).toBe("binary");
+      expect(["deterministic", "binary"]).toContain(
+         await postgresCollation(conn, failing("c_def")),
+      );
+      expect(await postgresCollation(conn, failing("c_ci"))).toBe("unknown");
+      expect(
+         typeof (await POSTGRES_COLLATION.collationIdentity(
+            catalogIO(conn),
+            failing("c_bin"),
+         )),
+      ).toBe("string");
    });
 
    it("reads an empty source's column too", async () => {

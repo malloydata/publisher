@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
+import { runColumnsOf } from "../../../test_helpers/materialization_test_fixtures";
 import {
    entryDestination,
    type BuildPlan,
@@ -18,7 +19,7 @@ import {
 } from "./reclaimer";
 import type { KeptTable } from "../domain/types";
 import type { RenamedTable } from "./run_instructions";
-import { WRITES_TABLES_KEY } from "../../versions/materialization_scope";
+import { WRITES_TABLES_KEY } from "../domain/serving_line";
 
 /**
  * The one rename rule, decided by Reclaimer.reclaimRenamedTables over a fake
@@ -70,11 +71,13 @@ function run(
    } = {},
 ): Materialization {
    clock += 1000;
+   const metadata = options.metadata ?? { mode: "auto" };
    return {
+      ...runColumnsOf(metadata),
       id,
       status: options.status ?? "MANIFEST_FILE_READY",
       version: options.version ?? null,
-      metadata: options.metadata ?? { mode: "auto" },
+      metadata,
       manifest: { entries } as never,
       createdAt: new Date(clock),
       completedAt: new Date(clock),
@@ -117,7 +120,6 @@ async function reclaim(
          records.set(id, update.metadata ?? null);
          return {} as Materialization;
       },
-      deleteIncrementalLedgerEntry: async () => undefined,
    };
    const configured = new Set(options.destinations ?? []);
    const reclaimer = new Reclaimer({

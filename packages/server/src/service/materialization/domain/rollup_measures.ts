@@ -146,8 +146,10 @@ export interface RollupPlan {
     */
    baseSourceID?: string;
    /**
-    * The rollup's source-level freshness: what its declarations say
-    * (`freshness.window=`, `freshness.fallback=` on `#(rollup)`), per field over what its base's own declaration says.
+    * The rollup's own freshness: what its measures' `#(rollup)` keys say
+    * (`freshness.window=`, `freshness.max=`, `freshness.fallback=`), never
+    * its base's. One over a stored base follows that table instead
+    * (docs/freshness.md, §3.5).
     * The model-file and package layers resolve under it as for any source
     * (plan_layers.ts). Absent: neither declares any.
     */

@@ -10,8 +10,7 @@ import { MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { BadRequestError } from "../../errors";
-import { Package } from "../package";
+import { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -20,10 +19,12 @@ import { setInputCheckModeForTests } from "./binding_check";
 import {
    ContractUnreadableError,
    decodeContract,
+   skippedInputsText,
    type InputContract,
    type PackageLoadInputs,
    type VersionContract,
 } from "./contract";
+import { ContractLocationUnreadableError } from "../../errors";
 import { readContractLocation } from "./contract_location";
 import { ContractSchemas } from "./contract_schemas";
 
@@ -131,7 +132,10 @@ describe("a stored contract's decoder", () => {
    }
 });
 
-describe("an unusable contract's 400", () => {
+// A contract that decodes in part or not at all is answered, never refused
+// (docs/inputs.md, §2): what the load's warning says of it is the server's
+// own words, never the file's.
+describe("an unusable contract's warning", () => {
    const MARKER = "MARKER_7f3a_from_the_file";
    const cases: [string, () => unknown][] = [
       [
@@ -174,12 +178,30 @@ describe("an unusable contract's 400", () => {
             `bad-${label.replace(/\W+/g, "_")}.json`,
          );
          fs.writeFileSync(file, JSON.stringify({ schema: make() }));
-         const error = await readContractLocation(file).then(
-            () => undefined,
-            (e: unknown) => e,
+         // Refused (no formatVersion), or read with the input left out:
+         // each case's own outcome first, then what it says.
+         const read = await readContractLocation(file).catch(
+            (e: unknown) => e as Error,
          );
-         expect(error).toBeInstanceOf(BadRequestError);
-         expect((error as Error).message).not.toContain(MARKER);
+         let said: string;
+         if (label === "formatVersion") {
+            expect(read).toBeInstanceOf(ContractLocationUnreadableError);
+            said = (read as Error).message;
+         } else {
+            expect(read).not.toBeInstanceOf(Error);
+            const decoded = read as Exclude<typeof read, Error>;
+            if (decoded.contract === undefined) {
+               throw new Error(`read as no contract: ${decoded.undecodable}`);
+            }
+            // Only the tampered input is left out; the rest are kept.
+            expect(decoded.skipped).toHaveLength(1);
+            expect(decoded.contract.inputs).toHaveLength(
+               contract.inputs.length - 1,
+            );
+            said = skippedInputsText(decoded.skipped);
+         }
+         expect(said.length).toBeGreaterThan(0);
+         expect(said).not.toContain(MARKER);
       });
    }
 });
@@ -258,6 +280,72 @@ describe("a load answering from a stored contract", () => {
    });
 });
 
+// An extract's reader compiles to its own copy's address. The extract
+// binder, not the contract, says which address that is.
+describe("an extract's reader, answered from a stored contract", () => {
+   const ADDRESS = {
+      orders: "dest.extracts.orders__x0123456789abcdef",
+      customers: "dest.extracts.customers__xfedcba9876543210",
+   };
+   const on = {
+      name: "wh",
+      extractAddresses: new Map(Object.entries(ADDRESS)),
+   };
+   /** A contract holding a table at each `handle`, as read for `asked`. */
+   const holding = (...tables: { asked: string; handle: string }[]) =>
+      new ContractSchemas({
+         ...contract,
+         inputs: tables.map(({ asked, handle }) => ({
+            connectionName: "wh",
+            kind: "table",
+            handle,
+            schema: {
+               type: "table",
+               name: `wh:${asked}`,
+               tablePath: handle,
+               connection: "wh",
+               dialect: "duckdb",
+               fields: [],
+            },
+         })),
+      } as unknown as VersionContract);
+
+   it("is answered at its own extract's address, however it spells the target", () => {
+      for (const asked of ["orders", "main.orders", "wh.Orders"]) {
+         expect(
+            holding({ asked, handle: ADDRESS.orders }).heldTable(on, asked),
+         ).toEqual({ handle: ADDRESS.orders, extractTarget: true });
+      }
+   });
+
+   it("is never answered at another extract's address", () => {
+      const schemas = holding({ asked: "orders", handle: ADDRESS.customers });
+      expect(schemas.heldTable(on, "orders")).toBeUndefined();
+   });
+
+   it("is answered at its own address when the contract also holds another's for it", () => {
+      const schemas = holding(
+         { asked: "orders", handle: ADDRESS.customers },
+         { asked: "orders", handle: ADDRESS.orders },
+      );
+      expect(schemas.heldTable(on, "orders")?.handle).toBe(ADDRESS.orders);
+   });
+
+   it("is never answered with the ordinary table of the target's name", () => {
+      const schemas = holding({ asked: "orders", handle: "orders" });
+      expect(schemas.heldTable(on, "orders")).toBeUndefined();
+   });
+
+   it("leaves a table that is no extract's target to its own path", () => {
+      const schemas = holding(
+         { asked: "lines", handle: "lines" },
+         { asked: "refunds", handle: ADDRESS.customers },
+      );
+      expect(schemas.heldTable(on, "lines")).toEqual({ handle: "lines" });
+      expect(schemas.heldTable(on, "refunds")).toBeUndefined();
+   });
+});
+
 describe("a stored schema carrying anything but columns", () => {
    const injection = {
       node: "genericSQLExpr",
@@ -314,27 +402,16 @@ describe("a stored schema carrying anything but columns", () => {
                table.handle,
             ),
          ).toHaveProperty("refused");
-         // Observe compiles live: the stored schema never reaches the SQL.
-         setInputCheckModeForTests("observe");
-         let observed;
-         try {
-            observed = await load({ contract: bad() });
-         } finally {
-            setInputCheckModeForTests(undefined);
-         }
-         const sql = JSON.stringify(
-            observed.getModel("orders.malloy")!.getModelDef(),
-         );
-         expect(sql).not.toContain("1=1) OR (1=1");
-         expect(sql).not.toContain("queryTimezone");
-         // Enforce refuses it.
-         setInputCheckModeForTests("enforce");
-         try {
-            await expect(load({ contract: bad() })).rejects.toThrow(
-               /it is refused/,
-            );
-         } finally {
-            setInputCheckModeForTests(undefined);
+         // Refused whether or not drift refuses (D44).
+         for (const mode of ["observe", "enforce"] as const) {
+            setInputCheckModeForTests(mode);
+            try {
+               await expect(load({ contract: bad() })).rejects.toThrow(
+                  /it is refused/,
+               );
+            } finally {
+               setInputCheckModeForTests(undefined);
+            }
          }
       });
    }

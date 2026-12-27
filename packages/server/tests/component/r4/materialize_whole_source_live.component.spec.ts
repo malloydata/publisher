@@ -17,7 +17,7 @@
  *   served copy leaves the column out of the join's record, so only a query
  *   reading it is answered live, its decline naming it.
  * - The control: a list column (`BIGINT[]` past 2^53) is left out per query,
- *   as on `#@ persist`, so a query that does not read it is still served.
+ *   as on `#(materialize)`, so a query that does not read it is still served.
  *
  * A query reading a column left out says live in its path report, skipping
  * the table as `MISSING_FIELD`.

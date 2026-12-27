@@ -21,9 +21,10 @@ the servers and paths every step of a run needs:
 
     [performance]              # query_replay.py; all optional
     budget_ms    = 2000        # a query slower than this is marked slow
-    repeats      = 5           # timed calls per query, after one warm-up
+    repeats      = 3           # timed calls per query, after one warm-up
     latency_band = 0.2         # a change under 20% is noise, not faster or slower
-    table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
+    min_delta_ms = 30          # and so is a change under 30 ms, whatever its share
+    serving = "warehouse"      # where a stored table may live: warehouse, lake, either
 
 A value is taken from a flag first, then this file, then `set.json`, then a
 built-in. Relative paths in the file resolve against the file's own directory,
@@ -65,10 +66,6 @@ CLONE = pathlib.Path(__file__).resolve().parents[3]
 SCHEMA: dict[str, dict[str, Any]] = {
     "model": {"environment": str, "package": str, "repo": "path",
               "port": int, "mcp_port": int, "publisher": str, "mcp_url": str,
-              # PUBLISHER_PACKAGE_VERSIONING for the model server: true
-              # publishes each edit as the version publisher.json names,
-              # false installs it in place. Unset, the server's default (on).
-              "versioning": bool,
               # A JSON file of the model environment's `connections` and
               # `storageDestinations`, which `eval.py serve model` writes into
               # the server's config: a managed DuckLake connection and its
@@ -110,7 +107,12 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # every `max_staleness_hours` (24, daily, by default; 1 is hourly) and all
     # the builds of a day must fit `max_build_ms_per_day` (one hour of
     # warehouse time by default).
+    # Three "slow" numbers, each read only by what it names:
+    #   budget_ms      one query in one replay: its median over this is marked slow (SLOW-QUERY)
+    #   slow_query_ms  the simulator's objective: the share of a day's runs over this
+    #   tail_ms        a domain's target for the slowest 5% of its runs (domains.py)
     "performance": {"budget_ms": "count", "repeats": "count", "latency_band": "fraction",
+                    "min_delta_ms": "positive",
                     "objective": str, "max_staleness_hours": "positive",
                     "max_build_ms_per_day": "positive", "max_usd_per_day": "positive",
                     "usd_per_compute_hour": "positive", "usd_per_tb_scanned": "positive",
@@ -178,25 +180,20 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "replay_approved": bool,
                     # Where a materialized table may live: "warehouse" (the
                     # source's own), "lake" (an `#(extract)` in the
-                    # managed lake), or "either". `serving` is the newer key,
-                    # "lake" by default. Improve mode refuses an edit that
-                    # puts one anywhere else, and `storage=` everywhere.
+                    # managed lake), or "either". The older name of `serving`. An option that puts one anywhere
+                    # else is dropped (`R reject --reason serving_rule`).
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
                     # how old each domain's data may be, and how slow its
                     # slowest 5% of runs, each tile and each report's load
                     # may be. `domain` overrides them for one domain, as
                     # [performance.domain.<source>]. `serving` is where
-                    # stored tables live: "lake" (the default) or
-                    # "warehouse". The slots are how many of a report's
+                    # stored tables live: "lake" (the default),
+                    # "warehouse" or "either". The slots are how many of a report's
                     # tiles run at once in each place.
                     "freshness_hours": "positive", "tail_ms": "positive",
                     "domain": "domains", "serving": str,
                     "lake_slots": "count", "warehouse_slots": "count"},
-    # The optimization package (eval-loop's optimization_package.py): where its
-    # tables, both models and both apps live; the environments whose traffic is
-    # the loop's own and never production (ingest_logs.py); and how many
-    # production turns a night's judging samples (judge_sample.py).
     # The server that holds the target's published version: its address
     # and environment. With it, record.py checks before a baseline that the
     # served model is the published version (a host may hand a run an open
@@ -209,8 +206,16 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the conductor asks the person which they want.
     "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str, "exists": str,
                 "rebuild": str},
-    "optimization": {"package_dir": "path", "production_environment": str,
-                     "exclude_environments": "names", "judge_sample": "count"},
+    # Who signs off a change to a golden's fixed part (eval-loop's
+    # boxes/golden_rules.signoff): `by` a person (the default) or
+    # `review_agent`, which only a person turns on and names in
+    # `turned_on_by`. Read through golden_rules.signoff, which falls back to a
+    # person, and says so, for anything it cannot use.
+    "signoff": {"by": str, "turned_on_by": str},
+    # The command `R decide` runs to serve each model for its reruns
+    # (eval-loop reference/keep-rule.md): `{side}` is `candidate` or
+    # `baseline`, `{candidate}` the candidate's id. $R_SERVE overrides it.
+    "optimize": {"serve": str},
 }
 
 BUILTIN: dict[tuple[str, str], Any] = {
@@ -219,11 +224,30 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("truth", "port"): 4881,
     ("truth", "mcp_port"): 4882,
     ("truth", "environment"): "truth",
-    ("performance", "repeats"): 5,
+    # Timed calls per query after one warm-up. Three: every latency decision
+    # recorded so far was made at three cold repeats (R measure passed 3), and
+    # the keep rule's band was read off those runs; five has no run behind it.
+    # Each cold repeat is billed by bytes on a warehouse.
+    ("performance", "repeats"): 3,
+    # The latency keep rule's band and floor (eval-loop's boxes/decide_rules.py
+    # reads them here): a query moved only when its time changed by more than
+    # 20% AND by more than 30 ms. 20%: one unchanged package replayed twice
+    # on a loaded machine measured 11 to 24% apart. 30 ms: the three timed
+    # runs of one fast query on FeederWatch usually differed by 3 to 4 ms and
+    # by 25 ms in the worst tenth, so 30 ms is just above that noise. A
+    # warehouse is noisier: 100 ms suits one. Set both from the environment's
+    # own noise.
     ("performance", "latency_band"): 0.2,
+    ("performance", "min_delta_ms"): 30.0,
+    # The share a table's gain must clear to earn its place in a simulated
+    # option (eval-loop's simulate.py gain_band). Its own number: widening
+    # latency_band for a noisy machine must not drop useful tables.
+    ("performance", "min_table_gain"): 0.2,
     # The cheapest option that meets every domain's targets (eval-loop's
     # domains.py): fast first, then cheap.
     ("performance", "objective"): "targets",
+    # The simulator's slow run: one a person waits for. Not budget_ms (a
+    # replay's mark, unset by default) and not tail_ms (a domain's p95 target).
     ("performance", "slow_query_ms"): 1000.0,
     # Daily refresh, and an hour of warehouse time a day to build in.
     ("performance", "max_staleness_hours"): 24.0,
@@ -232,8 +256,8 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # copy (FeederWatch, 302,560 rows, 2026-12-03; eval-loop's costmodel.py).
     ("performance", "table_read_ms"): 40.0,
     ("performance", "serving"): "lake",
+    # A domain's target for its slowest 5% of runs (domains.py), not one query's.
     ("performance", "tail_ms"): 1000.0,
-    ("optimization", "judge_sample"): 25,
 }
 
 
@@ -245,38 +269,63 @@ DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 
 def table_storage(cfg: Any) -> str:
     """Where a stored table may live: `[performance] serving` ("lake",
-    the default, or "warehouse"). `table_storage` is the older key, read
-    when the file sets it; it also allows "either". The two set to
-    different places is refused."""
+    the default, "warehouse" or "either"). `table_storage` is the older key,
+    read when the file sets it. The two set to different places is refused."""
     data = getattr(cfg, "data", None)
     given = data.get("performance", {}) if isinstance(data, dict) else {}
     serving = cfg.get("performance", "serving") or "lake"
     v = cfg.get("performance", "table_storage")
     if v is None:
-        if serving not in ("lake", "warehouse"):
-            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected lake or "
-                             f"warehouse, got {serving!r}. Fix: serving = \"lake\"")
+        if serving not in TABLE_STORAGE:
+            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected one of "
+                             f"{', '.join(TABLE_STORAGE)}, got {serving!r}. Fix: serving = \"lake\"")
         return serving
     if v not in TABLE_STORAGE:
         raise SystemExit(f"Invalid eval.toml on 'performance.table_storage': expected one of "
                          f"{', '.join(TABLE_STORAGE)}, got {v!r}. Fix: table_storage = \"warehouse\"")
-    if "serving" in given and v != "either" and v != serving:
+    if "serving" in given and v != serving:
         raise SystemExit(f"Invalid eval.toml on 'performance': serving is {serving!r} and table_storage "
                          f"is {v!r}. Fix: keep serving = \"{serving}\" and delete table_storage, "
                          f"its older name")
     return v
 
 
+def table_storage_set(cfg: Any) -> bool:
+    """Whether the set's eval.toml says where a stored table may live, or
+    table_storage() returns its default."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    return "serving" in given or "table_storage" in given
+
+
+def freshness_set(cfg: Any) -> bool:
+    """Whether the set's eval.toml says how old stored data may be, or domains.settings fills in its default."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    return "freshness_hours" in given or "max_staleness_hours" in given
+
+
+# Folders of a package that hold no model file, beside any whose name starts with ".".
+NOT_MODEL_FOLDERS = ("node_modules", "evals", "publisher_data")
+
+
+def is_model_file(root: pathlib.Path, path: str) -> bool:
+    """Whether the file at `path`, under the package folder `root`, is one of the model's own: the one rule for
+    it. What tests the model is not, nor is a copy of it: a file in an `evals` folder, an eval set
+    (`cases.jsonl`), another package's folder (`publisher.json`: a truth package), `node_modules`,
+    `publisher_data`, or a dot folder (a host's dev command keeps its server root, with a copy of every package,
+    in `.<host>/`)."""
+    p = pathlib.PurePath(path)
+    if any(x in NOT_MODEL_FOLDERS or x.startswith(".") for x in p.parts):
+        return False
+    folders = [root / d for d in p.parents if d.parts]
+    return not any((d / f).is_file() for d in folders for f in ("publisher.json", "cases.jsonl"))
+
+
 def malloy_files(root: pathlib.Path, recursive: bool = True) -> list[pathlib.Path]:
-    """The model files of a package folder, never a copy of them. A folder
-    whose name starts with "." (a host's dev command writes its server root,
-    with its own copy of every package, into `.<host>/` in the folder it
-    serves) and `node_modules` are skipped, as are AGENTS.md, CLAUDE.md and
-    .mcp.json, which are not models."""
+    """The model files of a package folder (is_model_file)."""
     found = root.rglob("*.malloy") if recursive else root.glob("*.malloy")
-    return sorted(f for f in found
-                  if not any(p.startswith(".") or p == "node_modules"
-                             for p in f.relative_to(root).parts))
+    return sorted(f for f in found if is_model_file(root, f.relative_to(root).as_posix()))
 
 
 def within(path: pathlib.Path, directory: pathlib.Path) -> bool:
@@ -401,12 +450,6 @@ class Config:
     def truth_package_dir(self) -> pathlib.Path:
         return self.get("truth", "package_dir") or (self.set_dir / "truth-package")
 
-    def optimization_dir(self) -> pathlib.Path:
-        """The optimization package: production history, eval runs, both models
-        and both apps. Never inside the served package: it holds the answer key."""
-        return (self.get("optimization", "package_dir")
-                or self.workdir() / "packages" / f"optimization-{self.set_name}")
-
     def workdir(self) -> pathlib.Path:
         """Where runs, built packages and server roots go: never the repository.
 
@@ -436,9 +479,6 @@ class Config:
             return given
         here = CLONE / "packages" / "server"
         return here if (here / "dist" / "server.mjs").exists() else None
-
-    def versioned(self) -> bool:
-        return bool(self.get("model", "versioning"))
 
     def summary(self) -> dict[str, Any]:
         """What run.json records: the file read, and what it said."""

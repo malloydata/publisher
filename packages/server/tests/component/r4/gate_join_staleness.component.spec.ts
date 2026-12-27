@@ -14,8 +14,7 @@
  * (`gateFieldsBakedThroughJoin`) is run on the harness's own compiled model
  * and must say "baked" exactly where served went stale. The unit spec
  * (gate_join_freshness_warning.spec.ts) holds the warning on a loaded
- * package for the same shapes, and a v1 `#@ persist` on a source that is
- * not query-shaped, which its build refuses (persist-not-materializable).
+ * package for the same shapes.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -49,8 +48,6 @@ interface Shape {
    text: string;
    /** Whether the table bakes the joined gate value in, so it goes stale. */
    stale: boolean;
-   /** A `#@ persist` source, built on the database tier by name. */
-   persist?: true;
 }
 
 const SHAPES: Shape[] = [
@@ -76,12 +73,11 @@ source: s is ${FLIGHTS}`,
 source: s is ${FLIGHTS} extend { dimension: loud is lower(region) }`,
    },
    {
-      label: "a v1 #@ persist whose query computes the gate field through a join",
+      label: "a #(materialize) whose query selects a gate dimension computed through a join",
       stale: true,
-      persist: true,
       text: `source: f is ${FLIGHTS}
 #(access_filter) region in $REGIONS
-#@ persist
+#(materialize)
 source: s is f -> { select: id, region } extend {
   measure: flight_count is count()
 }`,
@@ -141,7 +137,7 @@ for (const shape of SHAPES) {
          fx = await buildScenario({
             files: { "m.malloy": HEAD + shape.text },
             seedSql: SEED,
-            ...(shape.persist ? {} : { materialize: true }),
+            materialize: true,
          });
       });
       afterAll(async () => {

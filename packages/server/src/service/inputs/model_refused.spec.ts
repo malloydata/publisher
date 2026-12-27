@@ -17,8 +17,8 @@ import {
    VersionLoadRefusedError,
    errorKind,
 } from "../../errors";
-import { unrecordedAudit } from "../access_record";
-import { Package, importedFileOf } from "../package";
+import { unrecordedAudit } from "../governance/access_record";
+import { Package, importedFileOf } from "../package/package";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";

@@ -427,6 +427,7 @@
       "code": "materialize-not-built",
       "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
       "model": "m.malloy",
+      "neverLive": false,
       "reason": "inline_unsupported",
       "severity": "warn",
       "subject": "customers_shipped"
@@ -435,6 +436,7 @@
       "code": "materialize-not-built",
       "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
       "model": "m.malloy",
+      "neverLive": false,
       "reason": "inline_unsupported",
       "severity": "warn",
       "subject": "orders_by_amount"
@@ -482,6 +484,7 @@
     },
     "sources": {
       "orders_by_cast@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_by_cast"
         },
@@ -556,11 +559,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8",
+        "sourceEntityId": "e26344c5e5330a422a923e23a16b51cb878750f0f0459a51f765dc8b922c1965",
         "sourceID": "orders_by_cast@<pkg>/m.malloy",
         "sql": "sha256:91d4814361f23641"
       },
       "orders_by_int@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "orders_by_int"
         },
@@ -635,7 +639,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe",
+        "sourceEntityId": "063f44c7fc06c0cd26ece4f594defab3d15f514dff1fd9aa699be4b22103ac68",
         "sourceID": "orders_by_int@<pkg>/m.malloy",
         "sql": "sha256:b6a8804c171a5e96"
       }

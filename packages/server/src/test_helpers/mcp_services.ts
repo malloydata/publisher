@@ -1,16 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { McpServices } from "../app_services";
+import type { McpServices } from "../routes/app_services";
 import { CompileController } from "../controller/compile.controller";
 import { ConnectionController } from "../controller/connection.controller";
 import { PackageController } from "../controller/package.controller";
 import { QueryController } from "../controller/query.controller";
 import { ReportController } from "../controller/report.controller";
-import { QuerySlots } from "../query_concurrency";
+import { QuerySlots } from "../service/query/query_concurrency";
 import { RetrievalService } from "../retrieval/service";
-import type { EnvironmentStore } from "../service/environment_store";
-import { ThemeStore } from "../service/theme_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
+import { ThemeStore } from "../service/server_root/theme_store";
 import { QueryUseCase } from "../usecases/query";
 
 /**

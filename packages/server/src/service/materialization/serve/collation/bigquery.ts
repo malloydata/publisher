@@ -21,8 +21,8 @@ import {
    type ForwardedCollations,
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
-} from "../../../dialects/types";
-import { quoteIdentifier, TablePath } from "../../../quoting";
+} from "../../../connections/types/types";
+import { quoteIdentifier, TablePath } from "../../../core/quoting";
 import { BACKSLASH, stringLiteral } from "../../domain/sql_literal";
 import {
    BINARY_COLLATION,
@@ -386,7 +386,7 @@ function accessRefusal(err: unknown): "refused" | "likely" | undefined {
 export const TABLE_TYPES = new Set(["BASE TABLE", "CLONE", "SNAPSHOT"]);
 
 /** A table a dry run lists as referenced: its project, dataset and name. */
-export interface ReferencedTable {
+interface ReferencedTable {
    readonly project: string;
    readonly dataset: string;
    readonly table: string;
@@ -401,7 +401,7 @@ export interface ReferencedTable {
  * tables when the caller cannot read them, so it may be partial: the result
  * schema's collation is what covers such a view.
  */
-export interface DryRunResult {
+interface DryRunResult {
    readonly schema: unknown;
    readonly tables: readonly ReferencedTable[];
 }
@@ -496,7 +496,7 @@ export function columnKey(path: readonly string[]): string {
  * all. One the result schema names a collation for reads that collation
  * whatever else holds.
  */
-export interface ResultCollations {
+interface ResultCollations {
    readonly identities: ReadonlyMap<string, string>;
    readonly gap?: DryRunGap;
 }

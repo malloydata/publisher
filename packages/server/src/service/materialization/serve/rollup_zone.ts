@@ -8,7 +8,8 @@
  * is `TIME_ZONE` ({@link LegDecline}).
  */
 
-import type { EnforcedGates } from "../../access_record";
+import { activeName } from "../../model/ir/fields";
+import type { EnforcedGates } from "../../governance/access_record";
 import { LegDecline } from "../domain/leg_decline";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import { fieldPathsIn } from "../reads/gate_paths";
@@ -75,7 +76,7 @@ export function zoneDecline(
    const fields = new Map(
       (def.fields ?? []).map((f) => {
          const field = f as { name?: unknown; as?: unknown };
-         return [String(field.as ?? field.name), f as object];
+         return [activeName(field), f as object];
       }),
    );
    type Field = {
@@ -98,7 +99,7 @@ export function zoneDecline(
       new Map(
          (join.fields ?? []).map((f) => {
             const field = f as { name?: unknown; as?: unknown };
-            return [String(field.as ?? field.name), f as Field];
+            return [activeName(field), f as Field];
          }),
       );
    const temporal = (f: Field | undefined) =>

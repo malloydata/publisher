@@ -41,10 +41,13 @@ import {
  * logins the database refused. A refusal counts even when a retry recovered
  * from it.
  *
- * Every step holds the session broker's invariants against the database's
- * cap (docs/database-sessions.md §12): never more sessions open at once than
- * the cap; logins at most the cap plus a small reconnect allowance, since the
- * broker reuses its sessions; and no login refused.
+ * Every step holds the session broker's invariants against each
+ * connection's sessions (docs/database-sessions.md §12): never more open at
+ * once than its pools allow, its `query` and `build` pools and its catalog
+ * connection's `query` pool, summed over the connections the step uses;
+ * logins at most that plus a small reconnect allowance, since the broker
+ * reuses its sessions; and no login refused. Nothing is shared per database:
+ * two connections to one database each hold their own.
  *
  * Opt-in. It needs:
  * - PUBLISHER_TEST_POSTGRES_URL: a superuser URL on a server the spec may
@@ -61,14 +64,22 @@ const required = !!process.env.PUBLISHER_TEST_SESSION_BUDGET;
 const enabled = !!url && !!container;
 setDefaultTimeout(600_000);
 
-/** The broker's invariants, against the database's cap. */
+/** The broker's invariants, against each connection's pools. */
 const BUDGET = {
-   /** The role's CONNECTION LIMIT: a backstop against a runaway, not the check. */
-   roleConnectionLimit: 3,
-   /** The database's cap in most steps (`sessions.perDatabase`). */
-   cap: 1,
-   /** The cap of the steps that need lanes with floors: the role's limit. */
-   laneCap: 3,
+   /**
+    * The role's CONNECTION LIMIT: a backstop against a runaway, not the
+    * check. Two connections' worth, for the step that uses two.
+    */
+   roleConnectionLimit: 6,
+   /** Each connection's `query` pool (`sessions.queryPoolSize`). */
+   queryPool: 1,
+   /** Each connection's `build` pool (`sessions.buildPoolSize`). */
+   buildPool: 1,
+   /**
+    * The most one connection holds: its two pools, and its catalog
+    * connection's `query` pool, sized like its own.
+    */
+   perConnection: 3,
    /**
     * Logins a step may take past its cap: a session the database or the
     * broker closed (idle for `sessions.idleMs`, or broken) is opened again.
@@ -136,11 +147,9 @@ describe.skipIf(!enabled && !required)(
       async function spawn(
          packages: string[],
          {
-            cap = BUDGET.cap,
             environments = ["e1"],
             env = {},
          }: {
-            cap?: number;
             environments?: string[];
             env?: Record<string, string>;
          } = {},
@@ -157,7 +166,11 @@ describe.skipIf(!enabled && !required)(
                   connections: [connection()],
                })),
             },
-            env: { PUBLISHER_SESSIONS_PER_DATABASE: String(cap), ...env },
+            env: {
+               PUBLISHER_SESSIONS_QUERY_POOL_SIZE: String(BUDGET.queryPool),
+               PUBLISHER_SESSIONS_BUILD_POOL_SIZE: String(BUDGET.buildPool),
+               ...env,
+            },
          });
          servers.push(server);
          await server.waitUntilServing(120_000);
@@ -244,8 +257,9 @@ describe.skipIf(!enabled && !required)(
          return { sessions, refusals, atOnce };
       }
 
-      /** The broker's invariants for a step run at `cap`. */
-      function expectWithinCap(step: StepResult, cap = BUDGET.cap): void {
+      /** The broker's invariants for a step that uses `connections` connections. */
+      function expectWithinCap(step: StepResult, connections = 1): void {
+         const cap = connections * BUDGET.perConnection;
          // Recomputed, so the calibration step uses the gap it just measured.
          step.atOnce = maxOpenAtOnce(step.sessions, exitGapMs);
          if (step.atOnce > cap) {
@@ -381,11 +395,11 @@ describe.skipIf(!enabled && !required)(
          expect(exitGapMs).toBeLessThan(MAX_EXIT_GAP_MS);
          expect(step.refusals).toBe(0);
          expect(maxOpenAtOnce(step.sessions, exitGapMs)).toBeLessThanOrEqual(
-            BUDGET.cap,
+            BUDGET.perConnection,
          );
       });
 
-      it("500 queries one after another reuse the cap's sessions", async () => {
+      it("500 queries one after another reuse the connection's sessions", async () => {
          const step = await measure("500 queries", async () => {
             const server = await spawn(["p1"]);
             for (let i = 0; i < 500; i++) {
@@ -429,7 +443,7 @@ describe.skipIf(!enabled && !required)(
          expectWithinCap(step);
       });
 
-      it("two environments over one database share its cap", async () => {
+      it("two environments over one database hold separate per-connection totals", async () => {
          const step = await measure("two environments", async () => {
             const server = await spawn(["empty"], {
                environments: ["e1", "e2"],
@@ -447,27 +461,26 @@ describe.skipIf(!enabled && !required)(
                ),
             );
             expect(res.map((r) => r.status)).toEqual([200, 200]);
-            // One database, one cap, whichever environment asks.
             const status = (await (
                await fetch(`${server.baseUrl}/api/v0/status`)
             ).json()) as {
-               databases?: {
-                  connections: { environment?: string; connection: string }[];
-                  cap: number;
-               }[];
+               connections?: { environment?: string; connection: string }[];
+               databases?: unknown;
             };
-            // Both environments' `pg`, in one entry: the cap is per database.
-            expect(status.databases).toEqual([
-               expect.objectContaining({
-                  connections: [
-                     { environment: "e1", connection: "pg" },
-                     { environment: "e2", connection: "pg" },
-                  ],
-                  cap: BUDGET.cap,
-               }),
+            // One entry per connection: nothing is shared per database.
+            expect(
+               (status.connections ?? []).map((c) => ({
+                  environment: c.environment,
+                  connection: c.connection,
+               })),
+            ).toEqual([
+               { environment: "e1", connection: "pg" },
+               { environment: "e2", connection: "pg" },
             ]);
+            expect(status.databases).toBeUndefined();
          });
-         expectWithinCap(step);
+         // Each connection within its own pools; together at most both.
+         expectWithinCap(step, 2);
       });
 
       it("ten reloads of a published version at once", async () => {
@@ -521,11 +534,11 @@ describe.skipIf(!enabled && !required)(
          expectWithinCap(step);
       });
 
-      it("queries proceed while catalog reads saturate their lane", async () => {
+      it("queries proceed while loads read the catalog on the catalog connection", async () => {
          const step = await measure("queries during loads", async () => {
-            const server = await spawn(["p1"], { cap: BUDGET.laneCap });
-            // Three cold loads read the catalog (the metadata lane) while
-            // queries run on the query lane's floor.
+            const server = await spawn(["p1"]);
+            // Two cold loads read the catalog on the catalog connection
+            // while queries run in the query pool.
             const loads = ["p2", "p3"].map((p) => addPackage(server, p));
             const queries = Array.from({ length: 10 }, (_, i) =>
                fetch(
@@ -545,7 +558,7 @@ describe.skipIf(!enabled && !required)(
                200, 200,
             ]);
          });
-         expectWithinCap(step, BUDGET.laneCap);
+         expectWithinCap(step);
       });
 
       it("answers CONNECTION_POOL_EXHAUSTED with its detail once the wait passes", async () => {
@@ -559,7 +572,7 @@ describe.skipIf(!enabled && !required)(
                   headers: json,
                   body: JSON.stringify({ sqlStatement: statement }),
                });
-            // The cap's one session, held until the spec lets it go: the
+            // The query pool's one session, held until the spec lets it go: the
             // statement waits on an advisory lock a superuser session holds.
             // Advisory locks are per database: the blocker sits in the spec's.
             const blockerUrl = new URL(url!);
@@ -595,8 +608,8 @@ describe.skipIf(!enabled && !required)(
                expect(body.reason).toBe("CONNECTION_POOL_EXHAUSTED");
                expect(body.pool).toMatchObject({
                   connection: "pg",
-                  lane: "query",
-                  cap: BUDGET.cap,
+                  class: "query",
+                  cap: BUDGET.queryPool,
                   inUse: 1,
                });
                expect(Number(body.pool?.waitedMs)).toBeGreaterThanOrEqual(900);
@@ -637,8 +650,8 @@ describe.skipIf(!enabled && !required)(
                body: JSON.stringify(connection()),
             });
             expect(edit.status).toBe(200);
-            // The edited connection takes over the old one's budget: this
-            // read goes through it, under the same cap.
+            // The edited connection keeps the old one's pools (its login is
+            // unchanged): this read goes through them.
             const after = await fetch(
                `${envUrl(server)}/connections/pg/schemas/s2/tables`,
             );

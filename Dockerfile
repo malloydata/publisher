@@ -40,7 +40,7 @@ RUN echo "apt refresh: ${APT_REFRESH:-not set}" && \
 # the oven/bun base), the user the server runs as, because DuckDB resolves
 # ~/.duckdb from HOME. Installed as root with HOME pointed there, then handed to
 # that user in the same layer, so the chown adds no copy of the files.
-ARG DUCKDB_VERSION=1.5.5
+ARG DUCKDB_VERSION=2.0.1
 RUN DUCKDB_VERSION=${DUCKDB_VERSION} HOME=/home/bun bash -c "curl -L https://install.duckdb.org | bash" && \
     ln -s /home/bun/.duckdb/cli/${DUCKDB_VERSION}/duckdb /usr/local/bin/duckdb && \
     HOME=/home/bun duckdb -c "INSTALL snowflake FROM community; LOAD snowflake; SELECT snowflake_version();" || \
@@ -199,7 +199,7 @@ COPY package.json bun.lock api-doc.yaml ./
 # patchedDependencies in package.json point at patches/; bun install refuses to
 # run without the patch files, so they have to arrive before it does.
 COPY patches/ ./patches/
-COPY scripts/add-license-headers.mjs ./scripts/
+COPY scripts/add-license-headers.mjs scripts/generate-api-client.mjs ./scripts/
 COPY packages/server/package.json ./packages/server/package.json
 COPY packages/app/package.json ./packages/app/package.json
 COPY packages/sdk/package.json ./packages/sdk/package.json
@@ -289,11 +289,15 @@ RUN mkdir -p /publisher/publisher_data /publisher/ducklake_data && \
 # (Docker Hub / GHCR), and Docker Desktop. The description is kept short
 # (some tools truncate at 80–120 chars); the `documentation` URL points
 # at the root README's Docker section for build/run/mount-path details.
+# `vendor` names Credible, which maintains Publisher, since the image's ms2data
+# namespace does not. docker-image.yml's metadata step sets title, description,
+# source, url and licenses over these at release, but no vendor, so it stays.
 LABEL org.opencontainers.image.title="Malloy Publisher" \
     org.opencontainers.image.description="Open-source semantic model server for Malloy (REST :4000, MCP :4040)." \
     org.opencontainers.image.source="https://github.com/malloydata/publisher" \
     org.opencontainers.image.documentation="https://github.com/malloydata/publisher#docker" \
-    org.opencontainers.image.licenses="MIT"
+    org.opencontainers.image.licenses="MIT" \
+    org.opencontainers.image.vendor="Credible"
 
 # Copy built artifacts from builder
 COPY --from=builder /publisher/packages/server/dist/ /publisher/packages/server/dist/
@@ -388,7 +392,7 @@ RUN --mount=type=bind,from=adbc-driver,source=/out,target=/tmp/adbc \
 # must not change what the driver does until an operator asks it to.
 
 # Runtime config
-ARG DUCKDB_VERSION=1.5.5
+ARG DUCKDB_VERSION=2.0.1
 ENV NODE_ENV=production
 # Nobody starts an agent session inside the container, so the .mcp.json the
 # server writes into its working directory could never be read. The git-working-

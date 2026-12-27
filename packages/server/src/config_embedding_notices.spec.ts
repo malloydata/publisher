@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { embeddingStartupNotices } from "./config";
-import type { RetrievalEmbeddingConfig } from "./retrieval/config";
+import type { RetrievalEmbeddingConfig } from "./settings/retrieval_config";
 import { Settings } from "./settings";
 import { withSettings } from "./test_helpers/settings_env";
 

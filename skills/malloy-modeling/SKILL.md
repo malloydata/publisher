@@ -182,6 +182,10 @@ Publisher compiles each configured package at boot and serves that cached model,
 
 A reload that fails to compile is safe: your files are left alone and the previously compiled model keeps serving, with the compile errors returned to you. Compile first anyway for faster feedback, and a `scope: "package"` dry-run with no `source` uses reload's compiler and file selection (imports across files, every `.malloy` file as saved) without touching the served model. Keep the source of truth outside `publisher_data/`, which is not version-controlled and is wiped by a `--init` restart. If these tools are missing, the Publisher you are connected to predates them; fall back to validating with a throwaway `execute_query`. An older Publisher that has `compile_model` but rejects `scope` supports only the append behavior.
 
+## A model that gives the same answer every time
+
+People and agents ask one question in many words. A good model makes each way of asking land on the same answer: state the default among similar terms; say which source answers which population (a join is a left join, and a source with a `where:` changes what a field means); hide what is always wrong to query; put a rule every query needs into the source; make the values people search for searchable; prefer reusable measures and dimensions to a view per question; say when a term is not defined; keep descriptions short and free of conflict. And make each field easy to find by a search in plain words: a measure for every aggregate people ask for by name; a dimension that means the whole thing people name; a yes/no dimension for presence and absence; on each source, the period and the things its data holds; a description that starts with what the field is, in the words people search with; and, for a field name two sources share, which rows each counts. Each habit, with a Malloy example: `reference/same-answer-every-time.md`.
+
 ## SQL-to-Malloy Quick Reference
 
 | SQL | Malloy |

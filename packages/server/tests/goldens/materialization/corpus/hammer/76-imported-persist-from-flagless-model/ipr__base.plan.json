@@ -1,0 +1,194 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/ipr/base.malloy": [],
+          "report@<hammer>/ipr/base.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/ipr/base.malloy",
+          "report@<hammer>/ipr/base.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/ipr/base.malloy": "materialize",
+      "report@<hammer>/ipr/base.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/ipr/base.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "ipr_daily"
+        },
+        "sourceID": "daily@<hammer>/ipr/base.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "report@<hammer>/ipr/base.malloy": {
+        "buildSourceName": "report__mat",
+        "columns": [
+          {
+            "column": "day_count",
+            "computed": false,
+            "dimension": "day_count"
+          },
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "ipr_report"
+        },
+        "sourceID": "report@<hammer>/ipr/base.malloy",
+        "sourceName": "report",
+        "storedColumns": [
+          {
+            "name": "day_count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/ipr/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "report@<hammer>/ipr/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/ipr/base.malloy": "base.malloy",
+      "report@<hammer>/ipr/base.malloy": "base.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/ipr/base.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "report@<hammer>/ipr/base.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/ipr/base.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "ipr_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "base.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ipr_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "317df1b90cbe5c5a119f921d14f254613d0000257081a0b98563f5c795ab3c31",
+        "sourceID": "daily@<hammer>/ipr/base.malloy",
+        "sql": "sha256:c4916967a44f6944"
+      },
+      "report@<hammer>/ipr/base.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "ipr_report"
+        },
+        "columns": [
+          {
+            "name": "day_count",
+            "type": "number"
+          },
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "base.malloy",
+        "name": "report",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ipr_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "bfda8be3d79f41540292f61cb42a794a37161d91239760f3b5787f8cf5ec3e28",
+        "sourceID": "report@<hammer>/ipr/base.malloy",
+        "sql": "sha256:82abaf5b4e452d42"
+      }
+    }
+  }
+}

@@ -16,7 +16,7 @@ Three claims that only hold together.
 served under the base's name with none of the source's field visibility applying to it —
 so a rollup on a hidden measure would publish what the source hides. The planner refuses
 to plan one, which is what makes that true regardless of who reads any message. (Pinned
-directly in `preaggregation_synthesis.spec.ts`; here it shows as the rollup's table never
+directly in `rollup_plan.spec.ts`; here it shows as the rollup's table never
 being created at all.)
 
 **The package still loads.** Before this rule existed such a package loaded, so making

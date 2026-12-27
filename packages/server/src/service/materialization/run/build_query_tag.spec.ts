@@ -8,6 +8,7 @@ import {
    snowflakeSetQueryTagSQL,
 } from "./passthrough/snowflake";
 import { bigQueryQueryLabelValue } from "./passthrough/bigquery";
+import { withPublisherRun } from "./build_query_tag";
 
 describe("snowflakeQueryTagValue", () => {
    it("renders the bag as JSON so the properties stay queryable", () => {
@@ -156,3 +157,37 @@ function snowflakeReadsLiteral(literal: string): string {
    }
    return out;
 }
+
+describe("withPublisherRun", () => {
+   it("adds the run's tag beside a bag in a dialect that tags natively", () => {
+      expect(withPublisherRun({ team: "a" }, "snowflake", "mat-1")).toEqual({
+         team: "a",
+         publisher_run: "mat-1",
+      });
+      expect(withPublisherRun(undefined, "standardsql", "mat-1")).toEqual({
+         publisher_run: "mat-1",
+      });
+   });
+
+   it("adds nothing where the tag would change the statement's text, or with no run", () => {
+      for (const dialect of [
+         "postgres",
+         "duckdb",
+         "mysql",
+         "trino",
+         undefined,
+      ]) {
+         expect(withPublisherRun(undefined, dialect, "mat-1")).toBe(undefined);
+      }
+      expect(withPublisherRun(undefined, "standardsql", undefined)).toBe(
+         undefined,
+      );
+   });
+
+   it("leaves a bag at its cap as it is", () => {
+      const full = Object.fromEntries(
+         Array.from({ length: 20 }, (_, i) => [`p${i}`, "v"]),
+      );
+      expect(withPublisherRun(full, "standardsql", "mat-1")).toBe(full);
+   });
+});

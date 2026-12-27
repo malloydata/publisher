@@ -68,6 +68,57 @@ const managed = lake("credible", "reader", {
    readableSchemas: ["sales"],
 });
 
+/** `connection` with its catalog's `metadataSchema` set to `schema`. */
+function withMetadataSchema(
+   connection: ApiConnection,
+   schema: string,
+): ApiConnection {
+   const own = connection.ducklakeConnection!;
+   return {
+      ...connection,
+      ducklakeConnection: {
+         ...own,
+         catalog: { ...own.catalog, metadataSchema: schema },
+      },
+   };
+}
+
+describe("managedWriteConnection reads an unset metadataSchema as public", () => {
+   const publicDest = (name: string, role: string) =>
+      withMetadataSchema(
+         lake(name, role, { bucketUrl: "s3://b/lake/" }),
+         "public",
+      );
+
+   it("takes the credentials of the one destination naming public over a connection that names none", () => {
+      const written = managedWriteConnection(managed, [
+         publicDest("lake", "writer"),
+      ]);
+      expect(
+         written.ducklakeConnection?.catalog.postgresConnection?.userName,
+      ).toBe("writer");
+   });
+
+   it("keeps the destination naming the schema as the connection does, beside one naming public", () => {
+      const written = managedWriteConnection(managed, [
+         publicDest("a", "public-writer"),
+         lake("b", "writer"),
+      ]);
+      expect(
+         written.ducklakeConnection?.catalog.postgresConnection?.userName,
+      ).toBe("writer");
+   });
+
+   it("never makes the pick ambiguous: two destinations naming public leave the connection's own config", () => {
+      expect(
+         managedWriteConnection(managed, [
+            publicDest("a", "w1"),
+            publicDest("b", "w2"),
+         ]),
+      ).toBe(managed);
+   });
+});
+
 describe("managedWriteConnection", () => {
    it("keeps the connection's own config with no destination over its catalog", () => {
       const other = lake("elsewhere", "writer", { databaseName: "other" });

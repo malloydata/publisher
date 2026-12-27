@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#@ persist` named query and a `#(materialize)` source on a managed
+ * A `#(materialize)` named query and a `#(materialize)` source on a managed
  * DuckLake connection (catalog in Postgres), on a real server: each is
  * planned as a database-tier table in its own connection (no extract, no
  * destination); a run builds it with no `destination` in its instructions,
@@ -10,6 +10,10 @@
  * ignored for one release: managed_build_credentials.integration.spec.ts);
  * once bound, its readers answer from the stored table, not live, and keep doing
  * so across a restart.
+ *
+ * The catalog is format 1.0, as every one a DuckDB 1.5 server made is, and
+ * `blanks` groups by untyped nulls, a type of its own in DuckDB 2.0 which that
+ * format refuses: it builds with the INTEGER columns DuckDB 1.5 gave it.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -41,14 +45,20 @@ const ENV = "e";
 const PKG = "lakehouse";
 // The persisted named query is planned as its generated build source.
 const QUERY = "order_rows__query";
-const BUILT = [QUERY, "amounts"];
+const BUILT = [QUERY, "amounts", "blanks"];
 
-const MODEL = `#@ persist
+const MODEL = `#(materialize)
 query: order_rows is credible.table('orders') -> { select: id, amount; order_by: id }
 
 #(materialize)
 source: amounts is credible.table('amounts') -> { select: id, amount } extend {
   measure: n is count()
+}
+
+#(materialize)
+source: blanks is credible.table('orders') -> {
+  group_by: id, note is null
+  nest: tags is { group_by: y is null }
 }
 
 source: live_orders is credible.table('orders') extend { measure: n is count() }
@@ -99,7 +109,7 @@ describe.skipIf(!url)(
                "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
             );
             await w.run(
-               `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
+               `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}', DUCKLAKE_VERSION '1.0')`,
             );
             return await fn(w);
          } finally {
@@ -323,6 +333,7 @@ describe.skipIf(!url)(
          }
          expect(planned[QUERY].origin).toBe("query");
          expect(planned.amounts.origin).toBe("materialize");
+         expect(planned.blanks.origin).toBe("materialize");
       });
 
       it("builds both into the catalog's main with no destination", async () => {
@@ -334,6 +345,7 @@ describe.skipIf(!url)(
                sources: BUILT.map((name) => ({
                   sourceEntityId: planned[name].sourceEntityId,
                   materializedTableId: `${name}_t1`,
+                  generation: 1,
                   physicalTableName: tables[name],
                })),
             },
@@ -359,7 +371,17 @@ describe.skipIf(!url)(
                }),
             ),
          );
-         expect(counts).toEqual([2, 2]);
+         expect(counts).toEqual([2, 2, 2]);
+         const blanks = await withLake(async (w) =>
+            (
+               await w.runAndReadAll(`DESCRIBE lake.main.${tables.blanks}`)
+            ).getRowObjects(),
+         );
+         expect(blanks.map((c) => [c.column_name, c.column_type])).toEqual([
+            ["id", "BIGINT"],
+            ["note", "INTEGER"],
+            ["tags", "STRUCT(y INTEGER)[]"],
+         ]);
       });
 
       it("answers from the stored tables once bound, not live", async () => {

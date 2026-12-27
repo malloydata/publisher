@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { registerGetSkillTool } from "../../mcp/tools/get_skill_tool";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { PackageLookup } from "../environment_ports";
+import type { PackageLookup } from "../server_root/environment_ports";
 import { buildSkills, type BundledSkill } from "./build_skills_bundle";
 import { skillFiles } from "./skill_files";
 import bundle from "./skills_bundle.json";
@@ -92,7 +92,7 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
       // Needs no positive control: if this pattern stopped matching, the count
       // would be 0 rather than quietly staying green.
       const nameLines = raw
-         .split("\n")
+         .split(/\r?\n/)
          .filter((l) => l.startsWith(`${indent}"name": `));
       expect(nameLines.length).toBe(skills.length);
 
@@ -138,12 +138,13 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
    // The bundle must stay near the Markdown it embeds: the tree is 4.7 MB because of scripts, tests and
    // workbooks, and none of them may be embedded. Raised from 2 MB when eval-loop's optimize workflows
    // (about 60 KB of Markdown) arrived, and to 2.4 MB when the eval loop's keep rule and key
-   // rules arrived and left it 14 bytes under the old cap.
-   it("stays within 2.4 MB", () => {
+   // rules arrived and left it 14 bytes under the old cap. Raised to 2.5 MB when goldens from the model's
+   // definitions and lookup measures added about 13 KB of Markdown.
+   it("stays within 2.5 MB", () => {
       const bytes = fs.statSync(
          path.join(import.meta.dir, "skills_bundle.json"),
       ).size;
-      expect(bytes).toBeLessThan(2_400_000);
+      expect(bytes).toBeLessThan(2_500_000);
    });
 
    describe("a skill is its whole directory", () => {

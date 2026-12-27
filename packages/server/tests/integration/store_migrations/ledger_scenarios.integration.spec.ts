@@ -193,9 +193,9 @@ describe("a store's ledger, through what an operator does to it", () => {
       expectRefused(
          edited,
          "PUBLISHER_STORE_MIGRATION_CHANGED",
-         `${label(2)} with checksum hand-edited, and this release's copy has ${MIGRATION_CHECKSUMS[label(2)]}`,
+         `${label(2)} with checksum hand-edited, and this release records ${MIGRATION_CHECKSUMS[label(2)]}`,
       );
-      const fromMessage = /this release's copy has ([0-9a-f]{64})/.exec(
+      const fromMessage = /this release records ([0-9a-f]{64})/.exec(
          edited.initError ?? "",
       )![1];
       await ledger("editing row 2's checksum");

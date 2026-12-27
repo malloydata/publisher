@@ -7,7 +7,7 @@
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
-import { runInternalSQL } from "../../duckdb_lockdown";
+import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { mixedWideIntegers, probeColumn } from "../domain/key_type_probe";
 
 /**

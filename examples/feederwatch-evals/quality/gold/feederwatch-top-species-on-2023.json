@@ -107,5 +107,693 @@
  "agreement": {
   "agree": true,
   "note": "agree on name, value; the independent derivation and a direct DuckDB SQL query over the Parquet files agree too"
+ },
+ "confirmation": {
+  "at": "2026-12-23T15:30:37Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "66f36a8f105bf6e0",
+  "query": "run: observations extend { join_one: full_species is species on species.species_level_code = full_species.species_code } -> {\n  where: state_province = 'CA-ON' and season = 2023 and species.species_level_code is not null\n  group_by: common_name is full_species.common_name\n  aggregate: birds_counted\n  order_by: birds_counted desc\n  limit: 5\n}\n-> { select: `name` is `common_name`, `value` is `birds_counted`; order_by: `value` desc }",
+  "costUsd": 0.2821346,
+  "verdict": "confirmed",
+  "why": "\"Most numerous\" naturally means most individual birds counted, and that is the model's birds_counted measure. Independent roll-ups of Ontario's 2023-24 valid rows give the same five species and totals, including 1,159 Slate-colored Juncos counted under Dark-eyed Junco, with no duplicates, null counts among the leading species, or outliers behind the ranking.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: state_province = \"CA-ON\" and season = 2023; group_by: checklist_id, species_code; aggregate: n is count(), b is birds_counted, m is bird_count.max() } -> { aggregate: pairs is count(), dup_pairs is count() { where: n > 1 }, extra is b.sum() - m.sum() }",
+    "shows": "Ontario season 2023 has 184,147 checklist-species pairs and none is repeated, so no duplicate rows inflate the totals.",
+    "rows": [
+     {
+      "pairs": 184147,
+      "dup_pairs": 0,
+      "extra": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { aggregate: r is count(), codes is count(species_code), names is count(common_name) }",
+    "shows": "The species list has 1,092 rows, 1,092 distinct codes and 1,092 distinct names, so the species joins cannot multiply rows or merge two species under one name.",
+    "rows": [
+     {
+      "r": 1092,
+      "codes": 1092,
+      "names": 1092
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = \"CA-ON\" and season = 2023; group_by: species_code, n is species.common_name, lvl is species.species_level_code; aggregate: birds_counted, r is count(), mx is bird_count.max(), nulls is count() { where: bird_count is null }, lists is checklist_count; order_by: birds_counted desc; limit: 40 }",
+    "shows": "By raw species code, the top species have no null counts and modest maximum counts (150 or less for the top five), and Dark-eyed Junco is 94,405 plus 1,159 Slate-colored, which makes 95,564.",
+    "rows": [
+     {
+      "species_code": "amegfi",
+      "n": "American Goldfinch",
+      "lvl": "amegfi",
+      "birds_counted": 118309,
+      "r": 13428,
+      "mx": 150,
+      "nulls": 0,
+      "lists": 13428
+     },
+     {
+      "species_code": "daejun",
+      "n": "Dark-eyed Junco",
+      "lvl": "daejun",
+      "birds_counted": 94405,
+      "r": 15838,
+      "mx": 86,
+      "nulls": 0,
+      "lists": 15838
+     },
+     {
+      "species_code": "moudov",
+      "n": "Mourning Dove",
+      "lvl": "moudov",
+      "birds_counted": 66001,
+      "r": 13310,
+      "mx": 75,
+      "nulls": 0,
+      "lists": 13310
+     },
+     {
+      "species_code": "houspa",
+      "n": "House Sparrow",
+      "lvl": "houspa",
+      "birds_counted": 62608,
+      "r": 7663,
+      "mx": 120,
+      "nulls": 0,
+      "lists": 7663
+     },
+     {
+      "species_code": "bkcchi",
+      "n": "Black-capped Chickadee",
+      "lvl": "bkcchi",
+      "birds_counted": 52144,
+      "r": 16943,
+      "mx": 27,
+      "nulls": 0,
+      "lists": 16943
+     },
+     {
+      "species_code": "blujay",
+      "n": "Blue Jay",
+      "lvl": "blujay",
+      "birds_counted": 46093,
+      "r": 13651,
+      "mx": 65,
+      "nulls": 0,
+      "lists": 13651
+     },
+     {
+      "species_code": "eursta",
+      "n": "European Starling",
+      "lvl": "eursta",
+      "birds_counted": 31893,
+      "r": 5146,
+      "mx": 400,
+      "nulls": 0,
+      "lists": 5146
+     },
+     {
+      "species_code": "norcar",
+      "n": "Northern Cardinal",
+      "lvl": "norcar",
+      "birds_counted": 30728,
+      "r": 13355,
+      "mx": 24,
+      "nulls": 0,
+      "lists": 13355
+     },
+     {
+      "species_code": "houfin",
+      "n": "House Finch",
+      "lvl": "houfin",
+      "birds_counted": 30079,
+      "r": 7735,
+      "mx": 50,
+      "nulls": 0,
+      "lists": 7735
+     },
+     {
+      "species_code": "comgra",
+      "n": "Common Grackle",
+      "lvl": "comgra",
+      "birds_counted": 22871,
+      "r": 3784,
+      "mx": 1000,
+      "nulls": 0,
+      "lists": 3784
+     },
+     {
+      "species_code": "dowwoo",
+      "n": "Downy Woodpecker",
+      "lvl": "dowwoo",
+      "birds_counted": 19902,
+      "r": 13390,
+      "mx": 7,
+      "nulls": 0,
+      "lists": 13390
+     },
+     {
+      "species_code": "rewbla",
+      "n": "Red-winged Blackbird",
+      "lvl": "rewbla",
+      "birds_counted": 18582,
+      "r": 3514,
+      "mx": 750,
+      "nulls": 0,
+      "lists": 3514
+     },
+     {
+      "species_code": "comred",
+      "n": "Common Redpoll",
+      "lvl": "comred",
+      "birds_counted": 11851,
+      "r": 771,
+      "mx": 120,
+      "nulls": 0,
+      "lists": 771
+     },
+     {
+      "species_code": "pinsis",
+      "n": "Pine Siskin",
+      "lvl": "pinsis",
+      "birds_counted": 11651,
+      "r": 1480,
+      "mx": 110,
+      "nulls": 0,
+      "lists": 1480
+     },
+     {
+      "species_code": "amtspa",
+      "n": "American Tree Sparrow",
+      "lvl": "amtspa",
+      "birds_counted": 11128,
+      "r": 3288,
+      "mx": 35,
+      "nulls": 0,
+      "lists": 3288
+     },
+     {
+      "species_code": "whbnut",
+      "n": "White-breasted Nuthatch",
+      "lvl": "whbnut",
+      "birds_counted": 10745,
+      "r": 7738,
+      "mx": 7,
+      "nulls": 0,
+      "lists": 7738
+     },
+     {
+      "species_code": "haiwoo",
+      "n": "Hairy Woodpecker",
+      "lvl": "haiwoo",
+      "birds_counted": 10346,
+      "r": 7372,
+      "mx": 11,
+      "nulls": 0,
+      "lists": 7372
+     },
+     {
+      "species_code": "amerob",
+      "n": "American Robin",
+      "lvl": "amerob",
+      "birds_counted": 9311,
+      "r": 4566,
+      "mx": 30,
+      "nulls": 0,
+      "lists": 4566
+     },
+     {
+      "species_code": "amecro",
+      "n": "American Crow",
+      "lvl": "amecro",
+      "birds_counted": 8023,
+      "r": 3325,
+      "mx": 100,
+      "nulls": 0,
+      "lists": 3325
+     },
+     {
+      "species_code": "purfin",
+      "n": "Purple Finch",
+      "lvl": "purfin",
+      "birds_counted": 7552,
+      "r": 2121,
+      "mx": 50,
+      "nulls": 0,
+      "lists": 2121
+     },
+     {
+      "species_code": "rocpig1",
+      "n": "Rock Pigeon (Feral Pigeon)",
+      "lvl": "rocpig",
+      "birds_counted": 7215,
+      "r": 1325,
+      "mx": 50,
+      "nulls": 0,
+      "lists": 1325
+     },
+     {
+      "species_code": "evegro",
+      "n": "Evening Grosbeak",
+      "lvl": "evegro",
+      "birds_counted": 6959,
+      "r": 511,
+      "mx": 62,
+      "nulls": 0,
+      "lists": 511
+     },
+     {
+      "species_code": "rebnut",
+      "n": "Red-breasted Nuthatch",
+      "lvl": "rebnut",
+      "birds_counted": 6634,
+      "r": 4795,
+      "mx": 11,
+      "nulls": 0,
+      "lists": 4795
+     },
+     {
+      "species_code": "bnhcow",
+      "n": "Brown-headed Cowbird",
+      "lvl": "bnhcow",
+      "birds_counted": 6492,
+      "r": 1414,
+      "mx": 309,
+      "nulls": 0,
+      "lists": 1414
+     },
+     {
+      "species_code": "rebwoo",
+      "n": "Red-bellied Woodpecker",
+      "lvl": "rebwoo",
+      "birds_counted": 5810,
+      "r": 5015,
+      "mx": 3,
+      "nulls": 0,
+      "lists": 5015
+     },
+     {
+      "species_code": "wiltur",
+      "n": "Wild Turkey",
+      "lvl": "wiltur",
+      "birds_counted": 4959,
+      "r": 573,
+      "mx": 109,
+      "nulls": 0,
+      "lists": 573
+     },
+     {
+      "species_code": "pingro",
+      "n": "Pine Grosbeak",
+      "lvl": "pingro",
+      "birds_counted": 4379,
+      "r": 542,
+      "mx": 59,
+      "nulls": 0,
+      "lists": 542
+     },
+     {
+      "species_code": "cedwax",
+      "n": "Cedar Waxwing",
+      "lvl": "cedwax",
+      "birds_counted": 3153,
+      "r": 254,
+      "mx": 120,
+      "nulls": 0,
+      "lists": 254
+     },
+     {
+      "species_code": "whtspa",
+      "n": "White-throated Sparrow",
+      "lvl": "whtspa",
+      "birds_counted": 2771,
+      "r": 1474,
+      "mx": 12,
+      "nulls": 0,
+      "lists": 1474
+     },
+     {
+      "species_code": "mallar3",
+      "n": "Mallard",
+      "lvl": "mallar3",
+      "birds_counted": 2512,
+      "r": 250,
+      "mx": 300,
+      "nulls": 0,
+      "lists": 250
+     },
+     {
+      "species_code": "sonspa",
+      "n": "Song Sparrow",
+      "lvl": "sonspa",
+      "birds_counted": 2423,
+      "r": 1733,
+      "mx": 7,
+      "nulls": 0,
+      "lists": 1733
+     },
+     {
+      "species_code": "bohwax",
+      "n": "Bohemian Waxwing",
+      "lvl": "bohwax",
+      "birds_counted": 2072,
+      "r": 84,
+      "mx": 300,
+      "nulls": 0,
+      "lists": 84
+     },
+     {
+      "species_code": "slcjun",
+      "n": "Dark-eyed Junco (Slate-colored)",
+      "lvl": "daejun",
+      "birds_counted": 1159,
+      "r": 156,
+      "mx": 80,
+      "nulls": 0,
+      "lists": 156
+     },
+     {
+      "species_code": "cangoo",
+      "n": "Canada Goose",
+      "lvl": "cangoo",
+      "birds_counted": 1121,
+      "r": 164,
+      "mx": 70,
+      "nulls": 0,
+      "lists": 164
+     },
+     {
+      "species_code": "chispa",
+      "n": "Chipping Sparrow",
+      "lvl": "chispa",
+      "birds_counted": 1021,
+      "r": 635,
+      "mx": 4,
+      "nulls": 0,
+      "lists": 635
+     },
+     {
+      "species_code": "coohaw",
+      "n": "Cooper's Hawk",
+      "lvl": "coohaw",
+      "birds_counted": 1010,
+      "r": 984,
+      "mx": 2,
+      "nulls": 0,
+      "lists": 984
+     },
+     {
+      "species_code": "gryjay",
+      "n": "Canada Jay",
+      "lvl": "gryjay",
+      "birds_counted": 1004,
+      "r": 329,
+      "mx": 46,
+      "nulls": 0,
+      "lists": 329
+     },
+     {
+      "species_code": "comrav",
+      "n": "Common Raven",
+      "lvl": "comrav",
+      "birds_counted": 965,
+      "r": 558,
+      "mx": 7,
+      "nulls": 0,
+      "lists": 558
+     },
+     {
+      "species_code": "pilwoo",
+      "n": "Pileated Woodpecker",
+      "lvl": "pilwoo",
+      "birds_counted": 959,
+      "r": 836,
+      "mx": 4,
+      "nulls": 0,
+      "lists": 836
+     },
+     {
+      "species_code": "rufgro",
+      "n": "Ruffed Grouse",
+      "lvl": "rufgro",
+      "birds_counted": 762,
+      "r": 323,
+      "mx": 12,
+      "nulls": 0,
+      "lists": 323
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and country = 'CA'; group_by: state_province, season_label; aggregate: birds_counted, r is count(), lists is checklist_count, d0 is observation_date.min(), d1 is observation_date.max(), nospecies is count() { where: species.species_code is null }, nolevel is birds_counted { where: species.species_level_code is null } }",
+    "shows": "CA-ON season 2023 is labelled 2023-24, runs from 2023-11-01 to 2024-04-29, has no rows without a species match, and has only 101 of 743,981 birds excluded as not a full species.",
+    "rows": [
+     {
+      "state_province": "CA-ON",
+      "season_label": "2023-24",
+      "birds_counted": 743981,
+      "r": 184147,
+      "lists": 21373,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 101
+     },
+     {
+      "state_province": "CA-BC",
+      "season_label": "2023-24",
+      "birds_counted": 172555,
+      "r": 45747,
+      "lists": 4847,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 21
+     },
+     {
+      "state_province": "CA-QC",
+      "season_label": "2023-24",
+      "birds_counted": 137641,
+      "r": 36676,
+      "lists": 4598,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 2
+     },
+     {
+      "state_province": "CA-AB",
+      "season_label": "2023-24",
+      "birds_counted": 67572,
+      "r": 16263,
+      "lists": 2373,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 0
+     },
+     {
+      "state_province": "CA-MB",
+      "season_label": "2023-24",
+      "birds_counted": 62064,
+      "r": 12258,
+      "lists": 1770,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 176
+     },
+     {
+      "state_province": "CA-NS",
+      "season_label": "2023-24",
+      "birds_counted": 57402,
+      "r": 12374,
+      "lists": 1347,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 17
+     },
+     {
+      "state_province": "CA-NB",
+      "season_label": "2023-24",
+      "birds_counted": 35634,
+      "r": 6799,
+      "lists": 787,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 1
+     },
+     {
+      "state_province": "CA-SK",
+      "season_label": "2023-24",
+      "birds_counted": 33756,
+      "r": 5501,
+      "lists": 971,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 0
+     },
+     {
+      "state_province": "CA-NL",
+      "season_label": "2023-24",
+      "birds_counted": 12282,
+      "r": 2017,
+      "lists": 322,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 0
+     },
+     {
+      "state_province": "CA-PE",
+      "season_label": "2023-24",
+      "birds_counted": 9297,
+      "r": 1894,
+      "lists": 289,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 0
+     },
+     {
+      "state_province": "CA-YT",
+      "season_label": "2023-24",
+      "birds_counted": 6741,
+      "r": 1212,
+      "lists": 247,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-27T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 0
+     },
+     {
+      "state_province": "CA-NT",
+      "season_label": "2023-24",
+      "birds_counted": 669,
+      "r": 171,
+      "lists": 41,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "nospecies": 0,
+      "nolevel": 54
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: state_province = 'CA-ON' and season = 2023 and species.species_level_code is not null; group_by: lvl is species.species_level_code; aggregate: birds_counted, codes is count(species_code), top_name is species.common_name.min(), big is birds_counted { where: bird_count >= 200 }, lists is checklist_count; order_by: birds_counted desc; limit: 12 }",
+    "shows": "Grouped by full-species code without the second join, the top five totals match the answer exactly, sixth-placed Blue Jay is well behind at 46,093, and no top-five total includes a count of 200 or more.",
+    "rows": [
+     {
+      "lvl": "amegfi",
+      "birds_counted": 118309,
+      "codes": 1,
+      "top_name": "American Goldfinch",
+      "big": 0,
+      "lists": 13428
+     },
+     {
+      "lvl": "daejun",
+      "birds_counted": 95564,
+      "codes": 2,
+      "top_name": "Dark-eyed Junco",
+      "big": 0,
+      "lists": 15993
+     },
+     {
+      "lvl": "moudov",
+      "birds_counted": 66001,
+      "codes": 1,
+      "top_name": "Mourning Dove",
+      "big": 0,
+      "lists": 13310
+     },
+     {
+      "lvl": "houspa",
+      "birds_counted": 62608,
+      "codes": 1,
+      "top_name": "House Sparrow",
+      "big": 0,
+      "lists": 7663
+     },
+     {
+      "lvl": "bkcchi",
+      "birds_counted": 52144,
+      "codes": 1,
+      "top_name": "Black-capped Chickadee",
+      "big": 0,
+      "lists": 16943
+     },
+     {
+      "lvl": "blujay",
+      "birds_counted": 46093,
+      "codes": 1,
+      "top_name": "Blue Jay",
+      "big": 0,
+      "lists": 13651
+     },
+     {
+      "lvl": "eursta",
+      "birds_counted": 31893,
+      "codes": 1,
+      "top_name": "European Starling",
+      "big": 800,
+      "lists": 5146
+     },
+     {
+      "lvl": "norcar",
+      "birds_counted": 30728,
+      "codes": 1,
+      "top_name": "Northern Cardinal",
+      "big": 0,
+      "lists": 13355
+     },
+     {
+      "lvl": "houfin",
+      "birds_counted": 30079,
+      "codes": 1,
+      "top_name": "House Finch",
+      "big": 0,
+      "lists": 7735
+     },
+     {
+      "lvl": "comgra",
+      "birds_counted": 22871,
+      "codes": 1,
+      "top_name": "Common Grackle",
+      "big": 1000,
+      "lists": 3784
+     },
+     {
+      "lvl": "dowwoo",
+      "birds_counted": 19902,
+      "codes": 1,
+      "top_name": "Downy Woodpecker",
+      "big": 0,
+      "lists": 13390
+     },
+     {
+      "lvl": "rewbla",
+      "birds_counted": 18592,
+      "codes": 2,
+      "top_name": "Red-winged Blackbird",
+      "big": 1000,
+      "lists": 3521
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
  }
 }

@@ -26,7 +26,7 @@ source: orders_base is orders_raw extend {
 }
 
 #(materialize)
-source: orders_m is duckdb.virtual('3f4562aa4a00b1792d2a380e8e007d40f57d6d24f3a52d472b1298cd7a48742c')::orders_m__served extend {
+source: orders_m is duckdb.virtual('e075684e85d925e69535b77a4d17120b6581b3cce54fb7e8fb6cb23fa8f4582f')::orders_m__served extend {
   private rename:
     id__stored is id
     customer_id__stored is customer_id

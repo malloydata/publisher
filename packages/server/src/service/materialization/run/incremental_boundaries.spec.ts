@@ -408,6 +408,7 @@ async function extractRefresh(
       },
    };
    const ctx: ExtractBuildContext = {
+      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "wh", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,
@@ -451,8 +452,8 @@ async function extractRefresh(
                   ? base.physicalTableName
                   : `${planned.address}__g${generation}`,
                destination: "lake",
+               generation,
                extract: {
-                  generation,
                   ...(base
                      ? {
                           mode: "incremental" as const,

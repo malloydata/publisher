@@ -87,7 +87,12 @@ describe("the level order over joined stored sides", () => {
       expect(refused.map((r) => r.sourceName).sort()).toEqual(["a", "b"]);
       for (const r of refused) {
          expect(r.outcome).toEqual({
-            refused: { reason: "stored_join_cycle", tier: "database" },
+            refused: {
+               sourceID: r.sourceID,
+               name: r.sourceName,
+               reason: "stored_join_cycle",
+               tier: "database",
+            },
          });
       }
       expect(refused.find((r) => r.sourceName === "a")?.reason).toContain(

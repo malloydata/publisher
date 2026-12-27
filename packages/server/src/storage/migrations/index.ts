@@ -23,6 +23,24 @@ import { versionsRestoreStatus } from "./0019_versions_restore_status";
 import { materializationLeases } from "./0020_materialization_leases";
 import { incrementalLedgerMarkRule } from "./0021_incremental_ledger_mark_rule";
 import { versionContracts } from "./0022_version_contracts";
+import { revisions } from "./0023_revisions";
+import { rowsWithoutApiJson } from "./0024_rows_without_api_json";
+import { versionLineage } from "./0025_version_lineage";
+import { versionSeqUnique } from "./0026_version_seq_unique";
+import { runControlColumns } from "./0027_run_control_columns";
+import { settingsAndSecrets } from "./0028_settings_and_secrets";
+import { versionsOwner } from "./0029_versions_owner";
+import { syncs } from "./0030_syncs";
+import { versionFiles } from "./0031_version_files";
+import { materializationTargets } from "./0032_materialization_targets";
+import { emptyRetiredTables } from "./0033_empty_retired_tables";
+import { materializationHostFence } from "./0034_materialization_host_fence";
+import { emptyRetrievalCopies } from "./0035_empty_retrieval_copies";
+import { ownerAndRunColumns } from "./0036_owner_and_run_columns";
+import { storedGenerationMarks } from "./0037_stored_generation_marks";
+import { packageListColumns } from "./0038_package_list_columns";
+import { versionInputChecks } from "./0039_version_input_checks";
+import { materializationTargetStartedAt } from "./0040_materialization_target_started_at";
 import type { Migration } from "./migration";
 
 /**
@@ -55,4 +73,22 @@ export const MIGRATIONS: readonly Migration[] = [
    materializationLeases,
    incrementalLedgerMarkRule,
    versionContracts,
+   revisions,
+   rowsWithoutApiJson,
+   versionLineage,
+   versionSeqUnique,
+   runControlColumns,
+   settingsAndSecrets,
+   versionsOwner,
+   syncs,
+   versionFiles,
+   materializationTargets,
+   emptyRetiredTables,
+   materializationHostFence,
+   emptyRetrievalCopies,
+   ownerAndRunColumns,
+   storedGenerationMarks,
+   packageListColumns,
+   versionInputChecks,
+   materializationTargetStartedAt,
 ];

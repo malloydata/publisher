@@ -7,7 +7,10 @@ import {
    PackageNotFoundError,
    WriteRollbackFailedError,
 } from "./errors";
-import { deserializeError, serializeError } from "./package_load/error_wire";
+import {
+   deserializeError,
+   serializeError,
+} from "./service/package/load/error_wire";
 
 // The image runs as uid 1000 (#1273), so a mount the server cannot write is a
 // deployment fault an operator fixes with a chown, not a server bug. Every write

@@ -9,7 +9,7 @@
  *
  * The upstream is gated three ways (`#(access_filter)` in the same file and in
  * an imported one, `#(authorize)`, and an extend-block `where:` over a
- * given), and each downstream shape is stored two ways (v1 `#@ persist` and
+ * given), and each downstream shape is stored two ways (v1 `#(materialize)` and
  * `#(materialize)`, both in the database):
  *
  *  - a query over it (`a -> { group_by … }`, `a -> { aggregate … }`,

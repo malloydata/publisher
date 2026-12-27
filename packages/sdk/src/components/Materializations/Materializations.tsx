@@ -271,8 +271,9 @@ export default function Materializations({
       ? !buildPlanQuery.data.inline
          ? { status: "ready", plan: buildPlanQuery.data.plan }
          : packageQuery.data
-           ? // `buildPlan` is deprecated on the package response; it is read
-             // only from a server old enough to lack the route.
+           ? // A server old enough to lack the route carries the plan on the
+             // package response. A 0.27.0 server carries it there only on a
+             // dry run's answer, so this reads it only from an older one.
              { status: "ready", plan: currentPackage?.buildPlan ?? null }
            : packageQuery.isLoadingError
              ? { status: "unavailable" }

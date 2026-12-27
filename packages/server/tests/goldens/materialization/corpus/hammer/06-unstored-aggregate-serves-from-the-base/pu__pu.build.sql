@@ -5,8 +5,8 @@
 -- ==== source orders__rollup__category_qty__f372ae9d
 -- sourceID: orders__rollup__category_qty__f372ae9d@<hammer>/pu/pu.malloy.preaggregate.malloy
 -- connection: orders_pg
--- sourceEntityId: 1617c9e023a20383d7cdf30ed898350020ea2562b0b5e17b9ce4035d6e9af9f9
--- compiler key: 1617c9e023a20383d7cdf30ed898350020ea2562b0b5e17b9ce4035d6e9af9f9 (the sourceEntityId)
+-- sourceEntityId: 19e5ad1c85ad725e62db756ea48d55e2cc10f844e245c24e0b29f477f87ee357
+-- compiler key: 1617c9e023a20383d7cdf30ed898350020ea2562b0b5e17b9ce4035d6e9af9f9
 -- build SQL:
 SELECT 
    base."category" as "category",

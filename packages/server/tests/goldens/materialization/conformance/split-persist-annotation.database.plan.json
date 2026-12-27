@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "m.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "split_daily"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -41,10 +30,10 @@
             "dimension": "total"
           }
         ],
+        "nameDefaulted": true,
         "persist": {
           "name": "split_daily"
         },
-        "persistSynonym": true,
         "sourceID": "split_daily@<pkg>/m.malloy",
         "sourceName": "split_daily",
         "storedColumns": [
@@ -71,15 +60,7 @@
       "split_daily@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"split_daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"split_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "split_daily"
-    }
-  ],
+  "loadWarnings": [],
   "wirePlan": {
     "graphs": [
       {
@@ -99,6 +80,7 @@
     "refusedSources": {},
     "sources": {
       "split_daily@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "split_daily"
         },
@@ -121,9 +103,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533",
+        "sourceEntityId": "8ce44402b8461a4fd827249a7484cd95d6c5173b4c54c22fda0b4db356304683",
         "sourceID": "split_daily@<pkg>/m.malloy",
-        "sql": "sha256:e06d2b33e94f9d2f"
+        "sql": "sha256:7a3a8ca9ca17599d"
       }
     }
   }

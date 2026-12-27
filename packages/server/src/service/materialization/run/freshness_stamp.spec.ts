@@ -90,18 +90,20 @@ describe("declaredFreshnessIndex", () => {
       expect(index.factsAt("B")).toBeUndefined();
    });
 
-   it("gives a table two sources share the narrowest window, and refuse when any one says it", () => {
+   it("stamps a table two sources share with one declaration, never a fold of both (freshness v1)", () => {
+      // The sources must agree (freshness-shared-table-mismatch says when
+      // they do not); the first sourceID at the address stamps the table.
       const index = declaredFreshnessIndex(
          planOf({
+            b: { address: "A", freshness: { window: "30m", fallback: "live" } },
             a: {
                address: "A",
                freshness: { window: "1d", fallback: "refuse" },
             },
-            b: { address: "A", freshness: { window: "30m", fallback: "live" } },
          }),
       );
       expect(index.factsAt("A")).toEqual({
-         freshnessWindowSeconds: 1800,
+         freshnessWindowSeconds: 86_400,
          freshnessFallback: "refuse",
       });
    });
@@ -171,8 +173,10 @@ describe("stampDataAsOf, on a standalone run", () => {
          {
             A: entry("A", {
                dataAsOf: earlier,
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
+               ...({
+                  freshnessWindowSeconds: 60,
+                  freshnessFallback: "live",
+               } as object),
             }),
          },
          index,
@@ -199,7 +203,7 @@ describe("stampDataAsOf, on a standalone run", () => {
          {
             A: entry("A", {
                dataAsOf: earlier,
-               freshnessWindowSeconds: 86_400,
+               ...({ freshnessWindowSeconds: 86_400 } as object),
             }),
             B: entry("B"),
             C: entry("C"),
@@ -258,8 +262,10 @@ describe("stampDataAsOf, on a standalone run", () => {
          {
             A: entry("A", {
                dataAsOf: "2026-11-16T10:00:00.000Z",
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
+               ...({
+                  freshnessWindowSeconds: 60,
+                  freshnessFallback: "live",
+               } as object),
             }),
          },
          index,
@@ -445,7 +451,7 @@ describe("a standalone run's carry-forward", () => {
    });
 });
 
-describe("an extract's entry (divergence 5)", () => {
+describe("an extract's entry (its fallback always refuse)", () => {
    it("keeps its own dataAsOf, and carries none of its declared window, fallback or max", () => {
       const index = declaredFreshnessIndex(planOf({}), [
          {
@@ -456,10 +462,10 @@ describe("an extract's entry (divergence 5)", () => {
       ]);
       const built = {
          ...entry("X"),
+         generation: 1,
          extract: {
             target: "lake.x",
             address: "X",
-            generation: 1,
             snapshot: 1,
          },
          dataAsOf: "2026-11-15T00:00:00.000Z",
@@ -485,10 +491,10 @@ describe("stampDataAsOf, on a host's run", () => {
       );
       const extract = {
          ...entry("X"),
+         generation: 1,
          extract: {
             target: "lake.x",
             address: "X",
-            generation: 1,
             snapshot: 1,
          },
          dataAsOf: "2026-11-15T00:00:00.000Z",

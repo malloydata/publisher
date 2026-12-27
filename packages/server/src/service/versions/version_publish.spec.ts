@@ -15,11 +15,17 @@ import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import {
+   decodeVersionFiles,
+   droppedEntryWarnings,
+   encodeVersionFiles,
+} from "./version_file_hashes";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -76,9 +82,12 @@ function host(): VersionHost<Loaded> {
       },
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => watchMounted,
       holdingUnversionedReads: (_packageName, fn) => fn(),
+      notePackageScope: () => {},
       retireUnversioned: (packageName) =>
          log.push(`retire unversioned ${packageName}`),
    };
@@ -103,7 +112,11 @@ function source(
 
 function copyFrom(location: string) {
    return async (stagingPath: string) => {
-      await fs.promises.cp(location, stagingPath, { recursive: true });
+      // A link stays one, as an archive or a clone keeps it.
+      await fs.promises.cp(location, stagingPath, {
+         recursive: true,
+         verbatimSymlinks: true,
+      });
    };
 }
 
@@ -203,6 +216,28 @@ describe("VersionService.publish", () => {
       expect(log).toEqual(["load sales@1.0.0", "retire unversioned sales"]);
    });
 
+   it("records a local source path as written, even one that holds `://`, which a restore fetches again", async () => {
+      const spelled = "/tmp/team://sales";
+      const result = await service().publish(
+         PKG,
+         copyFrom(source("v1", { version: "1.0.0" })),
+         { sourceLocation: spelled, promotion: "on-publish" },
+      );
+      expect(result.version.sourceLocation).toBe(spelled);
+   });
+
+   it("records an object-store location without its userinfo, its key whole as written, which a restore fetches again", async () => {
+      const result = await service().publish(
+         PKG,
+         copyFrom(source("v1", { version: "1.0.0" })),
+         {
+            sourceLocation: "gs://u:s3cr3t@bucket/my pkg?v=1#2",
+            promotion: "on-publish",
+         },
+      );
+      expect(result.version.sourceLocation).toBe("gs://bucket/my pkg?v=1#2");
+   });
+
    it("moves an unversioned tree aside for the first version, and drops it once committed", async () => {
       fs.mkdirSync(path.join(envPath, PKG));
       fs.writeFileSync(path.join(envPath, PKG, "publisher.json"), "{}");
@@ -227,6 +262,50 @@ describe("VersionService.publish", () => {
       // No package row: it is written only with a committed version.
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
       expect(log).toEqual(["load sales@1.0.0", "release sales@1.0.0"]);
+   });
+
+   it("keeps a version's files when the catalog stops answering mid-commit, since it may have committed", async () => {
+      const svc = service();
+      const commit = repo.commitPublish.bind(repo);
+      // The commit lands, and the answer is lost on the way back, as when a
+      // Postgres catalog's connection drops after its COMMIT.
+      repo.commitPublish = (async (...args: Parameters<typeof commit>) => {
+         await commit(...args);
+         throw Object.assign(new Error("read ECONNRESET"), {
+            code: "ECONNRESET",
+         });
+      }) as typeof commit;
+      try {
+         const error = await publish(
+            svc,
+            source("v1", { version: "1.0.0" }),
+         ).catch((err: unknown) => err);
+         expect((error as { code?: string }).code).toBe("ECONNRESET");
+      } finally {
+         repo.commitPublish = commit;
+      }
+      expect(await repo.getVersion(ENV_ID, PKG, "1.0.0")).not.toBeNull();
+      // The committed version still has its files.
+      expect(versionDirs()).toEqual(["1.0.0"]);
+   });
+
+   it("cleans up as before when a network error comes from a step before the commit, not the commit", async () => {
+      // A load that reads a warehouse over pg throws the same codes: only a
+      // failure of the catalog's commit leaves the outcome unknown.
+      const error = await publish(
+         service(),
+         source("v1", { version: "1.0.0" }),
+         {
+            validate: () => {
+               throw Object.assign(new Error("read ECONNRESET"), {
+                  code: "ECONNRESET",
+               });
+            },
+         },
+      ).catch((err: unknown) => err);
+      expect((error as { code?: string }).code).toBe("ECONNRESET");
+      expect(await repo.getVersion(ENV_ID, PKG, "1.0.0")).toBeNull();
+      expect(versionDirs()).toEqual([]);
    });
 
    it("a description never brings back a package a racing delete removed", async () => {
@@ -531,5 +610,163 @@ describe("VersionService.getLoaded", () => {
 
    it("is null for a package with no versions", async () => {
       expect(await service().getLoaded("plain")).toBeNull();
+   });
+});
+
+describe("a version's file manifest", () => {
+   const kept = async () =>
+      decodeVersionFiles(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.fileManifest,
+      );
+
+   const keep = (text: string | null) =>
+      db.run(
+         "UPDATE versions SET files = ? WHERE environment_id = ? AND package_name = ?",
+         [text, ENV_ID, PKG],
+      );
+
+   /** A kept manifest whose model.malloy is not what the source holds. */
+   const tampered = async () => {
+      const files = await kept();
+      const changed = new Map(files!.files);
+      changed.set("model.malloy", { size: 1, sha256: "0".repeat(64) });
+      return encodeVersionFiles({ ...files!, files: changed });
+   };
+
+   it("is kept at publish, read with the content hash", async () => {
+      await publish(service(), source("v1", { version: "1.0.0" }));
+      expect([...((await kept())?.files.keys() ?? [])].sort()).toEqual([
+         "model.malloy",
+         "publisher.json",
+      ]);
+   });
+
+   it("refuses the same version again when a file differs from what was published", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      await keep(await tampered());
+      const error = await publish(service(), location).then(
+         () => undefined,
+         (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(PackageVersionError);
+      expect((error as PackageVersionError).reason).toBe("VERSION_CONFLICT");
+      expect((error as Error).message).toContain("model.malloy");
+   });
+
+   it("is kept once for a version published before it was, when published again", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      const before = await kept();
+      await keep(null);
+      expect(await kept()).toBeUndefined();
+      await publish(service(), location);
+      expect(await kept()).toEqual(before);
+   });
+
+   it("keeps none for an archived version published again: the publish is refused first", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      await publish(service(), source("v2", { version: "2.0.0" }));
+      await keep(null);
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
+      await expectReason(publish(service(), location), "VERSION_ARCHIVED");
+      expect(await kept()).toBeUndefined();
+   });
+
+   it("refuses to put back a missing folder whose files differ from what was published", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      await keep(await tampered());
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      await expect(service().getLoaded(PKG, "1.0.0")).rejects.toThrow(
+         /no longer holds what was published/,
+      );
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.restoreStatus).toBe(
+         "hash_mismatch",
+      );
+   });
+
+   it("is kept once for a version published before it was, when its folder is put back", async () => {
+      const location = source("v1", { version: "1.0.0" });
+      await publish(service(), location);
+      const before = await kept();
+      await keep(null);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      await service().getLoaded(PKG, "1.0.0");
+      expect(await kept()).toEqual(before);
+   });
+});
+
+describe("a published version holds no link", () => {
+   const OUTSIDE = () => path.join(root, "outside.csv");
+
+   /** A source with a link inside it, one out of it, and a dangling one. */
+   function linked(name: string): string {
+      const location = source(name, { version: "1.0.0" });
+      fs.writeFileSync(path.join(location, "data.csv"), "id\n1\n");
+      fs.writeFileSync(OUTSIDE(), "x\n");
+      fs.symlinkSync("data.csv", path.join(location, "in.csv"));
+      fs.symlinkSync(OUTSIDE(), path.join(location, "out.csv"));
+      fs.symlinkSync("missing.csv", path.join(location, "gone.csv"));
+      return location;
+   }
+
+   const placed = (file: string) => path.join(envPath, PKG, "1.0.0", file);
+
+   const kept = async () =>
+      decodeVersionFiles(
+         (await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.fileManifest,
+      );
+
+   it("serves a link inside the package as a file, and drops one out of it or dangling", async () => {
+      await publish(service(), linked("v1"));
+      expect(fs.lstatSync(placed("in.csv")).isFile()).toBe(true);
+      expect(fs.readFileSync(placed("in.csv"), "utf8")).toBe("id\n1\n");
+      expect(fs.existsSync(placed("out.csv"))).toBe(false);
+      expect(fs.existsSync(placed("gone.csv"))).toBe(false);
+      const files = await kept();
+      expect(files?.files.has("in.csv")).toBe(true);
+      expect([...(files?.refused ?? [])]).toEqual([
+         ["gone.csv", "dropped: link-unresolved"],
+         ["out.csv", "dropped: link-unresolved"],
+      ]);
+      expect(
+         droppedEntryWarnings(files).map((w) => [w.code, w.subject]),
+      ).toEqual([
+         ["package-link-dropped", "gone.csv"],
+         ["package-link-dropped", "out.csv"],
+      ]);
+   });
+
+   it("keeps the content hash of the tree as fetched, so a republish is the same version", async () => {
+      const location = linked("v1");
+      const first = await publish(service(), location);
+      const again = await publish(service(), location);
+      expect(again.created).toBe(false);
+      expect(again.version.contentHash).toBe(first.version.contentHash);
+   });
+
+   it("republishes a version published before its manifest was kept, and keeps one", async () => {
+      const location = linked("v1");
+      const first = await publish(service(), location);
+      const published = await kept();
+      await db.run(
+         "UPDATE versions SET files = NULL WHERE environment_id = ? AND package_name = ?",
+         [ENV_ID, PKG],
+      );
+      const again = await publish(service(), location);
+      expect(again.created).toBe(false);
+      expect(again.version.contentHash).toBe(first.version.contentHash);
+      expect(await kept()).toEqual(published);
+   });
+
+   it("puts a missing folder back plain, from a source that holds links", async () => {
+      const location = linked("v1");
+      await publish(service(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      await service().getLoaded(PKG, "1.0.0");
+      expect(fs.lstatSync(placed("in.csv")).isFile()).toBe(true);
+      expect(fs.existsSync(placed("out.csv"))).toBe(false);
    });
 });

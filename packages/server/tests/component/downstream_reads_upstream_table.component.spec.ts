@@ -17,12 +17,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -67,15 +67,15 @@ interface Mechanism {
    storesTotal?: boolean;
 }
 
-const PERSIST_A = `#@ persist name="dr_a"
+const PERSIST_A = `#(materialize) name="dr_a"
 source: a is raw -> { select: cat, amt }
 `;
 
 const MECHANISMS: Mechanism[] = [
    {
-      // A `#(materialize)` extension builds over its `#@ persist` parent's
+      // A `#(materialize)` extension builds over its `#(materialize)` parent's
       // table (a query over it would build from the warehouse).
-      label: "#(materialize) extension over #@ persist",
+      label: "#(materialize) extension over #(materialize)",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 #(materialize) name="dr_b"
@@ -181,7 +181,7 @@ source: s is a extend {
       storesTotal: true,
    },
    {
-      label: "rollup over an inherited #@ persist",
+      label: "rollup over an inherited #(materialize)",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 source: rolled is a extend {
@@ -196,9 +196,9 @@ source: rolled is a extend {
       servedBy: "rollup",
    },
    {
-      label: "rollup over its own #@ persist",
+      label: "rollup over its own #(materialize)",
       files: {
-         "m.malloy": `${HEAD}#@ persist name="dr_a"
+         "m.malloy": `${HEAD}#(materialize) name="dr_a"
 source: a is raw -> { select: cat, amt } extend {
   #(rollup) grain=["cat"]
   measure: total is amt.sum()
@@ -211,7 +211,7 @@ source: a is raw -> { select: cat, amt } extend {
       servedBy: "rollup",
    },
    {
-      label: "rollup over a #@ persist source in another file",
+      label: "rollup over a #(materialize) source in another file",
       files: {
          "base.malloy": `${HEAD}${PERSIST_A}`,
          "m.malloy": `##! experimental { persistence }
@@ -368,10 +368,12 @@ interface Entry {
    physicalTableName: string;
    upstreamReuse?: string;
    builtAt?: string;
+   generation?: number;
    builtFrom?: {
       sourceEntityId: string;
       physicalTableName: string;
       builtAt?: string;
+      generation?: number;
    }[];
 }
 
@@ -523,11 +525,14 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
             mechanism.downstream.test(e.sourceName ?? ""),
          )!;
          expect(downstream.builtAt).toEqual(expect.any(String));
+         // A build writes its generation: never absent on either side.
+         expect(upEntry.generation).toBeGreaterThanOrEqual(1);
          expect(downstream.builtFrom).toEqual([
             {
                sourceEntityId: address,
                physicalTableName: upEntry.physicalTableName,
                builtAt: upEntry.builtAt,
+               generation: upEntry.generation,
             },
          ]);
       });
@@ -672,6 +677,7 @@ describe("a host's instructions listing a view before its upstream", () => {
             sourceID: s.sourceID,
             materializedTableId: `mt-${s.name}`,
             physicalTableName: tableAt(s.sourceEntityId),
+            generation: 1,
             realization: "COPY" as const,
          }))
          .sort((x, y) =>

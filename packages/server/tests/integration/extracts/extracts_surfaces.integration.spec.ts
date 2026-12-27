@@ -669,7 +669,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
                viewName: undefined,
             },
             {
-               origin: "persist",
+               origin: "materialize",
                target: "credible.s_src",
                queryName: undefined,
                sourceName: "s_src",

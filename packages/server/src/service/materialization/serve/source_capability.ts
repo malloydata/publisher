@@ -61,7 +61,7 @@ import {
    probeKey,
    readMetadata,
    type ProbeSql,
-} from "../../compile_facts";
+} from "../../model/compile_facts";
 import { runBounded } from "../domain/bounded_pool";
 import {
    type Connection,
@@ -69,9 +69,9 @@ import {
    type ModelDef,
    type QueryMaterializer,
 } from "@malloydata/malloy";
-import { malloyIdentifiers } from "../../query_text";
-import { identifier } from "../../malloy_text";
-import { queryTableReads } from "../../governance/ir/source_reads";
+import { malloyIdentifiers } from "../../core/query_text";
+import { identifier } from "../../core/malloy_text";
+import { queryTableReads } from "../../model/ir/source_reads";
 import {
    type Collation,
    PG_COLLATION_COLUMNS,
@@ -80,7 +80,7 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
-import { isExtractBound } from "../../connection_type";
+import { isExtractBound } from "../../connections/connection_type";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -218,7 +218,7 @@ interface SourceCapability {
  * other texts on the connection first), or `probe_failed` (the probe did not
  * compile). Bounded, never naming a project.
  */
-export type BigQueryFieldGap = DryRunGap | "past_limit" | "probe_failed";
+type BigQueryFieldGap = DryRunGap | "past_limit" | "probe_failed";
 
 /** What a model's bind read of how its sources compare strings. */
 export interface StringCapabilities {
@@ -929,21 +929,6 @@ async function recordBigQuery(
 /** Most host reads in flight at once, per bind ({@link recordHostBigQuery}). */
 const HOST_READ_CONCURRENCY = 8;
 
-/** `fn` over `items`, at most `limit` at a time. */
-async function eachLimited<T>(
-   items: readonly T[],
-   limit: number,
-   fn: (item: T) => Promise<void>,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < items.length) await fn(items[next++]);
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, items.length) }, worker),
-   );
-}
-
 /**
  * What {@link recordBigQuery} records, read from the host a `publisher`
  * proxy forwards to instead: each table the sources read, through the host's
@@ -973,7 +958,7 @@ async function recordHostBigQuery(
       }
    }
    const datasets = new Map<string, Map<string, DatasetTable>>();
-   await eachLimited([...placed.values()], HOST_READ_CONCURRENCY, async (p) => {
+   const readOne = async (p: PlacedTable & { path: string }) => {
       const answered = await read(p.path).then(
          (answer) => ({ answer, collated: hostCollated(answer) }),
          () => undefined,
@@ -995,7 +980,11 @@ async function recordHostBigQuery(
          datasets.set(p.dataset, listed);
       }
       listed.set(p.name, { type: "host", collated });
-   });
+   };
+   await runBounded(
+      [...placed.values()].map((p) => () => readOne(p)),
+      HOST_READ_CONCURRENCY,
+   );
    return { projects, collated: new Map(), types: "host", datasets };
 }
 

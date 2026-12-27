@@ -12,10 +12,10 @@
 
 import { expect, spyOn } from "bun:test";
 import type { LoadedFixture } from "../../../src/test_helpers/conformance/package_runner";
-import { PackageLoadPool } from "../../../src/package_load/package_load_pool";
+import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import { GeneratedFiles } from "../../../src/service/materialization/text/generated_files";
 import type { ServedCopyServe } from "../../../src/service/materialization/serve/served_copy_serve";
-import type { Model } from "../../../src/service/model";
+import type { Model } from "../../../src/service/package/model";
 
 /** One query a copy is compared on, with a caller's givens. */
 export interface ParityQuery {

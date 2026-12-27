@@ -20,7 +20,7 @@ type: east_west__served is {
 import "raw.malloy"
 
 #(materialize)
-source: east_west is duckdb.virtual('66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8')::east_west__served extend {
+source: east_west is duckdb.virtual('fff88834d8f3fb85f16f68576d03ccf76ef9dd5488504af6ee9996bf6b03d8aa')::east_west__served extend {
   internal rename:
     order_month__stored is order_month
   private rename:

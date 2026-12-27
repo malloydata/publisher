@@ -15,10 +15,10 @@ import { GIVENS_DOCS_URL } from "../../constants";
 import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
-} from "../../deprecated_usage_metrics";
-import { deprecatedRouteCode } from "../annotation_reader";
-import { FILTER_ROUTE } from "../filter";
-import type { Model } from "../model";
+} from "../../deprecations/deprecated_usage_metrics";
+import { deprecatedRouteCode } from "../core/annotations/annotation_reader";
+import { FILTER_ROUTE } from "../governance/filter";
+import type { Model } from "../package/model";
 import { isMalloynbPath } from "./malloynb";
 
 type ApiPackageWarning = NonNullable<
@@ -71,11 +71,6 @@ const filterAnnotations: DeprecatedLint = (models) =>
 const DEPRECATED_LINTS: readonly {
    feature: DeprecatedFeature;
    lint: DeprecatedLint;
-   /**
-    * Whether the warning is shown. Usage is counted either way, as the
-    * evidence for when to start warning. Absent: always shown.
-    */
-   shown?: () => boolean;
 }[] = [
    { feature: "malloynb", lint: malloynbNotebooks },
    { feature: "filter_annotation", lint: filterAnnotations },
@@ -85,16 +80,12 @@ const DEPRECATED_LINTS: readonly {
 export function deprecatedFormatWarnings(
    models: ReadonlyMap<string, Model>,
 ): ApiPackageWarning[] {
-   return DEPRECATED_LINTS.flatMap(({ lint, shown }) =>
-      shown === undefined || shown() ? lint(models) : [],
-   );
+   return DEPRECATED_LINTS.flatMap(({ lint }) => lint(models));
 }
 
 /**
  * Count each deprecated-format warning as one use of its feature: a
- * `.malloynb` file or a source declaring `#(filter)`, whether or not its
- * warning is shown.
- * Called once per load
+ * `.malloynb` file or a source declaring `#(filter)`. Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.
  */

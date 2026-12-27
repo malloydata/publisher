@@ -6,7 +6,7 @@
  * standalone run of a base and its rollup over a synthetic DuckDB table of
  * ROWS rows, counting the run's statements that scan the raw rows and timing
  * the rollup's build, then timing the same rollup built from the warehouse
- * (its planned SQL) on the same connection. Two bases: a `#@ persist` one
+ * (its planned SQL) on the same connection. Two bases: a `#(materialize)` one
  * grouped to 50k rows with a `#(rollup)` rollup, and a `#(materialize)`
  * one that stores the raw rows with a computed dimension, with a
  * `#(rollup)` rollup at that dimension.
@@ -18,9 +18,9 @@ import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckd
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import type { EnvironmentStore } from "../../src/service/environment_store";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import type { EnvironmentStore } from "../../src/service/server_root/environment_store";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
@@ -38,7 +38,7 @@ const RAW = `source: raw is duckdb.sql("""
 const PERSIST_MODEL = `##! experimental.persistence
 ${RAW}
 
-#@ persist
+#(materialize)
 source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum(), n is count()
@@ -164,7 +164,7 @@ async function bench(base: string, model: string): Promise<unknown> {
 
 async function main(): Promise<void> {
    const results = [
-      await bench("#@ persist", PERSIST_MODEL),
+      await bench("#(materialize)", PERSIST_MODEL),
       await bench("#(materialize)", MATERIALIZE_MODEL),
    ];
    console.log(JSON.stringify(results, null, 2));

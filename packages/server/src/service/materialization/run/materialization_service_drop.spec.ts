@@ -11,7 +11,7 @@ import {
    UNVERSIONED_ENVIRONMENT,
    withQueryMetadataOn,
 } from "../../../test_helpers/materialization_service_harness";
-import { Reclaimer } from "./reclaimer";
+import { Reclaimer, tablesIngested } from "./reclaimer";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import {
    startMetricsHarness,
@@ -57,6 +57,8 @@ describe("deleteMaterialization", () => {
             getApiConnection: () => ({ name: "lake", type: "duckdb" }),
             getEnvironmentName: () => "env",
             getEnvironmentPath: () => "/test",
+            withPackageLock: async (_n: string, fn: () => Promise<unknown>) =>
+               fn(),
             // What the rebind read binds: database always, storage= when
             // the read returns it.
             rebindPackageFromStore: async (
@@ -234,6 +236,8 @@ describe("dropManifestEntries", () => {
       entries: Parameters<Reclaimer["dropManifestEntries"]>[5],
       dialectName = "duckdb",
       environment: unknown = { getApiConnection: () => undefined },
+      skipped?: Parameters<Reclaimer["dropManifestEntries"]>[8],
+      stillReferenced = new Set<string>(),
    ) {
       return reclaimer().dropManifestEntries(
          environment as never,
@@ -242,8 +246,9 @@ describe("dropManifestEntries", () => {
          "mat-1",
          "reclaim",
          entries,
-         new Set(),
+         stillReferenced,
          async () => ({ runSQL, dialectName }) as never,
+         skipped,
       );
    }
 
@@ -270,6 +275,44 @@ describe("dropManifestEntries", () => {
 
       expect(environment.getStorageDestination.calledWith("lake")).toBe(true);
       expect(owed).toEqual([entry]);
+   });
+
+   it("skips a table a run marks as a later release's ingest filled, in a destination or a connection, named with the mark or without, and drops the next entry", async () => {
+      const environment = buildEnvironmentStub({
+         destinations: { lake: { name: "lake", type: "postgres" } },
+         environmentPath: "/test",
+      });
+      const dlt = { digest: "sha256:0" };
+      const landed = {
+         sourceEntityId: "se1",
+         physicalTableName: "shop.orders",
+         connectionName: "lake",
+         destination: "lake",
+         dlt,
+      };
+      // As a run that recorded writing it and never committed names it.
+      const inConnection = { ...ORDERS, physicalTableName: "shop.items" };
+      const ingested = tablesIngested([
+         { manifest: { entries: { se1: landed } } },
+         { metadata: { writes: [{ ...inConnection, dlt }] } },
+      ] as never);
+      const runSQL = sinon.stub().resolves();
+      const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+      const owed = await drop(
+         runSQL,
+         [landed, inConnection, ORDERS],
+         "duckdb",
+         { ...UNVERSIONED_ENVIRONMENT, ...environment },
+         skipped,
+         ingested,
+      );
+
+      expect(owed).toEqual([]);
+      expect(skipped).toEqual([landed, inConnection]);
+      expect(environment.getStorageDestination.called).toBe(false);
+      const sent = runSQL.getCalls().map((c) => c.args[0] as string);
+      expect(sent).toContain('DROP TABLE IF EXISTS "orders_mz"');
+      expect(sent.filter((q) => q.includes("shop"))).toEqual([]);
    });
 
    it("drops a manifest table and its staging", async () => {
@@ -406,7 +449,12 @@ describe("table drop telemetry", () => {
 
    it("meters a failed drop as outcome=failure", async () => {
       // The drop is best-effort: a failure is metered but never surfaces.
-      await dropOrders(sinon.stub().rejects(new Error("drop boom")));
+      // The ownership probe reads (a probe it cannot read owes the drop
+      // instead, reclaim_unread_ownership.spec.ts); the DROP fails.
+      const runSQL = sinon.stub();
+      runSQL.resolves({ rows: [] });
+      runSQL.withArgs(sinon.match(/^DROP/)).rejects(new Error("drop boom"));
+      await dropOrders(runSQL);
 
       expect(
          await harness.collectCounter(DROP_COUNTER, { outcome: "failed" }),

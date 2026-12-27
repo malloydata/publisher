@@ -105,9 +105,9 @@ function sqlSource(origin: ExtractOrigin, name: string, sql: string): string {
 function extractEntries(run: Materialization): {
    physicalTableName: string;
    dataAsOf?: string;
+   generation: number;
    extract: {
       target: string;
-      generation: number;
       base?: unknown;
       upstreams?: { kind: string; target?: string; sourceEntityId?: string }[];
    };
@@ -754,8 +754,8 @@ source: all_null is nulls_raw -> { select: id, updated_at, amount }
          const entries = extractEntries(run);
          if (entries.length !== 3) return `${entries.length} extract entries`;
          for (const e of entries) {
-            if (e.extract.generation !== round + 1) {
-               return `${e.extract.target} built generation ${e.extract.generation} in round ${round + 1}`;
+            if (e.generation !== round + 1) {
+               return `${e.extract.target} built generation ${e.generation} in round ${round + 1}`;
             }
             if (!e.physicalTableName.endsWith("__g1")) {
                return `${e.extract.target} wrote ${e.physicalTableName}, not its first generation's table`;

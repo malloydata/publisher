@@ -5,8 +5,8 @@
 -- ==== source by_date
 -- sourceID: by_date@<hammer>/rss/rss.malloy
 -- connection: orders_pg
--- sourceEntityId: bf6e1986e8e2509ffad74b2fb84b9bffcec6dff7be00f2964010f3d4ed180fbb
--- compiler key: bf6e1986e8e2509ffad74b2fb84b9bffcec6dff7be00f2964010f3d4ed180fbb (the sourceEntityId)
+-- sourceEntityId: 4b025b0a639cb54c099e854b559a49c247e8b076fb2d944b21b621f334f95e2d
+-- compiler key: bf6e1986e8e2509ffad74b2fb84b9bffcec6dff7be00f2964010f3d4ed180fbb
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -24,8 +24,8 @@ FROM __stage0 as base
 -- ==== source scoped_rollup
 -- sourceID: scoped_rollup@<hammer>/rss/rss.malloy
 -- connection: orders_pg
--- sourceEntityId: ddb2db16098470e125e9da0a03311d04ca58c09006a8f8993f014993ab11ead7
--- compiler key: ddb2db16098470e125e9da0a03311d04ca58c09006a8f8993f014993ab11ead7 (the sourceEntityId)
+-- sourceEntityId: f32f9ec7dc0d7d557d0a3d4984f7cd4e87f5d53d4bf7ca0aa71b6df414164aad
+-- compiler key: ddb2db16098470e125e9da0a03311d04ca58c09006a8f8993f014993ab11ead7
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

@@ -26,7 +26,7 @@ source: region_day is orders_raw -> {
 }
 
 #(materialize) inline=["d"]
-source: orders_day is duckdb.virtual('cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20')::orders_day__served extend {
+source: orders_day is duckdb.virtual('e15bc27fe191036c10c0dbab6fe3419bea6e7ea509dd3a1107308f09527d864b')::orders_day__served extend {
   internal rename:
     d__region__stored is d__region
     d__order_date__stored is d__order_date

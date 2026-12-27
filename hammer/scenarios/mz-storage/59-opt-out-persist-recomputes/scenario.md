@@ -63,7 +63,7 @@ documentation's own example uses — but opts out of the pre-built table.
 
 source: orders is orders_pg.table('public.nop_orders')
 
-#@ persist name="nop_daily"
+#(materialize) name="nop_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()

@@ -28,8 +28,8 @@ export function recordSourceRefused(queryClass: string | undefined): void {
 const checkDuration = lazyHistogram(
    "publisher_input_check_duration_seconds",
    "How long a binding check took, from its first read to its findings. Label: " +
-      "trigger ('load': a load's check; 'recheck': POST .../checks or a query's " +
-      "re-check).",
+      "trigger ('load': one a load waits for, a publish's; 'recheck': any " +
+      "other, the background check after a load included).",
    { unit: "s" },
 );
 

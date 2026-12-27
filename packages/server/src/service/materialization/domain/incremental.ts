@@ -14,6 +14,7 @@
  * Pure.
  */
 
+import { isGeneration } from "./generation";
 import type { RollingWindow } from "./read_time_terms";
 import type { IncrementalStrategy, LedgerEntry } from "./types";
 
@@ -152,35 +153,34 @@ export const MATERIALIZE_EXTENSION_GENERATION_UNPROVEN_CODE =
    "materialize-extension-generation-unproven";
 
 /**
- * Which build of its parent's table an extension's boundary was reached over.
- * `seededBy` is the parent's own ledger `seededBy` when it was read: an
- * opaque key the publisher writes and a host echoes, not in the wire schema.
+ * Which build of its parent's table an extension's boundary was reached
+ * over: the parent's `generation` when it was read, counted at the parent's
+ * address (`sourceEntityId`), with what else the parent's entry recorded.
  */
-export type LedgerParent = NonNullable<LedgerEntry["parent"]> & {
-   seededBy?: string;
-};
+export type LedgerParent = NonNullable<LedgerEntry["parent"]>;
 
 /**
  * One delta of an incremental table since its last full rebuild, as its
- * ledger's opaque `advances` key lists it: the run whose build it started
- * from (`from`), the run that applied it (`advancedBy`), and the lowest
- * watermark it restated (`start`, of type `startType`). An extension that
- * last read build `from` re-reads the parent from no later than the lowest
- * `start` of the deltas after it ({@link LedgerAdvanceChain}).
+ * ledger's opaque `advances` key lists it: the generation of the build it
+ * started from (`from`), the generation it wrote (`generation`), and the
+ * lowest watermark it restated (`start`, of type `startType`). An extension
+ * that last read generation g re-reads the parent from no later than the
+ * lowest `start` of the deltas that wrote a later one ({@link LedgerAdvanceChain}).
  */
 interface LedgerAdvance {
-   from: string;
-   advancedBy: string;
+   from: number;
+   generation: number;
    start: string;
    startType: string;
 }
 
 /**
  * An incremental table's history since its last full rebuild, as its
- * ledger's opaque `seededBy` and `advances` keys hold it: the run whose build
- * every listed delta follows (the last full rebuild, or the first build the
- * list was recorded over on a table rebuilt before these keys existed), and
- * the deltas since, oldest first, at most {@link LEDGER_ADVANCES_CAP}.
+ * ledger's opaque `seededGeneration` and `advances` keys hold it: the
+ * generation that rebuild wrote (or, on a table rebuilt before these keys
+ * existed, the generation its first recorded delta started from), and the
+ * deltas since, oldest first, at most {@link LEDGER_ADVANCES_CAP}. Every
+ * generation counts at the table's own address.
  *
  * Publisher-owned: written by a run, echoed verbatim by a host. A host is not
  * trusted, and a forged list can make an extension skip a reseed it needs,
@@ -188,7 +188,7 @@ interface LedgerAdvance {
  * beyond that trust model.
  */
 export interface LedgerAdvanceChain {
-   seededBy: string;
+   seededGeneration: number;
    advances: LedgerAdvance[];
 }
 
@@ -199,39 +199,70 @@ export interface LedgerAdvanceChain {
 export const LEDGER_ADVANCES_CAP = 8;
 
 /**
- * The `seededBy` and `advances` keys of a ledger entry (or its extension
- * keys), when both are present and well formed; anything else reads as
- * absent, which proves nothing.
+ * The `seededGeneration` and `advances` keys of a ledger entry (or its
+ * extension keys), when both are present and well formed; anything else,
+ * the run-keyed history a release before generations wrote among it, reads
+ * as absent, which proves nothing.
  */
 export function readAdvanceChain(
    raw: Readonly<Record<string, unknown>> | undefined,
 ): LedgerAdvanceChain | undefined {
-   const seededBy = raw?.seededBy;
+   if (!generationKeysCurrent(raw)) return undefined;
+   const seededGeneration = raw?.seededGeneration;
    const advances = raw?.advances;
-   if (typeof seededBy !== "string" || seededBy === "") return undefined;
+   if (!isGeneration(seededGeneration)) return undefined;
    if (!Array.isArray(advances) || advances.length > LEDGER_ADVANCES_CAP) {
       return undefined;
    }
    const out: LedgerAdvance[] = [];
    for (const a of advances) {
       if (typeof a !== "object" || a === null) return undefined;
-      const { from, advancedBy, start, startType } = a as Record<
+      const { from, generation, start, startType } = a as Record<
          string,
          unknown
       >;
       if (
-         typeof from !== "string" ||
-         typeof advancedBy !== "string" ||
+         !isGeneration(from) ||
+         !isGeneration(generation) ||
          typeof start !== "string" ||
-         typeof startType !== "string" ||
-         from === "" ||
-         advancedBy === ""
+         typeof startType !== "string"
       ) {
          return undefined;
       }
-      out.push({ from, advancedBy, start, startType });
+      out.push({ from, generation, start, startType });
    }
-   return { seededBy, advances: out };
+   return { seededGeneration, advances: out };
+}
+
+/**
+ * The generation of the build that last wrote a ledger entry's table, as
+ * its opaque `generation` key records it (counted at the table's own
+ * address), when it does: a delta's or a rebuild's, kept by a refresh that
+ * applied nothing.
+ */
+export function ledgerGeneration(
+   raw: Readonly<Record<string, unknown>> | undefined,
+): number | undefined {
+   if (!generationKeysCurrent(raw)) return undefined;
+   const generation = raw?.generation;
+   return isGeneration(generation) ? generation : undefined;
+}
+
+/**
+ * Whether a ledger entry's generation keys (`generation`,
+ * `seededGeneration`, `advances`) still describe the build that last
+ * advanced it. A release before 0.28.0 writes `seededBy` on every rebuild
+ * and delta, and carries keys it does not know unchanged, so an entry
+ * holding `seededBy` was last changed there (after a rollback, say): its
+ * generation keys describe a build that no longer wrote the table, and
+ * read as absent, which proves nothing, so an extension over it rebuilds
+ * rather than taking deltas past rows that release restated. This release
+ * never writes `seededBy` (ledgerExtensionKeys drops it).
+ */
+function generationKeysCurrent(
+   raw: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+   return raw?.seededBy === undefined;
 }
 
 /** One extension whose last-read parent build no record names. */

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { Model } from "../service/model";
+import type { Model } from "../service/package/model";
 import { refreshStringCapabilities } from "../service/materialization/serve/source_capability";
 
 /**

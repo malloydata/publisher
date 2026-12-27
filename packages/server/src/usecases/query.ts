@@ -14,18 +14,25 @@
  * What each transport decides for itself is an explicit option
  * ({@link QueryTransportOptions}): how a missing model is found and worded,
  * which result shape is built and byte-capped, whether the caller's
- * `#(authorize)` bypass is honored, and where the slot is taken. Shaping the
- * answer (the REST `QueryResult`, the MCP envelope) stays with the adapter.
+ * `#(authorize)` bypass is honored, and the label a refusal at the slot cap is
+ * counted under. Shaping the answer (the REST `QueryResult`, the MCP
+ * envelope) stays with the adapter.
  */
 
 import type { GivenValue } from "@malloydata/malloy";
+import { getQueryTimeoutMs } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
    modelNotQueryable,
    StorageAccessDeniedError,
+   SourceRefusedError,
 } from "../errors";
-import type { QuerySlotHandle, QuerySlots } from "../query_concurrency";
+import {
+   boundSlotHold,
+   type QuerySlotHandle,
+   type QuerySlots,
+} from "../service/query/query_concurrency";
 import {
    type AccessIdentity,
    type AccessRecordBase,
@@ -33,23 +40,23 @@ import {
    recordRefusal,
    runUnrecorded,
    withAccessRecord,
-} from "../service/access_record";
-import type { Environment } from "../service/environment";
-import type { PackageLookup } from "../service/environment_ports";
-import type { FilterParams } from "../service/filter";
-import type { Model } from "../service/model";
-import type { Package } from "../service/package";
-import { isAdHocRequest } from "../service/query_target";
+} from "../service/governance/access_record";
+import type { Environment } from "../service/environment/environment";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { FilterParams } from "../service/governance/filter";
+import type { Model } from "../service/package/model";
+import type { Package } from "../service/package/package";
+import { isAdHocRequest } from "../service/query/query_target";
 import {
    buildQueryMetadataInput,
    parseQueryClass,
    parseSuppliedQueryMetadata,
    type QueryClass,
    type QueryMetadata,
-} from "../service/query_metadata";
-import type { VersionRef } from "../service/identity";
-import { resolveQueryModel, runModelQuery } from "../service/run_model_query";
-import { assertAnnotationsWithinLimits } from "../service/annotation_size";
+} from "../service/connections/query_metadata";
+import type { VersionRef } from "../service/core/identity";
+import { resolveQueryModel, runModelQuery } from "./run_model_query";
+import { assertAnnotationsWithinLimits } from "../service/compile/annotation_size";
 
 /** What a query asks for, and of whom, as either transport received it. */
 export interface QueryCommand {
@@ -90,7 +97,7 @@ export interface QueryCommand {
  * {@link QueryTransportOptions}'. A thrown error is what the access record
  * classifies.
  */
-export type QueryModelResolver = (
+type QueryModelResolver = (
    environmentStore: PackageLookup,
    command: QueryCommand,
 ) => Promise<{ environment: Environment; pkg: Package; model?: Model }>;
@@ -119,7 +126,8 @@ export interface QueryTransportOptions {
    honorBypassAuthorize: boolean;
    /**
     * Take the concurrency slot here, after the model resolves, under this
-    * rejection label. Absent: the caller already holds one (REST middleware).
+    * rejection label. Absent: no slot is taken here (a system query, or a
+    * caller that holds one).
     */
    querySlotLabel?: string;
    /** Debug message logged when a connection's query-metadata layers cannot be read. */
@@ -218,13 +226,11 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
    modelNotFound: ({ modelPath }) => modelNotQueryable(modelPath),
    // From the `x-publisher-bypass-authorize` header the route reads.
    honorBypassAuthorize: true,
-   // The route's QuerySlots middleware holds the slot for the whole request.
-   querySlotLabel: undefined,
    noLayersLogMessage: "No query-metadata layers for connection",
 };
 
 /** What a query answered, for the adapter to shape. */
-export interface QueryOutcome {
+interface QueryOutcome {
    pkg: Package;
    /** The version that answered; undefined for a package with no versions. */
    version: string | undefined;
@@ -329,55 +335,95 @@ export class QueryUseCase {
          const version = pkg.getVersionId();
          if (version) audit.version = version;
          if (!model) throw options.modelNotFound(command);
+         // A file off the surface answers the boundary's 404 before a slot is
+         // taken, so a full pool never tells a hidden file from a missing one.
+         if (!command.includeHiddenFilesAndSources) model.assertFileOnSurface();
 
-         let querySlot: QuerySlotHandle | null = null;
-         try {
-            if (options.querySlotLabel !== undefined) {
-               querySlot = this.querySlots.tryAcquire(options.querySlotLabel);
+         const answer = async (timeoutMs: number | undefined): Promise<T> => {
+            let querySlot: QuerySlotHandle | null = null;
+            try {
+               if (options.querySlotLabel !== undefined) {
+                  // Let go at twice the query's own timeout if it never
+                  // settles: a driver that ignores its abort would otherwise
+                  // keep it for good. No timeout, no bound.
+                  querySlot = boundSlotHold(
+                     this.querySlots.tryAcquire(options.querySlotLabel),
+                     options.querySlotLabel,
+                     timeoutMs ?? getQueryTimeoutMs(),
+                  );
+               }
+               const queryMetadataInput = buildQueryMetadataInput({
+                  environmentName: command.environmentName,
+                  environment,
+                  pkg,
+                  request: requestMetadata,
+                  queryClass,
+                  // The version that answered (latest when none was named),
+                  // not the raw request value.
+                  version,
+                  noLayersLogMessage: options.noLayersLogMessage,
+               });
+               const result = await withStaleModelNamed(
+                  environment,
+                  command.packageName,
+                  version,
+                  () =>
+                     withStorageRefusalJudged(environment, () =>
+                        runModelQuery(audit, pkg, command.modelPath, model, {
+                           sourceName: command.sourceName,
+                           queryName: command.queryName,
+                           query: command.query,
+                           filterParams: command.filterParams,
+                           bypassFilters: command.bypassFilters,
+                           givens: options.system
+                              ? declaredOnly(command.givens, model.getGivens())
+                              : command.givens,
+                           queryMetadataInput,
+                           shape: options.shape,
+                           bypassAuthorize: options.honorBypassAuthorize
+                              ? command.bypassAuthorize
+                              : false,
+                           includeHiddenFilesAndSources:
+                              command.includeHiddenFilesAndSources,
+                           clientSignal: command.clientSignal,
+                           timeoutMs,
+                           surface: options.surface,
+                        }),
+                     ),
+               );
+               return await present({ pkg, version, result });
+            } finally {
+               // Idempotent, so a double-fault cannot double-decrement.
+               querySlot?.release();
             }
-            const queryMetadataInput = buildQueryMetadataInput({
-               environmentName: command.environmentName,
-               environment,
-               pkg,
-               request: requestMetadata,
-               queryClass,
-               // The version that answered (latest when none was named),
-               // not the raw request value.
-               version,
-               noLayersLogMessage: options.noLayersLogMessage,
-            });
-            const result = await withStaleModelNamed(
-               environment,
-               command.packageName,
-               version,
-               () =>
-                  withStorageRefusalJudged(environment, () =>
-                     runModelQuery(audit, pkg, command.modelPath, model, {
-                        sourceName: command.sourceName,
-                        queryName: command.queryName,
-                        query: command.query,
-                        filterParams: command.filterParams,
-                        bypassFilters: command.bypassFilters,
-                        givens: options.system
-                           ? declaredOnly(command.givens, model.getGivens())
-                           : command.givens,
-                        queryMetadataInput,
-                        shape: options.shape,
-                        bypassAuthorize: options.honorBypassAuthorize
-                           ? command.bypassAuthorize
-                           : false,
-                        includeHiddenFilesAndSources:
-                           command.includeHiddenFilesAndSources,
-                        clientSignal: command.clientSignal,
-                        timeoutMs: command.timeoutMs,
-                        surface: options.surface,
-                     }),
-                  ),
-            );
-            return await present({ pkg, version, result });
-         } finally {
-            // Idempotent, so a double-fault cannot double-decrement.
-            querySlot?.release();
+         };
+         const started = performance.now();
+         try {
+            return await answer(command.timeoutMs);
+         } catch (error) {
+            // An input it reads waits for its first check: with the slot
+            // given back, wait for that check, then judge once more, also
+            // when the wait ran out.
+            if (
+               !(error instanceof SourceRefusedError) ||
+               error.finding.code !== "load-check-incomplete"
+            ) {
+               throw error;
+            }
+            const limitMs = command.timeoutMs ?? getQueryTimeoutMs();
+            const leftMs = () =>
+               limitMs > 0
+                  ? Math.floor(limitMs - (performance.now() - started))
+                  : undefined;
+            await pkg.firstInputCheck(command.clientSignal, leftMs());
+            const left = leftMs();
+            if (
+               command.clientSignal?.aborted ||
+               (left !== undefined && left <= 0)
+            ) {
+               throw error;
+            }
+            return answer(left ?? command.timeoutMs);
          }
       });
    }

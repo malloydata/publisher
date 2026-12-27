@@ -8,9 +8,11 @@
  * `reason` and whether a retry may build it.
  */
 
+import { FenceStaleError, SourceRefusedError } from "../../../errors";
 import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
+import { withheldFatalMessage } from "../../../duckdb_fatal";
 import {
    extractTargetFormOf,
    extractIntoOf,
@@ -132,6 +134,24 @@ export function extractFailureOf(
    error: unknown,
 ): SourceFailure {
    const { planned } = order;
+   // A newer owner wrote the address: its own code, never retried.
+   // An input it reads is refused: said as the source's refusal says it.
+   if (
+      error instanceof FenceStaleError ||
+      error instanceof SourceRefusedError
+   ) {
+      return {
+         sourceEntityId: planned.sourceEntityId,
+         sourceName: planned.queryName,
+         reason: error.message,
+         code: error instanceof FenceStaleError ? error.code : error.kind,
+         materializedTableId: order.instruction.materializedTableId,
+         physicalTableName: order.table,
+         connectionName: planned.originConnection,
+         storageDestinationName: planned.destination?.name,
+         retryable: classifyBuildError(error) === true,
+      };
+   }
    const finding =
       error instanceof ExtractBuildFindingError
          ? { ...error.finding, into: extractIntoOf(planned) }
@@ -145,15 +165,18 @@ export function extractFailureOf(
            ? error.code
            : undefined);
    const prefix = `extract ${planned.target} generation ${order.generation}: `;
+   // A DuckDB INTERNAL or FATAL error is recorded as fixed words, as a load
+   // records it: its text can quote a value or a server path.
+   const text = withheldFatalMessage(error) ?? errMessage(error);
    const reason = finding
       ? finding.message
       : conflict
         ? `generation ${order.generation} of ${planned.address} was not written: a concurrent build of ${planned.address} committed first. Build again`
         : code !== undefined
-          ? errMessage(error)
+          ? text
           : arrivedUntaken(error)
-            ? `${prefix}a value the origin sent cannot be taken by the copy's column type, so no retry will build it: ${errMessage(error)}`
-            : `${prefix}${errMessage(error)}`;
+            ? `${prefix}a value the origin sent cannot be taken by the copy's column type, so no retry will build it: ${text}`
+            : `${prefix}${text}`;
    const extractFinding: ExtractFinding | undefined =
       finding ??
       (code === undefined

@@ -10,7 +10,7 @@
  * at a time per package, with one follow-up for a report that joined and was
  * missed; a failed one keeps the plan in force, warns on the package, and is
  * not tried again for the same addresses until a backoff. A published
- * version's plan moves while its files do not. End to end through a real
+ * version plans from its input contract, so its address does not move. End to end through a real
  * Environment and MaterializationService on DuckDB.
  */
 
@@ -20,17 +20,17 @@ import * as os from "os";
 import * as path from "path";
 import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../src/logger";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import {
    DEFINITION_REPLAN_BACKOFF_MS,
    type Package,
-} from "../../src/service/package";
-import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+} from "../../src/service/package/package";
+import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import type {
    Materialization,
    ResourceRepository,
@@ -39,6 +39,7 @@ import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import { failedWorkerPlan } from "../../src/test_helpers/materialization_test_fixtures";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -168,14 +169,17 @@ async function fixture(
    const entryOf = (name: string) =>
       Object.entries(loadedPlan).find(([, s]) => s.name === name)!;
    // A run reads the table from its catalog again, as a run on a copy
-   // loaded before the change does once it has read the table anew.
+   // loaded before the change does once it has read the table anew. A
+   // published version reads none: its contract holds them.
    const connection = (name: string) => pkg.getMalloyConnection(name);
-   (
-      pkg as unknown as {
-         readUpstreamSchemas: (tables: never[], use: string) => unknown;
-      }
-   ).readUpstreamSchemas = (tables) =>
-      readUpstreamSchemas({ tables, connection, refresh: true });
+   if (!versioned) {
+      (
+         pkg as unknown as {
+            readUpstreamSchemas: (tables: never[], use: string) => unknown;
+         }
+      ).readUpstreamSchemas = (tables) =>
+         readUpstreamSchemas({ tables, connection, refresh: true });
+   }
 
    const settle = async (id: string): Promise<Materialization> => {
       const deadline = Date.now() + 120_000;
@@ -227,6 +231,7 @@ async function fixture(
                   sourceID: entryOf("c_mat")[0],
                   materializedTableId: `mt-${physicalTableName}`,
                   physicalTableName,
+                  generation: 1,
                   realization: "COPY",
                },
             ],
@@ -513,12 +518,66 @@ describe("a failed re-derivation after a moved address", () => {
    });
 });
 
-describe("a published version whose source's address moved", () => {
+describe("a re-derivation that fails on a DuckDB FATAL error", () => {
+   let f: Fixture;
+   let restorePlan: () => void;
+
+   beforeAll(async () => {
+      f = await fixture();
+      // The plan compute fails as a DuckDB instance that kept running past a
+      // FATAL error leaves it: DuckDB's text, quoting a path and a value.
+      const plan = (
+         f.pkg as unknown as {
+            mz: {
+               plan: {
+                  refresh: (
+                     derive: () => Promise<unknown>,
+                     options?: object,
+                  ) => Promise<boolean>;
+               };
+            };
+         }
+      ).mz.plan;
+      const original = plan.refresh;
+      plan.refresh = (_derive, options) =>
+         original.call(
+            plan,
+            async () =>
+               failedWorkerPlan(
+                  "FATAL Error: failed to read '/srv/private/t.parquet' at value 'hunter2'",
+               ),
+            options,
+         );
+      restorePlan = () => {
+         plan.refresh = original;
+      };
+   }, 300_000);
+
+   afterAll(async () => {
+      restorePlan?.();
+      await f?.close();
+   });
+
+   it("warns on the package in fixed words, never DuckDB's text (#2379)", async () => {
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
+      const [warning, ...rest] = (
+         f.pkg.getPackageMetadata().warnings ?? []
+      ).filter((w) => w.code === "materialization-plan-rederive-failed");
+      expect(rest).toEqual([]);
+      expect(warning.message).toContain(
+         "could not be derived again: FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged. The plan in force keeps serving",
+      );
+      expect(warning.message).not.toContain("hunter2");
+      expect(warning.message).not.toContain("/srv/private");
+   });
+});
+
+describe("a published version whose upstream table was retyped", () => {
    let f: Fixture;
    let filesBefore: string;
    let packageBefore: Package;
-   let moved: Materialization;
-   let afterMoved: string;
+   let first: Materialization;
+   let afterFirst: string;
    let built: Materialization;
    let servedFrom: string | undefined;
 
@@ -527,21 +586,26 @@ describe("a published version whose source's address moved", () => {
       filesBefore = f.modelText();
       packageBefore = f.pkg;
       await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
-      moved = await f.run(f.loaded, "c_mat_t1");
-      afterMoved = await f.plannedAddress();
+      // Its own run first: once a host has built the version, it has none.
       built = await f.autoRun();
       servedFrom = await f.query(
          "run: c_mat -> { group_by: cat; aggregate: s is total.sum() }",
       );
+      first = await f.run(f.loaded, "c_mat_t1");
+      afterFirst = await f.plannedAddress();
    }, 300_000);
 
    afterAll(async () => {
       await f?.close();
    });
 
-   it("answers the run definition_changed and moves only the version's plan", async () => {
-      expect(failureCodes(moved)).toEqual({ [f.loaded]: "definition_changed" });
-      expect(afterMoved).not.toBe(f.loaded);
+   it("builds the run at the address it was dispatched at, its plan as it was", async () => {
+      expect(failureCodes(first)).toEqual({});
+      expect(
+         (first.manifest as RunManifest)?.entries?.[f.loaded]
+            ?.physicalTableName,
+      ).toBe("c_mat_t1");
+      expect(afterFirst).toBe(f.loaded);
       // The same loaded copy, its files as published.
       expect(
          await f.env.getPackage(parsePackageName(PKG), false, {
@@ -551,14 +615,14 @@ describe("a published version whose source's address moved", () => {
       expect(f.modelText()).toBe(filesBefore);
    });
 
-   it("serves the table a run builds at the new address", () => {
+   it("serves the table a run of its own builds there", () => {
       expect(failureCodes(built)).toEqual({});
       expect(
-         (built.manifest as RunManifest)?.entries?.[afterMoved]?.error,
+         (built.manifest as RunManifest)?.entries?.[f.loaded]?.error,
       ).toBeUndefined();
       expect(
          Object.keys((built.manifest as RunManifest)?.entries ?? {}),
-      ).toContain(afterMoved);
+      ).toContain(f.loaded);
       expect(servedFrom).toBe("database");
    });
 });

@@ -12,12 +12,16 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import accept  # noqa: E402
+from boxes import answer_fixtures as F  # noqa: E402
 import config  # noqa: E402
 import export_run as ex  # noqa: E402
 import import_run as im  # noqa: E402
 import run_index  # noqa: E402
 import run_store  # noqa: E402
 
+
+
+GOLDEN = '{"kind": "rubric", "rubric": "anything", "status": "verified"}'
 
 class RoundTrip(unittest.TestCase):
     def setUp(self):
@@ -26,8 +30,8 @@ class RoundTrip(unittest.TestCase):
         self.set.mkdir()
         (self.set / "set.json").write_text('{"name": "s"}')
         (self.set / "cases.jsonl").write_text(
-            '{"qid": "q1", "question": "how many?", "split": "dev"}\n'
-            '{"qid": "q2", "question": "which?", "split": "holdout"}\n')
+            '{"qid": "q1", "question": "how many?", "split": "dev", "golden": %s}\n'
+            '{"qid": "q2", "question": "which?", "split": "holdout", "golden": %s}\n' % (GOLDEN, GOLDEN))
         (self.set / "eval.toml").write_text(f'[paths]\nworkdir = "{self.root / "w"}"\n'
                                             '[model]\npackage = "p"\n')
         self.cfg = config.load(self.set)
@@ -43,16 +47,19 @@ class RoundTrip(unittest.TestCase):
         # everything a re-serialization would lose.
         (d / "run.json").write_text(json.dumps(
             {"status": "complete", "package": "p", "started": "2026-11-01", "label": name,
-             "answererModel": "sonnet", "note": "café"}, indent=2))
+             "answererModel": "sonnet", "modelSha": "m", "note": "café"}, indent=2))
         ev = []
         for q, v in verdicts.items():
             ev += [{"kind": "attempt", "qid": q, "sample": None, "question_sha": "s",
                     "answer_text": 'line one\nhe said "x", then é'},
                    {"kind": "score", "qid": q, "sample": None, "verdict": v}]
         (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
-        (d / "artifacts" / "q1" / "answerer.jsonl").write_text('{"type": "result"}\n')
+        # A transcript and a saved judge reply per question, which Score reads.
+        for q, v in verdicts.items():
+            (d / "artifacts" / q).mkdir(parents=True, exist_ok=True)
+            (d / "artifacts" / q / "answerer.jsonl").write_text(F.transcript(f"It is 3 for {q}."))
+            (d / "artifacts" / q / "judge.md").write_text(F.reply(v))
         (d / "artifacts" / "q1" / "answer.md").write_text('3, "quoted"\nsecond line\n')
-        (d / "artifacts" / "q1" / "judge.md").write_text('{"verdict": "match"}')
         (d / "clusters.jsonl").write_text('{"clusterId": "c1", "qids": ["q2"]}\n')
         (d / "model.malloy").write_text("source: x is duckdb.table('t')\n")
         (d / "artifacts" / "q1" / "diagnosis.md").write_text("owner: documentation\n")

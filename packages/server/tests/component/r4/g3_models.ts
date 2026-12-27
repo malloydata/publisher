@@ -5,7 +5,7 @@
  * The G3 models: sources under their own row-level gate (an
  * `#(access_filter)` row filter, an `#(authorize)` lock, both, or inherited),
  * stored in the database tier, once as `#(materialize)` sources and once as
- * `#(materialize)` and `#@ persist` pairs (g3_gates, once per model). Shared
+ * `#(materialize)` and `#(materialize)` pairs (g3_gates, once per model). Shared
  * with the served copy's worker parity spec, which compares the gates'
  * grafts on both threads.
  */
@@ -96,7 +96,7 @@ source: baked is orders_raw -> {
 
 // Each stored source selects its own columns, so no two share a content
 // address (a shared table is refused when any sharer is). Every `mz_` source
-// is `#(materialize)`, every `v1_` source `#@ persist`.
+// is `#(materialize)`, every `v1_` source `#(materialize)`.
 export const G3_PERSIST_MODEL = `##! experimental { givens persistence }
 import "raw.malloy"
 

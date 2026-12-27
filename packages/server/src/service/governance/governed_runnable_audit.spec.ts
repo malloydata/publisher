@@ -40,9 +40,9 @@ import {
 
 const MODULE = "service/governance/governed_runnable.ts";
 const GOVERNOR = "service/governance/query_governor.ts";
-const BUILD = "service/build_statement.ts";
-const EXECUTION = "service/query_execution.ts";
-const SERVING = "service/model_serving.ts";
+const BUILD = "service/governance/build_statement.ts";
+const EXECUTION = "service/query/query_execution.ts";
+const SERVING = "service/query/model_serving.ts";
 
 const BRANDS: ReadonlySet<string> = new Set([
    "CallerRunnable",
@@ -375,7 +375,7 @@ describe("the audit catches every way around it", () => {
             `export const d = [mint];`,
             `type Local = BuildRunnable;`,
             `export const f = (q: unknown) => q as Local;`,
-            `import { declaredBuild as declared } from "./build_statement";`,
+            `import { declaredBuild as declared } from "./governance/build_statement";`,
             `export function e(q: QueryMaterializer) { return declared(q); }`,
          ].join("\n"),
       );

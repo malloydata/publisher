@@ -7,7 +7,7 @@
  * catalog database's conninfo and the request are in the environment, out of
  * `ps`. Prints `DONE <json>` or `FAILED <message>` and exits 0.
  */
-import { CatalogAdmin } from "../service/catalog_admin";
+import { CatalogAdmin } from "../service/admin/catalog_admin";
 
 const request = JSON.parse(process.env.LOAD_FIXTURE_REQUEST!) as {
    catalog: string;

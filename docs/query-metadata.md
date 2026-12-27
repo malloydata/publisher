@@ -9,7 +9,7 @@ Every query Publisher sends arrives at the backend looking like every other one.
 
 It is observability only. It never affects results, and it is excluded from connection fingerprints and build identity, so changing a property never re-addresses or rebuilds anything.
 
-**Off by default.** Set `PUBLISHER_QUERY_METADATA_ENABLED=on` to attach anything at all; until you do, statements go out exactly as Malloy compiles them and `queryCorrelationId` comes back null. This release ships the feature dark — it is the rare change that touches every statement the server sends, and on the backends that carry the bag as a comment it changes the statement text, so a deployment should turn it on having read what it does rather than discover it in a query log.
+**Off by default.** Set `PUBLISHER_QUERY_METADATA_ENABLED=on` to attach the bag; until you do, statements go out exactly as Malloy compiles them and `queryCorrelationId` comes back null. The one exception is a stored build's run tag, which is always on and changes no statement's text ([below](#the-run-tag-on-build-statements)). This release ships the feature dark — it is the rare change that touches every statement the server sends, and on the backends that carry the bag as a comment it changes the statement text, so a deployment should turn it on having read what it does rather than discover it in a query log.
 
 ## What the backend sees
 
@@ -23,7 +23,7 @@ Each backend gets the bag through a mechanism that attaches **per query**:
 
 On the comment-carrying backends the bag is part of the statement text, so it shares whatever window that text is stored in: Postgres truncates `pg_stat_activity.query` at `track_activity_query_size` (1024 bytes by default), and a large declared bag can eat enough of it to cut off the SQL itself. Publisher's own context is about 200 characters; a bag near the 20-property cap is not.
 
-Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last.
+Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used for the bag: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last. A Postgres build session's `application_name` does name its run, since the session is lent to that run's statement alone ([below](#the-run-tag-on-build-statements)).
 
 **An extract's build labels its origin reads where the origin can carry a label.** How depends on the origin:
 
@@ -31,7 +31,7 @@ Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postg
 - **Postgres** (also read through the passthrough): not labelled. The passthrough sends the statement without the leading comment, so the read shows up in the origin's history untagged.
 - **DuckDB and SQL Server** (read through their Malloy connection and staged): the bag is handed to that connection, which attaches it as it does to any query it runs.
 
-The bag is layered as a query against the extract's source is: the origin connection's default, then the package's declared `queryMetadata`, then the `## query_metadata` of the model file that declares the extract, then the `#@ query_metadata` of the source it reads (a query-shaped source, a view's source, or the source a named query runs against, as a `queryName` run names it), then the `#(extract)` declaration's own `query_metadata.<name>="…"`, then the connection's enforced layer, then the run's context with `source` naming the extract's query. The declaration's properties take the grammar and validation `#(materialize)`'s do ([extracts.md](extracts.md#labelling-its-origin-reads)); an extract rewritten from a retired `storage=` declaration carries that declaration's `query_metadata` onto its `#(extract)` the same way ([extracts.md](extracts.md#rewritten-storage-declarations)).
+The bag is layered as a query against the extract's source is: the origin connection's default, then the package's declared `queryMetadata`, then the `## query_metadata` of the model file that declares the extract, then the `#@ query_metadata` of the source it reads (a query-shaped source, a view's source, or the source a named query runs against, as a `queryName` run names it), then the `#(extract)` declaration's own `query_metadata.<name>="…"`, then the connection's enforced layer, then the run's context with `source` naming the extract's query. The declaration's properties take the grammar and validation `#(materialize)`'s do ([extracts.md](extracts.md#labelling-its-origin-reads)).
 
 The file and source layers are those of the **declaring** file, never a reader's. One origin read builds the extract's copy, and every model that reads the copy shares that read, so the read is labelled for the declaration rather than for any one reader. A reader's own query against the copy carries the reader's layers as usual.
 
@@ -56,7 +56,29 @@ The connection default and the per-request bag are **not** covered, which is del
 
 Everything except `query_id` is a property of the unit of work rather than of the individual call, so a repeated query produces the same values. `query_id` is per call by definition, which on a backend with no native tag mechanism makes the statement text unique and so bypasses an exact-text result cache. That is the deliberate cost of being able to find one query again.
 
-`PUBLISHER_QUERY_METADATA_ENABLED=off`, the default, attaches nothing at all — including caller-supplied properties. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
+`PUBLISHER_QUERY_METADATA_ENABLED=off`, the default, attaches no bag at all — including caller-supplied properties. A stored build's statements still carry their run tag ([below](#the-run-tag-on-build-statements)), which changes no statement's text. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
+
+## The run tag on build statements
+
+Separate from the bag above, and **on whatever `query.metadataEnabled` says**, every statement a
+stored build sends names the run it belongs to, so an operator can find a build statement a
+Publisher process left running when it died (a SIGKILL, a crash, a lost node), and cancel it:
+
+| Backend   | Where                                                             | Find a run's statements                                                                                      |
+| --------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| BigQuery  | the job label `publisher_run`                                     | `INFORMATION_SCHEMA.JOBS WHERE EXISTS (SELECT 1 FROM UNNEST(labels) l WHERE l.key = 'publisher_run' AND l.value = '<run id>')` |
+| Snowflake | `publisher_run` in the statement's JSON `QUERY_TAG`               | `QUERY_HISTORY WHERE TRY_PARSE_JSON(query_tag):publisher_run = '<run id>'`                                  |
+| Postgres  | the build session's `application_name`, `malloy-publisher/build/build/<run id>` | `pg_stat_activity WHERE application_name LIKE 'malloy-publisher/build/%'`                         |
+
+Its value is the run's id, the `id` of its materialization record, even when a host sent its own
+`runContext.runId` (which `run_id` carries). On the backends that carry the bag as a SQL comment
+the run tag is not added, since it would change the statement's text: only Postgres names the
+run, through its session. With metadata on, `publisher_run` rides beside the rest of the bag, and
+is left out when adding it would take the bag past either of its limits, 20 properties or 2000
+serialized characters; `run_id` names the run there instead (with metadata on, it is in every
+build statement's bag). An extract's origin reads are not tagged this way either. So a lookup by
+`publisher_run` that finds nothing does not prove no statement of the run is left: search
+`run_id` too, and the extract's origin by time.
 
 ## Declaring your own properties
 

@@ -13,13 +13,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import type { Model } from "../../src/service/model";
-import { parsePackageName } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import type { Model } from "../../src/service/package/model";
+import { parsePackageName } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
@@ -33,7 +33,7 @@ source: orders is duckdb.sql("""
   ) AS t(id, order_date, region, amount)
 """) extend { primary_key: id }
 
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -41,7 +41,7 @@ source: daily is orders -> {
 
 source: daily_ext is daily extend { dimension: big_day is total > 100 }
 
-#@ persist name="by_region"
+#(materialize) name="by_region"
 source: by_region is orders -> { group_by: region; aggregate: n is count() }
 `;
 
@@ -51,7 +51,7 @@ source: by_region is orders -> { group_by: region; aggregate: n is count() }
  * needs a stale table declares one.
  */
 function windowed(model: string): string {
-   const declared = '#@ persist name="daily"';
+   const declared = '#(materialize) name="daily"';
    if (!model.includes(declared)) throw new Error("no daily to window");
    return model.replace(
       declared,
@@ -218,7 +218,7 @@ source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region") extend {
    });
 });
 
-describe("the path report over database #@ persist (read as #(materialize))", () => {
+describe("the path report over database #(materialize)", () => {
    it("reports an unbuilt table as NOT_BUILT and answers live", async () => {
       const pkg = await loadPackage();
       const report = await pathOf(
@@ -287,7 +287,7 @@ describe("the path report over database #@ persist (read as #(materialize))", ()
          origin: "materialize",
          tableId: entityIdOf(pkg, "daily"),
       });
-      // E1: an extension that only inherits #@ persist has no table of its
+      // E1: an extension that only inherits #(materialize) has no table of its
       // own and leaves the plan; it is served through its base's table.
       expect(
          Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
@@ -909,7 +909,7 @@ const ORDERS_SQL = `duckdb.sql("""
   ) AS t(id, order_date, region, amount)
 """)`;
 
-const DAILY_SOURCE = `#@ persist name="daily"
+const DAILY_SOURCE = `#(materialize) name="daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -928,7 +928,7 @@ ${DAILY_SOURCE}`;
 const STRIP_VIEW_MODEL = `##! experimental.persistence
 source: orders is ${ORDERS_SQL} extend {
   primary_key: id
-  #@ persist
+  #(materialize)
   view: by_region is { group_by: region; aggregate: n is count() }
 }
 

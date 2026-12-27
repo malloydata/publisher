@@ -1,9 +1,9 @@
 {
  "qid": "feederwatch-woodpecker-share-2023",
- "truthQuery": "run: t_observations extend { join_one: sp is t_species on SPECIES_CODE = sp.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is HOW_MANY.sum() { where: sp.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes) ' or sp.scientific_name = 'Picidae sp.' } / HOW_MANY.sum() }",
- "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: woodpecker_birds is HOW_MANY.sum() { where: s.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes)( |$)' or s.scientific_name = 'Picidae sp.' }, total_birds is HOW_MANY.sum() } -> { select: value is woodpecker_birds / total_birds }",
+ "truthQuery": "run: t_observations extend { join_one: sp is t_species on SPECIES_CODE = sp.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is HOW_MANY.sum() { where: sp.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus) ' or sp.scientific_name = 'Picidae sp.' } / HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: woodpecker_birds is HOW_MANY.sum() { where: s.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus)( |$)' or s.scientific_name = 'Picidae sp.' }, total_birds is HOW_MANY.sum() } -> { select: value is woodpecker_birds / total_birds }",
  "independent": {
-  "query": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: woodpecker_birds is HOW_MANY.sum() { where: s.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes)( |$)' or s.scientific_name = 'Picidae sp.' }, total_birds is HOW_MANY.sum() } -> { select: woodpecker_birds, total_birds, share is woodpecker_birds / total_birds }",
+  "query": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: woodpecker_birds is HOW_MANY.sum() { where: s.scientific_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus)( |$)' or s.scientific_name = 'Picidae sp.' }, total_birds is HOW_MANY.sum() } -> { select: woodpecker_birds, total_birds, share is woodpecker_birds / total_birds }",
   "rows": [
    {
     "share": 0.05722610671932688,
@@ -28,5 +28,221 @@
   "note": "agree on woodpecker_birds, total_birds and share"
  },
  "derivedAt": "2026-12-10",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T16:53:32Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "16488dbd6612d188",
+  "query": "run: observations -> { where: season = 2023; aggregate: value is birds_counted { where: species.latin_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus) ' or species.latin_name = 'Picidae sp.' } / birds_counted }",
+  "costUsd": 0.2729652,
+  "verdict": "confirmed",
+  "why": "Listing every woodpecker, flicker and sapsucker code counted in season 2023 gives 500,116 birds out of 8,739,298 valid birds, which is 0.0572261 and matches the answer. The filter misses no woodpecker entries, and there are no duplicate rows, null counts or unmatched species.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 and (species.latin_name ~ r'(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus|Pici|Leuconotopicus|Picus|Piculus|Jynx|Veniliornis)' or species.common_name ~ r'([Ww]oodpecker|[Ff]licker|[Ss]apsucker)'); group_by: species_code, species.latin_name, species.common_name; aggregate: birds_counted, n is count(); order_by: species_code }",
+    "shows": "A looser search by genus or English name finds 23 woodpecker codes in the season, all in the defined genera, with counts that add up to 500,116.",
+    "rows": [
+     {
+      "species_code": "acowoo",
+      "latin_name": "Melanerpes formicivorus",
+      "common_name": "Acorn Woodpecker",
+      "birds_counted": 4482,
+      "n": 1959
+     },
+     {
+      "species_code": "attwoo1",
+      "latin_name": "Picoides dorsalis",
+      "common_name": "American Three-toed Woodpecker",
+      "birds_counted": 3,
+      "n": 2
+     },
+     {
+      "species_code": "bkbwoo",
+      "latin_name": "Picoides arcticus",
+      "common_name": "Black-backed Woodpecker",
+      "birds_counted": 3,
+      "n": 3
+     },
+     {
+      "species_code": "dowwoo",
+      "latin_name": "Dryobates pubescens",
+      "common_name": "Downy Woodpecker",
+      "birds_counted": 224652,
+      "n": 145180
+     },
+     {
+      "species_code": "gilfli",
+      "latin_name": "Colaptes chrysoides",
+      "common_name": "Gilded Flicker",
+      "birds_counted": 319,
+      "n": 228
+     },
+     {
+      "species_code": "gilwoo",
+      "latin_name": "Melanerpes uropygialis",
+      "common_name": "Gila Woodpecker",
+      "birds_counted": 1791,
+      "n": 1029
+     },
+     {
+      "species_code": "gofwoo",
+      "latin_name": "Melanerpes aurifrons",
+      "common_name": "Golden-fronted Woodpecker",
+      "birds_counted": 846,
+      "n": 645
+     },
+     {
+      "species_code": "haiwoo",
+      "latin_name": "Dryobates villosus",
+      "common_name": "Hairy Woodpecker",
+      "birds_counted": 83260,
+      "n": 64366
+     },
+     {
+      "species_code": "labwoo",
+      "latin_name": "Dryobates scalaris",
+      "common_name": "Ladder-backed Woodpecker",
+      "birds_counted": 1919,
+      "n": 1538
+     },
+     {
+      "species_code": "lewwoo",
+      "latin_name": "Melanerpes lewis",
+      "common_name": "Lewis's Woodpecker",
+      "birds_counted": 101,
+      "n": 84
+     },
+     {
+      "species_code": "norfli",
+      "latin_name": "Colaptes auratus",
+      "common_name": "Northern Flicker",
+      "birds_counted": 45797,
+      "n": 32069
+     },
+     {
+      "species_code": "nutwoo",
+      "latin_name": "Dryobates nuttallii",
+      "common_name": "Nuttall's Woodpecker",
+      "birds_counted": 1590,
+      "n": 1351
+     },
+     {
+      "species_code": "pilwoo",
+      "latin_name": "Dryocopus pileatus",
+      "common_name": "Pileated Woodpecker",
+      "birds_counted": 13914,
+      "n": 11707
+     },
+     {
+      "species_code": "rebsap",
+      "latin_name": "Sphyrapicus ruber",
+      "common_name": "Red-breasted Sapsucker",
+      "birds_counted": 460,
+      "n": 417
+     },
+     {
+      "species_code": "rebwoo",
+      "latin_name": "Melanerpes carolinus",
+      "common_name": "Red-bellied Woodpecker",
+      "birds_counted": 111250,
+      "n": 93236
+     },
+     {
+      "species_code": "rehwoo",
+      "latin_name": "Melanerpes erythrocephalus",
+      "common_name": "Red-headed Woodpecker",
+      "birds_counted": 2611,
+      "n": 1865
+     },
+     {
+      "species_code": "rensap",
+      "latin_name": "Sphyrapicus nuchalis",
+      "common_name": "Red-naped Sapsucker",
+      "birds_counted": 44,
+      "n": 42
+     },
+     {
+      "species_code": "resfli",
+      "latin_name": "Colaptes auratus [cafer Group]",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "birds_counted": 980,
+      "n": 628
+     },
+     {
+      "species_code": "rxyfli",
+      "latin_name": "Colaptes auratus luteus x cafer",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "birds_counted": 37,
+      "n": 34
+     },
+     {
+      "species_code": "whhwoo",
+      "latin_name": "Dryobates albolarvatus",
+      "common_name": "White-headed Woodpecker",
+      "birds_counted": 50,
+      "n": 45
+     },
+     {
+      "species_code": "wilsap",
+      "latin_name": "Sphyrapicus thyroideus",
+      "common_name": "Williamson's Sapsucker",
+      "birds_counted": 38,
+      "n": 22
+     },
+     {
+      "species_code": "yebsap",
+      "latin_name": "Sphyrapicus varius",
+      "common_name": "Yellow-bellied Sapsucker",
+      "birds_counted": 5589,
+      "n": 5109
+     },
+     {
+      "species_code": "yesfli",
+      "latin_name": "Colaptes auratus auratus/luteus",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "birds_counted": 380,
+      "n": 301
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023; aggregate: n is count(), birds_counted, no_species is count() {where: species.species_code is null}, null_latin is count() {where: species.latin_name is null}, null_count is count() {where: bird_count is null}, neg is count() {where: bird_count < 0}, max_count is max(bird_count), d0 is min(observation_date), d1 is max(observation_date), checklist_species is count(concat(checklist_id, '|', species_code)) }",
+    "shows": "The season has 2,566,366 valid rows and 8,739,298 birds, runs from 2023-11-01 to 2024-04-29, has one row per checklist and species, and has no null counts, negative counts or unmatched species.",
+    "rows": [
+     {
+      "n": 2566366,
+      "birds_counted": 8739298,
+      "no_species": 0,
+      "null_latin": 0,
+      "null_count": 0,
+      "neg": 0,
+      "max_count": 1000,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z",
+      "checklist_species": 2566366
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { group_by: is_dup is species_code is null; aggregate: n is count(), codes is count(species_code), rows_in_genera is count() {where: latin_name ~ r'^(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus) ' or latin_name = 'Picidae sp.'}, loose is count() {where: latin_name ~ r'(Melanerpes|Sphyrapicus|Picoides|Dryobates|Dryocopus|Colaptes|Campephilus|Pici)' or common_name ~ r'([Ww]oodpecker|[Ff]licker|[Ss]apsucker)'} }",
+    "shows": "The species list has 1,092 rows and 1,092 distinct codes, so the join cannot double-count, and the answer's filter picks the same number of entries (41) as a looser search by genus or English name.",
+    "rows": [
+     {
+      "is_dup": false,
+      "n": 1092,
+      "codes": 1092,
+      "rows_in_genera": 41,
+      "loose": 41
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

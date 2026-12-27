@@ -400,6 +400,7 @@
     "refusedSources": {},
     "sources": {
       "by_column__rollup__region_status__5f704d70@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -433,11 +434,12 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60",
+        "sourceEntityId": "7cb2ab126c930000b6f75a8f509016485dc210e9adc12299f908a183bdf4e789",
         "sourceID": "by_column__rollup__region_status__5f704d70@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:ae685f4462c80fbb"
       },
       "by_lock__rollup__status__eb4380b4@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -466,11 +468,12 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20",
+        "sourceEntityId": "39db575a1f1e5287801446ef8cd9815d356bdfcbefd2e4c0132d4dd1a056b75f",
         "sourceID": "by_lock__rollup__status__eb4380b4@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:7409a02ee325a1aa"
       },
       "gated_mat@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "gated_mat"
         },
@@ -521,11 +524,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+        "sourceEntityId": "1194f349a460bf5449e2f98f85d78e2e0b15627ebf0edd4a1c81aaa918283149",
         "sourceID": "gated_mat@<pkg>/m.malloy",
         "sql": "sha256:d7205aaa5763e7e3"
       },
       "locked_mat@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "locked_mat"
         },
@@ -576,7 +580,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+        "sourceEntityId": "6a3db7d11d658930e8501ef2a78f5c573747731f63c7a6c25e9cce76a4b15af7",
         "sourceID": "locked_mat@<pkg>/m.malloy",
         "sql": "sha256:d7205aaa5763e7e3"
       }

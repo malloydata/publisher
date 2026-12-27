@@ -307,7 +307,7 @@ describe("buildServedCopy", () => {
    const file = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="daily" storage="lake"
+#(materialize) name="daily" storage="lake"
 #(doc) "daily things"
 source: daily is ev -> {
   group_by: r
@@ -332,7 +332,7 @@ type: daily__served is {
 
 source: ev is duckdb.table('ev')
 
-#@ persist name="daily" storage="lake"
+#(materialize) name="daily" storage="lake"
 #(doc) "daily things"
 source: daily is __publisher_storage_t_0.virtual('h1')::daily__served extend {
   dimension: big is total > 1
@@ -344,7 +344,7 @@ source: daily_ext is daily extend { measure: t2 is total.sum() }
 
    it("re-roots several declarations in one file from the last back", () => {
       const two = `${file}
-#@ persist name="weekly" storage="lake"
+#(materialize) name="weekly" storage="lake"
 source: weekly is ev -> { group_by: r }
 `;
       const copy = buildServedCopy(
@@ -382,7 +382,7 @@ source: weekly is ev -> { group_by: r }
    it("leaves a source declared by refinement as written, since its table holds its root's rows", () => {
       const refined = `source: all_deals is duckdb.table('d')
 
-#@ persist name="deals" storage="lake"
+#(materialize) name="deals" storage="lake"
 source: deals is all_deals extend {
   where: not is_deleted
 }
@@ -399,7 +399,7 @@ source: deals is all_deals extend {
    });
 
    it("re-roots a connection's SQL or table under an extend run, which its table holds as written", () => {
-      const raw = `#@ persist name="raw" storage="lake"
+      const raw = `#(materialize) name="raw" storage="lake"
 source: raw is duckdb.sql("""SELECT region, amount FROM t""") extend {
   where: amount > 0
   measure: total is amount.sum()
@@ -429,7 +429,7 @@ source: raw is duckdb.sql("""SELECT region, amount FROM t""") extend {
    });
 
    it("re-roots a connection's SQL curated by an include ahead of its extend, keeping both", () => {
-      const raw = `#@ persist name="raw" storage="lake"
+      const raw = `#(materialize) name="raw" storage="lake"
 source: raw is duckdb.sql("""SELECT region, amount FROM t""") include {
   public: region, amount
 } extend {
@@ -464,7 +464,7 @@ source: raw is duckdb.sql("""SELECT region, amount FROM t""") include {
    });
 
    it("refuses a kept include that hides a column the table does not store, naming it", () => {
-      const raw = `#@ persist name="raw" storage="lake"
+      const raw = `#(materialize) name="raw" storage="lake"
 source: raw is duckdb.sql("""SELECT r, total, id FROM t""") include {
   public: r, total
   #(doc) "kept out of the table"
@@ -641,7 +641,7 @@ describe("the #(materialize) re-root", () => {
       }
    });
 
-   it("is not refused for a refinement-shaped declaration, unlike a #@ persist re-root", () => {
+   it("is not refused for a refinement-shaped declaration, unlike a #(materialize) re-root", () => {
       const text = `source: orders is duckdb.table('ev')
 
 #(materialize)
@@ -675,7 +675,7 @@ source: east is orders extend {
       ).toBe(
          "daily_r is x.virtual('h')::east__served extend { rename: order_date is order_day } extend {\n  rename: order_day is order_date\n  measure: grand is total.sum()\n}",
       );
-      // Only the renames to a stored name are undone; a #@ persist re-root,
+      // Only the renames to a stored name are undone; a #(materialize) re-root,
       // whose table holds its query's output under the old name, keeps all.
       expect(
          inverseRenameBlocks(
@@ -759,7 +759,7 @@ describe("a stored timeframe truncation (decision 3)", () => {
       );
    });
 
-   it("opens an extend for a #@ persist query's timeframe output column", () => {
+   it("opens an extend for a #(materialize) query's timeframe output column", () => {
       expect(
          rerootDeclaration(
             "daily is ev -> { group_by: m is d.month; aggregate: t is amt.sum() }",
@@ -775,6 +775,36 @@ describe("a stored timeframe truncation (decision 3)", () => {
          ),
       ).toBe(
          "daily is x.virtual('h')::daily__served extend {\n  private rename:\n    m__stored is m\n  dimension:\n    m is m__stored.month\n}",
+      );
+   });
+
+   it("restores a renamed date stored as a timestamp ahead of the renames that give its old name back", () => {
+      const reroot = (column: Reroot["columns"][number]) =>
+         rerootDeclaration(
+            "daily is raw -> { group_by: d is ts::date } extend {\n  rename: on_day is d\n}",
+            {
+               ...target,
+               sourceName: "daily",
+               typeName: "daily__served",
+               storedDimensions: [],
+               outputNames: ["d"],
+               columns: [column],
+            },
+         );
+      expect(
+         reroot({ name: "on_day", type: "TIMESTAMP", castTo: "date" }),
+      ).toBe(
+         "daily is x.virtual('h')::daily__served extend {\n  private rename:\n    on_day__stored is on_day\n  dimension:\n    on_day is on_day__stored::\"DATE\"\n} extend { rename: d is on_day } extend {\n  rename: on_day is d\n}",
+      );
+      expect(
+         reroot({
+            name: "on_day",
+            type: "TIMESTAMP",
+            castTo: "date",
+            timeframe: "month",
+         }),
+      ).toBe(
+         "daily is x.virtual('h')::daily__served extend {\n  private rename:\n    on_day__stored is on_day\n  dimension:\n    on_day is (on_day__stored::\"DATE\").month\n} extend { rename: d is on_day } extend {\n  rename: on_day is d\n}",
       );
    });
 

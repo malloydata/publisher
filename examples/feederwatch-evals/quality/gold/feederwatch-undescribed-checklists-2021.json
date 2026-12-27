@@ -17,5 +17,133 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:28Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "f74ba26b8c76f885",
+  "query": "run: observations -> { where: season = 2021 and sites.site_id is null aggregate: checklist_count }\n-> { select: `value` is `checklist_count` }",
+  "costUsd": 0.24857400000000002,
+  "verdict": "confirmed",
+  "why": "61,137 distinct valid checklists in season 2021 (2021-22) come from sites with no row in the site descriptions for that season. An independently built join gives the same number, and the described and undescribed checklists add up to the season total of 234,659.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { group_by: season aggregate: checklist_count, observation_count, no_desc is checklist_count { where: sites.site_id is null }, with_desc is checklist_count { where: sites.site_id is not null }, null_sub is count() { where: checklist_id is null }, null_loc is count() { where: site_id is null }, d1 is observation_date.min(), d2 is observation_date.max() order_by: season }",
+    "shows": "In season 2021, 61,137 checklists without a description plus 173,522 with one equal the 234,659 total, and no checklist or site ids are null.",
+    "rows": [
+     {
+      "season": 2020,
+      "checklist_count": 253167,
+      "observation_count": 2940981,
+      "no_desc": 59442,
+      "with_desc": 193725,
+      "null_sub": 0,
+      "null_loc": 0,
+      "d1": "2020-11-07T00:00:00.000Z",
+      "d2": "2021-04-30T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "checklist_count": 234659,
+      "observation_count": 2635275,
+      "no_desc": 61137,
+      "with_desc": 173522,
+      "null_sub": 0,
+      "null_loc": 0,
+      "d1": "2021-11-12T00:00:00.000Z",
+      "d2": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "checklist_count": 249604,
+      "observation_count": 2842952,
+      "no_desc": 36422,
+      "with_desc": 213182,
+      "null_sub": 0,
+      "null_loc": 0,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "checklist_count": 233750,
+      "observation_count": 2566366,
+      "no_desc": 32085,
+      "with_desc": 201665,
+      "null_sub": 0,
+      "null_loc": 0,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: season aggregate: n is count(), locs is count(site_id), trimmed is count(upper(trim(site_id))), null_loc is count() { where: site_id is null }, blank is count() { where: housing_density_code is null and total_feeders = 0 and has_cats is null and has_squirrels is null and feeds_year_round is null } order_by: season }",
+    "shows": "The site descriptions cover season 2021 with 11,709 rows and 11,709 distinct site ids, none null and none differing only by case or spaces, so the join neither repeats rows nor misses matches from formatting.",
+    "rows": [
+     {
+      "season": 2020,
+      "n": 13462,
+      "locs": 13462,
+      "trimmed": 13462,
+      "null_loc": 0,
+      "blank": 55
+     },
+     {
+      "season": 2021,
+      "n": 11709,
+      "locs": 11709,
+      "trimmed": 11709,
+      "null_loc": 0,
+      "blank": 63
+     },
+     {
+      "season": 2022,
+      "n": 19347,
+      "locs": 19347,
+      "trimmed": 19347,
+      "null_loc": 0,
+      "blank": 61
+     },
+     {
+      "season": 2023,
+      "n": 16864,
+      "locs": 16864,
+      "trimmed": 16864,
+      "null_loc": 0,
+      "blank": 64
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "source: d is sites -> { where: season = 2021 group_by: k is upper(trim(site_id)) } run: observations extend { join_one: d on upper(trim(site_id)) = d.k } -> { where: season = 2021 group_by: season_label, undescribed is d.k is null aggregate: checklist_count, site_count, d1 is observation_date.min(), d2 is observation_date.max() }",
+    "shows": "Rebuilding the match with a separate join on normalised site ids, limited to 2021 descriptions, again gives 61,137 undescribed checklists from 5,300 sites, dated 2021-11-12 to 2022-04-29, inside the season.",
+    "rows": [
+     {
+      "season_label": "2021-22",
+      "undescribed": false,
+      "checklist_count": 173522,
+      "site_count": 11019,
+      "d1": "2021-11-12T00:00:00.000Z",
+      "d2": "2022-10-31T00:00:00.000Z"
+     },
+     {
+      "season_label": "2021-22",
+      "undescribed": true,
+      "checklist_count": 61137,
+      "site_count": 5300,
+      "d1": "2021-11-12T00:00:00.000Z",
+      "d2": "2022-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -253,6 +253,7 @@
     "refusedSources": {},
     "sources": {
       "typed__rollup__dec__dadb73aa@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -281,11 +282,12 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a",
+        "sourceEntityId": "78ab23750ea4369847224917d96b9f2022ff570126940b53ab77f82648b1b3f3",
         "sourceID": "typed__rollup__dec__dadb73aa@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:ff8792c4cb4f566d"
       },
       "typed__rollup__g__b3e24831@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -319,11 +321,12 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e",
+        "sourceEntityId": "c280e5f4291c715b94faf0cf0adc7ac8c4d35edada467c7987ba754e76b11810",
         "sourceID": "typed__rollup__g__b3e24831@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:c9a79314481c9bb8"
       },
       "typed__rollup__tstz__7a053bfd@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -352,7 +355,7 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1",
+        "sourceEntityId": "7b2e52655154efa3ef7967e96b9a493961e2dc8767f9259fbf9b78908bee3e25",
         "sourceID": "typed__rollup__tstz__7a053bfd@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:68a692193c549bc5"
       }

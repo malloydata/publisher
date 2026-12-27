@@ -62,6 +62,21 @@ for (const [mode, json] of [
          expect(meta.error.message).toBe(SIGNED);
       });
 
+      it("names a location field without its userinfo, query or fragment, at the top or nested", () => {
+         const { log, text } = capture(json);
+         const location = `gs://u:${SECRET}@bucket/m.json?key=${SECRET}#f`;
+         log.warn("Failed to bind build manifest", {
+            manifestLocation: location,
+            pkg: {
+               location,
+               sourceLocation: location,
+               contractLocation: location,
+            },
+         });
+         expect(text()).not.toContain(SECRET);
+         expect(text()).toContain("gs://bucket/m.json");
+      });
+
       it("through a cycle, never printing the original's strings", () => {
          const { log, text } = capture(json);
          const circ: Record<string, unknown> = { url: SIGNED };

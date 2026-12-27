@@ -5,73 +5,65 @@
 -- ==== source gated
 -- sourceID: gated@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792
--- compiler key: 8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792 (the sourceEntityId)
+-- sourceEntityId: b20e4e68950954623c93d8e149ea035dbb3409145bfd2d1d565530a6c2acc907
+-- compiler key: cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."region" as "region",
+     base."status" as "status",
+     base."amount" as "amount"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+           region, status,
+           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+           CAST(order_date AS DATE) AS order_date,
+           CAST(created_at AS TIMESTAMP) AS created_at,
+           CAST("order" AS BIGINT) AS "order"
+    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."region" as "region",
    base."status" as "status",
    base."amount" as "amount"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
 
 -- ==== source scoped
 -- sourceID: scoped@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9
--- compiler key: 439322f15aaa7b722da31ed15c9726c991147a06d9a3d3ee61b698b270b2f4f9 (the sourceEntityId)
+-- sourceEntityId: 886b8939f32302219519e4c6dc9456be508cc24dbc2baa8c867e81483ac922b2
+-- compiler key: 2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."region" as "region",
+     base."status" as "status",
+     base."amount" as "amount",
+     base."order_date" as "order_date"
+  FROM (
+    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
+           region, status,
+           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
+           CAST(order_date AS DATE) AS order_date,
+           CAST(created_at AS TIMESTAMP) AS created_at,
+           CAST("order" AS BIGINT) AS "order"
+    FROM read_csv('data/orders.csv', header=true, all_varchar=true)
+  ) as base
+)
 SELECT 
    base."id" as "id",
    base."region" as "region",
    base."status" as "status",
    base."amount" as "amount",
    base."order_date" as "order_date"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM __stage0 as base
+WHERE true
 
 -- generated files
-
--- ==== <pkg>/m.malloy
-##! experimental { persistence givens }
-import "raw.malloy"
-
-given: REGION :: string is 'north'
-given: REGIONS :: string[]
-
-                        
-source: scoped is orders_raw -> {
-  select: id, region, status, amount, order_date
-} extend {
-  where: region = $REGION
-  measure: total is amount.sum()
-}
-
-#(access_filter) region in $REGIONS
-source: gated_ext is scoped extend {}
-
-#(access_filter) region in $REGIONS
-                       
-source: gated is orders_raw -> {
-  select: id, region, status, amount
-} extend {
-  measure: total is amount.sum()
-}
 
 -- ==== <pkg>/m.malloy.0.materialize-build.malloy
 ##! experimental { persistence givens }
@@ -80,7 +72,7 @@ import "raw.malloy"
 given: REGION :: string is 'north'
 given: REGIONS :: string[]
 
-                        
+#(materialize) name="scoped"
 source: scoped is orders_raw -> {
   select: id, region, status, amount, order_date
 } extend {
@@ -92,7 +84,7 @@ source: scoped is orders_raw -> {
 source: gated_ext is scoped extend {}
 
 #(access_filter) region in $REGIONS
-                       
+#(materialize) name="gated"
 source: gated is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -106,9 +98,22 @@ import { scoped__mat__base is scoped } from 'm.malloy.0.materialize-build.malloy
 import { REGION } from 'm.malloy'
 
 #@ persist name="gated"
-source: gated__mat is gated__mat__base
+source: gated__mat is gated__mat__base -> {
+  select:
+    id,
+    region,
+    status,
+    amount
+}
 
 #@ persist name="scoped"
-source: scoped__mat is scoped__mat__base extend {
+source: scoped__mat is scoped__mat__base -> {
+  select:
+    id,
+    region,
+    status,
+    amount,
+    order_date
+} extend {
   where: region = $REGION
 }

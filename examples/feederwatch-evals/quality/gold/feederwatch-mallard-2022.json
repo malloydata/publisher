@@ -17,5 +17,550 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:10Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "02bf46dcb1c90c10",
+  "query": "run: observations -> { where: season = 2022 and species.species_level_code = 'mallar3'\n aggregate: total_mallards is birds_counted }\n-> { select: `value` is `total_mallards` }",
+  "costUsd": 0.2776606,
+  "verdict": "confirmed",
+  "why": "Valid season-2022 rows sum to 21,155 Mallard plus 1,948 Mallard (Domestic type), which is 23,103. The stated species definition counts the domestic type as its parent and leaves out hybrids and slashes, and I found no join fan-out, null counts or wrong-season dates.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: species.species_level_code = \"mallar3\" and season = 2022 group_by: checklist_id, species_code, site_id, observation_date aggregate: n is count(), b is birds_counted } -> { aggregate: grps is count(), dup_groups is count() { where: n > 1 }, extra_rows is sum(n - 1), total is b.sum(), biggest is b.max() }",
+    "shows": "Grouping by checklist, species code, site and date gives 3,523 groups with no repeated rows, and they total 23,103 with a largest count of 320.",
+    "rows": [
+     {
+      "grps": 3523,
+      "dup_groups": 0,
+      "extra_rows": 0,
+      "total": 23103,
+      "biggest": 320
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.species_level_code = \"mallar3\" group_by: season aggregate: birds_counted, n is count(), checklists is count(checklist_id), mx is bird_count.max(), d1 is observation_date.min(), d2 is observation_date.max() order_by: season }",
+    "shows": "Season 2022 covers 2022-11-01 to 2023-04-29, which is the 2022-23 season, and its total is in line with the neighbouring seasons.",
+    "rows": [
+     {
+      "season": 2020,
+      "birds_counted": 22633,
+      "n": 3205,
+      "checklists": 3193,
+      "mx": 500,
+      "d1": "2020-11-14T00:00:00.000Z",
+      "d2": "2021-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2021,
+      "birds_counted": 21862,
+      "n": 3199,
+      "checklists": 3194,
+      "mx": 400,
+      "d1": "2021-11-13T00:00:00.000Z",
+      "d2": "2022-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2022,
+      "birds_counted": 23103,
+      "n": 3523,
+      "checklists": 3517,
+      "mx": 320,
+      "d1": "2022-11-01T00:00:00.000Z",
+      "d2": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "season": 2023,
+      "birds_counted": 17224,
+      "n": 3065,
+      "checklists": 3063,
+      "mx": 300,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.common_name ~ \"%allard%\" and season = 2022 group_by: species_code, species.common_name, species.species_level_code aggregate: birds_counted, n is count(), checklists is count(checklist_id), nulls is count() { where: bird_count is null } }",
+    "shows": "Mallard (21,155) and Mallard (Domestic type) (1,948) add up to 23,103 with no null counts; the hybrid (229) and slash (6) entries have no species-level code and are left out.",
+    "rows": [
+     {
+      "species_code": "mallar3",
+      "common_name": "Mallard",
+      "species_level_code": "mallar3",
+      "birds_counted": 21155,
+      "n": 3144,
+      "checklists": 3144,
+      "nulls": 0
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "species_level_code": "mallar3",
+      "birds_counted": 1948,
+      "n": 379,
+      "checklists": 379,
+      "nulls": 0
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "species_level_code": null,
+      "birds_counted": 229,
+      "n": 53,
+      "checklists": 53,
+      "nulls": 0
+     },
+     {
+      "species_code": "y00600",
+      "common_name": "Mallard/American Black Duck",
+      "species_level_code": null,
+      "birds_counted": 6,
+      "n": 6,
+      "checklists": 6,
+      "nulls": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { where: species_level_code = \"mallar3\" or common_name ~ \"%allard%\" group_by: species_code, common_name, species_level_code aggregate: n is count() }",
+    "shows": "Only mallar3 and mallar2 roll up to mallar3, and each has one row in the species list, so the join cannot count a row twice.",
+    "rows": [
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "species_level_code": "mallar3",
+      "n": 1
+     },
+     {
+      "species_code": "mdxmal1",
+      "common_name": "Muscovy Duck x Mallard (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "x00205",
+      "common_name": "Wood Duck x Mallard (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "x00420",
+      "common_name": "Gadwall x Mallard (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "mallar",
+      "common_name": "Mallard/Mexican Duck",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "x00422",
+      "common_name": "Mallard x Mottled Duck (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "x00670",
+      "common_name": "Mallard x Green-winged Teal (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "mallar3",
+      "common_name": "Mallard",
+      "species_level_code": "mallar3",
+      "n": 1
+     },
+     {
+      "species_code": "x00423",
+      "common_name": "Mallard x Hawaiian Duck (hybrid)",
+      "species_level_code": null,
+      "n": 1
+     },
+     {
+      "species_code": "y00600",
+      "common_name": "Mallard/American Black Duck",
+      "species_level_code": null,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species.species_level_code = \"mallar3\" and season = 2022 group_by: site_id, observation_date, species_code aggregate: n is count(), b is birds_counted, distinct_counts is count(bird_count) } -> { aggregate: grps is count(), multi is count() { where: n > 1 }, rows_in_multi is n.sum() { where: n > 1 }, birds_in_multi is b.sum() { where: n > 1 }, same_count is count() { where: n > 1 and distinct_counts = 1 } }",
+    "shows": "Only one site, date and species combination appears on two checklists (30 birds in total), and the model says birds seen on two checklists count twice.",
+    "rows": [
+     {
+      "grps": 3522,
+      "multi": 1,
+      "rows_in_multi": 2,
+      "birds_in_multi": 30,
+      "same_count": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: species_code = \"mallar3\" or species_code = \"mallar1\" or species_code = \"mallar2\" or species_code = \"mallar4\" or species_code = \"mallar\" group_by: species_code, season, m is month(observation_date) aggregate: birds_counted, n is count() order_by: season, m, species_code }",
+    "shows": "The season 2022 monthly counts for the two codes run from November to April and add up to 23,103.",
+    "rows": [
+     {
+      "species_code": "mallar2",
+      "season": 2020,
+      "m": 1,
+      "birds_counted": 286,
+      "n": 51
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2020,
+      "m": 1,
+      "birds_counted": 4500,
+      "n": 344
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2020,
+      "m": 2,
+      "birds_counted": 305,
+      "n": 53
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2020,
+      "m": 2,
+      "birds_counted": 4602,
+      "n": 381
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2020,
+      "m": 3,
+      "birds_counted": 279,
+      "n": 96
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2020,
+      "m": 3,
+      "birds_counted": 3631,
+      "n": 764
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2020,
+      "m": 4,
+      "birds_counted": 210,
+      "n": 92
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2020,
+      "m": 4,
+      "birds_counted": 2335,
+      "n": 882
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2020,
+      "m": 11,
+      "birds_counted": 46,
+      "n": 14
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2020,
+      "m": 11,
+      "birds_counted": 2217,
+      "n": 205
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2020,
+      "m": 12,
+      "birds_counted": 193,
+      "n": 25
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2020,
+      "m": 12,
+      "birds_counted": 4029,
+      "n": 298
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2021,
+      "m": 1,
+      "birds_counted": 520,
+      "n": 60
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2021,
+      "m": 1,
+      "birds_counted": 3945,
+      "n": 306
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2021,
+      "m": 2,
+      "birds_counted": 213,
+      "n": 56
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2021,
+      "m": 2,
+      "birds_counted": 4196,
+      "n": 334
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2021,
+      "m": 3,
+      "birds_counted": 324,
+      "n": 117
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2021,
+      "m": 3,
+      "birds_counted": 3661,
+      "n": 659
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2021,
+      "m": 4,
+      "birds_counted": 301,
+      "n": 124
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2021,
+      "m": 4,
+      "birds_counted": 2500,
+      "n": 983
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2021,
+      "m": 11,
+      "birds_counted": 149,
+      "n": 23
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2021,
+      "m": 11,
+      "birds_counted": 2216,
+      "n": 209
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2021,
+      "m": 12,
+      "birds_counted": 789,
+      "n": 43
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2021,
+      "m": 12,
+      "birds_counted": 3048,
+      "n": 285
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2022,
+      "m": 1,
+      "birds_counted": 313,
+      "n": 47
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2022,
+      "m": 1,
+      "birds_counted": 3960,
+      "n": 348
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2022,
+      "m": 2,
+      "birds_counted": 284,
+      "n": 50
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2022,
+      "m": 2,
+      "birds_counted": 4261,
+      "n": 390
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2022,
+      "m": 3,
+      "birds_counted": 294,
+      "n": 77
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2022,
+      "m": 3,
+      "birds_counted": 4160,
+      "n": 692
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2022,
+      "m": 4,
+      "birds_counted": 346,
+      "n": 120
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2022,
+      "m": 4,
+      "birds_counted": 3012,
+      "n": 1119
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2022,
+      "m": 11,
+      "birds_counted": 204,
+      "n": 35
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2022,
+      "m": 11,
+      "birds_counted": 2604,
+      "n": 285
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2022,
+      "m": 12,
+      "birds_counted": 507,
+      "n": 50
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2022,
+      "m": 12,
+      "birds_counted": 3158,
+      "n": 310
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2023,
+      "m": 1,
+      "birds_counted": 190,
+      "n": 13
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2023,
+      "m": 1,
+      "birds_counted": 2474,
+      "n": 276
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2023,
+      "m": 2,
+      "birds_counted": 182,
+      "n": 39
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2023,
+      "m": 2,
+      "birds_counted": 2745,
+      "n": 346
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2023,
+      "m": 3,
+      "birds_counted": 287,
+      "n": 81
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2023,
+      "m": 3,
+      "birds_counted": 2805,
+      "n": 773
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2023,
+      "m": 4,
+      "birds_counted": 216,
+      "n": 70
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2023,
+      "m": 4,
+      "birds_counted": 2305,
+      "n": 888
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2023,
+      "m": 11,
+      "birds_counted": 101,
+      "n": 16
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2023,
+      "m": 11,
+      "birds_counted": 2597,
+      "n": 259
+     },
+     {
+      "species_code": "mallar2",
+      "season": 2023,
+      "m": 12,
+      "birds_counted": 172,
+      "n": 11
+     },
+     {
+      "species_code": "mallar3",
+      "season": 2023,
+      "m": 12,
+      "birds_counted": 3150,
+      "n": 293
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

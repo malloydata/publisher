@@ -107,6 +107,7 @@
     "refusedSources": {},
     "sources": {
       "daily_orders@<pkg>/persist_incremental_test.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily_orders",
           "refresh": "incremental",
@@ -145,7 +146,7 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
+        "sourceEntityId": "f3f01b69de677fc0ab74689120a5a4eafcfe3d520226bfcb7f689e3f871bd560",
         "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
         "sql": "sha256:7a126041728f53c7",
         "upstreamSchemas": [

@@ -17,5 +17,866 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:28:31Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "db972d3d103e8828",
+  "query": "run: observations -> { where: season = 2023; aggregate: species_richness }\n-> { select: `value` is `species_richness` }",
+  "costUsd": 0.30913,
+  "verdict": "confirmed",
+  "why": "305 distinct full species is right for valid rows in season 2023. Every species code matches the species list, subspecies groups and domestic types roll up to real parent species, and hybrid, slash and \"sp.\" entries are left out. Counting parent species by name or by scientific name also gives 305.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023; group_by: season_label; aggregate: n is count(), codes is count(species_code), matched is count(species.species_code), sp is species_richness, d1 is observation_date.min(), d2 is observation_date.max(), sp_pos is species_richness {where: bird_count > 0}, sp_usca is species_richness {where: country = \"US\" or country = \"CA\"}}",
+    "shows": "Season 2023 is labelled 2023-24 and runs 2023-11-01 to 2024-04-29. All 361 reported codes match the species list, and the count stays 305 when limited to positive counts or to US and Canada rows.",
+    "rows": [
+     {
+      "season_label": "2023-24",
+      "n": 2566366,
+      "codes": 361,
+      "matched": 361,
+      "sp": 305,
+      "d1": "2023-11-01T00:00:00.000Z",
+      "d2": "2024-04-29T00:00:00.000Z",
+      "sp_pos": 305,
+      "sp_usca": 305
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "source: s is species extend { dimension: a is alt_full_spp_code } run: observations extend { join_one: s2 is s on species_code = s2.species_code join_one: p is species on s2.species_level_code = p.species_code } -> { where: season = 2023 and (s2.a is not null or s2.species_level_code is null or p.species_code is null or p.species_level_code != p.species_code or p.species_level_code is null); group_by: species_code, s2.common_name, s2.latin_name, s2.a, parent is p.common_name, pp is p.species_level_code; aggregate: n is count(); limit: 199}",
+    "shows": "The 57 codes that do not count as themselves are either subspecies groups or domestic types mapped to the correct parent, or hybrid, slash and \"sp.\" entries mapped to null.",
+    "rows": [
+     {
+      "species_code": "y00033",
+      "common_name": "Carolina/Black-capped Chickadee",
+      "latin_name": "Poecile carolinensis/atricapillus",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 13451
+     },
+     {
+      "species_code": "rocpig1",
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "latin_name": "Columba livia (Feral Pigeon)",
+      "a": "rocpig",
+      "parent": "Rock Pigeon",
+      "pp": "rocpig",
+      "n": 7973
+     },
+     {
+      "species_code": "orejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "latin_name": "Junco hyemalis [oreganus Group]",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 2553
+     },
+     {
+      "species_code": "slcjun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "latin_name": "Junco hyemalis hyemalis/carolinensis",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 1977
+     },
+     {
+      "species_code": "resfli",
+      "common_name": "Northern Flicker (Red-shafted)",
+      "latin_name": "Colaptes auratus [cafer Group]",
+      "a": "norfli",
+      "parent": "Northern Flicker",
+      "pp": "norfli",
+      "n": 628
+     },
+     {
+      "species_code": "pisjun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "latin_name": "Junco hyemalis mearnsi",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 455
+     },
+     {
+      "species_code": "gyhjun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "latin_name": "Junco hyemalis caniceps",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 311
+     },
+     {
+      "species_code": "yesfli",
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "latin_name": "Colaptes auratus auratus/luteus",
+      "a": "norfli",
+      "parent": "Northern Flicker",
+      "pp": "norfli",
+      "n": 301
+     },
+     {
+      "species_code": "accipi",
+      "common_name": "Accipiter sp.",
+      "latin_name": "Accipiter sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 266
+     },
+     {
+      "species_code": "audwar",
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "latin_name": "Setophaga coronata auduboni",
+      "a": "yerwar",
+      "parent": "Yellow-rumped Warbler",
+      "pp": "yerwar",
+      "n": 234
+     },
+     {
+      "species_code": "mallar2",
+      "common_name": "Mallard (Domestic type)",
+      "latin_name": "Anas platyrhynchos (Domestic type)",
+      "a": "mallar3",
+      "parent": "Mallard",
+      "pp": "mallar3",
+      "n": 230
+     },
+     {
+      "species_code": "myrwar",
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "latin_name": "Setophaga coronata coronata",
+      "a": "yerwar",
+      "parent": "Yellow-rumped Warbler",
+      "pp": "yerwar",
+      "n": 206
+     },
+     {
+      "species_code": "musduc3",
+      "common_name": "Muscovy Duck (Domestic type)",
+      "latin_name": "Cairina moschata (Domestic type)",
+      "a": "musduc",
+      "parent": "Muscovy Duck",
+      "pp": "musduc",
+      "n": 138
+     },
+     {
+      "species_code": "foxsp2",
+      "common_name": "Fox Sparrow (Sooty)",
+      "latin_name": "Passerella iliaca [unalaschcensis Group]",
+      "a": "foxspa",
+      "parent": "Fox Sparrow",
+      "pp": "foxspa",
+      "n": 98
+     },
+     {
+      "species_code": "y00327",
+      "common_name": "Tufted/Black-crested Titmouse",
+      "latin_name": "Baeolophus bicolor/atricristatus",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 96
+     },
+     {
+      "species_code": "scrjay",
+      "common_name": "Aphelocoma sp.",
+      "latin_name": "Aphelocoma sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 78
+     },
+     {
+      "species_code": "rebjun1",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "latin_name": "Junco hyemalis dorsalis",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 61
+     },
+     {
+      "species_code": "rosfin",
+      "common_name": "rosy-finch sp.",
+      "latin_name": "Leucosticte sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 57
+     },
+     {
+      "species_code": "grbher",
+      "common_name": "Great Blue Heron (Great Blue)",
+      "latin_name": "Ardea herodias [herodias Group]",
+      "a": "grbher3",
+      "parent": "Great Blue Heron",
+      "pp": "grbher3",
+      "n": 57
+     },
+     {
+      "species_code": "redpol",
+      "common_name": "Common/Hoary Redpoll",
+      "latin_name": "Acanthis flammea/hornemanni",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 40
+     },
+     {
+      "species_code": "foxsp1",
+      "common_name": "Fox Sparrow (Red)",
+      "latin_name": "Passerella iliaca iliaca/zaboria",
+      "a": "foxspa",
+      "parent": "Fox Sparrow",
+      "pp": "foxspa",
+      "n": 37
+     },
+     {
+      "species_code": "reshaw4",
+      "common_name": "Red-shouldered Hawk (elegans)",
+      "latin_name": "Buteo lineatus elegans",
+      "a": "reshaw",
+      "parent": "Red-shouldered Hawk",
+      "pp": "reshaw",
+      "n": 34
+     },
+     {
+      "species_code": "hummin",
+      "common_name": "hummingbird sp.",
+      "latin_name": "Trochilidae sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 34
+     },
+     {
+      "species_code": "erthaw1",
+      "common_name": "Red-tailed Hawk (borealis)",
+      "latin_name": "Buteo jamaicensis borealis",
+      "a": "rethaw",
+      "parent": "Red-tailed Hawk",
+      "pp": "rethaw",
+      "n": 34
+     },
+     {
+      "species_code": "rxyfli",
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "latin_name": "Colaptes auratus luteus x cafer",
+      "a": "norfli",
+      "parent": "Northern Flicker",
+      "pp": "norfli",
+      "n": 34
+     },
+     {
+      "species_code": "reshaw5",
+      "common_name": "Red-shouldered Hawk (lineatus Group)",
+      "latin_name": "Buteo lineatus [lineatus Group]",
+      "a": "reshaw",
+      "parent": "Red-shouldered Hawk",
+      "pp": "reshaw",
+      "n": 23
+     },
+     {
+      "species_code": "rewbla1",
+      "common_name": "Red-winged Blackbird (Red-winged)",
+      "latin_name": "Agelaius phoeniceus [phoeniceus Group]",
+      "a": "rewbla",
+      "parent": "Red-winged Blackbird",
+      "pp": "rewbla",
+      "n": 22
+     },
+     {
+      "species_code": "x00004",
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "latin_name": "Anas platyrhynchos x rubripes",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 22
+     },
+     {
+      "species_code": "blackb",
+      "common_name": "blackbird sp.",
+      "latin_name": "Icteridae sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 19
+     },
+     {
+      "species_code": "palwar4",
+      "common_name": "Palm Warbler (Yellow)",
+      "latin_name": "Setophaga palmarum hypochrysea",
+      "a": "palwar",
+      "parent": "Palm Warbler",
+      "pp": "palwar",
+      "n": 15
+     },
+     {
+      "species_code": "grwher",
+      "common_name": "Great Blue Heron (Great White)",
+      "latin_name": "Ardea herodias occidentalis",
+      "a": "grbher3",
+      "parent": "Great Blue Heron",
+      "pp": "grbher3",
+      "n": 15
+     },
+     {
+      "species_code": "greegr2",
+      "common_name": "Great Egret (American)",
+      "latin_name": "Ardea alba egretta",
+      "a": "greegr",
+      "parent": "Great Egret",
+      "pp": "greegr",
+      "n": 14
+     },
+     {
+      "species_code": "wrthaw1",
+      "common_name": "Red-tailed Hawk (calurus/alascensis)",
+      "latin_name": "Buteo jamaicensis calurus/alascensis",
+      "a": "rethaw",
+      "parent": "Red-tailed Hawk",
+      "pp": "rethaw",
+      "n": 11
+     },
+     {
+      "species_code": "whwjun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "latin_name": "Junco hyemalis aikeni",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 10
+     },
+     {
+      "species_code": "x00051",
+      "common_name": "Western x Glaucous-winged Gull (hybrid)",
+      "latin_name": "Larus occidentalis x glaucescens",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 8
+     },
+     {
+      "species_code": "y00600",
+      "common_name": "Mallard/American Black Duck",
+      "latin_name": "Anas platyrhynchos/rubripes",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 7
+     },
+     {
+      "species_code": "crecar1",
+      "common_name": "Crested Caracara (Northern)",
+      "latin_name": "Caracara plancus cheriway",
+      "a": "y00678",
+      "parent": "Crested Caracara",
+      "pp": "y00678",
+      "n": 6
+     },
+     {
+      "species_code": "y00338",
+      "common_name": "House/Purple Finch",
+      "latin_name": "Haemorhous mexicanus/purpureus",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 6
+     },
+     {
+      "species_code": "reshaw2",
+      "common_name": "Red-shouldered Hawk (extimus)",
+      "latin_name": "Buteo lineatus extimus",
+      "a": "reshaw",
+      "parent": "Red-shouldered Hawk",
+      "pp": "reshaw",
+      "n": 5
+     },
+     {
+      "species_code": "norcar1",
+      "common_name": "Northern Cardinal (Common)",
+      "latin_name": "Cardinalis cardinalis [cardinalis Group]",
+      "a": "norcar",
+      "parent": "Northern Cardinal",
+      "pp": "norcar",
+      "n": 5
+     },
+     {
+      "species_code": "orcwar1",
+      "common_name": "Orange-crowned Warbler (celata)",
+      "latin_name": "Leiothlypis celata celata",
+      "a": "orcwar",
+      "parent": "Orange-crowned Warbler",
+      "pp": "orcwar",
+      "n": 4
+     },
+     {
+      "species_code": "pramer1",
+      "common_name": "Merlin (Prairie)",
+      "latin_name": "Falco columbarius richardsonii",
+      "a": "merlin",
+      "parent": "Merlin",
+      "pp": "merlin",
+      "n": 4
+     },
+     {
+      "species_code": "selasp",
+      "common_name": "Selasphorus sp.",
+      "latin_name": "Selasphorus sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 4
+     },
+     {
+      "species_code": "amekes1",
+      "common_name": "American Kestrel (Northern)",
+      "latin_name": "Falco sparverius [sparverius Group]",
+      "a": "amekes",
+      "parent": "American Kestrel",
+      "pp": "amekes",
+      "n": 4
+     },
+     {
+      "species_code": "amhgul1",
+      "common_name": "Herring Gull (American)",
+      "latin_name": "Larus argentatus smithsonianus",
+      "a": "hergul",
+      "parent": "Herring Gull",
+      "pp": "hergul",
+      "n": 4
+     },
+     {
+      "species_code": "categr",
+      "common_name": "Western/Eastern Cattle Egret",
+      "latin_name": "Bubulcus ibis/coromandus",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 4
+     },
+     {
+      "species_code": "blkmer1",
+      "common_name": "Merlin (Black)",
+      "latin_name": "Falco columbarius suckleyi",
+      "a": "merlin",
+      "parent": "Merlin",
+      "pp": "merlin",
+      "n": 3
+     },
+     {
+      "species_code": "hawk",
+      "common_name": "hawk sp.",
+      "latin_name": "Accipitridae sp. (hawk sp.)",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 2
+     },
+     {
+      "species_code": "eastow1",
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "latin_name": "Pipilo erythrophthalmus erythrophthalmus/canaster",
+      "a": "eastow",
+      "parent": "Eastern Towhee",
+      "pp": "eastow",
+      "n": 2
+     },
+     {
+      "species_code": "foxsp3",
+      "common_name": "Fox Sparrow (Slate-colored)",
+      "latin_name": "Passerella iliaca [schistacea Group]",
+      "a": "foxspa",
+      "parent": "Fox Sparrow",
+      "pp": "foxspa",
+      "n": 2
+     },
+     {
+      "species_code": "dove1",
+      "common_name": "pigeon/dove sp.",
+      "latin_name": "Columbidae sp.",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 2
+     },
+     {
+      "species_code": "monpar1",
+      "common_name": "Monk Parakeet (Monk)",
+      "latin_name": "Myiopsitta monachus [monachus Group]",
+      "a": "monpar",
+      "parent": "Monk Parakeet",
+      "pp": "monpar",
+      "n": 1
+     },
+     {
+      "species_code": "amerob1",
+      "common_name": "American Robin (migratorius Group)",
+      "latin_name": "Turdus migratorius [migratorius Group]",
+      "a": "amerob",
+      "parent": "American Robin",
+      "pp": "amerob",
+      "n": 1
+     },
+     {
+      "species_code": "palwar3",
+      "common_name": "Palm Warbler (Western)",
+      "latin_name": "Setophaga palmarum palmarum",
+      "a": "palwar",
+      "parent": "Palm Warbler",
+      "pp": "palwar",
+      "n": 1
+     },
+     {
+      "species_code": "daejun1",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "latin_name": "Junco hyemalis cismontanus",
+      "a": "daejun",
+      "parent": "Dark-eyed Junco",
+      "pp": "daejun",
+      "n": 1
+     },
+     {
+      "species_code": "sancra5",
+      "common_name": "Sandhill Crane (pratensis)",
+      "latin_name": "Antigone canadensis pratensis",
+      "a": "sancra",
+      "parent": "Sandhill Crane",
+      "pp": "sancra",
+      "n": 1
+     },
+     {
+      "species_code": "norhar",
+      "common_name": "Hen/Northern Harrier",
+      "latin_name": "Circus cyaneus/hudsonius",
+      "a": null,
+      "parent": null,
+      "pp": null,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species.species_level_code is not null; group_by: species.common_name, species.latin_name, species.species_level_code; aggregate: n is count()} -> {group_by: odd is pick 'ok' when latin_name ~ r'^[A-Z][a-z]+ [a-z]+$' else latin_name, own is pick 'ok' when latin_name ~ r'^[A-Z][a-z]+ [a-z]+$' else common_name; aggregate: codes is count(), sp is count(species_level_code), latins is count(latin_name); limit: 190}",
+    "shows": "Of the codes that count, 304 have a plain two-word scientific name, each a distinct species. The other 40 are all subspecies groups, intergrades or domestic types, with no hybrid, slash or \"sp.\" entry between species.",
+    "rows": [
+     {
+      "odd": "ok",
+      "own": "ok",
+      "codes": 304,
+      "sp": 304,
+      "latins": 304
+     },
+     {
+      "odd": "Setophaga palmarum hypochrysea",
+      "own": "Palm Warbler (Yellow)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Agelaius phoeniceus [phoeniceus Group]",
+      "own": "Red-winged Blackbird (Red-winged)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Cairina moschata (Domestic type)",
+      "own": "Muscovy Duck (Domestic type)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Buteo jamaicensis borealis",
+      "own": "Red-tailed Hawk (borealis)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Setophaga palmarum palmarum",
+      "own": "Palm Warbler (Western)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis aikeni",
+      "own": "Dark-eyed Junco (White-winged)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Buteo lineatus [lineatus Group]",
+      "own": "Red-shouldered Hawk (lineatus Group)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Ardea alba egretta",
+      "own": "Great Egret (American)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Antigone canadensis pratensis",
+      "own": "Sandhill Crane (pratensis)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Buteo lineatus extimus",
+      "own": "Red-shouldered Hawk (extimus)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Ardea herodias occidentalis",
+      "own": "Great Blue Heron (Great White)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Buteo lineatus elegans",
+      "own": "Red-shouldered Hawk (elegans)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Myiopsitta monachus [monachus Group]",
+      "own": "Monk Parakeet (Monk)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Columba livia (Feral Pigeon)",
+      "own": "Rock Pigeon (Feral Pigeon)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Colaptes auratus [cafer Group]",
+      "own": "Northern Flicker (Red-shafted)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis hyemalis/carolinensis",
+      "own": "Dark-eyed Junco (Slate-colored)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Cardinalis cardinalis [cardinalis Group]",
+      "own": "Northern Cardinal (Common)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Leiothlypis celata celata",
+      "own": "Orange-crowned Warbler (celata)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Larus argentatus smithsonianus",
+      "own": "Herring Gull (American)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis cismontanus",
+      "own": "Dark-eyed Junco (cismontanus)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis [oreganus Group]",
+      "own": "Dark-eyed Junco (Oregon)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Colaptes auratus auratus/luteus",
+      "own": "Northern Flicker (Yellow-shafted)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Colaptes auratus luteus x cafer",
+      "own": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis caniceps",
+      "own": "Dark-eyed Junco (Gray-headed)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Setophaga coronata coronata",
+      "own": "Yellow-rumped Warbler (Myrtle)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Anas platyrhynchos (Domestic type)",
+      "own": "Mallard (Domestic type)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Buteo jamaicensis calurus/alascensis",
+      "own": "Red-tailed Hawk (calurus/alascensis)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Falco columbarius suckleyi",
+      "own": "Merlin (Black)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis mearnsi",
+      "own": "Dark-eyed Junco (Pink-sided)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Junco hyemalis dorsalis",
+      "own": "Dark-eyed Junco (Red-backed)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Caracara plancus cheriway",
+      "own": "Crested Caracara (Northern)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Passerella iliaca [schistacea Group]",
+      "own": "Fox Sparrow (Slate-colored)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Pipilo erythrophthalmus erythrophthalmus/canaster",
+      "own": "Eastern Towhee (Red-eyed)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Ardea herodias [herodias Group]",
+      "own": "Great Blue Heron (Great Blue)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Passerella iliaca [unalaschcensis Group]",
+      "own": "Fox Sparrow (Sooty)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Falco sparverius [sparverius Group]",
+      "own": "American Kestrel (Northern)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Passerella iliaca iliaca/zaboria",
+      "own": "Fox Sparrow (Red)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Turdus migratorius [migratorius Group]",
+      "own": "American Robin (migratorius Group)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Setophaga coronata auduboni",
+      "own": "Yellow-rumped Warbler (Audubon's)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     },
+     {
+      "odd": "Falco columbarius richardsonii",
+      "own": "Merlin (Prairie)",
+      "codes": 1,
+      "sp": 1,
+      "latins": 1
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations extend { join_one: p is species on species.species_level_code = p.species_code } -> { where: observation_date >= @2023-11-01 and observation_date < @2024-05-01; group_by: season; aggregate: n is count(), sp is species_richness, parent_binomials is count(p.latin_name) {where: p.latin_name ~ r'^[A-Z][a-z]+ [a-z]+$'}, parent_names is count(p.common_name)}",
+    "shows": "Selecting by date (November 2023 to April 2024) instead of season returns the same 2,566,366 rows, all season 2023. The parent species have 305 distinct common names and 305 distinct two-word scientific names.",
+    "rows": [
+     {
+      "season": 2023,
+      "n": 2566366,
+      "sp": 305,
+      "parent_binomials": 305,
+      "parent_names": 305
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

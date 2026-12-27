@@ -4,11 +4,10 @@
 /**
  * A persisted source whose trailing `extend` renames a column to a name
  * another column had: a swap, a chain, or a reuse of the old name by another
- * rename or a dimension. A v1 `#@ persist` table stores the query's output
- * names, and a `#(materialize)` table the source after its renames, so the
- * serve side must match each field to its stored column by the name that
- * table stores it under, and keep every digit of a big integer. Every case
- * must equal live.
+ * rename or a dimension. A `#(materialize)` table stores the source after
+ * its renames, so the serve side must match each field to its stored column
+ * by the name that table stores it under, and keep every digit of a big
+ * integer. Every case must equal live.
  *
  * The gated cases check, per caller, that served rows equal live's. Where
  * such a source is served from its table (its own gate, and a gated
@@ -17,7 +16,7 @@
  *
  * Each case also says where it is answered: from its table through the
  * served copy, or live, for the shapes the served copy does not serve
- * (`liveOn`).
+ * (`live`).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -51,24 +50,22 @@ const HEAD =
 
 interface Case {
    name: string;
-   model: (place: (src: string) => string, kind: "persist" | "mat") => string;
-   kinds: ("persist" | "mat")[];
+   model: (place: (src: string) => string) => string;
    queries: { malloy: string; givens?: Record<string, unknown> }[];
    env?: Record<string, string>;
-   /** The kinds it is answered live for, not from its table. */
-   liveOn?: string[];
+   /** Answered live, not from its table. */
+   live?: true;
 }
 
 const CASES: Case[] = [
    {
       name: "EXT persisted extension of swapped base",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("xb")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("xb")}
 source: xb is raw ${Q} extend {
   ${SWAP}
 }
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("xe")}
+#(materialize) ${p("xe")}
 source: xe is xb extend {
   dimension: big is n
   rename: m is total
@@ -84,13 +81,12 @@ source: xd is xe extend { measure: sn is n.sum() }`,
    },
    {
       name: "EXT query over swapped persisted base",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("qb")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("qb")}
 source: qb is raw -> { group_by: sub, g; aggregate: total is v.sum(), n is count() } extend {
   ${SWAP}
 }
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("qe")}
+#(materialize) ${p("qe")}
 source: qe is qb -> { group_by: sub; aggregate: total is n.sum(), n is total.sum() } extend {
   ${SWAP}
 }`,
@@ -100,9 +96,8 @@ source: qe is qb -> { group_by: sub; aggregate: total is n.sum(), n is total.sum
    },
    {
       name: "swap",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("sw")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("sw")}
 source: sw is raw ${Q} extend {
   ${SWAP}
 }`,
@@ -112,9 +107,8 @@ source: sw is raw ${Q} extend {
    },
    {
       name: "rename onto another's old name (n2 is n; n is total)",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("ro")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("ro")}
 source: ro is raw ${Q} extend {
   rename: n2 is n
   rename: n is total
@@ -123,9 +117,8 @@ source: ro is raw ${Q} extend {
    },
    {
       name: "4-cycle chain",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("cy")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("cy")}
 source: cy is raw -> { group_by: sub, g; aggregate: total is v.sum(), n is count() } extend {
   rename: t0 is total
   rename: total is n
@@ -139,10 +132,9 @@ source: cy is raw -> { group_by: sub, g; aggregate: total is v.sum(), n is count
    },
    {
       name: "swap with a join",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
+      model: (p) => `${HEAD}
 source: dim is duckdb.table('dim') extend { primary_key: sub }
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("sj")}
+#(materialize) ${p("sj")}
 source: sj is raw ${Q} extend {
   ${SWAP}
   join_one: d is dim on sub = d.sub
@@ -159,11 +151,9 @@ source: sj is raw ${Q} extend {
       ],
    },
    {
-      liveOn: ["persist"],
       name: "refinement-rooted swap (table rooted)",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("rr")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("rr")}
 source: rr is raw extend {
   rename: tmp is v
   rename: v is id
@@ -179,12 +169,11 @@ source: rr is raw extend {
    },
    {
       name: "string swap under a row gate",
-      kinds: ["persist", "mat"],
 
-      model: (p, k) => `${HEAD}
+      model: (p) => `${HEAD}
 given: ORGS :: string[]
 #(access_filter) sub in $ORGS
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("gs")}
+#(materialize) ${p("gs")}
 source: gs is raw -> { group_by: sub, g; aggregate: total is v.sum() } extend {
   rename: tmp is sub
   rename: sub is g
@@ -204,10 +193,9 @@ source: gs is raw -> { group_by: sub, g; aggregate: total is v.sum() } extend {
    },
    {
       name: "string swap, gated downstream extension",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
+      model: (p) => `${HEAD}
 given: ORGS :: string[]
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("gb")}
+#(materialize) ${p("gb")}
 source: gb is raw -> { group_by: sub, g; aggregate: total is v.sum() } extend {
   rename: tmp is sub
   rename: sub is g
@@ -228,9 +216,8 @@ source: gdown is gb extend { where: sub in $ORGS }`,
    },
    {
       name: "incremental swap",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("inc")} refresh="incremental" watermark="d"
+      model: (p) => `${HEAD}
+#(materialize) ${p("inc")} refresh="incremental" watermark="d"
 source: inc is raw -> { group_by: sub, d; aggregate: total is v.sum(), n is count() } extend {
   ${SWAP}
 }`,
@@ -243,9 +230,8 @@ source: inc is raw -> { group_by: sub, d; aggregate: total is v.sum(), n is coun
    },
    {
       name: "X1: a renamed BIGINT sum whose old name another rename takes",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("px")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("px")}
 source: px is raw ${Q} extend {
   rename: total2 is total
   rename: total is n
@@ -255,11 +241,10 @@ source: px is raw ${Q} extend {
       ],
    },
    {
-      liveOn: ["mat"],
+      live: true,
       name: "X7: a renamed BIGINT sum whose old name a dimension takes",
-      kinds: ["persist", "mat"],
-      model: (p, k) => `${HEAD}
-${k === "persist" ? "#@ persist" : "#(materialize)"} ${p("pd")}
+      model: (p) => `${HEAD}
+#(materialize) ${p("pd")}
 source: pd is raw ${Q} extend {
   rename: amount is total
   dimension: total is concat(sub, '!')
@@ -274,46 +259,44 @@ source: pd is raw ${Q} extend {
 const exact = (rows: Record<string, unknown>[]) =>
    JSON.stringify(rows, (_k, v) => (typeof v === "bigint" ? `${v}n` : v));
 
+const place = (src: string) => `name="${src}_c"`;
 for (const c of CASES) {
-   for (const kind of c.kinds) {
-      const place = (src: string) => `name="${src}_c"`;
-      describe(`a rename that reuses or swaps names: ${c.name} [${kind === "mat" ? "#(materialize)" : "#@ persist"}]`, () => {
-         let fixture: R4Fixture;
-         let restore: () => void = () => {};
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {
-                  ...(c.env ?? {}),
-               },
-            }).restore;
-            fixture = await buildScenario({
-               files: { "m.malloy": c.model(place, kind) },
-               seedSql: SEED,
-               ...(kind === "mat" ? { materialize: true } : {}),
-            });
+   describe(`a rename that reuses or swaps names: ${c.name}`, () => {
+      let fixture: R4Fixture;
+      let restore: () => void = () => {};
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {
+               ...(c.env ?? {}),
+            },
+         }).restore;
+         fixture = await buildScenario({
+            files: { "m.malloy": c.model(place) },
+            seedSql: SEED,
+            materialize: true,
          });
-         afterAll(async () => {
-            await disposeScenarios();
-            restore();
-         });
-         for (const q of c.queries) {
-            it(`${q.malloy}${q.givens ? ` ${JSON.stringify(q.givens)}` : ""}: equals live, every digit`, async () => {
-               const run = await fixture.run({
-                  name: q.malloy,
-                  malloy: q.malloy,
-                  givens: q.givens as never,
-               });
-               expect(exact(run.served)).toBe(exact(run.live));
-               expect(rowDifference(run.live, run.served)).toBeUndefined();
-               if (c.liveOn?.includes(kind)) {
-                  expect(run.servedFrom).toBeNull();
-                  expect(run.servedBy?.kind).toBe("live");
-               } else {
-                  expect(run.servedFrom).toBe("database");
-                  expect(run.servedVia).toBe("served_copy");
-               }
-            });
-         }
       });
-   }
+      afterAll(async () => {
+         await disposeScenarios();
+         restore();
+      });
+      for (const q of c.queries) {
+         it(`${q.malloy}${q.givens ? ` ${JSON.stringify(q.givens)}` : ""}: equals live, every digit`, async () => {
+            const run = await fixture.run({
+               name: q.malloy,
+               malloy: q.malloy,
+               givens: q.givens as never,
+            });
+            expect(exact(run.served)).toBe(exact(run.live));
+            expect(rowDifference(run.live, run.served)).toBeUndefined();
+            if (c.live) {
+               expect(run.servedFrom).toBeNull();
+               expect(run.servedBy?.kind).toBe("live");
+            } else {
+               expect(run.servedFrom).toBe("database");
+               expect(run.servedVia).toBe("served_copy");
+            }
+         });
+      }
+   });
 }

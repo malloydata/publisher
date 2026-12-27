@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""No script the conductor runs prints an answer key.
+"""No script the conductor runs prints a golden.
 
 The agent that edits the model reads what these scripts print, and must never
 see a golden (concepts.md, the blind rule): given one, the easiest edit is to
 write the answer into the model. So what they print is statuses, counts and
-question ids. A person reads a key in the history app, or with a script's
+question ids. A person reads a golden in the history app, or with a script's
 `--show-values`.
 
 Each test runs one script on a fixture whose goldens hold values that appear
@@ -35,7 +35,7 @@ sys.path.insert(0, str(ANSWER))
 import derive_keys  # noqa: E402
 import pull_set  # noqa: E402
 import pull_set_test  # noqa: E402
-import record  # noqa: E402
+import record_io  # noqa: E402
 import publisher_rest  # noqa: E402
 import verify_goldens  # noqa: E402
 
@@ -52,12 +52,12 @@ CASES = [
      "golden": {"kind": "scalar", "status": "provisional", "value": {"n": SCALAR},
                 "canonicalQuery": "run: s -> { aggregate: n }", "rubric": f"Correct if it says {RUBRIC_FIGURE}.",
                 "verification": {"verifyQuery": "run: s -> { aggregate: n is count() }",
-                                 "primaryAxis": "the measure", "variesAxis": "a count"}}},
+                                 "note": "by the measure"}}},
     {"qid": "q-rows", "question": "Which?", "split": "holdout",
      "golden": {"kind": "rows", "status": "provisional", "value": [{"name": ROW_NAME, "n": ROW_COUNT}],
                 "canonicalQuery": "run: s -> { group_by: name; aggregate: n }",
                 "verification": {"verifyQuery": "run: s -> { group_by: name; aggregate: n is count() }",
-                                 "primaryAxis": "the measure", "variesAxis": "a count"}}},
+                                 "note": "by the measure"}}},
 ]
 
 
@@ -83,7 +83,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
             self.assertNotIn(secret, text, f"a golden's value ({secret}) was printed")
 
     def check_value(self, case, _a):
-        """What a truth server would give: one key drifted, one agrees. The
+        """What a truth server would give: one golden drifted, one agrees. The
         detail holds both values, as the real check's does."""
         if case["qid"] == "q-scalar":
             return "diff", f"golden {{'n': {SCALAR}}} but the query returned {{'n': {DRIFTED}}}", [{"n": DRIFTED}]
@@ -95,15 +95,18 @@ class NoGoldenIsPrinted(unittest.TestCase):
                      "why": f"the rubric says {RUBRIC_FIGURE}"}]
         with mock.patch.object(verify_goldens, "check_value", self.check_value), \
                 mock.patch.object(verify_goldens, "verify_figures", return_value=receipts):
-            return captured(lambda: verify_goldens.verify(self.tmp, "http://truth", "env", promote=True,
+            # Port 9, which nothing answers: the checks are stubbed, and a name like
+            # http://truth was looked up on the network for the calls that are not.
+            return captured(lambda: verify_goldens.verify(self.tmp, "http://127.0.0.1:9", "env", promote=True,
                                                           verify_figures_flag=True, verbose=True, **kw))
 
     def test_verify_goldens_prints_statuses_and_ids_only(self):
         r, text = self.verify()
         self.assertNoGolden(text)
-        # It still says what happened to each question, by id.
+        # It still says what happened to each question, by id, and how many held-out ones there were.
         self.assertRegex(text, r"DIFF\s+q-scalar")
-        self.assertRegex(text, r"OK\s+q-rows")
+        self.assertRegex(text, r"held out: ok 1")
+        self.assertNotIn("q-rows", text)
         self.assertEqual(r["drifted"], 1)
 
     def test_verify_goldens_shows_the_values_to_a_person_who_asks(self):
@@ -128,7 +131,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         answers = iter([{"golden": CASES[0]["golden"]}, {"golden": CASES[1]["golden"]}])
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps(next(answers))
             return r
         served = {"api/v0/environments/demo/packages/t-opt/models": [{"path": "truth/truth.malloy"}],
@@ -137,6 +140,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("EVAL_TRUTH_")}
         with mock.patch.object(publisher_rest, "get_json", lambda base, path: served[path]), \
                 mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                mock.patch.object(derive_keys, "split_for", side_effect=["dev", "holdout"] * 4), \
                 mock.patch.dict(os.environ, env, clear=True):
             rc, text = captured(lambda: derive_keys.main([
                 "--candidates", str(self.tmp / "candidates.jsonl"), "--set", str(self.tmp / "out"), "--source", "logs",
@@ -145,7 +149,13 @@ class NoGoldenIsPrinted(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)
         self.assertIn('"key": 2', text)
-        # The keys were written to the file a person or the next script reads.
+        # The held-out one is counted: what became of it is never beside its id.
+        by = {c["split"]: c["qid"] for f in self.tmp.rglob("new_cases.jsonl")
+              for c in map(json.loads, f.read_text().splitlines())}
+        self.assertIn(by["dev"], text)
+        self.assertNotIn(by["holdout"], text)
+        self.assertIn("1 held out", text)
+        # The goldens were written to the file a person or the next script reads.
         written = "".join(p.read_text() for p in self.tmp.rglob("new_cases.jsonl"))
         self.assertIn(ROW_NAME, written)
 
@@ -157,14 +167,14 @@ class NoGoldenIsPrinted(unittest.TestCase):
         stored = pull_set.set_store.rows_from_set(src, "t", "w", "2026-12-03T00:00:00Z")
         for table, rows in stored.items():
             for r in rows:
-                record.check_row(table, r)  # gives each row its key, as a stored row has
+                record_io.check_row(table, r)  # gives each row its key, as a stored row has
         model = pull_set_test.FakeModel(stored)
         with mock.patch.object(pull_set, "rest_runner", lambda *a: model):
             rc, text = captured(lambda: pull_set.main(["--target", "t", "--out", str(self.tmp / "set"), "--publisher",
                                                        "https://d", "--environment", "demo"]))
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)
-        # The set holds the keys: the holdout key in the sealed folder, never
+        # The set holds the goldens: the holdout golden in the sealed folder, never
         # in the working copy the conductor reads.
         self.assertNotIn(ROW_NAME, (self.tmp / "set" / "cases.jsonl").read_text())
         self.assertIn(ROW_NAME, (self.tmp / "set" / "held-out" / "cases.jsonl").read_text())

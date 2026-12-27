@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": minor
+---
+
+An incremental table's history, and a run's write records, are keyed by generation
+
+**[breaking]** The incremental ledger's Publisher-owned history keys name builds by generation, not by run: `generation` (the build that last wrote the table), `seededGeneration` in place of `seededBy`, and each `advances[]` item as `{ from, generation, start, startType }` (the generation it started from and the one it wrote); the ledger's `parent` names the parent's `generation` and no longer `seededBy`. Builds are compared by `(builtAddress, generation)`, so a refresh of an input that applied nothing no longer moves its readers (fewer rebuilds, and an `#(index)` over it is not read again), and a run's `built` and `reused` counts (`sourcesBuilt`, `sourcesReused`, `materialization.run.finished`) are decided by generation. A ledger written before 0.28.0 (keyed by run) proves nothing: each incremental extension rebuilds in full once after its parent next moves, then follows it by generation. A ledger a release before 0.28.0 changed after a rollback (it holds `seededBy`) proves nothing either. A run's record of the tables it writes is one `writes` list in its metadata, in place of `reseededTables` and `writesTargets`; the older keys are still read. **What to do:** hosts keep storing and echoing the ledger whole, as before; expect one full rebuild of each incremental extension after the upgrade. A host taking over a package a standalone server built should number its generations above the ones that server minted.

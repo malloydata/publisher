@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/shadow/persisted.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "shadow_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "159525739251daa6d4585183c6928c9a20bbfbeb827bfe3f9d035ce0cce366c2",
+        "sourceEntityId": "0e9acaf5c3906d930acc742bf392e617278c9ef7c7894227b1bc638f1cdc2e52",
         "sourceID": "daily@<hammer>/shadow/persisted.malloy",
         "sql": "sha256:b08b645dcd7f0eb5"
       }

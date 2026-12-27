@@ -50,16 +50,8 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
    // cascade (deleteEnvironmentCascade, deletePackage) runs them on `tx`
    // instead; these are for a caller that removes only that table's rows.
    ...[
-      "storage/duckdb/ConnectionRepository.ts :: DELETE FROM connections WHERE id = ?",
-      "storage/duckdb/ConnectionRepository.ts :: DELETE FROM connections WHERE environment_id = ?",
-      "storage/duckdb/StorageDestinationRepository.ts :: DELETE FROM storage_destinations WHERE id = ?",
-      "storage/duckdb/StorageDestinationRepository.ts :: DELETE FROM storage_destinations WHERE environment_id = ?",
-      "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE id = ?",
       // One version's contract row: a single statement, nothing to keep in step.
       "storage/duckdb/VersionContractRepository.ts :: DELETE FROM version_contracts WHERE ${KEY}",
-      "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE environment_id = ?",
-      "storage/duckdb/IncrementalLedgerRepository.ts :: DELETE FROM incremental_ledger WHERE environment_id = ? AND connection_name = ? AND storage_destination_name = ? AND physical_table_name = ?",
-      "storage/duckdb/IncrementalLedgerRepository.ts :: DELETE FROM incremental_ledger WHERE environment_id = ?",
       "storage/duckdb/VersionRepository.ts :: DELETE FROM versions WHERE environment_id = ?",
       "storage/duckdb/PackageRepository.ts :: DELETE FROM packages WHERE id = ?",
       "storage/duckdb/PackageRepository.ts :: DELETE FROM packages WHERE environment_id = ?",
@@ -87,6 +79,28 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
    {
       delete: "storage/duckdb/schema.ts :: DELETE FROM ${table}",
       why: "the per-table fallback of the delete above",
+   },
+   // A row's secret goes on the transaction its caller hands in (`q`): the
+   // one that writes or deletes the owning connection, destination or sync row.
+   ...[
+      "storage/secrets.ts :: DELETE FROM secrets WHERE ref IN (${marks})",
+      "storage/secrets.ts :: DELETE FROM secrets WHERE ref IN (SELECT ? || ${ROW_ID_SQL[table]} FROM ${table} WHERE environment_id = ?)",
+   ].map((statement) => ({
+      delete: statement,
+      why: "runs on the transaction that writes or deletes the row owning the secret",
+   })),
+   {
+      // At open: the syncs of an environment the release before deleted alone.
+      delete:
+         "storage/secrets.ts :: DELETE FROM syncs WHERE environment_id NOT IN (SELECT id FROM environments)",
+      why: "a single idempotent statement at open that removes the syncs of an environment a rollback deleted",
+   },
+   {
+      // At open: one statement, idempotent, removing what a rollback's
+      // deletes left; a crash before it runs leaves the next open to do it.
+      delete:
+         "storage/secrets.ts :: DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || ${ROW_ID_SQL[table]} FROM ${table})",
+      why: "a single idempotent statement at open that removes the secrets of rows a rollback deleted",
    },
 ];
 

@@ -41,7 +41,7 @@ const SERVER_DIR = path.resolve(
    path.dirname(fileURLToPath(import.meta.url)),
    "../..",
 );
-const SERVER_ENTRY = path.join(SERVER_DIR, "src", "server.ts");
+const SERVER_ENTRY = path.join(SERVER_DIR, "src", "boot", "server.ts");
 
 /** Every port {@link getFreePort} has handed out in this process. */
 const handedOut = new Set<number>();
@@ -248,7 +248,7 @@ interface SpawnServerOptions {
 }
 
 /**
- * `bun src/server.ts` as a real process on free ports (unless given), REST
+ * `bun src/boot/server.ts` as a real process on free ports (unless given), REST
  * bound to loopback, with an empty server root unless `serverRoot` is given.
  * `config` (as JSON) or `configText` (verbatim) is written to the root's
  * `publisher.config.json`. `env` is merged over this process's; a key set to

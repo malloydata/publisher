@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"arg_bound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "gpqa.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"gpqa_arg\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "arg_bound"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -44,7 +33,6 @@
         "persist": {
           "name": "gpqa_arg"
         },
-        "persistSynonym": true,
         "sourceID": "arg_bound@<hammer>/gpqa/gpqa.malloy",
         "sourceName": "arg_bound",
         "storedColumns": [

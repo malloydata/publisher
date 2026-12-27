@@ -41,7 +41,7 @@ describe("a database manifest entry named after a source that left the plan", ()
    });
    afterEach(() => restore());
 
-   /** `#@ persist` sources at ADDRESS, in this build order. */
+   /** `#(materialize)` sources at ADDRESS, in this build order. */
    const compiled = (...names: string[]) =>
       compiledWith(
          Object.fromEntries(

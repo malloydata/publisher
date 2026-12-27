@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { EnvironmentStore } from "../../service/environment_store";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
 import { registerListPackagesTool } from "./list_packages_tool";
 import type { PackageUrlScope } from "../package_scope";
 
@@ -32,23 +32,46 @@ function listPackages(
    return handler!();
 }
 
+const record = (entry: Record<string, unknown>, neverPublished = false) => ({
+   entry,
+   neverPublished,
+});
+
+const SUCCEEDED = {
+   result: "succeeded",
+   finishedAt: "2026-12-22T00:00:00.000Z",
+};
+const UNREAD = {
+   code: "compile-read-failed",
+   message: "fixed words",
+   finishedAt: "2026-12-22T00:00:00.000Z",
+};
+const FAILED = {
+   result: "failed",
+   finishedAt: "2026-12-22T00:00:00.000Z",
+   error: { message: "bad manifest" },
+};
+
 const parse = (r: Result) => JSON.parse(r.content[0]!.resource!.text);
 
 describe("list_packages", () => {
-   it("lists packages with their health, and an environment whose listing failed", async () => {
+   it("lists packages with their last compile, and an environment whose listing failed", async () => {
       const store = {
          listEnvironments: async () => [{ name: "ok" }, { name: "down" }],
          getEnvironment: async (name: string) => {
             if (name === "down") throw new Error("bucket unreachable");
             return {
-               getStaleCompileErrors: () =>
-                  new Map([["stale", { message: "parse error" }]]),
-               listPackages: async () => [
-                  { name: "sales", description: "orders" },
-                  { name: "stale" },
-                  { name: "Analytics" },
+               packageRecords: async () => [
+                  record({
+                     name: "sales",
+                     description: "orders",
+                     lastCompile: SUCCEEDED,
+                     // Listed over REST, and not shown to an agent.
+                     location: "/srv/models/sales",
+                  }),
+                  record({ name: "Analytics", lastReadFailure: UNREAD }),
+                  record({ name: "broken", lastCompile: FAILED }, true),
                ],
-               getFailedPackages: () => new Map([["broken", "bad manifest"]]),
             };
          },
       };
@@ -57,18 +80,20 @@ describe("list_packages", () => {
       expect(result.content[0]!.resource!.uri).toBe(
          "malloy://environment/home#list-environments",
       );
-      // Alphabetical, ignoring case, as get_context lists: a failed package
-      // among the rest, not after them.
+      // Alphabetical, ignoring case, as get_context lists.
       expect(parse(result)).toEqual({
          environments: [
             { name: "down", error: "bucket unreachable", packages: [] },
             {
                name: "ok",
                packages: [
-                  { name: "Analytics" },
-                  { name: "broken", error: "bad manifest" },
-                  { name: "sales", description: "orders" },
-                  { name: "stale", error: "parse error", stale: true },
+                  { name: "Analytics", lastReadFailure: UNREAD },
+                  { name: "broken", lastCompile: FAILED },
+                  {
+                     name: "sales",
+                     description: "orders",
+                     lastCompile: SUCCEEDED,
+                  },
                ],
             },
          ],
@@ -96,9 +121,11 @@ describe("list_packages", () => {
          getEnvironment: async (name: string) => {
             if (name === "down") throw new Error("bucket unreachable");
             return {
-               getStaleCompileErrors: () => new Map(),
-               listPackages: async () => [{ name: "sales" }, { name: "other" }],
-               getFailedPackages: () => new Map([["broken", "bad manifest"]]),
+               packageRecords: async () => [
+                  record({ name: "sales" }),
+                  record({ name: "other" }),
+                  record({ name: "broken", lastCompile: FAILED }, true),
+               ],
             };
          },
          getStatus: async () => ({
@@ -119,55 +146,61 @@ describe("list_packages", () => {
          });
       });
 
-      it("lists a package that failed to load rather than answering not found", async () => {
+      it("lists a package that never published rather than answering not found", async () => {
          const result = await listPackages(store, {
             environment: "ok",
             package: "broken",
          });
          expect(result.isError).toBe(false);
          expect(parse(result).environments[0].packages).toEqual([
-            { name: "broken", error: "bad manifest" },
+            { name: "broken", lastCompile: FAILED },
          ]);
       });
 
-      it("answers not found for a package the environment does not list", async () => {
-         for (const scope of [
-            { environment: "ok", package: "nope" },
-            { environment: "elsewhere", package: "sales" },
-         ]) {
+      it("answers PACKAGE_NOT_FOUND for a package the environment does not list, and ENVIRONMENT_NOT_FOUND for an environment not served", async () => {
+         for (const [scope, error, reason] of [
+            [
+               { environment: "ok", package: "nope" },
+               "Resource not found: package 'nope' in environment 'ok'",
+               "PACKAGE_NOT_FOUND",
+            ],
+            [
+               { environment: "elsewhere", package: "sales" },
+               "Resource not found: environment 'elsewhere'",
+               "ENVIRONMENT_NOT_FOUND",
+            ],
+         ] as const) {
             const result = await listPackages(store, scope);
             expect(result.isError).toBe(true);
-            expect(parse(result).error).toBe(
-               `Resource not found: package '${scope.package}' in environment '${scope.environment}'`,
-            );
+            expect(parse(result).error).toBe(error);
+            expect(parse(result).reason).toBe(reason);
          }
       });
 
-      it("lists the package on its first load as loading, not as an empty environment", async () => {
-         const loadingStore = {
-            ...store,
-            getEnvironment: async () => ({
-               getStaleCompileErrors: () => new Map(),
-               listPackages: async ({ includeLoading = false } = {}) =>
-                  includeLoading
-                     ? [
-                          {
-                             name: "sales",
-                             status: { loading: true, serving: false },
-                          },
-                       ]
-                     : [],
-               getFailedPackages: () => new Map(),
-            }),
-         };
-         const result = await listPackages(loadingStore, {
-            environment: "ok",
-            package: "sales",
-         });
+      it("answers an empty environment, not not-found, for a package get_status knows and no list has yet", async () => {
+         const result = await listPackages(
+            {
+               ...store,
+               getStatus: async () => ({
+                  initialized: true,
+                  environments: [
+                     {
+                        name: "ok",
+                        packages: [
+                           {
+                              name: "fresh",
+                              status: { loading: true, serving: false },
+                           },
+                        ],
+                     },
+                  ],
+               }),
+            },
+            { environment: "ok", package: "fresh" },
+         );
+         expect(result.isError).toBe(false);
          expect(parse(result)).toEqual({
-            environments: [
-               { name: "ok", packages: [{ name: "sales", loading: true }] },
-            ],
+            environments: [{ name: "ok", packages: [] }],
          });
       });
 

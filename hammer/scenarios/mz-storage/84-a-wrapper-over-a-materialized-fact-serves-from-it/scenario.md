@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A public wrapper over a materialized private fact serves from the fact's table
 
-The private-fact / public-wrapper idiom: `#@ persist` sits on `_orders_fact`, and
+The private-fact / public-wrapper idiom: `#(materialize)` sits on `_orders_fact`, and
 queries name wrappers whose query reads it — `orders is _orders_fact -> { select:
 * }`. Malloy gives such a wrapper no identity of its own: it does not extend the
 fact, it is not persistent, and it has no binding. It is served all the same,
@@ -54,7 +54,7 @@ given:
 source: raw is orders_pg.sql('SELECT order_id, org_id, region_id, amount FROM public.wmf_orders')
 source: regions is orders_pg.sql('SELECT region_id, region FROM public.wmf_regions')
 
-#@ persist name="wmf_orders_fact"
+#(materialize) name="wmf_orders_fact"
 source: _orders_fact is raw -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: fr is regions on region_id = fr.region_id

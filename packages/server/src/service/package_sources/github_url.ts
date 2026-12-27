@@ -2,6 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 /**
+ * The one host rule for a GitHub location, which every reader of one applies:
+ * `git@github.com:` in any case, or an https URL whose parsed host is
+ * github.com or www.github.com (any case, one trailing dot) at port 443 or none.
+ * Userinfo is reported, not judged: a location that names a user is a signed download,
+ * which an archive is read as.
+ */
+export function gitHubHost(
+   location: string,
+): { userinfo: boolean } | undefined {
+   if (/^git@github\.com:/i.test(location)) return { userinfo: false };
+   try {
+      const url = new URL(location.replace(/[\t\n\r]/g, ""));
+      if (
+         url.protocol === "https:" &&
+         /^(?:www\.)?github\.com$/.test(url.hostname.replace(/\.$/, "")) &&
+         url.port === ""
+      ) {
+         return { userinfo: url.username !== "" || url.password !== "" };
+      }
+   } catch {
+      // Not a URL: not GitHub's.
+   }
+   return undefined;
+}
+
+/**
  * The last `/segment` of the run of non-empty path segments at the start of
  * `afterRepo`, or undefined (the capture semantics of a `(\/[^/]+)*` group).
  */
@@ -27,12 +53,15 @@ function lastGitHubPathSegment(afterRepo: string): string | undefined {
 export function parseGitHubUrl(
    githubUrl: string,
 ): { owner: string; repoName: string; packagePath?: string } | null {
-   // HTTPS: https://github.com/owner/repo/tree/branch/subdir; unanchored.
-   const httpsMatch = /github\.com\/([^/]+)\/([^/]+)/.exec(githubUrl);
-   if (httpsMatch) {
-      const afterRepo = githubUrl.slice(
-         httpsMatch.index + httpsMatch[0].length,
+   // Only a GitHub location, by the one host rule: nothing else is cloned as GitHub's.
+   if (!gitHubHost(githubUrl)) return null;
+   // HTTPS: https://github.com/owner/repo/tree/branch/subdir, as redacted (no userinfo).
+   const httpsMatch =
+      /^https:\/\/(?:www\.)?github\.com\.?(?::443)?\/([^/]+)\/([^/]+)/i.exec(
+         githubUrl,
       );
+   if (httpsMatch) {
+      const afterRepo = githubUrl.slice(httpsMatch[0].length);
       return {
          owner: httpsMatch[1],
          repoName: httpsMatch[2],
@@ -40,12 +69,11 @@ export function parseGitHubUrl(
       };
    }
 
-   // SSH: git@github.com:owner/repo(.git)?(/subdir)*, unanchored at the start
-   // but $-anchored: a trailing slash or empty segment fails the parse.
+   // SSH: git@github.com:owner/repo(.git)?(/subdir)*, $-anchored: a trailing
+   // slash or empty segment fails the parse.
    const SSH_PREFIX = "git@github.com:";
-   const sshAt = githubUrl.indexOf(SSH_PREFIX);
-   if (sshAt !== -1) {
-      const rest = githubUrl.slice(sshAt + SSH_PREFIX.length);
+   if (githubUrl.slice(0, SSH_PREFIX.length).toLowerCase() === SSH_PREFIX) {
+      const rest = githubUrl.slice(SSH_PREFIX.length);
       const firstSlash = rest.indexOf("/");
       if (firstSlash > 0) {
          const owner = rest.slice(0, firstSlash);
@@ -86,8 +114,9 @@ export function parseGitHubUrl(
  * branch or tag with a `/` in its name is not addressable this way.
  */
 export function gitHubTreeRef(location: string): string | undefined {
-   const match = /^https:\/\/github\.com\/[^/]+\/[^/]+\/tree\/([^/]+)/.exec(
-      location,
-   );
+   const match =
+      /^https:\/\/(?:www\.)?github\.com\.?(?::443)?\/[^/]+\/[^/]+\/tree\/([^/]+)/i.exec(
+         location,
+      );
    return match ? match[1] : undefined;
 }

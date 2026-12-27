@@ -1,0 +1,38 @@
+[
+  {
+    "databaseId": 1,
+    "workflowName": "Build",
+    "status": "completed",
+    "conclusion": "failure",
+    "url": "https://example.test/run/1",
+    "createdAt": "2026-12-20T10:00:00Z",
+    "event": "push"
+  },
+  {
+    "databaseId": 2,
+    "workflowName": "Build",
+    "status": "completed",
+    "conclusion": "success",
+    "url": "https://example.test/run/2",
+    "createdAt": "2026-12-20T11:00:00Z",
+    "event": "push"
+  },
+  {
+    "databaseId": 3,
+    "workflowName": "Security scan",
+    "status": "completed",
+    "conclusion": "success",
+    "url": "https://example.test/run/3",
+    "createdAt": "2026-12-20T11:00:00Z",
+    "event": "push"
+  },
+  {
+    "databaseId": 4,
+    "workflowName": "Release gates",
+    "event": "workflow_dispatch",
+    "status": "completed",
+    "conclusion": "success",
+    "url": "https://example.test/run/4",
+    "createdAt": "2026-12-20T12:00:00Z"
+  }
+]

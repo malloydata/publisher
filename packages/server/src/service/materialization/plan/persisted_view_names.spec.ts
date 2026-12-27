@@ -8,6 +8,10 @@
  * `v__by`, view `id`.
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -86,7 +90,7 @@ async function collect(text: string): Promise<BuildPlanParts> {
             importBaseURL: base,
          }),
       });
-      return parts;
+      return await withStoredAddress(parts, dir);
    } finally {
       restore();
    }
@@ -99,6 +103,7 @@ function plan(
 ) {
    return derivePackagePlan(
       finishBuildPlan(parts, {
+         ...storedAddressFor(parts),
          connectionDigests: { duckdb: "digest" },
          connections: new Map(),
          versionScoped: false,

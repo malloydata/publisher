@@ -6,7 +6,7 @@
  * mechanism, through the real package path (load, plan, build, bind,
  * query). One rule everywhere: a source with ANY unbound parameter is never
  * stored, whether or not its rows read it. It is refused `free_parameter`
- * (`#@ persist`, `#(materialize)`, a rollup of it) and every invocation is
+ * (`#(materialize)`, `#(materialize)`, a rollup of it) and every invocation is
  * answered live. A
  * source whose parameters are all bound (`s(x is 1)`, or an extension or
  * query over such an invocation) is an ordinary source: built and served,
@@ -32,18 +32,18 @@ source: reads_x(x::number) is orders_raw extend { where: amount > x }
 
 // #@ persist: a query-shaped source cannot read its parameter in its query;
 // one its own field reads; and a bound invocation.
-#@ persist
+#(materialize)
 source: pc(x::number) is by_status -> { select: status, region, n }
 
-#@ persist
+#(materialize)
 source: ps(x::number) is by_status -> { group_by: status, region; aggregate: n is n.sum() } extend {
   dimension: over is n > x
 }
 
-#@ persist
+#(materialize)
 source: pc_bound is reads_x(x is 50) -> { group_by: status; aggregate: n is count() }
 
-#@ persist
+#(materialize)
 source: ps_bound is reads_x(x is 50) -> { group_by: region; aggregate: n is count() }
 
 // #(materialize): unread, read, and a query source over a bound invocation.

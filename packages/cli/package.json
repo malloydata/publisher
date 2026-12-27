@@ -24,7 +24,7 @@
     "access": "public"
   },
   "scripts": {
-    "generate-api-types": "bunx openapi-generator-cli generate -i ../../api-doc.yaml -g typescript-axios -o src/api/generated --additional-properties=supportsES6=true,withSeparateModelsAndApi=true,apiPackage=api,modelPackage=models,stringEnums=true",
+    "generate-api-types": "bun ../../scripts/generate-api-client.mjs --expect src/api/generated/index.ts -- bunx openapi-generator-cli generate -i ../../api-doc.yaml -g typescript-axios -o src/api/generated --additional-properties=supportsES6=true,withSeparateModelsAndApi=true,apiPackage=api,modelPackage=models,stringEnums=true",
     "prebuild": "bun run generate-api-types",
     "build": "bun build src/index.ts --outdir dist --target node --format esm && chmod +x dist/index.js",
     "prepublishOnly": "node -e \"require('fs').accessSync('dist/index.js')\" || (echo 'dist/index.js is missing: run bun run build before npm publish' >&2; exit 1)",

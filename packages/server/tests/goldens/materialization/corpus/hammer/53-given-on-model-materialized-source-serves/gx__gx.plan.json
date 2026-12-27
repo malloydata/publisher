@@ -79,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/gx/gx.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "gx_daily"
         },
@@ -107,7 +108,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "19c121a556e1748bc01bb5f79e5378b4b843486fce7a0a05a6f962f539a6b036",
+        "sourceEntityId": "ccc75566dae5f43f31eeb51257c7c3f49003b572117cafefd1711e2a74dc991a",
         "sourceID": "daily@<hammer>/gx/gx.malloy",
         "sql": "sha256:336e426bcf58ade1"
       }

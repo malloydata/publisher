@@ -8,8 +8,13 @@
 // The target: packages/server `dependencies` equal this list, the packages the
 // bundle inlines becoming devDependencies. Once that holds, the image's prune
 // shrinks to NOT_SHIPPED plus the libc filter.
+//
+// `@malloydata/db-duckdb` is bundled on purpose: it pins an older DuckDB
+// (@duckdb/node-api 1.5.5), and the root package.json's resolutions and patch,
+// which correct that here, do not reach an npm install. Bundled, it carries
+// the patch and loads the one DuckDB below. It can be external again once
+// Malloy releases it on DuckDB 2.0 (malloydata/malloy#3316).
 export const EXTERNALS: readonly string[] = [
-   "@malloydata/db-duckdb",
    // The DuckDB engine binding (used by the storage layer). Externalized,
    // not bundled, because its loader require()s platform-specific native
    // .node files for every OS via a runtime switch; the bundler can't
@@ -40,7 +45,7 @@ export const EXTERNALS: readonly string[] = [
    "@malloydata/db-databricks",
    // The driver db-databricks installs, which nobody declares: an extract's
    // build reads a Databricks origin on a session of its own through it
-   // (src/service/extracts/databricks_build_session.ts). Declaring it would
+   // (src/service/materialization/run/databricks_build_session.ts). Declaring it would
    // re-hoist apache-arrow across the lockfile.
    "@databricks/sql",
    "@google-cloud/storage",

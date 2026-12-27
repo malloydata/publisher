@@ -5,8 +5,8 @@
 -- ==== source database_ext
 -- sourceID: database_ext@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: bfd63fc0b64f3eb8051d97c6733d8cfd5603c84a195da169efa44f21f9f990a1
--- compiler key: bfd63fc0b64f3eb8051d97c6733d8cfd5603c84a195da169efa44f21f9f990a1 (the sourceEntityId)
+-- sourceEntityId: 258a01d2676f105e59dbb1ee815e093cdaa8a8fcf5be5e9a11d7d96858399dff
+-- compiler key: bfd63fc0b64f3eb8051d97c6733d8cfd5603c84a195da169efa44f21f9f990a1
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -32,8 +32,8 @@ WHERE base."status"='shipped'
 -- ==== source stored
 -- sourceID: stored@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 4c8462933bea4ad5a18f5d69a16f80e4a82f7387ef86f18ce8632d17f3c62de7
--- compiler key: 4c8462933bea4ad5a18f5d69a16f80e4a82f7387ef86f18ce8632d17f3c62de7 (the sourceEntityId)
+-- sourceEntityId: dd31b7c1ce4d7d1e70212cb8963c46a375d3cae21a8d9b3a151104c3dc43b4bc
+-- compiler key: 4c8462933bea4ad5a18f5d69a16f80e4a82f7387ef86f18ce8632d17f3c62de7
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -60,8 +60,8 @@ FROM (
 -- sourceID: by_given@<pkg>/m.malloy
 -- connection: duckdb
 -- reads: stored@<pkg>/m.malloy
--- sourceEntityId: 89346a5441a6acebb9ed864a77a0577a19037eaf9209176e639247880b52728a
--- compiler key: 89346a5441a6acebb9ed864a77a0577a19037eaf9209176e639247880b52728a (the sourceEntityId)
+-- sourceEntityId: d76dc53bb8a1c93af114dc063713b4c18edd00974101d3b6c61cb58f2990c4e7
+-- compiler key: 89346a5441a6acebb9ed864a77a0577a19037eaf9209176e639247880b52728a
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -117,8 +117,8 @@ WHERE true
 -- sourceID: east@<pkg>/m.malloy
 -- connection: duckdb
 -- reads: stored@<pkg>/m.malloy
--- sourceEntityId: 00d0e92abe259082227975f4087359ecee8908192038e4bd8b47020dd75a8d13
--- compiler key: 00d0e92abe259082227975f4087359ecee8908192038e4bd8b47020dd75a8d13 (the sourceEntityId)
+-- sourceEntityId: 2b28092887ad9d8ca4141535da5ae95b1edd48d2ac1662f0f0c9c915015b8345
+-- compiler key: 00d0e92abe259082227975f4087359ecee8908192038e4bd8b47020dd75a8d13
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -174,8 +174,8 @@ WHERE base."region"='east'
 -- sourceID: renamed@<pkg>/m.malloy
 -- connection: duckdb
 -- reads: stored@<pkg>/m.malloy
--- sourceEntityId: d5200d694f4551cc166e0f821e6651d42d736db4be01c931f45b8a3fbb918bda
--- compiler key: d5200d694f4551cc166e0f821e6651d42d736db4be01c931f45b8a3fbb918bda (the sourceEntityId)
+-- sourceEntityId: 4e17206b6ccd21b509cd2bcd374297299f2395cc4c5236abc6f8afdaf3f5c6a1
+-- compiler key: d5200d694f4551cc166e0f821e6651d42d736db4be01c931f45b8a3fbb918bda
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
@@ -229,8 +229,8 @@ FROM built.stored as base
 -- sourceID: east_big@<pkg>/m.malloy
 -- connection: duckdb
 -- reads: east@<pkg>/m.malloy
--- sourceEntityId: 42ab988725be5a10da59d4dfcfd9cf0eb6186ac3109d553bc8a362d8cd308dc5
--- compiler key: 42ab988725be5a10da59d4dfcfd9cf0eb6186ac3109d553bc8a362d8cd308dc5 (the sourceEntityId)
+-- sourceEntityId: 35de5ddeb41f8dc701411f71a4ceb91d3dc593a3cd9476e9102bdfa479e1d29e
+-- compiler key: 42ab988725be5a10da59d4dfcfd9cf0eb6186ac3109d553bc8a362d8cd308dc5
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

@@ -28,6 +28,7 @@ import argparse  # noqa: E402
 from agent_harness import (build_workspace, package_skill_dirs,  # noqa: E402
                            package_skills_sha)
 import run_baseline as rb  # noqa: E402
+from boxes import measure_answer as ma  # noqa: E402
 
 
 def write_skill(root: pathlib.Path, name: str, body: str = "body") -> None:
@@ -350,8 +351,8 @@ class ResolveArm(unittest.TestCase):
         a = self.args("tool")
         rb.resolve_package_skills(a)
         self.assertEqual(a.package_skills, "off")
-        self.assertNotIn(rb.TOOL_ARM_TOOLS[0], rb.answer_tools(a))
-        self.assertIn(rb.TOOL_ARM_TOOLS[0], rb.answer_denied(a))
+        self.assertNotIn(ma.TOOL_ARM_TOOLS[0], ma.answer_tools(a))
+        self.assertIn(ma.TOOL_ARM_TOOLS[0], ma.answer_denied(a))
 
     def test_install_with_no_answerer_skills_is_fatal(self):
         self.serve(["house"])

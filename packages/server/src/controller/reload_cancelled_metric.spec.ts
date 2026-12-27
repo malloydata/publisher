@@ -11,12 +11,12 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { PackageLoadTimeoutError } from "../errors";
-import { Environment } from "../service/environment";
-import { Package } from "../service/package";
+import { Environment } from "../service/environment/environment";
+import { Package } from "../service/package/package";
 import {
    packageLoadSignal,
    withPackageLoadDeadline,
-} from "../service/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { installSettings } from "../test_helpers/settings_env";
 import {
@@ -48,8 +48,6 @@ describe("the reload metric", () => {
       controller = new PackageController(
          {
             getEnvironment: async () => env,
-            // A publish that was not cancelled gets as far as recording it.
-            addPackageToDatabase: async () => undefined,
          } as unknown as ConstructorParameters<typeof PackageController>[0],
          {} as ConstructorParameters<typeof PackageController>[1],
       );

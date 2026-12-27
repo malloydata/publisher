@@ -15,15 +15,13 @@ import fs from "fs/promises";
 import path from "path";
 import { Client } from "pg";
 import { components } from "../../../src/api";
-import {
-   createEnvironmentConnections,
-   testConnectionConfig,
-} from "../../../src/service/connection";
+import { testConnectionConfig } from "../../../src/service/connections/connection";
+import { createEnvironmentConnections } from "../../../src/test_helpers/environment_connections";
 import {
    getSchemasForConnection,
    listTablesForSchema,
-} from "../../../src/service/db_utils";
-import { runInternalSQL } from "../../../src/service/duckdb_lockdown";
+} from "../../../src/service/connections/db_utils";
+import { runInternalSQL } from "../../../src/service/duckdb/duckdb_lockdown";
 import {
    startClosingListener,
    type ClosingListener,

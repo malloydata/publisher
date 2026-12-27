@@ -3,7 +3,7 @@
 
 /**
  * The conformance fixture (ms2data/service#7098): synthetic packages shaped
- * like real ones, each served two ways (v1 `#@ persist` and `#(materialize)`,
+ * like real ones, each served two ways (v1 `#(materialize)` and `#(materialize)`,
  * each table built in the origin warehouse), under the v1 cutover
  * (`cutover`: tables are read by the served copy, the rollup and view legs,
  * or not at all), through the real package path

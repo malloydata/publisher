@@ -7,12 +7,12 @@ import {
    CAPABILITIES,
    capabilitiesOf,
    dialectsWith,
-   type Capabilities,
    type DialectName,
+   type DialectRow,
 } from "./dialect";
 
-/** Every capability but the leaf budget, which is a number. */
-type Flag = Exclude<keyof Capabilities, "leafBudget">;
+/** Every capability and fact but the leaf budget, which is a number. */
+type Flag = Exclude<keyof DialectRow, "leafBudget">;
 
 /**
  * Which dialects have each capability, as decided. A change here changes what
@@ -105,6 +105,17 @@ const DECIDED: Record<Flag, DialectName[]> = {
    binary64Types: ["duckdb", "postgres", "snowflake"],
    // Where a `name=`'s container is read (F-03); elsewhere it is not.
    containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
+   caseSensitiveCollationNames: ["postgres"],
+   // Its connector creates no table: a database `#(materialize)` is refused.
+   readOnly: ["sqlserver"],
+   // Its connector tags a statement beside its text, so a build's run tag
+   // (`publisher_run`) rides with query metadata off.
+   nativeQueryTag: ["snowflake", "standardsql"],
+   orphanStatements: ["duckdb", "postgres", "snowflake", "standardsql"],
+   stampsWithCreate: ["postgres"],
+   // Fenced in place only where the epoch commits with the write (fence.ts).
+   inPlaceFence: ["duckdb", "postgres"],
+   displayName: ["standardsql"],
 };
 
 /** Each dialect's leaf budget, as decided (`domain/table_name.ts`). */

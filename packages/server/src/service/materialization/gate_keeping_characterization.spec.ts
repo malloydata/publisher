@@ -11,7 +11,7 @@
  * leave every row as it is. Rows changed since, by maintainer decision:
  * database `#(materialize)` keeps its own row-level gate under G3 with the
  * gated-sources switch off, as v1 database does. An entry point that only extends a
- * `#@ persist` source (`secure_persist_*`) has no table of its own: it reads
+ * `#(materialize)` source (`secure_persist_*`) has no table of its own: it reads
  * its base's, so it has no row here. A wrong row lets a
  * leg past a veto; `govern()`'s re-proof stays behind every row, and is
  * tested by the routed gate suites.
@@ -34,13 +34,13 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../package_load/package_load_pool";
+} from "../package/load/package_load_pool";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writeTempPackage } from "../../test_helpers/temp_package";
-import { Package } from "../package";
-import { variantsOf } from "../query_serving";
+import { Package } from "../package/package";
+import { variantsOf } from "../query/query_serving";
 import { type LegContext, makeLegs } from "./serve/leg";
-import { routeQuery } from "../query_router";
+import { routeQuery } from "../query/query_router";
 import { makeSnapshot, pin } from "./domain/binding";
 import { parseContract } from "./domain/column_contract";
 import { contractFor } from "../../test_helpers/contract_fixture";

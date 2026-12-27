@@ -3,7 +3,7 @@
 
 import type { components } from "../../api";
 import { compareText } from "../../compare_text";
-import { indexPolicyOf } from "../index_note";
+import { indexPolicyOf } from "../core/annotations/index_note";
 import type {
    Entity,
    Given,
@@ -154,7 +154,6 @@ function toApiSources(result: ModelCompileResult): ApiSourceEntities[] {
             modelPath: row.modelFilePath,
             name: row.sourceName,
             joinOnly: true,
-            agentHidden: false,
             queryable: true,
          };
          bySource.set(key, entry);
@@ -213,7 +212,6 @@ function toApiSources(result: ModelCompileResult): ApiSourceEntities[] {
             modelPath: result.modelFilePath,
             name: info.name,
             joinOnly: false,
-            agentHidden: false,
             queryable: true,
          });
       }

@@ -47,6 +47,7 @@
     "refusedSources": {},
     "sources": {
       "ov__by_region__view@<pkg>/m.malloy.persist-view.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ov_by_region"
         },
@@ -70,7 +71,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "35c99c4e12ad2cdcfa61ed24112545dcfd2904216c718bf57a90cee803f16533",
+        "sourceEntityId": "c56e5df3ab014d1dc643fff25cd8d657363fbd93bd0e5f19a0c7be095f1fa54a",
         "sourceID": "ov__by_region__view@<pkg>/m.malloy.persist-view.malloy",
         "sql": "sha256:e06d2b33e94f9d2f"
       }

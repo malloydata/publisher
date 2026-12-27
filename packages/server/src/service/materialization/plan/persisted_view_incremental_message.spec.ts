@@ -14,10 +14,10 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../../package_load/package_load_pool";
+} from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { Environment } from "../../environment";
+import { Environment } from "../../environment/environment";
 
 let rootDir: string;
 let restore: () => void;

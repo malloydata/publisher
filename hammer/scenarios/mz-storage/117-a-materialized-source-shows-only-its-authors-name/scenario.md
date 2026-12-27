@@ -14,8 +14,9 @@ SPDX-License-Identifier: MIT
 in a companion file the package never shows. That name is internal: the build
 plan, a name-scoped run, the run's record and manifest, the package's warnings
 and a query's path report all name the author's source, `mzn_orders`. A run
-scoped by the author's name builds it; one scoped by the generated name selects
-nothing. The table is addressed exactly as the generated source's SQL says, so
+scoped by the author's name builds it; one scoped by the generated name is
+refused with a 400, as any name the package does not declare is (#2441), and
+builds nothing. The table is addressed exactly as the generated source's SQL says, so
 presenting it under the author's name moves no key.
 
 ## Data orders_pg.mzn_orders

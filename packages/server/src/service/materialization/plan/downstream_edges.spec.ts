@@ -18,7 +18,7 @@ source: raw is duckdb.sql("""
   select * from (values ('a', 1.5), ('b', 2.5)) as t(cat, amt)
 """)
 
-#@ persist name="de_a"
+#(materialize) name="de_a"
 source: a is raw -> { select: cat, amt }
 
 source: s is a extend {
@@ -70,7 +70,7 @@ describe("a downstream's dependsOn edges", () => {
       const { c } = await packages.plan({ "m.malloy": MODEL });
       const edges = edgesByName(c);
       // `s` only extends `a`: it has no table of its own, so the view reads
-      // `a`'s (E1). `a`'s `#@ persist` is `#(materialize)`'s synonym.
+      // `a`'s (E1). `a`'s `#(materialize)` is `#(materialize)`'s synonym.
       expect(edges["s__by_cat__view"]).toEqual(["a"]);
       expect(edges["q__query"]).toEqual(["a"]);
       expect(edges["sv__by_c2__view"]).toEqual(["plain"]);

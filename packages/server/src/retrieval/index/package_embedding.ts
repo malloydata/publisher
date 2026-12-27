@@ -6,8 +6,8 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
-import { Package } from "../../service/package";
+} from "../../service/server_root/environment_ports";
+import { Package } from "../../service/package/package";
 import {
    embeddingConfigured,
    embeddingCredential,

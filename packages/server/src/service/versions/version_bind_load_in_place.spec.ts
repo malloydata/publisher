@@ -25,9 +25,10 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
-import { packageLoadSignal } from "../package_load_deadline";
+import { packageLoadSignal } from "../sessions/package_load_deadline";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -71,6 +72,8 @@ let duringNextLoad: (() => Promise<void>) | undefined;
 let failNextBind: Error | undefined;
 /** Every copy the service said will never serve. */
 let discarded: Loaded[];
+/** What the host says a refused load stored and keeps. */
+let retainedOnRefusal: string | undefined;
 
 function host(): VersionHost<Loaded> {
    return {
@@ -95,6 +98,7 @@ function host(): VersionHost<Loaded> {
       releaseVersion: (_packageName, _versionId, loaded) => {
          loaded.released = true;
       },
+      retainedOnRefusal: () => retainedOnRefusal,
       discardUnservedCopy: (_packageName, _versionId, loaded) => {
          discarded.push(loaded);
       },
@@ -127,10 +131,13 @@ function host(): VersionHost<Loaded> {
       },
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => fn(),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      notePackageScope: () => {},
    };
 }
 
@@ -182,6 +189,7 @@ beforeEach(async () => {
    failNextLoad = false;
    failNextBind = undefined;
    discarded = [];
+   retainedOnRefusal = undefined;
    armServed();
 });
 
@@ -192,7 +200,8 @@ afterEach(async () => {
 describe("a bind that loads a copy in place of the one served", () => {
    it("reports the new copy served exactly once", async () => {
       const { svc, first } = await published();
-      await settled();
+      // The publish's own report.
+      await nextServed;
       servedReports = [];
       armServed();
       const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");
@@ -330,6 +339,23 @@ describe("a bind or a re-check whose load runs out of time", () => {
          svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
       );
       expect(copies).toHaveLength(2);
+   });
+
+   it("a cold version's load past its deadline: its 504 names the contract it stored", async () => {
+      const { svc } = await published();
+      svc.cache.evict(PKG, V);
+      // A load that stored its captured contract, then returned late.
+      duringNextLoad = () => new Promise((r) => setTimeout(r, 300));
+      retainedOnRefusal = `version ${V}'s input contract, captured by this load, was stored before the deadline passed, and stays`;
+      const failure = await svc.cache
+         .get(PKG, V)
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect((failure as Error).message).toContain(
+         `nothing else was committed, but ${retainedOnRefusal}.`,
+      );
+      expect(copies.at(-1)!.released).toBe(true);
+      expect(svc.cache.isLoaded(PKG, V)).toBe(false);
    });
 
    it("releases a copy whose load returned past its deadline", async () => {

@@ -8,12 +8,12 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A table-shaped `#@ persist` source builds, as `#(materialize)` does
+# A table-shaped `#(materialize)` source builds, as `#(materialize)` does
 
 Malloy's `getBuildTargets()` does not plan a filtered pass-through source
 (`X is <table> extend { where … }`). Before 0.25.0 Publisher failed the load
-for a `#@ persist` on one (`persist-not-materializable`) rather than serve it
-live silently. Since 0.25.0 `#@ persist` on a source is a synonym of
+for a `#(materialize)` on one (`persist-not-materializable`) rather than serve it
+live silently. Since 0.25.0 `#(materialize)` on a source is a synonym of
 `#(materialize)`, which stores a source as written, so the filtered
 pass-through is built and served from its table, and the code is removed.
 The "never a silent fallback" invariant holds: the source is built.
@@ -34,7 +34,7 @@ The "never a silent fallback" invariant holds: the source is built.
 
 source: orders is orders_pg.table('public.pd_orders')
 
-#@ persist name="pd_high_value"
+#(materialize) name="pd_high_value"
 source: high_value is orders extend {
   where: amount >= 100
 }

@@ -1,8 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { McpServices } from "../app_services";
+import {
+   McpServer,
+   ProtocolError,
+   ProtocolErrorCode,
+} from "@modelcontextprotocol/server";
+import type { McpServices } from "../routes/app_services";
 
 import { registerCompileTool } from "./tools/compile_tool";
 import { registerDocsSearchTool } from "./tools/docs_search_tool";
@@ -26,7 +30,7 @@ import {
    type PackageUrlScope,
 } from "./package_scope";
 import { InvalidArgumentError } from "../errors";
-import { accessIdentityOf } from "../service/access_record";
+import { accessIdentityOf } from "../service/governance/access_record";
 import type { QueryUseCase } from "../usecases/query";
 import { compareText } from "../compare_text";
 import {
@@ -35,7 +39,8 @@ import {
 } from "../service/skills/build_skills_bundle";
 import { BUNDLED_CATALOG } from "../service/skills/package_skills";
 import { SKILL_MD } from "../service/skills/skill_files";
-import { SERVER_VERSION } from "../version";
+import { MCP_SERVER_INFO } from "./server_info";
+import { attachPackageSkills } from "./skills_extension";
 
 /** A bundled skill as a prompt: its body, then where to read its other files, since the relative paths in the text cannot be followed over MCP. */
 function promptOf({ name, bodies }: BundledSkill) {
@@ -51,13 +56,6 @@ function promptOf({ name, bodies }: BundledSkill) {
 /** Parsed once at load: `initializeMcpServer` runs on every stateless MCP POST. */
 const BUNDLED_PROMPTS = BUNDLED_CATALOG.map(promptOf);
 
-const testServerInfo = {
-   name: "malloy-publisher-mcp-server",
-   version: SERVER_VERSION,
-   displayName: "Malloy Publisher MCP Server",
-   description: "Provides access to Malloy models and query execution via MCP.",
-};
-
 // Orientation sent in the initialize response (the on-the-wire AGENTS.md).
 // Workflow-focused, not a tool catalog (listTools covers that), so it does not
 // drift as tools change.
@@ -68,8 +66,8 @@ const testServerInfo = {
 // The two parts of the orientation that differ on a package URL: how
 // discovery starts, and the build-from-a-database paragraph, which names a
 // tool a package URL does not offer.
-const ALL_PACKAGES_DISCOVERY = `Start with get_context. Called with no arguments it lists the environments; with environment, that environment's packages; with scopes naming a package and no search_targets, that package's sources; with scopes naming a source, its fields. A level with one choice is entered, so a server with one package answers a no-argument call with its sources. To answer a question, send search_targets -- one per concept your question needs, each {target_type, search_text} -- with scopes naming exactly one environment and package: retrieval is indexed per package, so a search names one. A search that names none, when several packages are served, searches nothing and returns the packages, with a warning that starts "Search requires a package scope."; call again with one of them in scopes. Every listing is alphabetical, ignoring case. One call usually answers: the response is a sources array with the entities that matched nested inside each source, so there is no drill-down step. When a field you need is missing, a target is in unresolved_targets, or a warning says results were cut, call again with scopes[].source naming that source and one target per missing concept. Omit a target's search_text to enumerate that type instead of ranking it. list_packages also names every environment and package, and it is the only place a package that failed to load is visible rather than simply absent. Use the names it returns verbatim and do not guess. `;
-const PACKAGE_URL_DISCOVERY = `This connection is to a package URL, so it serves one package: every tool answers for it, and a call that names another package is refused. Called with no arguments, get_context lists that package's sources; with scopes naming a source, its fields. To answer a question, send search_targets -- one per concept your question needs, each {target_type, search_text}; scopes may be left out, since they default to this package. Every listing is alphabetical, ignoring case. One call usually answers: the response is a sources array with the entities that matched nested inside each source, so there is no drill-down step. When a field you need is missing, a target is in unresolved_targets, or a warning says results were cut, call again with scopes[].source naming that source and one target per missing concept. Omit a target's search_text to enumerate that type instead of ranking it. list_packages and get_status report only this package, and list_packages is the only place it shows as failed to load rather than simply absent. Use the names the tools return verbatim and do not guess. `;
+const ALL_PACKAGES_DISCOVERY = `Start with get_context. Called with no arguments it lists the environments; with environment, that environment's packages; with scopes naming a package and no search_targets, that package's sources; with scopes naming a source, its fields. A level with one choice is entered, so a server with one package answers a no-argument call with its sources. To answer a question, send search_targets -- one per concept your question needs, each {target_type, search_text} -- with scopes naming exactly one environment and package: retrieval is indexed per package, so a search names one. A search that names none, when several packages are served, searches nothing and returns the packages, with a warning that starts "Search requires a package scope."; call again with one of them in scopes. Every listing is alphabetical, ignoring case. One call usually answers: the response is a sources array with the entities that matched nested inside each source, so there is no drill-down step. When a field you need is missing, a target is in unresolved_targets, or a warning says results were cut, call again with scopes[].source naming that source and one target per missing concept. Omit a target's search_text to enumerate that type instead of ranking it. list_packages also names every environment and package, and says how each package's last compile ended, one that never published included. Use the names it returns verbatim and do not guess. `;
+const PACKAGE_URL_DISCOVERY = `This connection is to a package URL, so it serves one package: every tool answers for it, and a call that names another package is refused. Called with no arguments, get_context lists that package's sources; with scopes naming a source, its fields. To answer a question, send search_targets -- one per concept your question needs, each {target_type, search_text}; scopes may be left out, since they default to this package. Every listing is alphabetical, ignoring case. One call usually answers: the response is a sources array with the entities that matched nested inside each source, so there is no drill-down step. When a field you need is missing, a target is in unresolved_targets, or a warning says results were cut, call again with scopes[].source naming that source and one target per missing concept. Omit a target's search_text to enumerate that type instead of ranking it. list_packages and get_status report only this package: list_packages says how its last compile ended, and get_status what is loaded now. Use the names the tools return verbatim and do not guess. `;
 const BUILD_FROM_DATABASE = `To build a model from a database rather than from an existing package, start with search_database_schema: it lists the connections, their schemas, and their tables, and ranks those tables against a plain-English description of the data you want. Each table it returns carries the source line to start from. It returns metadata only, never a row value: with tableName, that one table's columns with their native types and collations, and its stats, never computed by counting rows.`;
 
 // The paragraphs both orientations share. Only the discovery paragraph and
@@ -124,10 +122,11 @@ export function initializeMcpServer(
       queryController,
       themeStore,
    } = services;
-   const mcpServer = new McpServer(testServerInfo, {
+   const mcpServer = new McpServer(MCP_SERVER_INFO, {
       instructions: scope ? PACKAGE_URL_MCP_INSTRUCTIONS : MCP_INSTRUCTIONS,
    });
    if (scope) {
+      attachPackageSkills(mcpServer, environmentStore, scope);
       holdToPackage(mcpServer, scope, {
          onRefusal: recordQueryRefusal(queryUseCase),
       });
@@ -155,6 +154,41 @@ export function initializeMcpServer(
       reportController,
       queryController,
       themeStore,
+   });
+   // SDK v2 omits the code from input validation errors returned as tool text.
+   mcpServer.server.use("tools/call", async (request, context, next) => {
+      const result = await next(request, context).catch((error: unknown) => {
+         // v1 reports a missing tool as an in-band error. Some clients call a
+         // cached tool after switching from /mcp to a package URL.
+         const name = request.params?.name;
+         if (
+            error instanceof ProtocolError &&
+            error.code === ProtocolErrorCode.InvalidParams &&
+            error.message === `Tool ${name} not found`
+         ) {
+            return {
+               isError: true,
+               content: [
+                  {
+                     type: "text",
+                     text: `MCP error ${error.code}: ${error.message}`,
+                  },
+               ],
+            };
+         }
+         throw error;
+      });
+      const content = result.content;
+      const message = Array.isArray(content) ? content[0] : undefined;
+      if (
+         result.isError === true &&
+         message?.type === "text" &&
+         typeof message.text === "string" &&
+         message.text.startsWith("Input validation error:")
+      ) {
+         message.text = `MCP error ${ProtocolErrorCode.InvalidParams}: ${message.text}`;
+      }
+      return result;
    });
 
    // Dual-channel: also expose each skill as an MCP prompt, so hosts that ingest

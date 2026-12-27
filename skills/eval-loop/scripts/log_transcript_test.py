@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import log_transcript as lt  # noqa: E402
 import run_baseline as rb  # noqa: E402
+from boxes import measure_answer as ma  # noqa: E402
 
 
 class AssistantText(unittest.TestCase):
@@ -129,7 +130,7 @@ class CallErrors(unittest.TestCase):
                 {"request_id": "r2", "timestamp": "0002",
                  "request_payload": {"query": "run: orders -> { aggregate: a; b }"},
                  "error": "compile error"}])
-            att = rb.derive_attempt(ev, {"qid": "q"}, a, tmp, None)
+            att = ma.derive_attempt(ev, {"qid": "q"}, a, tmp, None)
             self.assertEqual(att["final_query"],
                              "run: orders -> { aggregate: a, b }")
             self.assertEqual(att["final_query_source"], "last_ok")
@@ -176,7 +177,7 @@ class DerivesThroughTheRealParser(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def derive(self, events):
-        return rb.derive_attempt(events, {"qid": "q"}, self.a, self.tmp, None)
+        return ma.derive_attempt(events, {"qid": "q"}, self.a, self.tmp, None)
 
     def test_a_t1_session_yields_tool_calls_and_admits_no_answer(self):
         events = lt.build_transcript(
@@ -334,10 +335,10 @@ class RoundTrip(unittest.TestCase):
         return gc, ex
 
     def test_the_rebuilt_transcript_derives_the_same_tool_calls(self):
-        spawned = rb.derive_attempt(self.SPAWNED, {"qid": "q"}, self.a,
+        spawned = ma.derive_attempt(self.SPAWNED, {"qid": "q"}, self.a,
                                     self.tmp / "s", None)
         gc, ex = self.project(self.SPAWNED)
-        rebuilt = rb.derive_attempt(
+        rebuilt = ma.derive_attempt(
             lt.build_transcript(get_context=gc, execute=ex, tier="T1"),
             {"qid": "q"}, self.a, self.tmp / "r", None)
 
@@ -352,10 +353,10 @@ class RoundTrip(unittest.TestCase):
         # The honest part: what T1 loses is the prose and the contamination
         # check, and nothing else. If this ever starts failing on another
         # field, that field silently became unmeasurable on a logged run.
-        spawned = rb.derive_attempt(self.SPAWNED, {"qid": "q"}, self.a,
+        spawned = ma.derive_attempt(self.SPAWNED, {"qid": "q"}, self.a,
                                     self.tmp / "s", None)
         gc, ex = self.project(self.SPAWNED)
-        rebuilt = rb.derive_attempt(
+        rebuilt = ma.derive_attempt(
             lt.build_transcript(get_context=gc, execute=ex, tier="T1"),
             {"qid": "q"}, self.a, self.tmp / "r", None)
 

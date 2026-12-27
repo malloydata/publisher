@@ -3,14 +3,19 @@
 comparison rule, and a whole replay against a stub server."""
 import argparse
 import contextlib
+import datetime
+import gc
 import http.server
 import io
 import json
+import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -19,6 +24,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import query_replay as qr  # noqa: E402
+import reconcile_jobs  # noqa: E402
+from boxes.chain import rows_lists  # noqa: E402
+from boxes import decide_rules  # noqa: E402
+from boxes.decide_rules import MIN_DELTA_MS  # noqa: E402
 import publisher_rest  # noqa: E402
 import run_index as ri  # noqa: E402
 import export_run as ex  # noqa: E402
@@ -35,6 +44,28 @@ def answer_run(d: pathlib.Path, outcomes: dict, model_paths: dict | None = None)
         ev.append({"kind": "score", "qid": q, "verdict": verdict})
     (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
     return d
+
+
+def compare(old, new, band, min_delta_ms=MIN_DELTA_MS, moved=None, expected=None, touched=None, rewritten=None):
+    """Two replays' rows, query by query, through Measure, Score and Compare
+    (boxes/chain.rows_lists). `moved` names each source whose row count
+    moved, then and now; the rows carry each count. A row here may leave out
+    `served_from`, which a real one always holds."""
+    before, after = ({s: n[i] for s, n in (moved or {}).items()} for i in (0, 1))
+    old, new = ([{"served_from": [], **r} for r in rows] for rows in (old, new))
+    return rows_lists(old, new, band, min_delta_ms, before, after, expected, touched, rewritten)
+
+
+_NO_SQL = unittest.mock.patch.object(qr, "compiled_sql", return_value=(None, "no server in this test"))
+
+
+def setUpModule():
+    # No test here reaches a server for a query's SQL unless it says so.
+    _NO_SQL.start()
+
+
+def tearDownModule():
+    _NO_SQL.stop()
 
 
 def result(qid, median, sha="s1", **kw):
@@ -123,12 +154,80 @@ class Timing(unittest.TestCase):
         self.assertEqual((row["median_ms"], row["cached_median_ms"], row["query_cost_bytes"],
                           row["result_cache"]), (850, 250, 2_000_000_000, "repeats"))
 
+    def test_a_rewritten_query_with_no_rows_runs_what_its_caller_would_and_counts_both_times(self):
+        def server(rows_of):
+            return lambda url, env, pkg, model, query, *a, **k: {
+                "rows": rows_of[query.split(" + ")[0]], "error": None, "executionTimeMs": 40 if "new" in query else 900,
+                "servedFrom": None, "queryCostBytes": 5, "roundTripMs": 50, "path": {"servedBy": {"kind": "live"}}}
+        q = {"qid": "q", "query": "run: new -> x", "when_empty": "run: old -> x", "modelPath": "m"}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=server({"run: new -> x": [], "run: old -> x": [{"n": 8}]})):
+            row = qr.time_one(q, self.a(), None)
+        self.assertEqual((row["rows"], row["median_ms"], row["fell_back"], row["query"], row["sql_sha"]),
+                         ([{"n": 8}], 940, True, "run: new -> x", None))
+        self.assertIn("1 of 1 queries with a when_empty returned no rows, so their old text ran too: q",
+                      qr.fmt_fell_back([q], [row])[0])
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=server({"run: new -> x": [{"n": 8}]})):
+            row = qr.time_one(q, self.a(), None)
+        self.assertEqual((row["median_ms"], row.get("fell_back")), (40, None))
+        self.assertIn("NOT TESTED: a key the stored table lacks", qr.fmt_fell_back([q], [row])[0])
+
+    def test_a_fallback_keeps_both_queries_spread_jobs_and_bytes(self):
+        sent = []
+        def server(url, env, pkg, model, query, *a, **k):  # noqa: E306
+            sent.append(query)
+            new = "new" in query
+            return {"rows": [] if new else [{"n": 8}], "error": None, "servedFrom": None, "roundTripMs": 50,
+                    "executionTimeMs": [5, 10, 10, 1000][len(sent) - 1] if new else 900, "queryCostBytes": 7 if new else 5,
+                    "queryCorrelationId": f"c{len(sent)}", "path": {"servedBy": {"kind": "live"}}}
+        q = {"qid": "q", "query": "run: new -> x", "when_empty": "run: old -> x", "modelPath": "m"}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=server):
+            row = qr.time_one(q, self.a(), None)
+        self.assertEqual((row["min_ms"], row["median_ms"], row["max_ms"]), (910, 910, 1900))
+        self.assertEqual((row["correlation_ids"], row["cost_bytes_calls"], row["query_cost_bytes"]),
+                         (["c2", "c3", "c4", "c6", "c7", "c8"], [7, 7, 7, 5, 5, 5], 12))
+        jobs = [{"job_id": f"j{i}", "labels": [{"key": "query_id", "value": f"c{i}"}], "creation_time": "2026-12-01T00:00:00Z",
+                 "total_bytes_processed": 1, "total_bytes_billed": 1} for i in range(1, 9)]
+        got = reconcile_jobs.reconcile([row], jobs)
+        self.assertEqual((got["queries"][0]["reported_bytes"], got["queries"][0]["calls_matched"], got["unmatched_jobs"]),
+                         (36, 6, []))
+
+    def test_the_text_run_when_empty_has_its_own_cutoff_and_a_row_claims_none_it_lacks(self):
+        ts = "2026-12-03T10:00:00Z"
+        for fields, cut in ((["new=day", "old=ts"], True), (["new=day"], False), (["old=ts"], False)):
+            with self.subTest(fields):
+                sent = []
+                def server(url, env, pkg, model, query, *a, **k):  # noqa: E306
+                    sent.append(query)
+                    return {"rows": [] if "new" in query else [{"n": 8}], "error": None, "executionTimeMs": 9, "servedFrom": None,
+                            "queryCostBytes": 5, "roundTripMs": 50, "path": {"servedBy": {"kind": "live"}}}
+                qs = [{"qid": "q", "query": "run: new -> x", "when_empty": "run: old -> x", "modelPath": "m"}]
+                qr.apply_as_of(qs, ts, fields)
+                with unittest.mock.patch.object(qr, "timed_query", side_effect=server):
+                    row = qr.time_one(qs[0], self.a(), None)
+                self.assertEqual({"`ts` <= " in s for s in sent if "old" in s}, {"old=ts" in fields})
+                self.assertEqual((row.get("as_of"), row.get("as_of_not_applied")), (ts, None) if cut else (None, True))
+
     def test_a_query_the_cache_answered_every_time_is_marked_and_not_passed_off_as_timed(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([250, 240, 260, 250],
                                                                                    [0, 0, 0, 0])):
             row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
         self.assertEqual((row["median_ms"], row["result_cache"]), (250, "every call"))
         self.assertEqual(qr.summarize([row], None)["cached_every_call"], ["q"])
+
+    def test_a_row_keeps_a_hash_of_the_sql_its_query_compiles_to_or_why_not(self):
+        # The keep rule reads it (decide_rules.untouched): the same hash on
+        # both sides means the change cannot have touched the query.
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([90, 80, 85, 82], [1] * 4)), \
+                unittest.mock.patch.object(qr, "compiled_sql", return_value=("SELECT 1", None)) as cs:
+            row = qr.time_one({"qid": "q", "query": "run: t -> v", "modelPath": "m", "givens": {"g": 1}},
+                              self.a(), "2.0.0")
+        self.assertEqual(row["sql_sha"], __import__("hashlib").sha256(b"SELECT 1").hexdigest()[:16])
+        self.assertEqual(cs.call_args.args[3:5], ("m", "run: t -> v"))
+        self.assertEqual((cs.call_args.kwargs["givens"], cs.call_args.kwargs["version"]), ({"g": 1}, "2.0.0"))
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([90, 80, 85, 82], [1] * 4)), \
+                unittest.mock.patch.object(qr, "compiled_sql", return_value=(None, "HTTP 400: no")):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["sql_sha"], row["sql_said"]), (None, "HTTP 400: no"))
 
     def test_bytes_not_reported_are_never_read_as_zero(self):
         # Through a proxy to a host every queryCostBytes is null: not
@@ -145,6 +244,9 @@ class Timing(unittest.TestCase):
         other = {**row, "qid": "r", "query_cost_bytes": 10, "count": 3}
         s = qr.summarize([row, other], None)
         self.assertEqual((s["cost_bytes"], s["weighted_cost_bytes"], s["cost_bytes_unreported"]), (10, 30, 1))
+        # The goal's third number, which the report gives: runs over 1 s.
+        s = qr.summarize([row, {**other, "median_ms": 1500.0}], None)
+        self.assertEqual((s["slow_query_ms"], s["share_over_slow"]), (1000.0, 0.75))
 
     def test_a_query_that_reads_bytes_every_time_is_timed_as_before(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 400, 420, 410],
@@ -245,7 +347,7 @@ class Timing(unittest.TestCase):
 
     def test_an_older_server_falls_back_to_the_round_trip_and_says_so(self):
         trips = iter([1, 7, 9, 8])
-        calls = lambda *a, **k: {"rows": [], "error": None, "executionTimeMs": None,
+        calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": None,
                                  "servedFrom": None, "queryCostBytes": None,
                                  "roundTripMs": next(trips)}
         with unittest.mock.patch.object(qr, "timed_query", side_effect=calls):
@@ -398,7 +500,7 @@ class Simulated(PathReport):
     def test_a_comparison_does_not_call_a_simulated_table_faster(self):
         old = [result("a", 1000), result("b", 1000)]
         new = [{**result("a", 990), "table_time": False}, result("b", 200)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual(c["not_timed"], ["a"])
         self.assertEqual([e["qid"] for e in c["faster"]], ["b"])
         self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (1000, 200))
@@ -413,7 +515,7 @@ class Compare(unittest.TestCase):
                result("tiny", 2)]
         new = [result("fast", 200), result("slow", 200), result("same", 1100),
                result("tiny", 6)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual([e["qid"] for e in c["faster"]], ["fast"])
         self.assertEqual([e["qid"] for e in c["slower"]], ["slow"])
         # 10% is inside the band; 2 -> 6 ms is x3 but under the 10 ms floor.
@@ -425,23 +527,24 @@ class Compare(unittest.TestCase):
         old = [result("by-month", 2000), result("other", 500)]
         new = [{**result("by-month", 20), "query": "run: by_month_since_2010"},
                {**result("other", 500), "query": "run: t -> other"}]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
         self.assertEqual((c["rewritten"], c["query_changed"]), (["by-month"], ["other"]))
         self.assertEqual([e["qid"] for e in c["faster"]], ["by-month"])
         self.assertFalse(c["blocked"])
-        self.assertIn("compared across a rewrite", "\n".join(qr.fmt_compare(c, "x", "y")))
+        self.assertIn("returned the old text's rows for 1 of 1: by-month", "\n".join(qr.fmt_compare(c, "x", "y")))
         # The rewrite must return the old text's rows.
         new[0]["rows_sha"] = "s2"
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
         self.assertEqual((c["rows_changed"], c["blocked"]), (["by-month"], True))
+        self.assertIn("rows for 0 of 1. Not for by-month", "\n".join(qr.fmt_compare(c, "x", "y")))
         # Without the declaration a changed text is left out, as before.
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual(c["query_changed"], ["by-month", "other"])
 
     def test_a_result_the_default_row_limit_cut_off_cannot_show_rows_held(self):
         old = [result("big", 1000), result("ok", 100)]
         new = [{**result("big", 500), "rows_capped": 1000}, result("ok", 100)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual((c["rows_unverifiable"], c["rows_capped"], c["blocked"]), (["big"], ["big"], True))
         self.assertIn("default row limit cut these results off", "\n".join(qr.fmt_compare(c, "x", "y")))
 
@@ -454,10 +557,10 @@ class Compare(unittest.TestCase):
                {**result("tabled", 500), "source": "items", "rows_capped": 100000,
                 "served_by": {"kind": "rollup"}},
                result("ok", 100)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c["rows_capped"], c["rows_capped_untouched"], c["blocked"]),
                          (["mine", "tabled"], ["other"], True))
-        c = qr.compare(old[1:2] + old[3:], new[1:2] + new[3:], band=0.2, min_delta_ms=10, touched={"orders"})
+        c = compare(old[1:2] + old[3:], new[1:2] + new[3:], band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c.get("rows_capped"), c["rows_capped_untouched"], c["blocked"], c["compared"]),
                          (None, ["other"], False, 1))
         said = "\n".join(qr.fmt_compare(c, "x", "y"))
@@ -467,25 +570,38 @@ class Compare(unittest.TestCase):
     def test_a_rewritten_query_blocks_when_its_old_source_was_touched(self):
         old = [{**result("w1", 1000), "source": "orders", "rows_capped": 100000}]
         new = [{**result("w1", 500), "source": "daily", "rows_capped": 100000}]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        c = compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
         self.assertEqual((c.get("rows_capped"), c.get("rows_capped_untouched"), c["blocked"]), (["w1"], None, True))
+
+    def test_no_tally_leaves_the_speed_lines_out(self):
+        # A latency confirm prints the keep rule's tally, with each query's
+        # noise; run 2 printed the replay's own first, which disagreed with it.
+        c = compare([result("a", 1000), result("b", 100)], [result("a", 10), result("b", 100)],
+                    band=0.2, min_delta_ms=10)
+        self.assertIn("1 faster, 0 slower, 1 within the band", "\n".join(qr.fmt_compare(c, "x", "y")))
+        said = "\n".join(qr.fmt_compare(c, "x", "y", tally=False))
+        self.assertNotIn("faster", said)
+        self.assertIn("speed: y vs x", said)
 
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
         new = [result("a", 1270), result("b", 95), result("tiny", 6)]
-        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        c = compare(old, new, band=0.2, min_delta_ms=10)
         self.assertEqual((c["swing"], c["swing_qid"]), (0.27, "a"))
         self.assertNotIn("noise", "\n".join(qr.fmt_compare(c, "x", "y")))
         said = "\n".join(qr.fmt_compare({**c, "sameVersion": True}, "x", "y"))
-        self.assertIn("the largest move is 27% (a). Set [performance] latency_band at least "
-                      "that high; it is 20%", said)
+        # Run 1 printed "356% ... Set [performance] latency_band at least that
+        # high", and eval.toml refuses a band above 1.
+        self.assertIn("the largest move is 27% (a). A latency confirm counts each query's moves between "
+                      "replays of the unchanged model in its noise; no setting needs to cover it", said)
+        self.assertNotIn("latency_band", said)
 
     def test_changed_rows_and_new_errors_block_and_are_not_timed(self):
         old = [result("a", 100, "s1"), result("b", 100), result("c", 100, "s1", unstable_rows=True),
                result("d", 100)]
         new = [result("a", 10, "s2"), result("b", None, None, error="HTTP 500"),
                result("c", 100, "s9"), {**result("d", 10), "query": "run: t -> other"}]
-        c = qr.compare(old, new, band=0.2)
+        c = compare(old, new, band=0.2)
         self.assertEqual((c["rows_changed"], c["broke"], c["unstable"], c["query_changed"]),
                          (["a"], ["b"], ["c"], ["d"]))
         self.assertEqual(c["faster"], [])
@@ -501,7 +617,7 @@ class SameData(unittest.TestCase):
     def test_a_changed_answer_on_data_that_did_not_move_blocks(self):
         old = [result("a", 2000, "s1", source="orders")]
         new = [result("a", 100, "s2", source="orders")]
-        c = qr.compare(old, new, band=0.2, moved=qr.data_moved({"orders": 500}, {"orders": 500}))
+        c = compare(old, new, band=0.2, moved=qr.data_moved({"orders": 500}, {"orders": 500}))
         self.assertEqual((c["rows_changed"], c["data_moved"], c["blocked"]), (["a"], [], True))
 
     def test_other_rows_on_a_source_whose_data_moved_do_not_block_and_are_named(self):
@@ -509,13 +625,45 @@ class SameData(unittest.TestCase):
         new = [result("a", 100, "s2", source="orders"), result("b", 100, "s2", source="users")]
         moved = qr.data_moved({"orders": 500, "users": 9}, {"orders": 520, "users": 9})
         self.assertEqual(moved, {"orders": [500, 520]})
-        c = qr.compare(old, new, band=0.2, moved=moved)
-        # orders moved: undecided, still timed. users did not: its changed answer blocks.
-        self.assertEqual((c["data_moved"], c["rows_changed"], c["blocked"]), (["a"], ["b"], True))
-        self.assertEqual([e["qid"] for e in c["faster"]], ["a"])
+        c = compare(old, new, band=0.2, moved=moved)
+        # orders moved: a is set aside, not timed. users did not: its changed answer blocks.
+        self.assertEqual((c["data_moved"], c["set_aside"], c["rows_changed"], c["blocked"]),
+                         (["a"], ["a"], ["b"], True))
+        self.assertEqual(c["faster"], [])
         said = "\n".join(qr.fmt_compare(c, "x", "y"))
         self.assertIn("orders held 500 rows then and 520 now", said)
         self.assertIn("not a changed answer, and not a confirmed one", said)
+
+    def test_moved_data_sets_aside_only_its_own_queries_and_a_slower_query_still_drops_the_candidate(self):
+        # orders moved under a; b reads users, which did not move, and got
+        # slower. One moved source used to make the whole candidate
+        # undecided, which hid b. Now a is set aside and b is judged.
+        old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 300, "s1", source="users")]
+        c = compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual((c["data_moved"], c["set_aside"], c["blocked"]), (["a"], ["a"], False))
+        self.assertEqual([e["qid"] for e in c["slower"]], ["b"])
+        self.assertEqual(c["faster"], [])
+        self.assertEqual(decide_rules.latency_keep(c), ("dropped", "slower"))
+
+    def test_a_query_whose_source_moved_is_not_timed_even_when_its_rows_held(self):
+        old = [result("a", 100, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 400, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        c = compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual((c["set_aside"], c["slower"], c["blocked"]), (["a"], [], False))
+
+    def test_moved_data_leaves_the_candidate_undecided_only_when_nothing_else_compares_or_an_aimed_query_moved(self):
+        old = [result("a", 2000, "s1", source="orders"), result("b", 100, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 100, "s1", source="users")]
+        both = compare(old, new, band=0.2, moved={"orders": [500, 520], "users": [9, 10]})
+        self.assertEqual(decide_rules.latency_keep(both), ("undecided", "nothing_compared"))
+        one = compare(old, new, band=0.2, moved={"orders": [500, 520]})
+        # b, on a source that did not move, is compared: no query is named, and the typical query (b alone)
+        # got no faster, so nothing is kept.
+        self.assertEqual(decide_rules.latency_keep(one), ("undecided", "no_measured_gain"))
+        self.assertEqual(decide_rules.latency_keep(one, aimed={"a"}), ("undecided", "data_moved"))
+        faster = compare(old, [new[0], result("b", 40, "s1", source="users")], band=0.2, moved={"orders": [500, 520]})
+        self.assertEqual(decide_rules.latency_keep(faster, changes_code=False), ("kept", "latency_rule_held"))
 
     def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
         self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})
@@ -560,6 +708,109 @@ class SameData(unittest.TestCase):
         self.assertEqual((calls["orders"]["as_of"], calls["users"]["as_of"]), ("2026-12-08T03:48:00Z", None))
 
 
+class FloorAndNoise(unittest.TestCase):
+    """What a target is read beside: the fastest the connection answers, and whether the timings can rank anything."""
+
+    ROWS = [{"qid": "a", "source": "orders", "modelPath": "m.malloy", "givens": {"ORG": "x"}, "median_ms": 900,
+             "min_ms": 850, "max_ms": 950, "served_by": {"kind": "live"}},
+            {"qid": "b", "source": "orders", "modelPath": "m.malloy", "givens": {"ORG": "x"}, "median_ms": 2000,
+             "min_ms": 1000, "max_ms": 4000, "served_by": {"kind": "live"}}]
+    ARGS = argparse.Namespace(publisher="p", environment="e", package="k", timeout=9, as_of=None, time_field=None)
+
+    def test_the_floor_is_a_query_that_reads_nothing_and_a_near_target_warns(self):
+        sent = []
+
+        def fake(*a, **kw):
+            sent.append((a[4], kw["givens"]))
+            return {"executionTimeMs": 800, "error": None}
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+            low = qr.floor(self.ARGS, self.ROWS, None)
+        self.assertEqual(sent[0], ("run: orders -> { where: false; aggregate: n__ is count() }", {"ORG": "x"}))
+        self.assertEqual(low, {"ms": 800, "by": "a query on orders that reads no rows"})
+        said = qr.fmt_floor(low, 1000)
+        self.assertEqual(said[0], "floor 800 ms (a query on orders that reads no rows)   target 1000 ms")
+        self.assertIn("80% of the target", said[1])
+        self.assertEqual(len(qr.fmt_floor(low, 5000)), 1)
+        # Refused, it is the fastest repeat.
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", lambda *a, **k: {"error": "HTTP 403"}):
+            self.assertEqual(qr.floor(self.ARGS, self.ROWS, None), {"ms": 850, "by": "the fastest repeat (a)"})
+
+    def test_wide_repeats_are_called_too_noisy_with_how_many_to_use(self):
+        got = qr.too_noisy(self.ROWS, 3, 0.2)
+        self.assertEqual((got["qids"], got["repeats"]), (["b"], 15))
+        self.assertEqual(qr.fmt_noise(got, 3), [
+            "! the timings of 1 query are too noisy to rank options by (b): b took 1000 to 4000 ms over 3 repeats, "
+            "2000 typical. Fix: replay with --repeats 15"])
+        self.assertIsNone(qr.too_noisy(self.ROWS[:1], 3, 0.2))
+        # Under min_delta_ms a wide share is the clock's noise, not the query's.
+        self.assertIsNone(qr.too_noisy([{"qid": "c", "median_ms": 8, "min_ms": 4, "max_ms": 14}], 3, 0.2))
+
+    def test_a_gated_source_is_counted_with_its_queries_givens(self):
+        sent = []
+
+        def fake(*a, **kw):
+            sent.append(kw["givens"])
+            return {"rows": [{"rows__": 3}], "error": None}
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+            self.assertEqual(qr.source_rows(self.ARGS, self.ROWS, None), {"orders": 3})
+            qr.source_rows(self.ARGS, [*self.ROWS, {**self.ROWS[0], "givens": {"ORG": "y"}}], None)
+        self.assertEqual(sent, [{"ORG": "x"}, None])
+
+
+class NoRowsHere(unittest.TestCase):
+    """A query that returns nothing here has no time worth keeping, and says why it found nothing."""
+
+    def row(self, rows, qid="q", givens=None):
+        a = argparse.Namespace(publisher="p", environment="e", package="k", repeats=2, timeout=1)
+        one = lambda *x, **k: {"rows": rows, "error": None, "executionTimeMs": 3, "servedFrom": None,  # noqa: E731
+                               "queryCostBytes": 1, "roundTripMs": 5, "path": {"servedBy": {"kind": "live"}}}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            return qr.time_one({"qid": qid, "query": "run: s -> v", "modelPath": "m", "source": "s", "givens": givens}, a, None)
+
+    def test_it_is_left_out_of_every_time_and_is_no_error(self):
+        empty, full = self.row([], "a", {"STORES": ["west"]}), {**self.row([{"n": 5}], "b"), "median_ms": 2000.0}
+        s = qr.summarize([empty, full], None)
+        self.assertEqual((s["empty"], s["errors"], s["queries"]), (["a"], 0, 2))
+        self.assertEqual((s["p50_ms"], s["total_ms"], s["share_over_slow"]), (2000.0, 2000.0, 1.0))
+        self.assertEqual((empty["median_ms"], empty["empty_ms"]), (None, 3))
+        self.assertIsNotNone(empty["rows_sha"])           # an answer that turned empty is still a changed answer
+        self.assertIsNone(qr.too_noisy([empty], 2, 0.1))
+
+    def test_one_row_of_zeros_and_nulls_is_marked_and_stays_timed(self):
+        zero, real = self.row([{"n": 0, "avg": None}], "a"), self.row([{"n": 0, "region": "north"}], "b")
+        self.assertTrue(zero["maybe_empty"])
+        self.assertNotIn("maybe_empty", real)
+        self.assertEqual((zero["median_ms"], qr.summarize([zero, real], None)["maybe_empty"]), (3, ["a"]))
+
+    def test_a_count_of_the_source_settles_the_row_of_zeros(self):
+        rows = [self.row([{"n": 0}], "a", {"STORES": ["west"]}), self.row([{"n": 0}], "b")]
+        qr.settle_empty(rows, {"s": 0})
+        self.assertEqual([(r.get("empty"), r["median_ms"], "maybe_empty" in r) for r in rows], [(True, None, False)] * 2)
+        rows = [self.row([{"n": 0}], "a")]
+        qr.settle_empty(rows, {"s": 4})
+        self.assertEqual((rows[0].get("empty"), rows[0]["median_ms"]), (None, 3))
+
+    def test_the_likely_cause_is_said(self):
+        rows = [self.row([], "a", {"STORES": ["west"]}), self.row([], "b")]
+        said = "\n".join(qr.fmt_empty(rows, {"s": None}))
+        self.assertIn('a: no rows; the given STORES=["west"] may name a value with no data here', said)
+        self.assertIn("b: no rows; a value it filters on may have no data here", said)
+        self.assertIn('s holds no rows here with STORES=["west"]', "\n".join(qr.fmt_empty(rows[:1], {"s": 0})))
+        self.assertEqual(qr.fmt_empty([self.row([{"n": 5}])], {}), [])
+
+
+class NoGivens(unittest.TestCase):
+    def test_only_an_access_refusal_that_sent_no_givens_names_the_flag(self):
+        rows = [{"qid": "a", "error": "HTTP 403: {\"reason\": \"ACCESS_DENIED\"}"},
+                {"qid": "b", "error": "HTTP 400: Given 'REGION' has no value and no default"},
+                {"qid": "c", "error": "HTTP 403: denied", "givens": {"REGION": "EU"}},
+                {"qid": "d", "error": "HTTP 400: no such field"}, {"qid": "e", "error": None}]
+        [line] = qr.fmt_no_givens(rows)
+        self.assertIn("2 queries were refused for access and sent no givens: a, b.", line)
+        self.assertIn("workload_from_logs.py --given NAME=VALUE", line)
+        self.assertEqual(qr.fmt_no_givens(rows[2:]), [])
+
+
 class StubPublisher(http.server.BaseHTTPRequestHandler):
     bodies: list = []
     rows = [{"category": "a", "n": 1}]
@@ -569,11 +820,21 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     # GET /api/v0/status's body, when a test sets one; otherwise GET is not
     # served at all (501), as before.
     status = None
+    # Other GET routes a test serves: path -> (HTTP status, body).
+    routes: dict = {}
+    # (text, event): a query that holds the text is answered only once the event is set.
+    hold: tuple | None = None
 
     def log_message(self, *a):
         pass
 
     def do_GET(self):
+        code, body = StubPublisher.routes.get(self.path.split("?")[0], (None, None))
+        if code:
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+            return
         if StubPublisher.status is None or self.path.split("?")[0] != "/api/v0/status":
             self.send_response(501)
             self.end_headers()
@@ -586,6 +847,8 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         StubPublisher.bodies.append(body)
+        if StubPublisher.hold and StubPublisher.hold[0] in (body.get("query") or ""):
+            StubPublisher.hold[1].wait(30)
         if StubPublisher.fail:
             self.send_response(StubPublisher.fail if isinstance(StubPublisher.fail, int)
                                and not isinstance(StubPublisher.fail, bool) else 500)
@@ -623,6 +886,32 @@ class Rest(unittest.TestCase):
         self.assertIsInstance(r["roundTripMs"], float)
 
 
+    def test_compiled_sql_asks_the_compile_route_for_the_sql_of_the_same_query(self):
+        seen = []
+
+        class Compile(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "success", "problems": [], "sql": "SELECT 1"}).encode())
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Compile)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            got = publisher_rest.compiled_sql(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                              "run: t -> v", version="1.0.1", givens={"region": "west"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(got, ("SELECT 1", None))
+        self.assertEqual(seen, [("/api/v0/environments/e/packages/p/models/m.malloy/compile?versionId=1.0.1",
+                                 {"source": "run: t -> v", "scope": "append", "includeSql": True,
+                                  "givens": {"region": "west"}})])
+
     def test_a_refused_query_keeps_its_status_and_reason(self):
         srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -642,7 +931,7 @@ class Rest(unittest.TestCase):
         self.assertEqual((r["httpStatus"], r["errorReason"]), (409, "EXTRACT_AWAITING_BUILD"))
         self.assertTrue(r["error"].startswith("HTTP 409: "))
 
-    def test_a_source_refused_extract_keeps_its_legacy_reason(self):
+    def test_a_source_refused_extract_is_named_by_its_finding_not_a_legacy_reason(self):
         srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         StubPublisher.fail = 409
@@ -659,8 +948,10 @@ class Rest(unittest.TestCase):
             StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
             srv.shutdown()
             srv.server_close()
-        self.assertEqual((r["errorReason"], r["errorFindingCode"], r["errorExtract"], r["errorLegacyReason"]),
-                         ("SOURCE_REFUSED", "load-table-expired", True, "EXTRACT_EXPIRED"))
+        # A stray detail.legacyReason (0.25.x) is not read.
+        self.assertEqual((r["errorReason"], r["errorFindingCode"], r["errorExtract"]),
+                         ("SOURCE_REFUSED", "load-table-expired", True))
+        self.assertNotIn("errorLegacyReason", r)
         self.assertEqual(qr.extract_refusal(r), "EXTRACT_EXPIRED")
         self.assertFalse(qr.retry_once(r))
 
@@ -715,12 +1006,13 @@ class Extracts(unittest.TestCase):
     def test_a_source_refused_extract_is_read_by_its_finding_and_extract(self):
         # Publisher 0.25.0: SOURCE_REFUSED, the finding's code and an extract object.
         got = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt",
-               "errorExtract": True, "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+               "errorExtract": True}
         self.assertEqual(qr.extract_refusal(got), "EXTRACT_AWAITING_BUILD")
         self.assertTrue(qr.retry_once(got))
-        # The legacy reason alone decides nothing once the finding is there.
-        self.assertFalse(qr.retry_once({"errorReason": "SOURCE_REFUSED",
-                                        "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}))
+        # A legacy reason is never read: with no finding or extract it names nothing.
+        legacy = {"errorReason": "SOURCE_REFUSED", "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+        self.assertIsNone(qr.extract_refusal(legacy))
+        self.assertFalse(qr.retry_once(legacy))
         # A stored refuse table's unbuilt carries no extract object: no retry, no extract reason.
         stored = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt"}
         self.assertIsNone(qr.extract_refusal(stored))
@@ -768,8 +1060,8 @@ class Extracts(unittest.TestCase):
             self.assertEqual((len(sent), row["error_reason"]), (3, reason), reason)
 
 
-class Replay(unittest.TestCase):
-    """A whole replay, then a second one compared with it, against a stub server."""
+class ReplayBase(unittest.TestCase):
+    """A set of two queries and a stub server to replay them against."""
 
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp())
@@ -791,21 +1083,41 @@ class Replay(unittest.TestCase):
         self.srv.server_close()
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def replay(self, label, *extra, mat=None, sha="s1"):
+    def replay(self, label, *extra, mat=None, sha="s1", load=None, version="1.0.0", run="base"):
+        """`mat`, `sha` and `load` are what the server says of its tables, its model and its load of it; a list says
+        them one after the other, the last again from then on."""
+        def says(x):
+            left = list(x) if isinstance(x, list) else [x]
+            return lambda *a, **k: left.pop(0) if len(left) > 1 else left[0]
+        shas, loads, mats = says(sha), says(load), says(mat)
+
+        def identity(*a):
+            got = {"sourceContentSha": shas(), "servedRevision": loads()}
+            return {k: v for k, v in got.items() if v}
         out = io.StringIO()
-        with unittest.mock.patch.object(qr, "package_version", return_value={"id": "1.0.0"}), \
-                unittest.mock.patch.object(qr, "materialization_state", return_value=mat or {}), \
-                unittest.mock.patch.object(qr.publisher_rest, "package_identity",
-                                           return_value={"sourceContentSha": sha}), \
+        with unittest.mock.patch.object(qr, "package_version", return_value={"id": version}), \
+                unittest.mock.patch.object(qr, "materialization_state", lambda *a, **k: mats() or {}), \
+                unittest.mock.patch.object(qr.publisher_rest, "package_identity", identity), \
                 contextlib.redirect_stdout(out):
-            code = qr.main(["--set", str(self.set), "--from", "base", "--label", label,
+            code = qr.main(["--set", str(self.set), *(["--from", run] if run else []), "--label", label,
                             "--publisher", self.url, *extra])
         return code, out.getvalue(), self.root / "w" / "runs" / label
+
+
+class Replay(ReplayBase):
+    """A whole replay, then a second one compared with it, against a stub server."""
 
     STALE = {"operationalState": "serving", "loadErrors": [
         {"environment": "e", "package": "other", "message": "not this one", "stale": True},
         {"environment": "e", "package": "p", "stale": True, "failedAt": "2026-12-10T01:00:00Z",
          "message": "orders.malloy:3:1: error: no such field 'x'"}]}
+
+    def test_a_replay_another_server_answered_is_not_written(self):
+        said = [{"read": True, "stale": False, "bootId": b} for b in ("one", "two")]
+        with unittest.mock.patch.object(qr, "model_status", side_effect=said), self.assertRaises(SystemExit) as cm:
+            self.replay("perf-two")
+        self.assertIn("another server answered", str(cm.exception))
+        self.assertFalse((self.root / "w" / "runs" / "perf-two" / "run.json").exists())
 
     def test_a_stale_package_is_refused_before_anything_is_timed(self):
         StubPublisher.status, StubPublisher.bodies = self.STALE, []
@@ -829,6 +1141,19 @@ class Replay(unittest.TestCase):
         st = json.loads((d / "run.json").read_text())["materialization"]["modelStatus"]
         self.assertEqual((st["read"], st["stale"], st["allowed"], st["failedAt"]),
                          (True, True, True, "2026-12-10T01:00:00Z"))
+
+    def test_another_version_s_stale_entry_does_not_refuse_a_pinned_replay(self):
+        StubPublisher.status = {"operationalState": "serving", "loadErrors": [
+            {"environment": "e", "package": "p", "versionId": "0.9.0", "stale": True, "message": "old one"}]}
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        code, _, d = self.replay("perf-pinned", "--target-version", "1.0.0")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((d / "run.json").read_text())["materialization"]["modelStatus"],
+                         {"read": True, "stale": False})
+        # The pinned version's own entry still refuses it.
+        StubPublisher.status["loadErrors"][0]["versionId"] = "1.0.0"
+        with self.assertRaises(SystemExit):
+            self.replay("perf-pinned-stale", "--target-version", "1.0.0")
 
     def test_a_current_package_and_an_unreadable_status_are_recorded_not_refused(self):
         StubPublisher.status = {"operationalState": "serving", "loadErrors": [
@@ -938,15 +1263,15 @@ class Replay(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("rows changed  q1", out)
 
-    def test_a_replay_in_which_every_query_errored_is_aborted_and_never_the_record(self):
+    def test_a_replay_in_which_most_queries_errored_is_incomplete_and_never_the_record(self):
         StubPublisher.fail = True
         try:
             code, out, d = self.replay("perf-dead")
         finally:
             StubPublisher.fail = False
         self.assertEqual(code, 1)
-        self.assertIn("every query errored", out)
-        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "aborted")
+        self.assertIn("! 2 of 2 queries errored, more than 50% of them", out)
+        self.assertEqual(json.loads((d / "run.json").read_text())["status"], "incomplete")
         self.assertIsNone(ri.record(ri.set_runs(qr.config.load(self.set)), "perf"))
 
     def test_a_401_stops_at_the_first_query_and_names_the_token_variable(self):
@@ -1007,6 +1332,30 @@ class Replay(unittest.TestCase):
         again = qr.workload(wl, "m.malloy")
         self.assertEqual(sorted(q["qid"] for q in again), sorted(r["qid"] for r in rows))
 
+    def test_a_query_on_a_linear_report_is_replayed(self):
+        """GET /models leaves a report with layout="linear" out, and its queries were dropped as "no longer
+        serves" although the server answers them at the report's own path."""
+        wl = self.root / "day.jsonl"
+        wl.write_text('{"qid": "tile", "query": "run: orders -> a", "modelPath": "story.malloy"}\n'
+                      '{"qid": "old", "query": "run: orders -> b", "modelPath": "gone.malloy"}\n'
+                      '{"qid": "model", "query": "run: orders -> c", "modelPath": "m.malloy"}\n')
+        pkg = "/api/v0/environments/e/packages/p"
+        models, story = (200, [{"path": "m.malloy"}]), (200, [{"path": "story.malloy", "layout": "linear"}])
+        ran = lambda d: sorted(json.loads(x)["qid"] for x in (d / "results.jsonl").read_text().splitlines())  # noqa: E731
+        for i, (routes, want, said) in enumerate((
+                ({"/models": models, "/reports": story}, ["model", "tile"], "(renamed or deleted since they were logged): old"),
+                # An older server has no such route: it lists every model it has under /models.
+                ({"/models": models, "/reports": (404, {})}, ["model"], ": old, tile"),
+                # A failed read says nothing about what is served: no query is left out for its model.
+                ({"/models": models, "/reports": (500, {})}, ["model", "old", "tile"], ""),
+                ({"/models": (500, {}), "/reports": story}, ["model", "old", "tile"], ""))):
+            with self.subTest(i), unittest.mock.patch.dict(
+                    StubPublisher.routes, {pkg + k: v for k, v in routes.items()}):
+                code, out, d = self.replay(f"day-{i}", "--queries", str(wl), run=None)
+                self.assertEqual((code, ran(d)), (0, want))
+                self.assertIn(said, out)
+                self.assertEqual("left out" in out, bool(said))
+
     def test_a_workload_built_from_logs_is_read_with_its_fractional_counts(self):
         import workload_from_logs as wfl
         wl = self.root / "from-logs.jsonl"
@@ -1026,6 +1375,15 @@ class Replay(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 qr.workload(wl, None)
             self.assertIn(said, str(e.exception))
+        # Two lines of one query are one query: they agree on what the caller runs when it is empty.
+        two = '{"query": "run: a -> b"%s}\n{"query": "run: a -> b"%s}\n'
+        old = ', "when_empty": "run: c -> d"'
+        wl.write_text(two % (old, old))
+        self.assertEqual([(q["count"], q["when_empty"]) for q in qr.workload(wl, None)], [(2, "run: c -> d")])
+        for lines in ((old, ""), ("", old)):
+            wl.write_text(two % lines)
+            with self.assertRaisesRegex(SystemExit, "Invalid when_empty on .*:2"):
+                qr.workload(wl, None)
 
     def test_from_and_queries_are_one_or_the_other(self):
         for extra in ([], ["--from", "base", "--queries", "x"]):
@@ -1085,7 +1443,7 @@ class Replay(unittest.TestCase):
             (d / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete",
                                                     "started": name, "latencyBand": 0.2,
                                                     "packageVersion": {"id": ver}}))
-            (d / "results.jsonl").write_text(json.dumps(result("q1", ms)) + "\n")
+            (d / "results.jsonl").write_text(json.dumps(result("q1", ms, served_from=["none"])) + "\n")
             (d / "summary.json").write_text(json.dumps({"p50_ms": ms, "total_ms": ms, "queries": 1}))
         # A later replay of 1.0.0 in which every query errored does not replace the good one.
         d = w / "runs" / "p-c"
@@ -1109,12 +1467,428 @@ class Replay(unittest.TestCase):
             (d / "run.json").write_text(json.dumps({
                 "phase": "query-replay", "status": "complete", "started": name,
                 "packageVersion": {"id": None, "baseVersion": base}}))
-            (d / "results.jsonl").write_text(json.dumps(result("q1", 10)) + "\n")
+            (d / "results.jsonl").write_text(json.dumps(result("q1", 10, served_from=["none"])) + "\n")
             (d / "summary.json").write_text(json.dumps({"p50_ms": 10, "total_ms": 10, "queries": 1}))
         names = [r["version"] for r in ri.versions(ri.runs(w))]
         self.assertEqual(names[:2], ["1.2.0 (unpublished)", "1.1.0 (unpublished)"])
 
 
+
+
+class DescribedDraft(ReplayBase):
+    def test_a_replay_records_the_files_whose_descriptions_alone_differed(self):
+        from boxes import measure_replay, pin_replay
+        for label, extra, want in (("perf-d", ("--only-described", "m.malloy"), ["m.malloy"]), ("perf-n", (), None)):
+            code, out, d = self.replay(label, *extra)
+            self.assertEqual((code, "the draft timed is not the published version: m.malloy" in out), (0, bool(want)))
+            meta = json.loads((d / "run.json").read_text())
+            self.assertEqual(meta.get("onlyDescribed"), want)
+            m = measure_replay.measure_run(d, pin_replay.workload_of_run(d), pin_replay.subject_of_run(meta))
+            self.assertEqual(m.settings.get("only_described"), want)
+
+
+class StoppedReplay(ReplayBase):
+    """A replay a host's time limit or a person kills: each finished timing is kept, the same command goes on
+    from it, and what is there until then is no run."""
+
+    def sent(self):
+        return [b["query"] for b in StubPublisher.bodies if "query" in b]
+
+    def stopped(self, label, **kw):
+        """A replay stopped on its second query, the first one timed."""
+        real = qr.time_one
+
+        def time_one(q, a, version):
+            if q["qid"] == "q2":
+                raise KeyboardInterrupt
+            return real(q, a, version)
+        with unittest.mock.patch.object(qr, "time_one", time_one), self.assertRaises(KeyboardInterrupt):
+            self.replay(label, **kw)
+        gc.collect()  # the stopped command's process would have ended, and its lock with it
+        del StubPublisher.bodies[:]
+        d = self.root / "w" / "runs" / label
+        self.assertEqual([x["row"]["qid"] for x in self.lines(d) if "row" in x], ["q1"])
+        return d
+
+    def lines(self, d):
+        return [json.loads(x) for x in (d / qr.TIMINGS).read_text().splitlines()]
+
+    def test_a_killed_replay_keeps_its_timings_and_the_same_command_goes_on(self):
+        pkg = "/api/v0/environments/e/packages/p"
+        words = ["--set", str(self.set), "--from", "base", "--label", "perf-k", "--publisher", self.url]
+        d, go = self.root / "w" / "runs" / "perf-k", threading.Event()
+        del StubPublisher.bodies[:]
+        with unittest.mock.patch.dict(StubPublisher.routes, {pkg + "/status": (200, {"sourceContentSha": "s1"})}):
+            with unittest.mock.patch.object(StubPublisher, "hold", ("items", go)):
+                p = subprocess.Popen([sys.executable, str(HERE / "query_replay.py"), *words],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    until = time.monotonic() + 30
+                    while not any("items" in q for q in self.sent()) and time.monotonic() < until:
+                        time.sleep(0.02)
+                finally:
+                    p.kill()
+                    p.wait()
+                    go.set()
+            self.assertEqual([x["row"]["qid"] for x in self.lines(d) if "row" in x], ["q1"])
+            # Half a replay is no run: nothing lists it, and it is no replay to compare with or replay from.
+            self.assertFalse((d / "run.json").exists() or (d / "results.jsonl").exists())
+            self.assertNotIn("perf-k", [r["run"] for r in ri.runs(self.root / "w")])
+            for flag in ("--baseline", "--from"):
+                with self.assertRaises(SystemExit) as e:
+                    qr.main([*(words[:2] if flag == "--from" else words[:4]), flag, "perf-k", "--publisher", self.url])
+                self.assertIn(f"Invalid {flag} 'perf-k'", str(e.exception))
+            del StubPublisher.bodies[:]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(qr.main(words), 0)
+        self.assertIn("going on: 1 of 2 queries are timed already", out.getvalue())
+        self.assertFalse([q for q in self.sent() if "orders -> a" in q], "q1 is not timed again")
+        self.assertEqual([json.loads(x)["qid"] for x in (d / "results.jsonl").read_text().splitlines()], ["q1", "q2"])
+        self.assertEqual(json.loads((d / "rows" / "q1.json").read_text()), StubPublisher.rows)
+        self.assertEqual(json.loads((d / "summary.json").read_text())["total_ms"], 24)
+        meta = json.loads((d / "run.json").read_text())
+        self.assertEqual((meta["status"], [x["timed"] for x in meta["continued"]]), ("complete", [1]))
+        self.assertFalse((d / qr.TIMINGS).exists())
+
+    def test_timings_of_another_model_workload_or_setting_are_put_aside(self):
+        cold = ("--cold",)
+        for i, (then, now, extra, why) in enumerate((
+                ({}, {"sha": "s2"}, (), "the model changed since"),
+                ({"mat": {"mode": "live"}}, {"mat": {"mode": "simulated"}}, (), "the tables changed since"),
+                ({"mat": {}}, {"mat": {"persistSources": ["orders"], "bound": True}}, (), "the tables changed since"),
+                ({}, {}, ("--only", "q1", "--only", "q2", "--repeats", "3"), "the settings changed since"),
+                ({}, {}, cold, "the settings changed since"),
+                ({}, {}, ("--only", "q1"), "the queries changed since"),
+                ({"sha": None}, {"sha": None}, (), "the server did not say which model"))):
+            with self.subTest(why, i=i):
+                d = self.stopped(f"perf-{i}", **then)
+                code, out, _ = self.replay(f"perf-{i}", *extra, **now)
+                self.assertEqual(code, 0)
+                self.assertIn(why, out)
+                self.assertTrue([q for q in self.sent() if "orders -> a" in q], "q1 is timed again")
+                self.assertTrue((d / "timings-1.jsonl").is_file())
+                self.assertNotIn("continued", json.loads((d / "run.json").read_text()))
+
+    def test_timings_hours_old_are_put_aside(self):
+        d = self.stopped("perf-old")
+        f = d / qr.TIMINGS
+        f.write_text("".join(json.dumps({**x, **({"at": "2026-01-01T00:00:00Z"} if "at" in x else {})}) + "\n"
+                             for x in self.lines(d)))
+        self.assertIn("hours old", self.replay("perf-old")[1])
+
+    def test_a_server_that_does_not_say_its_model_now_is_refused_and_the_timings_kept(self):
+        for then, now in (({}, {"sha": None}), ({"mat": {"mode": "live"}}, {"mat": {}})):
+            with self.subTest(now):
+                label = f"perf-{len(then)}"
+                d = self.stopped(label, **then)
+                with self.assertRaises(SystemExit) as e:
+                    self.replay(label, **now)
+                self.assertIn("run the same command again once the server answers", str(e.exception))
+                e = None
+                gc.collect()
+                self.assertIn("going on: 1 of 2", self.replay(label, **then)[1])
+
+    def test_a_line_the_kill_cut_short_and_a_failed_query_are_asked_again(self):
+        d = self.stopped("perf-cut")
+        f = d / qr.TIMINGS
+        row = next(x["row"] for x in self.lines(d) if "row" in x)
+        bad = {**row, "qid": "q2", "error": "HTTP 500", "median_ms": None}
+        f.write_text(f.read_text() + json.dumps({"at": qr.ledger.now(), "row": bad}) + "\n" + '{"at": "2026')
+        code, out, _ = self.replay("perf-cut")
+        self.assertEqual(code, 0)
+        self.assertIn("going on: 1 of 2", out)
+        rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["qid"], r["error"]) for r in rows], [("q1", None), ("q2", None)])
+
+    def clock(self, hours):
+        """The replay's clock, set `hours` after a start."""
+        at = f"2026-01-01T{int(hours):02d}:{round(hours % 1 * 60):02d}:00Z"
+        return unittest.mock.patch.object(qr.ledger, "now", lambda: at)
+
+    def test_commands_that_finish_no_query_still_go_on_hours_after_the_last_one_that_did(self):
+        with self.clock(0):
+            d = self.stopped("perf-h")
+
+        def killed(*a):
+            raise KeyboardInterrupt
+        for hours in (1.5, 3, 4.5):
+            with self.clock(hours), unittest.mock.patch.object(qr, "time_one", killed), \
+                    self.assertRaises(KeyboardInterrupt):
+                self.replay("perf-h")
+            gc.collect()
+            ended = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc).timestamp() + hours * 3600 + 110
+            os.utime(d / qr.TIMINGS, (ended, ended))   # each command had 110 s
+        with self.clock(6):
+            _, out, _ = self.replay("perf-h")
+        self.assertIn("going on: 1 of 2", out)
+        self.assertEqual(self.lines_aside(d), [])
+
+    def test_a_finished_baseline_is_as_fresh_as_the_confirm_going_on_beside_it(self):
+        with self.clock(0):
+            _, _, d = self.replay("perf-xb", "--until-recorded")
+        confirm = self.root / "w" / "runs" / "perf-x"
+        with self.clock(1.5):
+            self.stopped("perf-x")
+        with (confirm / qr.TIMINGS).open("a") as f:
+            f.write('{"at": "2026')   # the kill cut this one short
+        words = ("--until-recorded", "--beside", str(confirm))
+        with self.clock(3):
+            self.assertIn("every query is timed already", self.replay("perf-xb", *words)[1])
+            self.assertIn("the model changed", self.replay("perf-xb", *words, sha="s2")[1])
+        with self.clock(6):   # neither has gone on for over two hours
+            self.assertIn("the last line there is 3.0 hours old", self.replay("perf-xb", *words, sha="s2")[1])
+
+    def test_a_replay_still_running_is_never_joined_by_a_second(self):
+        d = self.stopped("perf-two")
+        first = qr.Timings(d)
+        with self.assertRaises(SystemExit) as e:
+            self.replay("perf-two")
+        self.assertIn("another command is replaying into", str(e.exception))
+        first.file.close()
+
+    def test_a_model_changed_while_the_replay_ran_is_no_result(self):
+        # Put back before the end too: B was seen after q2, and the end reads A again.
+        for i, sha in enumerate((["s1", "s2"], ["s1", "s1", "s2", "s1"])):
+            with self.subTest(sha):
+                with self.assertRaises(SystemExit) as e:
+                    self.replay(f"perf-e{i}", sha=sha, version=None)
+                self.assertIn("the model changed while the replay ran", str(e.exception))
+                self.assertEqual(sorted(f.name for f in (self.root / "w" / "runs" / f"perf-e{i}").iterdir()),
+                                 ["timings-1.jsonl"])
+
+    def test_a_new_load_of_the_same_model_is_no_change(self):
+        """Each replica of a host says its own `servedRevision`, and a build gives a new one too."""
+        code, _, _ = self.replay("perf-n", load=["r1", "r2", "r3", "r4", "r5"], version=None)
+        self.assertEqual(code, 0)
+        self.stopped("perf-l", load="r1", version=None)
+        self.assertIn("going on: 1 of 2", self.replay("perf-l", load="r3", version=None)[1])
+
+    def test_another_manifest_bound_is_a_change_of_tables(self):
+        """A host can bind another manifest with as many tables, and this server built nothing."""
+        bound = lambda d: {"manifestBindingStatus": "bound", "manifestEntryCount": 1, "boundManifestDigest": d}  # noqa: E731
+        _, out, d = self.replay("perf-m", mat=[bound("a"), bound("b")])
+        self.assertIn("the stored tables that serve changed", out)
+        self.assertEqual(self.lines_aside(d), ["timings-1.jsonl"])
+
+    # ---- tables built while a replay runs
+
+    @staticmethod
+    def built(at, **more):
+        return {"mode": "local", "bound": True, "boundTables": {"big@m.malloy": ["big_t", at]}, **more}
+
+    def test_a_build_that_changed_no_table_changes_no_replay(self):
+        run = lambda k, s: {"latestMaterialization": {"id": k, "status": s}}  # noqa: E731
+        code, out, d = self.replay("perf-b", mat=[self.built("T1", **run("1", "MANIFEST_FILE_READY")),
+                                                  self.built("T1", **run("2", "FAILED"))])
+        self.assertEqual((code, len(self.lines_aside(d))), (0, 0))
+        self.assertNotIn("rebuilt", json.loads((d / "run.json").read_text()))
+
+    def lines_aside(self, d):
+        return sorted(f.name for f in d.glob("timings-*.jsonl"))
+
+    def test_tables_built_again_while_it_ran_start_it_over_once(self):
+        del StubPublisher.bodies[:]
+        code, out, d = self.replay("perf-t", mat=[self.built("T1"), self.built("T2")])
+        self.assertEqual((code, self.lines_aside(d)), (0, ["timings-1.jsonl"]))
+        self.assertIn("big@m.malloy was built again at T2", out)
+        self.assertEqual(sum("orders -> a" in q for q in self.sent()), 2 * 3, "every query is timed again")
+        meta = json.loads((d / "run.json").read_text())
+        self.assertNotIn("rebuilt", meta)   # all its timings are of the second build
+        self.assertEqual(meta["materialization"]["boundTables"], {"big@m.malloy": ["big_t", "T2"]})
+
+    def test_tables_on_a_schedule_shorter_than_the_replay_end_it_with_a_caveat(self):
+        code, out, d = self.replay("perf-s", mat=[self.built(f"T{i}") for i in range(1, 9)])
+        self.assertEqual((code, self.lines_aside(d)), (0, ["timings-1.jsonl"]))
+        self.assertEqual(json.loads((d / "run.json").read_text())["rebuilt"], "big@m.malloy was built again at T3")
+        self.assertIn("run.json's `rebuilt` says so", out)
+        self.assertIn("some timings are of tables since replaced: big@m.malloy was built again at T3", out)
+        from boxes import measure_replay, pin_replay
+        m = measure_replay.measure_run(d, pin_replay.workload_of_run(d),
+                                       pin_replay.subject_of_run(json.loads((d / "run.json").read_text())))
+        self.assertEqual(m.settings["rebuilt"], "big@m.malloy was built again at T3")
+
+    def test_tables_built_again_between_two_commands_start_it_over_once(self):
+        d = self.stopped("perf-c", mat=self.built("T1"))
+        self.stopped("perf-c", mat=self.built("T2"))
+        self.assertEqual(self.lines_aside(d), ["timings-1.jsonl"])
+        code, out, _ = self.replay("perf-c", mat=self.built("T3"))
+        self.assertIn("going on: 1 of 2", out)
+        self.assertEqual((code, self.lines_aside(d)), (0, ["timings-1.jsonl"]))
+        self.assertEqual(json.loads((d / "run.json").read_text())["rebuilt"], "big@m.malloy was built again at T3")
+
+    # ---- a run that ended and was not recorded (R measure, --until-recorded)
+
+    def ended(self, label, **kw):
+        code, _, d = self.replay(label, "--until-recorded", **kw)
+        self.assertEqual(code, 0)
+        self.assertTrue((d / "run.json").is_file())
+        del StubPublisher.bodies[:]
+        return d
+
+    def test_a_run_that_ended_unrecorded_is_used_and_nothing_is_asked(self):
+        d = self.ended("perf-u")
+        was = [(d / n).read_text() for n in ("results.jsonl", "summary.json")]
+        started = json.loads((d / "run.json").read_text())["started"]
+        code, out, _ = self.replay("perf-u", "--until-recorded")
+        self.assertEqual((code, self.sent()), (0, []))
+        self.assertIn("every query is timed already", out)
+        self.assertEqual([(d / n).read_text() for n in ("results.jsonl", "summary.json")], was)
+        meta = json.loads((d / "run.json").read_text())
+        self.assertEqual((meta["started"], "continued" in meta), (started, False))
+        # Without the flag a folder that holds a run is refused, as ever.
+        with self.assertRaises(SystemExit) as e:
+            self.replay("perf-u")
+        self.assertIn("already holds a run", str(e.exception))
+
+    def test_a_run_that_ended_is_held_to_the_rule_a_stopped_one_is(self):
+        def old(d):
+            (d / qr.TIMINGS).write_text("".join(json.dumps(
+                {**x, **({"at": "2026-01-01T00:00:00Z"} if "at" in x else {})}) + "\n" for x in self.lines(d)))
+        for i, (then, now, extra, age, why) in enumerate((
+                ({}, {"sha": "s2"}, (), None, "the model changed"),
+                ({}, {}, ("--only", "q1"), None, "the queries changed"),
+                ({}, {}, (), old, "hours old"))):
+            with self.subTest(why):
+                d = self.ended(f"perf-r{i}", **then)
+                if age:
+                    age(d)
+                code, out, _ = self.replay(f"perf-r{i}", "--until-recorded", *extra, **now)
+                self.assertEqual(code, 0)
+                self.assertIn(why, out)
+                self.assertTrue([q for q in self.sent() if "orders -> a" in q], "q1 is timed again")
+        # A server that does not say keeps the run as it is.
+        d = self.ended("perf-r9")
+        with self.assertRaises(SystemExit) as e:
+            self.replay("perf-r9", "--until-recorded", sha=None)
+        self.assertIn(f"delete {d.resolve()} and run it again", str(e.exception))
+        self.assertTrue((d / "run.json").is_file())
+
+    # ---- queries that never answer
+
+    def commands(self, label, qids, does, asks=3, ran=lambda i: 590):
+        """Run the same command until it ends, each killed once it asked `asks` queries, and return what each
+        asked. The query a command is killed on had then run for `ran(i)` seconds, `i` the command's number. `does[qid]`: "cut" is still running when its command is killed, "fail" fails; else it is timed."""
+        wl = self.root / "wl.jsonl"
+        wl.write_text("".join(json.dumps({"qid": q, "query": f"run: {q} -> v", "modelPath": "m.malloy"}) + "\n"
+                              for q in qids))
+        every = []
+        for _ in range(20):
+            asked = []
+
+            def time_one(q, a, version):
+                if len(asked) == asks:
+                    raise KeyboardInterrupt
+                asked.append(q["qid"])
+                if does.get(q["qid"]) == "cut":
+                    raise KeyboardInterrupt
+                row = {**{k: q.get(k) for k in ("qid", "query", "modelPath", "source")}, "count": 1, "call_log": []}
+                return ({**row, "error": "timed out", "median_ms": None} if does.get(q["qid"]) == "fail" else
+                        {**row, "error": None, "median_ms": 5.0, "min_ms": 5.0, "max_ms": 5.0, "served_from": ["none"],
+                         "rows": [], "rows_sha": "x", "n_rows": 1})
+            every.append(asked)
+            try:
+                with unittest.mock.patch.object(qr, "time_one", time_one):
+                    self.replay(label, "--queries", str(wl), run=None)
+                return every, self.root / "w" / "runs" / label
+            except KeyboardInterrupt:
+                gc.collect()
+                then = time.time() + ran(len(every) - 1)
+                os.utime(self.root / "w" / "runs" / label / qr.TIMINGS, (then, then))
+        self.fail(f"no end after 20 commands: {every}")
+
+    def test_queries_that_always_fail_do_not_keep_the_others_from_being_timed(self):
+        qids = ["a1", "a2", "a3", "b", "c", "d", "e"]
+        every, d = self.commands("perf-f", qids, {q: "fail" for q in qids[:3]})
+        self.assertEqual(every, [["a1", "a2", "a3"], ["c", "d", "e"], ["b", "a1", "a2"], ["a3"]])
+        rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["qid"], bool(r["error"])) for r in rows], [(q, q[0] == "a") for q in qids])
+
+    def test_a_query_no_command_has_time_for_is_given_up_and_the_replay_ends(self):
+        qids = ["a", "b", "c", "d", "e", "f", "g"]
+        every, d = self.commands("perf-x", qids, {"a": "cut", "c": "cut"})
+        self.assertEqual(every, [["a"], ["b", "c"], ["d", "e", "f"], ["c"], ["g"]])
+        rows = {r["qid"]: r for r in map(json.loads, (d / "results.jsonl").read_text().splitlines())}
+        self.assertEqual({q for q in rows if rows[q].get("not_measured")}, {"a", "c"})
+        self.assertEqual({q for q in rows if rows[q]["error"]}, set())
+        self.assertRegex(rows["a"]["not_measured"], r"it ran for 59\d s")
+        self.assertEqual(json.loads((d / "summary.json").read_text())["not_measured"], ["a", "c"])
+
+    def test_a_replay_killed_after_its_last_query_says_it_went_on(self):
+        with unittest.mock.patch.object(qr, "source_rows", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.replay("perf-l")
+        gc.collect()
+        _, out, d = self.replay("perf-l")
+        self.assertIn("every query is timed already", out)
+        self.assertEqual([x["timed"] for x in json.loads((d / "run.json").read_text())["continued"]], [2])
+
+    def test_no_call_follows_another_as_of_form_that_timed_out(self):
+        got = [{"rows": [], "error": "is private"}, {"rows": [], "error": "timed out"}]
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=got):
+            row = qr.time_one({"qid": "q", "query": "run: s -> v", "modelPath": "m.malloy", "as_of_form": "refine",
+                               "sent": "r", "as_of_forms": [("refine", "r"), ("extend", "e")]},
+                              argparse.Namespace(publisher="p", environment="e", package="p", timeout=1,
+                                                 repeats=3, cold=True), None)
+        self.assertEqual((row["error"], row["as_of_form"]), ("timed out", "extend"))
+
+    def test_a_query_killed_young_is_asked_again_however_often(self):
+        """Killed after 10 s five times, then given its time: it is timed, and never written off."""
+        does = {"a": "cut"}
+
+        def ran(i):
+            if i == 5:
+                does.clear()
+            return 10
+        every, d = self.commands("perf-y", ["a", "b"], does, ran=ran)
+        self.assertEqual(sum(q == "a" for asked in every for q in asked), 7)
+        rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["qid"], r["median_ms"], r["error"], "not_measured" in r) for r in rows],
+                         [("a", 5.0, None, False), ("b", 5.0, None, False)])
+
+    def test_a_running_replay_marks_its_file_so_the_next_command_knows_how_long_it_ran(self):
+        with unittest.mock.patch.object(qr, "ALIVE_EVERY_S", 0.02):
+            d = self.stopped("perf-z")
+            t = qr.Timings(d)
+            t.ask("q2")
+            os.utime(d / qr.TIMINGS, (0, 0))
+            until = time.monotonic() + 5
+            while (d / qr.TIMINGS).stat().st_mtime == 0 and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertGreater((d / qr.TIMINGS).stat().st_mtime, 0)
+            del t  # the mark holds no lock of its own
+            gc.collect()
+            self.assertIn("going on: 1 of 2", self.replay("perf-z")[1])
+
+    def test_a_query_that_was_not_measured_is_missing_and_never_failed(self):
+        old = {"qid": "q", "query": "run: s -> v", "givens": None, "rows_sha": "1", "n_rows": 1, "rows": [{"n": 1}],
+               "median_ms": 100.0, "error": None, "served_from": ["none"]}
+        ok, cut = {**old, "qid": "p"}, qr.not_measured(old, 600)
+        c = compare([old, ok], [cut, ok], 0.2)
+        self.assertEqual((c["broke"], c["missing"], c["measured"]), ([], ["q"], ["p"]))
+        self.assertEqual(decide_rules.latency_keep(c, answered={"p": "table"}, aimed=["p"]),
+                         ("undecided", "answers_unchecked"))
+        # The base did not measure it either: it says nothing for or against the candidate.
+        for new in (cut, old):
+            c = compare([cut, ok], [new, ok], 0.2)
+            self.assertEqual((c["broke"], c["missing"], c["rows_changed"], c["fixed"]), ([], [], [], []))
+
+    def test_no_timed_call_follows_one_that_timed_out(self):
+        for at in (0, 1):
+            with self.subTest(at=at):
+                sent = []
+
+                def timed_query(*a, **k):
+                    sent.append(a)
+                    return ({"rows": [], "error": "timed out"} if len(sent) > at else
+                            {"rows": [{"n": 1}], "error": None, "executionTimeMs": 5, "servedFrom": None,
+                             "roundTripMs": 6.0, "queryCostBytes": None})
+                with unittest.mock.patch.object(qr, "timed_query", timed_query):
+                    row = qr.time_one({"qid": "q", "query": "run: s -> v", "modelPath": "m.malloy",
+                                       "as_of_forms": [("refine", "r"), ("extend", "e")]},
+                                      argparse.Namespace(publisher="p", environment="e", package="p", timeout=1,
+                                                         repeats=3, cold=True), None)
+                self.assertEqual((len(sent), row["error"]), (at + 1, "timed out"))
 
 
 class WorkloadRows(unittest.TestCase):
@@ -1330,7 +2104,7 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         old = [{"qid": "q", "query": "run: s -> v", "givens": None, "rows_sha": "1", "n_rows": 2, "rows": a,
                 "median_ms": 100.0, "error": None}]
         new = [{**old[0], "rows_sha": "2", "rows": b}]
-        c = qr.compare(old, new, 0.2)
+        c = compare(old, new, 0.2)
         self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
 
     def test_a_stored_baselines_rows_are_read_so_the_float_check_runs(self):
@@ -1347,7 +2121,7 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         (d / "rows" / "q.json").write_text(json.dumps(base.pop("rows")))
         qr.ledger.write_events(d / "results.jsonl", [base])
         stored = qr.load_rows(d, qr.ledger.read_jsonl(d / "results.jsonl"))
-        c = qr.compare(stored, [row(1000.000000009)], 0.2)
+        c = compare(stored, [row(1000.000000009)], 0.2)
         self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
 
     def test_a_hash_made_at_another_precision_is_hashed_again_or_blocks(self):
@@ -1355,10 +2129,10 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         old = {"qid": "q", "query": "run: s -> v", "givens": None, "error": None, "median_ms": 100.0,
                "rows_sha": "nine-digit-hash", "n_rows": 1, "rows": rows}
         new = {**old, "rows_sha": qr.rows_sha(rows), "rows_sha_digits": qr.ROWS_SHA_DIGITS}
-        c = qr.compare([old], [new], 0.2)
+        c = compare([old], [new], 0.2)
         self.assertEqual((c["rows_changed"], c["rows_unverifiable"], c["blocked"]), ([], [], False))
         # Too many rows kept to hash again: it cannot be checked, so it blocks.
-        c = qr.compare([{**old, "n_rows": 900}], [new], 0.2)
+        c = compare([{**old, "n_rows": 900}], [new], 0.2)
         self.assertEqual((c["rows_unverifiable"], c["blocked"]), (["q"], True))
 
 
@@ -1366,16 +2140,16 @@ class CompareWhatWasNotMeasured(unittest.TestCase):
     def test_a_query_the_cache_answered_on_every_call_is_not_timed(self):
         for old, new in ((result("q", 3000, result_cache="repeats"), result("q", 200, result_cache="every call")),
                          (result("q", 200, result_cache="every call"), result("q", 3000))):
-            c = qr.compare([old], [new], 0.2)
+            c = compare([old], [new], 0.2)
             self.assertEqual((c["faster"], c["slower"], c["not_timed"]), ([], [], ["q"]))
 
     def test_a_query_the_candidate_did_not_run_blocks_unless_it_was_narrowed_out(self):
-        c = qr.compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2)
+        c = compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2)
         self.assertEqual((c["missing"], c["blocked"]), (["q2"], True))
         self.assertIn("BLOCKED: 1 queries x ran were not run here", "\n".join(qr.fmt_compare(c, "x", "y")))
-        c = qr.compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2, expected={"q1"})
+        c = compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2, expected={"q1"})
         self.assertEqual((c["missing"], c["blocked"]), ([], False))
-        c = qr.compare([result("q1", 100)], [result("q1", 50), result("q3", 9)], 0.2)
+        c = compare([result("q1", 100)], [result("q1", 50), result("q3", 9)], 0.2)
         self.assertEqual((c["added"], c["blocked"]), (["q3"], False))
 
     def test_a_baseline_replayed_cold_or_at_another_cutoff_is_refused(self):
@@ -1399,7 +2173,7 @@ class CompareWhatWasNotMeasured(unittest.TestCase):
                                                                                    as_of=None)))
 
     def test_a_compare_of_no_query_blocks(self):
-        c = qr.compare([result("q1", 100)], [result("q2", 50)], 0.2, expected={"q2"})
+        c = compare([result("q1", 100)], [result("q2", 50)], 0.2, expected={"q2"})
         self.assertEqual((c["compared"], c["blocked"]), (0, True))
         self.assertTrue(any("no answer was checked" in l for l in qr.fmt_compare(c, "b", "n")))
 

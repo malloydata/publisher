@@ -12,10 +12,10 @@
  * materialization/reads, which may not import this module back.
  */
 
-import { referencedGivenNames } from "../authorize";
+import { referencedGivenNames } from "./authorize";
 
 /** One gate body and what it reads. */
-export interface Gate {
+interface Gate {
    /** `authorize` (may the caller reach the source) or `access_filter` (which rows). */
    route: string;
    /** The body as the author wrote it. */

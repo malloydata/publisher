@@ -9,7 +9,7 @@ import {
 } from "../service/skills/package_skills";
 import { SkillController } from "./skill.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 const bundled = BUNDLED_CATALOG[0]!;
 const bundledDescription = bundled.frontmatter.description as string;

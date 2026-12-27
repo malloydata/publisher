@@ -266,6 +266,51 @@ describe("declareControl and removeControl", () => {
    });
 });
 
+describe("declareControl: a retag keeps the notes the builder does not write", () => {
+   it("carries a given's #(doc) and #(secure) across a retag", () => {
+      const d = doc();
+      d.localGivens = [
+         {
+            name: "CATEGORY",
+            type: "filter<string>",
+            default: "f''",
+            annotations: ["#(doc) Narrow to one category", "#(secure)"],
+         },
+      ];
+      declareControl(d, {
+         name: "CATEGORY",
+         type: "filter<string>",
+         default: "f''",
+         label: "Category",
+      });
+      expect(d.localGivens).toEqual([
+         {
+            name: "CATEGORY",
+            type: "filter<string>",
+            default: "f''",
+            label: "Category",
+            annotations: ["#(doc) Narrow to one category", "#(secure)"],
+         },
+      ]);
+   });
+});
+
+describe("declareControl: a retag keeps helper text in a deprecated tag", () => {
+   it("carries the description unless the retag sets one", () => {
+      const given = {
+         name: "CATEGORY",
+         type: "filter<string>",
+         default: "f''",
+      };
+      const d = doc();
+      d.localGivens = [{ ...given, description: "Narrow to one category" }];
+      declareControl(d, { ...given, label: "Category" });
+      expect(d.localGivens[0].description).toBe("Narrow to one category");
+      declareControl(d, { ...given, description: "Pick one" });
+      expect(d.localGivens[0].description).toBe("Pick one");
+   });
+});
+
 describe("acceptsField", () => {
    it("matches the given's scalar to the field's type, filter or value alike", () => {
       expect(acceptsField("filter<string>", "string_type")).toBe(true);

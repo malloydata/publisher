@@ -31,14 +31,14 @@ import {
    readRouteTag,
    writesPath,
    routeOfNote,
-} from "../../annotation_reader";
-import type { AnnotationNote } from "../../annotations";
+} from "../../core/annotations/annotation_reader";
+import type { AnnotationNote } from "../../core/annotations/annotations";
 import type { ResultLeg } from "../domain/vocabulary";
 import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";
 import { persistLineOf } from "./build_file_generator";
 import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
-import { tableNameProblem } from "../domain/table_name";
+import { tableNameProblem, writtenNameProblem } from "../domain/table_name";
 
 /** Where a stored result is declared. */
 type ResultPosition = ResultLeg;
@@ -57,7 +57,11 @@ const RESULT_STORAGE_RETIRED =
 /** `#@ persist` keys that make a build incremental: a result rebuilds whole. */
 export const INCREMENTAL_KEYS = ["watermark", "merge_key", "lookback"] as const;
 
-export function materializeNotes(
+/**
+ * The notes on the `materialize` route, a view's or a query's: no `#@ persist`
+ * synonym (that is declaration.ts's `materializeNotes`, for a source).
+ */
+export function materializeRouteNotes(
    notes: readonly AnnotationNote[],
 ): AnnotationNote[] {
    return notes.filter((n) => routeOfNote(n.text) === "materialize");
@@ -162,7 +166,9 @@ export function readMaterializeResult(
       };
    }
    const name = carried.persist.name?.trim();
-   const nameProblem = name ? tableNameProblem(name) : undefined;
+   const nameProblem =
+      writtenNameProblem(tag, name) ??
+      (name ? tableNameProblem(name) : undefined);
    if (nameProblem) return invalid(nameProblem);
    return { persistLine: persistLineOf(carried.persist) };
 }
@@ -174,6 +180,6 @@ export function bothSpellingsProblem(position: ResultPosition): ResultProblem {
          position === "view"
             ? MATERIALIZE_VIEW_INVALID_CODE
             : MATERIALIZE_QUERY_INVALID_CODE,
-      problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist; declare one or the other`,
+      problem: `the ${position === "view" ? "view" : "query"} also carries #@ persist, which is retired; remove the #@ persist line`,
    };
 }

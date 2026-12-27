@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": "d1.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"d1_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily_orders"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -44,12 +33,17 @@
             "column": "total_amount",
             "computed": false,
             "dimension": "total_amount"
+          },
+          {
+            "column": "is_big",
+            "computed": true,
+            "dimension": "is_big",
+            "zoneFree": true
           }
         ],
         "persist": {
           "name": "d1_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
         "sourceName": "daily_orders",
         "storedColumns": [
@@ -64,6 +58,10 @@
           {
             "name": "total_amount",
             "type": "DOUBLE"
+          },
+          {
+            "name": "is_big",
+            "type": "BOOLEAN"
           }
         ],
         "zoneFreeRows": true
@@ -100,6 +98,7 @@
     "refusedSources": {},
     "sources": {
       "daily_orders@<hammer>/d1/d1.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "d1_daily"
         },
@@ -115,6 +114,10 @@
           {
             "name": "total_amount",
             "type": "number"
+          },
+          {
+            "name": "is_big",
+            "type": "boolean"
           }
         ],
         "connectionName": "orders_pg",
@@ -132,9 +135,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "1c18e73bc37a3997f1734e7b211b2c2361a79eab0258860864b5de33c55d2f3d",
+        "sourceEntityId": "28c9b7b0939de45a4da8cfbe7d1aaf87bbc341b116e9d3d66bddbab2f224e957",
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
-        "sql": "sha256:deb1411dd9bbc08f"
+        "sql": "sha256:44e4aad2d581f340"
       }
     }
   }

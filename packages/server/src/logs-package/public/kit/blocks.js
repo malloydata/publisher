@@ -894,7 +894,12 @@ export function dataTable(body, rows, { columns, open, sort = null, pageSize = 2
   let term = ''
   const cols = columns || Object.keys(rows[0] || {}).map((key) => ({ key }))
   // A column is numeric (right-aligned, left out of search) when it is a metric, has a number format, or holds numbers.
-  const isNum = (c) => c.align ? c.align === 'right' : c.metric || (c.format && typeof c.format !== 'function' && c.format !== 'text') || rows.every((r) => r[c.key] === null || r[c.key] === undefined || typeof r[c.key] === 'number')
+  // Decided once per column: a search or a page asks it for every row and cell, and the rows never change here.
+  const numeric = new Map()
+  const isNum = (c) => {
+    if (!numeric.has(c)) numeric.set(c, c.align ? c.align === 'right' : Boolean(c.metric || (c.format && typeof c.format !== 'function' && c.format !== 'text') || rows.every((r) => r[c.key] === null || r[c.key] === undefined || typeof r[c.key] === 'number')))
+    return numeric.get(c)
+  }
   const text = (c, r) => (typeof c.format === 'function' ? c.format(r[c.key]) : String(r[c.key] ?? ''))
   const fmtCell = (c, v) => (c.metric ? F.fmtMetric(c.metric, v) : typeof c.format === 'function' ? c.format(v) : c.format ? F.format(c.format, v) : v === null || v === undefined ? '–' : String(v))
   const maxOf = Object.fromEntries(cols.filter((c) => c.bar).map((c) => [c.key, Math.max(...rows.map((r) => Math.abs(r[c.key] ?? 0)), 1e-12)]))

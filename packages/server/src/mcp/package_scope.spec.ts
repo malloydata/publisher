@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { initializeMcpServer } from "./server";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import {
    holdToPackage,
@@ -62,7 +62,7 @@ describe("package URL tool rules", () => {
          `${description(plain, "execute_query")}\n\nOn a package URL (${PACKAGE_URL_PATH}), environmentName and packageName left out mean that package, and a call naming another is refused.`,
       );
       expect(description(held, "list_packages")).toEndWith(
-         "it lists only that package, with `loading: true` while it loads for the first time.",
+         "it lists only that package. Before its first load ends the list can be empty; get_status says whether it is loading.",
       );
       expect(description(held, "search_malloy_docs")).toBe(
          description(plain, "search_malloy_docs"),

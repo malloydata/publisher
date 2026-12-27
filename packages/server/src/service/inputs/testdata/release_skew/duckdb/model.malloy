@@ -1,0 +1,6 @@
+source: scalars is duckdb.table('data/scalars.parquet')
+source: nested is duckdb.table('data/nested.parquet')
+source: sums is duckdb.sql("""
+   SELECT region, SUM(amount) AS total, COUNT(*) AS n, MAX(at_tz) AS latest
+   FROM 'data/scalars.parquet' GROUP BY region
+""")

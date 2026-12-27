@@ -7,8 +7,8 @@
 
 import { logger } from "../../logger";
 import type { CatalogDriver } from "../catalog_driver";
+import { freshCatalogShape, readCatalogShape } from "../catalog_shape";
 import {
-   readShape,
    shapeDifferences,
    shapeOfFreshStore,
    type StoreShape,
@@ -115,6 +115,26 @@ export interface MigrateResult {
  * row whichever copy wrote it. `checksumOf` and
  * `previousOf` are for specs that run migrations of their own.
  */
+/**
+ * Whether the store holds a table named like the ledger that is not
+ * Publisher's: in a Postgres schema shared with another application, Rails
+ * or golang-migrate keep one under the same name. Publisher's has a checksum.
+ */
+export async function isForeignLedger(
+   db: Pick<CatalogDriver, "all">,
+): Promise<boolean> {
+   const columns = await db.all<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_catalog = current_database()
+         AND table_schema = current_schema() AND table_name = ?`,
+      [LEDGER_TABLE],
+   );
+   return (
+      columns.length > 0 &&
+      !columns.some((column) => column.column_name === "checksum")
+   );
+}
+
 export async function migrate(
    db: CatalogDriver,
    migrations: readonly Migration[] = MIGRATIONS,
@@ -131,6 +151,11 @@ export async function migrate(
    const adopting =
       !(await hasTable(db, LEDGER_TABLE)) &&
       (await hasTable(db, "environments"));
+   if (await isForeignLedger(db)) {
+      throw new Error(
+         `The catalog's schema already holds a ${LEDGER_TABLE} table that is not Publisher's (another tool's migration ledger). Give store.postgresUrl a schema of its own.`,
+      );
+   }
    await db.run(LEDGER_DDL);
    const recorded = await db.all<LedgerRow>(
       `SELECT version, name, checksum, compatible_with_prior, applied_at FROM ${LEDGER_TABLE} ORDER BY version`,
@@ -173,8 +198,12 @@ export async function migrate(
       ) {
          earlierCopies.push(recordedLabel);
       } else if (row.checksum !== expected) {
+         // What the row should hold: a rewritten migration's original
+         // checksum, which every store records, so the repair the refusal
+         // names is the right one.
+         const records = previousOf(migration)[0] ?? expected;
          changed.push(
-            `${recordedLabel} with checksum ${row.checksum}, and this release's copy has ${expected}`,
+            `${recordedLabel} with checksum ${row.checksum}, and this release records ${records}`,
          );
       }
    }
@@ -185,7 +214,7 @@ export async function migrate(
       // Every store holds a rewritten migration's original checksum, so this
       // is the normal case on every boot, not an event.
       logger.debug(
-         "publisher.db applied an earlier copy of migrations this release rewrote; their checksums are accepted and kept as recorded",
+         "publisher.db recorded the original checksum of migrations this release rewrote; their checksums are accepted and kept as recorded",
          { code: "store_migration_earlier_copy", migrations: earlierCopies },
       );
    }
@@ -268,19 +297,25 @@ export async function assertDeclaredShape(
    migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<void> {
    const differences = shapeDifferences(
-      await declaredShape(migrations),
-      await readShape(db),
+      await declaredShape(migrations, db),
+      await readCatalogShape(db),
    );
    if (differences.length > 0) {
       throw new StoreSchemaMismatchError(differences);
    }
 }
 
-/** The shape `migrations` build in an empty in-memory database. */
+/**
+ * The shape `migrations` build in an empty store of `db`'s kind: an
+ * in-memory DuckDB, or a scratch schema on the same Postgres server.
+ */
 export async function declaredShape(
    migrations: readonly Migration[] = MIGRATIONS,
+   db?: CatalogDriver,
 ): Promise<StoreShape> {
-   return shapeOfFreshStore(async (scratch) => {
+   const fresh = (create: (scratch: CatalogDriver) => Promise<void>) =>
+      db ? freshCatalogShape(db, create) : shapeOfFreshStore(create);
+   return fresh(async (scratch) => {
       for (const migration of migrations) {
          await scratch.transaction(async (tx) => {
             const applyStatements = async () => {
@@ -300,7 +335,7 @@ export async function declaredShape(
 
 async function hasTable(db: CatalogDriver, table: string): Promise<boolean> {
    const rows = await db.all<{ name: string }>(
-      "SELECT table_name AS name FROM duckdb_tables() WHERE schema_name = 'main' AND database_name = current_database() AND table_name = ?",
+      "SELECT table_name AS name FROM information_schema.tables WHERE table_catalog = current_database() AND table_schema = current_schema() AND table_name = ?",
       [table],
    );
    return rows.length > 0;
@@ -308,11 +343,7 @@ async function hasTable(db: CatalogDriver, table: string): Promise<boolean> {
 
 /** The ledger, oldest first; [] when the store has none. */
 export async function readLedger(db: CatalogDriver): Promise<LedgerRow[]> {
-   const present = await db.all<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-      [LEDGER_TABLE],
-   );
-   if (present.length === 0) {
+   if (!(await hasTable(db, LEDGER_TABLE))) {
       return [];
    }
    return db.all<LedgerRow>(

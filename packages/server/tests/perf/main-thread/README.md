@@ -232,7 +232,15 @@ jobs.
 ## Keeping it true
 
 - The fixtures may only use syntax every compared build accepts; the preflight
-  drops a package one side refuses and says so in the log.
+  drops a package one side refuses and says so in the log. The one exception is
+  the materialization annotation: `run.ts` writes the set once per side, in
+  `#@ persist` for a server before 0.14.0 (the anchor) and `#(materialize)`
+  from it on (0.28.0 refuses `#@ persist`), with the same sources, names and
+  build shapes (`materializeNote` in `fixtures.ts`). A build from a source
+  tree reads `0.0.0-dev` and gets `#(materialize)`. Against a pre-0.14.0
+  baseline the two sides still build and serve those rollups through
+  different paths (v1 persist and v2 materialization); the A/B already
+  compared them that way before 0.28.0.
 - The server settings in `storm.ts` (`SERVER_ENV`) mirror a worker with
   materialization on. Change them when the fleet's worker settings change.
 - The limits were calibrated on GitHub-hosted `ubuntu-latest` (4 vCPU, 16 GB),

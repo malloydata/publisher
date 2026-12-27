@@ -2,20 +2,16 @@
   "internal": {
     "annotationFindings": [
       {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
-        "model": ".shared/base.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"ddp_by_region\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "by_region"
-      },
-      {
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"by_region\" is not built, so the source is served live: its file is under a dot-directory, which is in no model list, so it is not planned; move its file out of the dot-directory to store it.",
         "model": ".shared/base.malloy",
         "outcome": "unservable",
+        "refused": {
+          "name": "by_region",
+          "reason": "dot_directory",
+          "sourceID": "by_region@<hammer>/ddp/.shared/base.malloy",
+          "tier": "database"
+        },
         "route": "materialize",
         "subject": "by_region"
       }
@@ -28,5 +24,19 @@
     "sourceModelPaths": {}
   },
   "rollupsKeepingGates": [],
-  "wirePlan": null
+  "wirePlan": {
+    "graphs": [],
+    "refusedSources": {
+      "by_region@<hammer>/ddp/.shared/base.malloy": {
+        "message": "#(materialize) on source \"by_region\" is not built, so the source is served live: its file is under a dot-directory, which is in no model list, so it is not planned; move its file out of the dot-directory to store it.",
+        "modelPath": ".shared/base.malloy",
+        "name": "by_region",
+        "origin": "materialize",
+        "reason": "dot_directory",
+        "sourceID": "by_region@<hammer>/ddp/.shared/base.malloy",
+        "tier": "database"
+      }
+    },
+    "sources": {}
+  }
 }

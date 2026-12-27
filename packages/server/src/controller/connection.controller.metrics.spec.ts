@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { EnvironmentStore } from "../service/environment_store";
+import type { EnvironmentStore } from "../service/server_root/environment_store";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    startMetricsHarness,

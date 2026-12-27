@@ -33,7 +33,7 @@
       "skillSets": ["quality-optimizer"]
     },
     "quality-nightly-improve": {
-      "description": "Measures this package's answer quality, then tries one edit to raise it and leaves an accepted edit on a branch",
+      "description": "Measures this package's answer quality, then tries one edit to raise it and opens a pull request for a kept one",
       "instructions": "workflows/quality-nightly-improve/instructions.md",
       "skillSets": ["quality-optimizer"]
     },
@@ -43,7 +43,7 @@
       "skillSets": ["latency-cost-optimizer"]
     },
     "latency-cost-nightly-improve": {
-      "description": "Times this package's queries, then tries one materialization and leaves an accepted one on a branch",
+      "description": "Times this package's queries, then tries one materialization and opens a pull request for a kept one",
       "instructions": "workflows/latency-cost-nightly-improve/instructions.md",
       "skillSets": ["latency-cost-optimizer"]
     }

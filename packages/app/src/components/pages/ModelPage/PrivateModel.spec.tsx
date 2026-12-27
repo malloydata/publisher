@@ -149,12 +149,15 @@ describe("usePrivateFile", () => {
          }),
       );
       expect(listModels).toHaveBeenCalledWith("env", "pkg", undefined, true);
+      // Only what it compares: each file's sourceInfos.
       expect(getModel).toHaveBeenCalledWith(
          "env",
          "pkg",
          "orders.malloy",
          undefined,
          true,
+         undefined,
+         ["sourceInfos"],
       );
    });
 

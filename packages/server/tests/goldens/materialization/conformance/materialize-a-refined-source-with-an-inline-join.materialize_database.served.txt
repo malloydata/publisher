@@ -20,7 +20,7 @@ type: enriched__served is {
 import "raw.malloy"
 
 #(materialize)
-source: enriched is duckdb.virtual('58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909')::enriched__served extend {
+source: enriched is duckdb.virtual('64438bff59e433c426211119683da04258c6156074f6f19854c5dd57f688db62')::enriched__served extend {
   internal rename:
     order_month__stored is order_month
   private rename:
