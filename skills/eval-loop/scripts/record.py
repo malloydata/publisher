@@ -3521,6 +3521,20 @@ def unchecked_edits(st: State) -> list[str]:
     return [cid for cid in confirm_due(st) if cid not in undecided]
 
 
+def undecided_check(st: State) -> int | None:
+    """The confirm check that measured every kept edit still waiting for one, is VALID, and which no R decide read yet:
+    its answers are paid for, so R decide is what is next and never another measurement. None when there is none."""
+    cf, due = st.get("confirm") or {}, confirm_due(st)
+    ready = due and cf.get("verdict") == "VALID" and not cf.get("decided") and not cf.get("undecided")
+    return int(cf["check"]) if ready and set(due) <= set(cf.get("cids") or []) else None
+
+
+# What R decide costs on a check already measured: the keep rule asks no agent. A held-out question short of tries is
+# rerun (confirm_reruns), and that is paid.
+DECIDE_COST = ("R decide reads the answers already paid for. It pays only when it must rerun held-out questions, and "
+               "R decide --no-auto reruns none")
+
+
 def check_kept_first(a, st: State) -> None:
     """Refuse to end a quality run as done while an edit it kept had no confirm check (improve-quality.md, step 3).
     Any other end is allowed, so a run whose check cannot be made still ends. Not on a void run: nothing it kept
@@ -3531,10 +3545,14 @@ def check_kept_first(a, st: State) -> None:
     ph = loop_phase(a, st)
     why = ' --why "<why the search phase ends>"' if ph["phase"] == "search" else ""
     steps = open_step(a, st, ph["phase"]) or [f"with every kept edit served: R measure{why}, R measure, R check, R decide"]
-    raise Refused(f"{', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only, and no check of every question "
-                  f"measured it, so this run is not done. The step stays open.",
-                  f"{'; '.join(steps)}. Then R end. If that check cannot be made: R end --status stopped --reason "
-                  f"budget_reached (or turn_limit, blocked, or a code of your own)")
+    n, only = undecided_check(st), f"{', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only"
+    stop = "R end --status stopped --reason budget_reached (or turn_limit, blocked, or a code of your own)"
+    if n:
+        raise Refused(f"{only}. Check {n} measured every question with it and is VALID, but it is not decided, so this "
+                      f"run is not done. The step stays open.",
+                      f"{'; '.join(steps)}. Then R end. {DECIDE_COST}. If it cannot be decided: {stop}")
+    raise Refused(f"{only}, and no check of every question measured it, so this run is not done. The step stays open.",
+                  f"{'; '.join(steps)}. Then R end. If that check cannot be made: {stop}")
 
 
 def screen_words(st: State, ids: list[str]) -> str:
@@ -3971,8 +3989,12 @@ def end_words(st: State, task: str, status: str, reason: str, standing: str = ""
         pr += (" The next run on this package will stop until the edit is published or discarded from the draft (a "
                "latency run goes on when only descriptions differ)." if compared else "") + " Say so in your reply."
     if unchecked:
-        pr += (f" {', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only, answers not checked. Say so in "
-               f"your reply, and open no pull request for it."
+        n = undecided_check(st)
+        pr += (f" {', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only, "
+               + (f"answers measured (check {n}, VALID) but not decided. R decide still decides it, before R push: "
+                  f"{DECIDE_COST}. "
+                  f"Unless R decide keeps it, say so in your reply, and open no pull request for it." if n else
+                  "answers not checked. Say so in your reply, and open no pull request for it.")
                + (" The next run on this package will stop until it is discarded from the draft." if compared and not kept
                   else ""))
     flagged = flagged_edits(st)
@@ -7299,15 +7321,16 @@ def stacked_words(ids: list[str]) -> str:
 
 
 def open_step(a, st: State, phase: str) -> list[str]:
-    """The next command of a half-measured check or an open candidate; empty
-    with neither."""
+    """The next command of a half-measured check, an open candidate, or a
+    confirm check measured and not decided; empty with none."""
     p = st.get("pending")
     if p:
         missing = [s for s in ("a", "b") if not p.get(s)]
         return [f"check {p['n']}: " + (f"run {missing[0]} (R measure)" if missing else "R check")]
     oc = st.open_candidate()
     if not oc:
-        return []
+        done = undecided_check(st)
+        return [f"check {done} of the kept edits ({', '.join(confirm_due(st))}), measured and VALID: R decide"] if done else []
     n, c = oc
     nxt = next_rerun(c)
     if nxt:

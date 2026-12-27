@@ -6122,6 +6122,47 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("A kept edit has no pull request recorded", self.err)
         self.assertNotIn("answers not checked", self.err)
 
+    def test_a_confirm_check_measured_and_not_decided_is_next_decided_and_never_measured_again(self):
+        """R end and R show said to measure every question again, and with the budget spent the paid check was lost."""
+        cid = self.kept_with_a_question_open()
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+        self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
+        # When the check's runs started, as a run says it: a resume tells by it that the keep before it is not its decision.
+        at = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        for side in "ab":
+            self.fake.run_meta[f"q-{self.state()['workflow']}-2{side}-k"] = {"started": at}
+        self.R("measure", "--why", "the city is in no table"), self.R("measure"), self.R("check")
+        paid = len(self.answer_runs())
+
+        def says_decide():
+            self.assertEqual(self.first_next(), f"check 2 of the kept edits ({cid}), measured and VALID: R decide")
+            msg = self.refused("end")
+            self.assertIn(f"{cid}: kept on search only. Check 2 measured every question with it and is VALID, but it is "
+                          f"not decided, so this run is not done", msg)
+            self.assertIn(f"Fix: check 2 of the kept edits ({cid}), measured and VALID: R decide. Then R end.", msg)
+            self.assertNotIn("R measure", msg)
+        with self.subTest("as measured"):
+            says_decide()
+        with self.subTest("after a resume"):
+            self.resume()
+            says_decide()
+        with self.subTest("INVALID, or of other edits: measured again, as before"):
+            for change in ({"verdict": "INVALID"}, {"cids": ["other"]}):
+                st = record.State.load(self.out)
+                st["confirm"] = {**st["confirm"], **change}
+                self.assertEqual((record.undecided_check(st), record.open_step(None, st, "answer")), (None, []))
+        with self.subTest("the budget spent"):
+            st = record.State.load(self.out)
+            st["budget_usd"] = 0.01
+            st.save()
+            says_decide()
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget_reached")[0], 0)
+            self.assertIn(f"{cid}: kept on search only, answers measured (check 2, VALID) but not decided. R decide still "
+                          f"decides it", self.err)
+            self.assertNotIn("answers not checked", self.err)
+            self.assertEqual(self.R("decide")[0], 0)   # after the end too, with nothing paid
+            self.assertEqual((self.state()["confirm"]["decided"], len(self.answer_runs())), ("kept", paid))
+
     def test_a_run_out_of_budget_ends_with_its_search_kept_edit_said_as_not_checked(self):
         cid = self.kept_with_a_question_open()
         with mock.patch.object(record, "compares_published", lambda a: True):
