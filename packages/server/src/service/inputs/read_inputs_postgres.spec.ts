@@ -547,7 +547,9 @@ describe.skipIf(!PG_URL)("two output columns of one name", () => {
             expect(error).toBeInstanceOf(SourceRefusedError);
             const { finding } = error as SourceRefusedError;
             expect(finding.code).toBe("load-type-field-missing");
-            expect(finding.why).toContain("absent from the table");
+            expect(finding.why).toContain(
+               "gave several columns this name, and gives fewer now",
+            );
          }
          expect(pkg.getInputFindings().map((f) => f.why)).toContainEqual(
             expect.stringContaining("`AS <name>` in the SQL text"),
