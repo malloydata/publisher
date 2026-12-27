@@ -1052,12 +1052,27 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 - An incremental build always extends the table's head. DuckLake commits land on a table's current
   head, so inside the commit's transaction the build checks that the base table's latest snapshot
   equals `base.entry.extract.snapshot`. A head that is not that snapshot, a base snapshot that does
-  not exist on the table, a high-water mark that moved while the delta was read, a delta column
+  not exist on the table, a base whose files are not where the storage destination now writes, a
+  high-water mark that moved while the delta was read, a delta column
   whose type now differs from the table's (an origin column widened, say, which an insert would
   cast to the table's narrower type), or a failed merge-key check (below) ends the incremental
   build. In
-  orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot, a moved mark, a changed column type or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
+  orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot, a base in another place, a moved mark, a changed column type or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
   both commit ([Building a generation](#building-a-generation)).
+- From 0.31, each build records in its snapshot's tag where it wrote its files: a digest of the
+  destination's files path and its store (the S3 endpoint or the Azure account), never the path
+  itself. A base that records another place than the destination's now is not extended. One from an
+  earlier release records none, and is extended, unless this server bound it before the move.
+- From 0.31, a generation is read only where it was built. When the destination gets another files
+  path, store, catalog database, metadata schema or `destinationSchema`, a generation built or bound
+  before the edit is lost, even where the new place's catalog lists it: its target reports
+  `awaiting_build`, and its queries answer the retryable 503 `STORED_TABLE_UNAVAILABLE` until another build. Binding the same manifest again
+  does not bring it back. Taking the edit back does, for one bound before it. A new address of the
+  catalog's server is no move where a files path is set: Publisher checks that the catalog there
+  holds the same build, and reads on. A generation from an earlier release records no place itself.
+  Publisher knows it only from having bound it before the edit; otherwise the generation is looked
+  for at the new place. What it knows of a published version it keeps in its store, over a restart.
+  Of a package under development it keeps nothing over a restart.
 - The delta is the rows at or past a mark, less `lookback=`, on every origin: the boundary the
   base generation recorded in its snapshot's tag. Every generation of an incremental extract,
   full or delta, records one as it commits: the newest finite watermark its copy holds, for a `date` or
@@ -1293,7 +1308,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `state` | Readers get |
 |---|---|
 | `bound` | answers from the bound table. A replica that has not yet found a newer generation the manifest names keeps serving the one it has (`manifestGeneration` ahead of `generation`, `problem` saying so) |
-| `awaiting_build` | 409 `SOURCE_REFUSED` (`load-table-unbuilt`): a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
+| `awaiting_build` | 503 `STORED_TABLE_UNAVAILABLE`, to retry after a build, where the destination moved since the build (since 0.31.0); otherwise 409 `SOURCE_REFUSED` (`load-table-unbuilt`): a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
 | `refused` | 409 `SOURCE_REFUSED` (its own `extract-*` finding): refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-watermark-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it; it is a `refusedSources` entry only when its column prediction refused it, since the build plan then never builds it. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a check still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once one no longer does. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails. Any other finding refuses the extract whatever is bound |
 | `expired` | 409 `SOURCE_REFUSED` with `load-table-expired`: the bound generation is past its freshness bound (`dataAsOf` plus its `freshness.max`, or twice its declared window). It answers again once a newer generation binds. |
 | `catalog_unreadable` | 503 `EXTRACT_CATALOG_UNREADABLE` with `Retry-After: 5`, to retry: the destination's catalog could not be read here (a metadata read failed) and no generation was served here before; `problem` names the error. What the catalog holds is not known, so it is never reported as unbuilt. A target that served a generation here before stays `bound` to it in this status while the catalog cannot be read, with `problem` saying so. That does not mean that its queries are answered: from 0.31.0 a query on it gets the same 503 while the managed database cannot be reached |
@@ -1581,7 +1596,8 @@ as `leg="extract"`, `outcome="used"`, in place of `live` when no stored leg was 
 ### The `EXTRACT_*` errors
 
 A reader that cannot be answered fails `409 SOURCE_REFUSED` since 0.25.0, with a `finding`:
-`load-table-unbuilt` with no table for its target here, the extract's own `extract-*` code when it
+`load-table-unbuilt` with no table for its target here (since 0.31.0, a table built before the
+destination moved answers 503 `STORED_TABLE_UNAVAILABLE` instead), the extract's own `extract-*` code when it
 was refused when the package loaded, `load-table-expired` past its freshness bound. None of the
 0.24.x reasons, `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`, is sent as
 `reason`, and 0.26.0 removed the body's `detail.legacyReason` (v1 `details.legacyReason`) that

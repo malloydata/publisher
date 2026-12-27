@@ -44,7 +44,8 @@ naming is called from `service/extracts/extract_binding.ts`
 - [`connection_identity.ts`](./connection_identity.ts): `connectionIdentity`,
   where a connection points and who logs in, as one digest; `destinationPlace`
   and `sameDestination`, which settings make a storage destination the same
-  one. Nothing calls them yet.
+  one; `buildPlaceDigest`, where a build wrote its files, as one digest. `service/environment/environment.ts` calls `sameDestination` to refuse
+  the move of a destination in use; nothing calls `connectionIdentity` yet.
 - [`input_key.ts`](./input_key.ts): `inputKey`, the key of a model's input in
   the store. Called by `service/inputs/observations.ts`.
 - [`source_column_reads.ts`](./source_column_reads.ts): `sourceColumnReads`,
@@ -108,8 +109,8 @@ The directory has no entry in `MODULE_PUBLIC`
 - **Extract name input** (`ExtractNameInput`): the declaration, connection
   identities and package files an extract's table name hashes.
 - **Version constants**: `addressSpelling/1`, `connectionDefaults/1`,
-  `storedIdentity/1`, `connectionIdentity/1`, `publisher-stored/1`,
-  `publisher-extract/1` (private to `extract_name.ts`), and `DIALECT_EPOCHS`.
+  `storedIdentity/1`, `connectionIdentity/1`, `publisher-build-place/1`,
+  `publisher-stored/1`, `publisher-extract/1` (private to `extract_name.ts`), and `DIALECT_EPOCHS`.
 
 ## Architecture
 

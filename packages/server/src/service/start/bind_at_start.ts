@@ -205,10 +205,17 @@ export async function bindAtStart(
    const unresolved = (planned?.connections ?? []).filter(
       (name) => !connections.has(name),
    );
+   const lacksTable = outcome.unread.length > 0 || unresolved.length > 0;
    const lands = await landed(async () => {
       const last = record.current.binding.bound;
       // Told of only when the row holds it: a host drops older tables by the digest.
-      const kept = !bound.row || (await environment.keepNamed(row, bound.row));
+      const kept = await environment.keepBound(row, {
+         named: bound.row,
+         models: {
+            keys: savesOf(written),
+            isWhole: tables !== null && !lacksTable,
+         },
+      });
       record.bind({
          tables: { ...snapshot.entries },
          ...(kept &&
@@ -254,7 +261,6 @@ export async function bindAtStart(
    });
    if (!lands) return undefined;
    const lacksManifest = tables === null || tables.from === "row";
-   const lacksTable = outcome.unread.length > 0 || unresolved.length > 0;
    return {
       saves: savesOf(written),
       tables,

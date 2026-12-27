@@ -21,7 +21,7 @@ import {
 import { mkdirSync } from "fs";
 import { join } from "path";
 import type { components } from "../../api";
-import { SourceRefusedError } from "../../errors";
+import { SourceRefusedError, StoredTableUnavailableError } from "../../errors";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -29,13 +29,16 @@ import {
 import { unrecordedAudit } from "../governance/access_record";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { DUCKLAKE } from "../connections/types/ducklake";
+import { Environment } from "../environment/environment";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
+import { tagCommitSql } from "../materialization/domain/extract_snapshots";
 import * as schemaReads from "../materialization/run/upstream_schema_read";
 import * as lockdown from "../duckdb/duckdb_lockdown";
 import { ExtractBinder } from "../extracts/extract_binding";
 import { DescribeTimeoutError } from "../extracts/describe_timeout";
 import { environmentOf } from "../../test_helpers/holder_for_specs";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { bindTables } from "../../test_helpers/spec_environment";
 import { withModel } from "../package/load_package";
 import type { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
@@ -675,3 +678,93 @@ describe.each(["lake", "store"])(
       });
    },
 );
+
+describe("an extract a version has bound, after its destination moved", () => {
+   it("is lost until another build, and reported as not built, though the catalog still lists it", async () => {
+      connection = { ...lakeConnection, managed: true } as typeof connection;
+      withDestination = true;
+      const [{ address }] = (await load()).getExtractPlan();
+      await releaseAll();
+      const table = `${address}__g1`;
+      await onLake(
+         "BEGIN TRANSACTION",
+         tagCommitSql("lake", address, 1, "build-1"),
+         `CREATE TABLE lake.extracts.${table} AS SELECT 41 AS id`,
+         "COMMIT",
+      );
+      let now = destinationConnection;
+      // The edit alone, with no other end of the sessions on the old place.
+      const { extractEnvironment } = Environment.prototype;
+      const edited = spyOn(
+         Environment.prototype,
+         "extractEnvironment",
+      ).mockImplementation(function (this: Environment) {
+         return {
+            ...extractEnvironment.call(this),
+            destinationsOf: () => [now],
+         };
+      });
+      const pkg = await load().finally(() => edited.mockRestore());
+      const duck = new DuckDBConnection(
+         "snapshot",
+         join(temp.dir, "snapshot.duckdb"),
+      );
+      let snapshot: number;
+      try {
+         await duck.runSQL("LOAD ducklake");
+         await duck.runSQL(
+            `ATTACH 'ducklake:${catalogFile}' AS lake (DATA_PATH '${data}/', READ_ONLY)`,
+         );
+         const { rows } = await duck.runSQL(
+            `SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake') WHERE commit_message LIKE '%build-1'`,
+         );
+         snapshot = Number(rows[0].s);
+      } finally {
+         await duck.close();
+      }
+      await bindTables(
+         pkg,
+         {},
+         {
+            extracts: {
+               [address]: {
+                  sourceEntityId: address,
+                  physicalTableName: table,
+                  destination: "lake",
+                  dataAsOf: new Date().toISOString(),
+                  generation: 1,
+                  extract: { target: "lake.orders_x", address, snapshot },
+               } as never,
+            },
+         },
+      );
+      const states = () =>
+         JSON.stringify(pkg.materialization().materializationSummary()?.items);
+      const query = "run: orders_x -> { group_by: id }";
+      expect(
+         JSON.stringify(await run(pkg, query), (_key, value) =>
+            typeof value === "bigint" ? Number(value) : value,
+         ),
+      ).toContain("41");
+      expect(states()).toContain('"state":"bound"');
+
+      now = {
+         ...destinationConnection,
+         ducklakeConnection: {
+            ...destinationConnection.ducklakeConnection,
+            storage: { bucketUrl: "s3://moved/data" },
+         },
+      } as typeof destinationConnection;
+      expect(await run(pkg, query).catch((e: unknown) => e)).toBeInstanceOf(
+         StoredTableUnavailableError,
+      );
+      expect(states()).toContain('"state":"awaiting_build"');
+      expect(states()).not.toContain('"state":"bound"');
+      expect(pkg.extractPlaces()).toBe(
+         environmentOf(pkg)!.extractEnvironment().placesOf!(
+            "lakeshop",
+            "1.0.0",
+         ),
+      );
+   });
+});

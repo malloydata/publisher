@@ -358,6 +358,8 @@ interface BindingLifecycleOwner {
    models(): Map<string, Model>;
    packagePath(): string;
    malloyConfig(): MalloyConfig;
+   /** These extract entries are being bound, in the same step. */
+   extractsBound?(entries: readonly ManifestEntry[]): void;
    /** A read or a build found the tables at `addresses` altered: they are to be bound anew. */
    incompatibleFound?(addresses: readonly string[]): void;
 }
@@ -586,6 +588,7 @@ export class BindingLifecycle implements BoundTables {
       this.manifestEntryCount = status.manifestEntryCount;
       this.boundManifestUri = status.boundManifestUri;
       this.boundManifestDigest = status.boundManifestDigest;
+      this.owner.extractsBound?.(Object.values(this.extractEntries));
    }
 
    /** Every bound address: the database entries'. */

@@ -24,7 +24,10 @@ import type { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
 import { HeldVersions } from "../../../src/service/start/held_versions";
-import type { VersionContractStore } from "../../../src/storage/DatabaseInterface";
+import type {
+   VersionBindingStore,
+   VersionContractStore,
+} from "../../../src/storage/DatabaseInterface";
 import {
    type ExtractEnvironment,
    openExtractEnvironment,
@@ -105,6 +108,7 @@ describe.skipIf(!URL)("a held version with an extract", () => {
             await fs.promises.cp(location, staging, { recursive: true });
          },
          contracts: repository as VersionContractStore,
+         bindings: repository as VersionBindingStore,
       });
       pool = new PackageLoadPool(1);
       const { held: checks } = await checksOver(environment)();
@@ -305,6 +309,7 @@ source: ids is pg.table('public.stamps') extend { accept: id }`,
 
    describe("with a stored copy whose columns differ from the contract", () => {
       const AGED = "aged";
+      const RULED = "ruled";
       const LATEST = "run: reader -> { aggregate: latest }";
       const states = async () => {
          const pkg = await now(AGED);
@@ -367,10 +372,29 @@ source: joins is ids extend { join_one: reader on id = reader.id }`,
             KEY[1],
             AGED,
          );
+         await publish(
+            `##! experimental.givens
+#(extract) into="credible.ruled_copy"
+query: copied is pg.table('public.aged') -> { select: id, at }
+#(extract) into="credible.ruled_ids"
+query: ids is pg.table('public.aged') -> { group_by: id }
+#(extract) into="credible.ruled_flags"
+query: flags is copied -> { select: id, has_at is at is not null }
+source: reader is copied extend { measure: latest is at.max() }
+source: joins is ids extend { join_one: reader on id = reader.id }
+#(authorize) true
+source: strict is copied extend { measure: s is at.max() }
+source: joins_strict is ids extend { join_one: strict on id = strict.id }
+#(authorize) true
+source: plain_ids is ids extend { measure: p is count() }`,
+            KEY[1],
+            RULED,
+         );
          await x.origin("ALTER TABLE public.aged ALTER at TYPE text");
          // Such a build only reports what has changed, as one of 0.30.x did.
          setInputCheckModeForTests("observe");
          expect(await build(AGED)).toEqual(BUILT);
+         expect(await build(RULED)).toMatchObject({ copied: "built" });
       }, 300_000);
       afterEach(() => setInputCheckModeForTests(undefined));
       /** Its table then has the columns that the version expects. */
@@ -391,6 +415,38 @@ source: joins is ids extend { join_one: reader on id = reader.id }`,
             "credible.aged_kinds": "bound",
             "credible.aged_computed": "bound",
             "credible.aged_nested": "bound",
+         });
+      }, 300_000);
+
+      it("is not read by any where one of its readers is refused", async () => {
+         setInputCheckModeForTests("observe");
+         const answered = async (source: string) =>
+            ask(`run: ${source} -> { group_by: id }`, RULED);
+         for (const again of [false, true]) {
+            if (again) {
+               await mend("credible.ruled_copy", RULED);
+               unloadVersion(x.environment, RULED, KEY[1]);
+            }
+            for (const source of ["ids", "plain_ids"]) {
+               expect([source, await answered(source)]).toEqual([
+                  source,
+                  expect.objectContaining(FROM_COPY),
+               ]);
+            }
+            for (const source of [
+               "reader",
+               "joins",
+               "strict",
+               "joins_strict",
+            ]) {
+               expect([source, await answered(source)]).toEqual([
+                  source,
+                  expect.objectContaining(REFUSED),
+               ]);
+            }
+         }
+         expect(await build(RULED, "flags")).toMatchObject({
+            flags: "source_refused",
          });
       }, 300_000);
 

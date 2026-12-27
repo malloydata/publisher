@@ -625,7 +625,9 @@ it("takes another contract while the manifest that is bound does not answer", as
       manifestPath: manifest,
       hostOwned: true,
    });
-   expect(await answer(await now())).toMatchObject({ servedFrom: null });
+   expect(await answer(await now())).toMatchObject({
+      rows: ['{"n":9,"region":"east"}'],
+   });
 });
 
 it("answers from no table of a run when a host takes the version over while it loads", async () => {

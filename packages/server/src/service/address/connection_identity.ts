@@ -25,7 +25,8 @@
  * after a restart is not seen here, only by the next check.
  *
  * Also here, as the identity reads it: which settings make a storage
- * destination the same one ({@link destinationPlace}).
+ * destination the same one ({@link destinationPlace}), and the digest of where
+ * a build wrote its files ({@link buildPlaceDigest}).
  */
 
 import { randomUUID } from "crypto";
@@ -33,11 +34,17 @@ import type { components } from "../../api";
 import { HASHED_CLASSES } from "./connection_classes";
 import { CONNECTION_DEFAULTS_VERSION } from "./connection_defaults";
 import { canonicalJson, digest } from "./digest";
-import { locatingFields, UnknownConnectionKeys } from "./stored_identity";
+import {
+   canonicalUrl,
+   locatingFields,
+   UnknownConnectionKeys,
+} from "./stored_identity";
 
 type ApiConnection = components["schemas"]["Connection"];
 
 const CONNECTION_IDENTITY_VERSION = "connectionIdentity/1";
+const DESTINATION_PLACE_SCHEME = "destinationPlace/1";
+const BUILD_PLACE_SCHEME = "publisher-build-place/1";
 
 /** `principal` fields that do not say who logs in to the database. */
 const NOT_THE_LOGIN: ReadonlySet<string> = new Set([
@@ -130,19 +137,17 @@ function holdsLoginSecret(value: unknown): boolean {
    );
 }
 
+/** Where a destination's files are, each part in one spelling, absent where unset. */
 interface Files {
    bucketUrl?: string;
-   s3Connection?: { endpoint?: string };
-   azureConnection?: { accountName?: string };
+   /** A custom S3 endpoint and an Azure account: whose `bucketUrl` it is. */
+   endpoint?: string;
+   account?: string;
 }
 
 /** Where a storage destination's tables are. Two with equal places are the same destination. */
 interface DestinationPlace {
-   /**
-    * Its files path, with what says whose that path is: a custom S3 endpoint,
-    * an Azure account. Absent where the settings name none of them.
-    */
-   files?: Files;
+   files: Files;
    /** The catalog's database, and the schema in it that holds the catalog. */
    database?: string;
    metadataSchema: string;
@@ -155,6 +160,24 @@ interface DestinationPlace {
    server?: { host?: string; port?: number };
 }
 
+/** The settings that say where a lake's catalog is, defaults filled in. */
+interface LakeCatalog {
+   catalog?: {
+      postgresConnection?: {
+         host?: string;
+         port?: number;
+         databaseName?: string;
+      };
+      metadataSchema?: string;
+   };
+}
+
+function lakeOf(destination: ApiConnection): LakeCatalog | undefined {
+   return locatingFields(destination, quiet, (fieldClass) =>
+      HASHED_CLASSES.has(fieldClass),
+   )?.ducklakeConnection as LakeCatalog | undefined;
+}
+
 /**
  * `destination`'s place; its credentials, and how it is reached, are no part
  * of it. Undefined where its settings do not name the catalog's database.
@@ -162,42 +185,125 @@ interface DestinationPlace {
 export function destinationPlace(
    destination: ApiConnection,
 ): DestinationPlace | undefined {
-   type Lake = {
-      storage?: Files;
-      catalog?: {
-         postgresConnection?: {
-            host?: string;
-            port?: number;
-            databaseName?: string;
-         };
-         metadataSchema?: string;
-      };
-   };
-   const lake = locatingFields(destination, quiet, (fieldClass) =>
-      HASHED_CLASSES.has(fieldClass),
-   )?.ducklakeConnection as Lake | undefined;
+   const lake = lakeOf(destination);
    if (lake === undefined) return undefined;
    const catalog = lake.catalog?.postgresConnection;
+   const files = filesOf(destination);
    return {
-      files: lake.storage,
+      files,
       database: catalog?.databaseName,
       metadataSchema: lake.catalog?.metadataSchema ?? "public",
       destinationSchema:
          destination.ducklakeConnection?.destinationSchema?.trim() || "main",
-      ...(lake.storage?.bucketUrl === undefined
+      ...(files.bucketUrl === undefined
          ? { server: { host: catalog?.host, port: catalog?.port } }
          : {}),
    };
 }
 
+/** Where `destination`'s files are, from the settings of its files alone. */
+function filesOf(destination: ApiConnection): Files {
+   const storage = destination.ducklakeConnection?.storage;
+   return {
+      bucketUrl: spelled(storage?.bucketUrl, filesPath),
+      endpoint: spelled(storage?.s3Connection?.endpoint, endpointSpelling),
+      account: spelled(storage?.azureConnection?.accountName, (name) =>
+         name.toLowerCase(),
+      ),
+   };
+}
+
+/** `text` as `spelling` writes it; undefined where it is blank or unset. */
+function spelled(
+   text: string | undefined,
+   spelling: (text: string) => string,
+): string | undefined {
+   const trimmed = text?.trim();
+   return trimmed ? spelling(trimmed) : undefined;
+}
+
+/**
+ * A files path in one spelling. Azure's `abfss://container@account/…` is
+ * read as `abfss://account/container/…`, which names the same files: what
+ * stands before the `@` is part of the place there, not a login. A `?` or a
+ * `#` is part of the path, as the attach reads it, and starts no query.
+ */
+function filesPath(url: string): string {
+   return canonicalUrl(
+      url
+         .replace(/[%?#]/g, encodeURIComponent)
+         .replace(
+            /^(abfss?:\/\/)([^/@]+)@([^/@]+)/i,
+            (_whole, scheme: string, container: string, account: string) =>
+               `${scheme}${account}/${container}`,
+         ),
+   ).replace(/\/+$/, "");
+}
+
+/**
+ * An S3 endpoint as `host:port[/path]`: it may be set with or without its
+ * scheme and its default port, and one without a scheme speaks TLS.
+ */
+function endpointSpelling(endpoint: string): string {
+   const [, scheme, rest] = /^(https?:\/\/)?(.*)$/is.exec(endpoint)!;
+   const [authority, ...path] = rest.replace(/[?#].*$/s, "").split("/");
+   // Never a login, which an endpoint may not hold.
+   const at = authority.replace(/^.*@/, "").toLowerCase();
+   const port = scheme?.toLowerCase() === "http://" ? 80 : 443;
+   return [/:\d+$/.test(at) ? at : `${at}:${port}`, ...path]
+      .join("/")
+      .replace(/\/+$/, "");
+}
+
+/**
+ * Where a build wrote its files, as a digest it leaves in its commit: a later
+ * bind finds out from it that the files are not where the destination now
+ * points. The catalog that holds the commit is no part of it, so settings that
+ * do not name the catalog have a digest too. With no files path set, the files
+ * are at the path the catalog recorded: that is a place of its own here, so
+ * setting the same path later reads as a move.
+ */
+export function buildPlaceDigest(destination: ApiConnection): string {
+   const files = filesOf(destination);
+   return digest([
+      BUILD_PLACE_SCHEME,
+      files.bucketUrl ?? null,
+      files.endpoint ?? null,
+      files.account ?? null,
+   ]);
+}
+
+/**
+ * Where `destination`'s tables are, as a digest: equal for the same
+ * destination. Never the settings themselves, whose files path can hold a
+ * signature or a login that no rule here knows. One whose place its settings do not tell is the same only as
+ * itself, unedited, and in this process alone.
+ */
+export function placeOf(destination: ApiConnection): string {
+   const place = destinationPlace(destination);
+   return place
+      ? digest([DESTINATION_PLACE_SCHEME, canonicalJson(place)])
+      : digest(["destinationInProcess", thisProcess, destination]);
+}
+
+/** Whether {@link placeOf} answers the same for `destination` in another process. */
+export const hasLastingPlace = (destination: ApiConnection): boolean =>
+   destinationPlace(destination) !== undefined;
+
 /**
  * Whether `a` and `b` are the same destination, so that an edit from one to
- * the other moves no table. One whose place its settings do not tell is the
- * same only as itself, unedited.
+ * the other moves no table ({@link placeOf}).
  */
 export function sameDestination(a: ApiConnection, b: ApiConnection): boolean {
-   return (
-      canonicalJson(destinationPlace(a) ?? a) ===
-      canonicalJson(destinationPlace(b) ?? b)
-   );
+   return placeOf(a) === placeOf(b);
+}
+
+/**
+ * The server `destination`'s catalog is on, as `host:port`. It is no part of
+ * {@link placeOf} where a files path is set: another server there holds the
+ * same tables only if its commits are the same builds'.
+ */
+export function catalogServerOf(destination: ApiConnection): string {
+   const server = lakeOf(destination)?.catalog?.postgresConnection;
+   return `${server?.host ?? ""}:${server?.port ?? ""}`;
 }

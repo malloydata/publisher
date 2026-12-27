@@ -20,6 +20,7 @@ import type { MaterializationService } from "../service/materialization/run/mate
 import type { Package } from "../service/package/package";
 import type {
    ResourceRepository,
+   VersionBindingStore,
    VersionContractStore,
 } from "../storage/DatabaseInterface";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
@@ -124,6 +125,7 @@ export async function contractServer(
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
       contracts: repo as VersionContractStore,
+      bindings: repo as VersionBindingStore,
    });
    const warehouse = (await env.getMalloyConnection(
       "warehouse",

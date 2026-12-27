@@ -91,7 +91,7 @@ it("binds every stored table that the last build made", async () => {
    expect(Object.keys(filesGone.binding.tables).sort()).toEqual(addresses);
 }, 60_000);
 
-it("binds what the version's manifest names, and nothing while it cannot be read", async () => {
+it("binds what the version's manifest names, and while it cannot be read, what it named before", async () => {
    const repo = server.store as ResourceRepository;
    const [run] = await repo.listMaterializations("env-1", "pkg");
    const [one] = addresses;
@@ -111,8 +111,8 @@ it("binds what the version's manifest names, and nothing while it cannot be read
       manifestTables: (row) => manifestTables(row, AbortSignal.abort()),
    } satisfies Partial<Environment>;
    const away = await startOne(noAnswer);
-   expect(away.binding.tables).toEqual({});
-   expect(away.binding.bound!.status.manifestBindingStatus).toBe("bind_failed");
+   expect(Object.keys(away.binding.tables)).toEqual([one!]);
+   expect(away.binding.manifestDigest).toBe(binding.manifestDigest);
 
    // It answers that nothing is there, which its host has to put right.
    fs.rmSync(manifest);
@@ -182,6 +182,7 @@ it("binds again, by the timer or a reload, once the manifest can be read", async
       manifestTables: (row) => manifestTables(row, AbortSignal.abort()),
    };
    for (const by of ["timer", "reload"]) {
+      // From the row of the last bind, which names one.
       name(one!);
       await started();
       const version = await started(away);
@@ -190,7 +191,7 @@ it("binds again, by the timer or a reload, once the manifest can be read", async
       const { loadedAt } = held.get(NAME)!;
       name(...addresses);
       await held.tryNow(NAME);
-      expect({ by, bound: boundOf(version) }).toEqual({ by, bound: [] });
+      expect({ by, bound: boundOf(version) }).toEqual({ by, bound: [one!] });
 
       changes = {};
       if (by === "reload") await held.tryNow(NAME);
@@ -601,7 +602,7 @@ it("keeps what a later bind has landed, in the record and in the row", async () 
          {
             environment: {
                ...environment,
-               keepNamed: async () => {
+               keepBound: async () => {
                   await atKeep();
                   kept.push(address);
                   return true;
@@ -642,7 +643,7 @@ it("keeps what a later bind has landed, in the record and in the row", async () 
                await bindTo(two!, async () => {});
                return slow();
             },
-            keepNamed: async () => {
+            keepBound: async () => {
                kept.push(one!);
                return true;
             },
@@ -714,8 +715,7 @@ it("gives at a later try what a start gives then", async () => {
       Partial<Environment>,
       number,
    ][] = [
-      ["its location does not answer", async () => {}, away, 0],
-      ["it answers again", async () => {}, {}, 1],
+      ["its location does not answer", async () => {}, away, 1],
       ["it is empty", async () => fs.rmSync(manifest), {}, 0],
       [
          "its host names another, which is away",
@@ -729,7 +729,7 @@ it("gives at a later try what a start gives then", async () => {
       await write();
       await started();
       const version = await started(away);
-      expect(boundOf(version)).toEqual([]);
+      expect(boundOf(version)).toEqual([one!]);
       const { held } = heldWith(version, () => changes);
       await happens();
       await held.tryNow(NAME);

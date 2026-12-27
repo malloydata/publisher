@@ -4727,6 +4727,48 @@
       ]
     }
   },
+  "StoredTableUnavailableError (an extract)": {
+    "class": "StoredTableUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The table of the extract into lake.orders must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.",
+        "reason": "STORED_TABLE_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "headers": {
+        "Retry-After": "60"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The table of the extract into lake.orders must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.",
+      "suggestions": [
+        "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
+        "Retry the same query after the rebuild."
+      ],
+      "reason": "STORED_TABLE_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The table of the extract into lake.orders must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "ExtractCatalogUnreadableError": {
     "class": "ExtractCatalogUnreadableError",
     "http": {
@@ -6678,6 +6720,59 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: nothing proves analytics.orders is this package's",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "DestinationInUseError": {
+    "class": "DestinationInUseError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+        "reason": "DESTINATION_IN_USE",
+        "retry": "none",
+        "scope": "all",
+        "affectedVersions": [
+          {
+            "packageName": "sales",
+            "versionId": "1.0.0"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "DESTINATION_IN_USE",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "affectedVersions": [
+          {
+            "packageName": "sales",
+            "versionId": "1.0.0"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

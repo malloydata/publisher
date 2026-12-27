@@ -253,6 +253,9 @@ export type ErrorReason =
    // committed run of the package, a loaded package's binding, or a
    // registered version's manifest names it (the body's `heldBy` says which).
    | "TABLE_IN_USE"
+   // 409: an environment update would move a storage destination that
+   // published versions read a table in (the body's `affectedVersions`).
+   | "DESTINATION_IN_USE"
    // 400: a materialization create's body or build instructions are not a
    // run this package can take (a field of the wrong shape, an unknown
    // source, a table named twice, a ledger entry that does not fit); the
@@ -1035,6 +1038,8 @@ export interface ErrorDetailFields {
    cause?: QueryResourcesExhaustedCause;
    /** With `TABLE_IN_USE`: what on this server holds the table. */
    heldBy?: TableHeldBy;
+   /** With `DESTINATION_IN_USE`: the published versions that read through a destination the request would move. */
+   affectedVersions?: AffectedVersion[];
    /** With `MATERIALIZATION_CONFLICT` for the single active run: its id. */
    activeMaterializationId?: string;
    /** With `activeMaterializationId`: the version that run builds, if any. */
@@ -1228,6 +1233,10 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
+   const affectedVersions = row.affectedVersions?.(e);
+   if (affectedVersions !== undefined) {
+      fields.affectedVersions = affectedVersions.map((v) => ({ ...v }));
+   }
    const active = row.active?.(e);
    if (active !== undefined) {
       fields.activeMaterializationId = active.materializationId;
@@ -3574,6 +3583,38 @@ export interface TableHeldBy {
    via: "run" | "binding" | "manifest";
 }
 
+/** A published version, as the `affectedVersions` of a refusal names it. */
+export interface AffectedVersion {
+   packageName: string;
+   versionId: string;
+}
+
+/**
+ * An environment update that would move storage destinations in which
+ * published versions read their tables (`DESTINATION_IN_USE`). Those
+ * destinations are as they were; the rest of the request is applied.
+ */
+export class DestinationInUseError extends Error {
+   get kind(): "destination_in_use" {
+      return "destination_in_use";
+   }
+
+   constructor(
+      destinationNames: readonly string[],
+      readonly affectedVersions: readonly AffectedVersion[],
+   ) {
+      const names = destinationNames.map((name) => `'${name}'`).join(", ");
+      super(
+         `${destinationNames.length === 1 ? "Storage destination" : "Storage destinations"} ${names} ` +
+            `${destinationNames.length === 1 ? "was" : "were"} not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to ` +
+            `(${affectedVersions.map((v) => `${v.packageName}@${v.versionId}`).join(", ")}). ` +
+            `The rest of the request was applied. Archive those versions, or bind them to ` +
+            `tables in another destination, then send the move again.`,
+      );
+      this.name = "DestinationInUseError";
+   }
+}
+
 /**
  * A write that found the file other than the caller expected: someone else
  * saved first (`expectedHash` no longer matches), or a create-only write
@@ -3887,9 +3928,11 @@ export class ServerStartingError extends ServiceUnavailableError {
 
 /**
  * A query needs a stored table that is past its freshness bound, or no longer where
- * its connection points, and a source it reads must not be answered
+ * its connection or destination points, and a source it reads must not be answered
  * live. A rebuild repairs it, so a 503 to retry, never a final refusal. It names the
- * source whose table must be rebuilt, and not where that table was.
+ * source whose table must be rebuilt, and not where that table was. An extract whose
+ * destination has moved since its build answers it too, named by its target
+ * (`<connection>.<name>`, as `into=` writes it).
  */
 export class StoredTableUnavailableError extends ServiceUnavailableError {
    override get kind(): "stored_table_unavailable" {
@@ -3898,11 +3941,18 @@ export class StoredTableUnavailableError extends ServiceUnavailableError {
 
    readonly retryAfterSeconds = 60;
 
-   constructor(sourceName?: string) {
+   /** The extract's target, where it is an extract's table. */
+   readonly extract?: string;
+
+   constructor(of?: string | { extract: string }) {
+      const extract = typeof of === "object" ? of.extract : undefined;
       super(
-         `${sourceName ? `The stored table of source ${sourceName}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.`,
+         extract !== undefined
+            ? `The table of the extract into ${extract} must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.`
+            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.`,
       );
       this.name = "StoredTableUnavailableError";
+      if (extract !== undefined) this.extract = extract;
    }
 }
 
@@ -4584,6 +4634,7 @@ interface ErrorByKind {
    model_refused: ModelRefusedError;
    version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
+   destination_in_use: DestinationInUseError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
    write_rolled_back: WriteRolledBackError;
@@ -4733,6 +4784,7 @@ const ERROR_CLASSES: {
    model_refused: ModelRefusedError,
    version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
+   destination_in_use: DestinationInUseError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
    write_rolled_back: WriteRolledBackError,
@@ -4874,6 +4926,8 @@ export interface ErrorMapping<E> {
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
    heldBy?: (error: E) => TableHeldBy | undefined;
+   /** The HTTP body's `affectedVersions`, beside `reason: DESTINATION_IN_USE`. */
+   affectedVersions?: (error: E) => readonly AffectedVersion[] | undefined;
    /**
     * The HTTP body's `activeMaterializationId` and `activeVersion`, beside
     * `reason: MATERIALIZATION_CONFLICT` for the single active run.
@@ -5847,6 +5901,14 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 409,
       reason: (error) => error.reason,
       heldBy: (error) => error.heldBy,
+      mcp: { advice: "internal" },
+   },
+   destination_in_use: {
+      retry: "none",
+      scope: "all",
+      status: 409,
+      reason: "DESTINATION_IN_USE",
+      affectedVersions: (error) => error.affectedVersions,
       mcp: { advice: "internal" },
    },
    index_source_unbuilt: {

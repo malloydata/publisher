@@ -80,6 +80,7 @@ export const MODULE_PUBLIC = {
       "extract_types",
       "extract_binding",
       "extract_scan",
+      "extract_places",
       "glob_re",
       "origin_checks",
    ],

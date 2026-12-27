@@ -16,13 +16,23 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
 import { InputCheckPendingError, SourceRefusedError } from "../../../errors";
 import type { LoadFinding } from "../../inputs/binding_check";
-import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import { ExtractPlaces } from "../../extracts/extract_places";
+import {
+   FIRST_CATALOG,
+   fileLake,
+   type FileLake,
+} from "../../../test_helpers/extract_lake";
 import {
    extractIntoOf,
    type PlannedExtract,
 } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
-import { tagCommitSql } from "../domain/extract_snapshots";
+import {
+   readSnapshotTag,
+   tagCommitSql,
+   taggedSnapshots,
+} from "../domain/extract_snapshots";
+import { buildPlaceDigest } from "../../address/connection_identity";
 import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
 import { type ExtractBuildContext, extractDataAsOf } from "./extract_build";
@@ -558,6 +568,221 @@ describe("what an extract build reports", () => {
    });
 });
 
+describe("where a build's files are", () => {
+   const p = planned({
+      incremental: { watermark: "updated_at", mergeKey: "id" },
+   });
+   /** The destination with its files at `bucketUrl`, in the store at `endpoint`. */
+   const destinationAt = (bucketUrl: string, endpoint?: string) => ({
+      ...lake.destination,
+      ducklakeConnection: {
+         ...lake.destination.ducklakeConnection!,
+         storage: {
+            bucketUrl,
+            ...(endpoint ? { s3Connection: { endpoint } } : {}),
+         },
+      },
+   });
+   const ownPath = () =>
+      lake.destination.ducklakeConnection!.storage!.bucketUrl!;
+   const on = (
+      destination: () => ReturnType<typeof destinationAt>,
+      over: Partial<ExtractBuildContext> = {},
+   ) => {
+      const ctx = context(() => ROWS, over);
+      return {
+         ...ctx,
+         environment: {
+            ...ctx.environment,
+            getStorageDestination: destination,
+         },
+      };
+   };
+   const placeOf = async (snapshot: number) => {
+      const [row] = await lake.query(
+         `SELECT commit_extra_info AS i FROM ducklake_snapshots('lake') WHERE snapshot_id = ${snapshot}`,
+      );
+      return readSnapshotTag(row.i)?.place;
+   };
+   const steps = async (run: () => Promise<void>) => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         await run();
+         return (
+            await harness.collectAttributes(
+               "publisher_materialization_incremental_step_total",
+            )
+         ).map((s) => `${s.step} ${s.reason}`);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   };
+
+   it("is in its commit as a digest, full and incremental, and never as the path", async () => {
+      const g1 = await build(
+         p,
+         1,
+         context(() => ROWS),
+      );
+      const g2 = await build(
+         p,
+         2,
+         context(() => ROWS),
+         g1.entry,
+      );
+      const place = buildPlaceDigest(lake.destination);
+      expect(place).toBeString();
+      for (const { entry } of [g1, g2]) {
+         expect(await placeOf(entry.extract!.snapshot!)).toBe(place);
+      }
+      const tags = await lake.query(
+         "SELECT list(commit_extra_info || commit_message) AS l FROM ducklake_snapshots('lake')",
+      );
+      expect(JSON.stringify(tags)).not.toContain(ownPath());
+   });
+
+   it("is the place its sessions were opened with, when the destination moves while it runs", async () => {
+      let reads = 0;
+      const g1 = await build(
+         p,
+         1,
+         on(() =>
+            destinationAt(reads++ === 0 ? ownPath() : "s3://moved/elsewhere"),
+         ),
+      );
+      expect(g1.failure).toBeUndefined();
+      expect(await placeOf(g1.entry.extract!.snapshot!)).toBe(
+         buildPlaceDigest(lake.destination),
+      );
+   });
+
+   for (const [what, moved] of [
+      ["another files path", () => destinationAt("s3://other/lake")],
+      ["another S3 endpoint", () => destinationAt(ownPath(), "minio:9000")],
+   ] as const) {
+      it(`is not extended from ${what}: a host's build fails, a standalone run builds in full`, async () => {
+         const g1 = (
+            await build(
+               p,
+               1,
+               context(() => ROWS),
+            )
+         ).entry;
+         const asked = await build(p, 2, on(moved), g1);
+         expect(asked.entry).toBeUndefined();
+         expect(asked.failure).toMatchObject({
+            retryable: false,
+            reason: `extract credible.orders generation 2: base generation 1 of ${ADDRESS}__g1 is not where storage destination lake is now, or its catalog there holds another build: reseed with a full generation`,
+         });
+         expect(asked.failure!.code).toBeUndefined();
+         let own: Awaited<ReturnType<typeof build>> | undefined;
+         expect(
+            await steps(async () => {
+               own = await build(p, 2, on(moved, { reseedInRun: true }), g1);
+            }),
+         ).toEqual(["seed base_moved"]);
+         expect(own!.entry).toMatchObject({
+            physicalTableName: `${ADDRESS}__g2`,
+            generation: 2,
+         });
+         expect(await placeOf(own!.entry.extract!.snapshot!)).toBe(
+            buildPlaceDigest(moved()),
+         );
+      });
+   }
+
+   it("is compared also where the settings do not name the catalog's database", async () => {
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const moved = destinationAt("s3://other/lake");
+      moved.ducklakeConnection.catalog = {
+         ...moved.ducklakeConnection.catalog,
+         postgresConnection: { userName: "u" },
+      };
+      const g2 = await build(
+         p,
+         2,
+         on(() => moved),
+         g1,
+      );
+      expect(g2.failure?.reason).toContain("reseed with a full generation");
+   });
+
+   it("is extended after a rotated key, and from a base that does not say where it is", async () => {
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const rotated = destinationAt(ownPath());
+      rotated.ducklakeConnection.storage.s3Connection = {
+         accessKeyId: "K2",
+      } as never;
+      const g2 = await build(
+         p,
+         2,
+         on(() => rotated),
+         g1,
+      );
+      expect(g2.entry.extract!.base).toEqual({ generation: 1 });
+      // As an earlier release tagged it: no place.
+      await lake.query(
+         "BEGIN TRANSACTION",
+         `INSERT INTO lake.main.${ADDRESS}__g1 VALUES (3, TIMESTAMP '2026-01-03', 3.30)`,
+         tagCommitSql("lake", ADDRESS, 3, "earlier", "2026-01-03 00:00:00"),
+         "COMMIT",
+      );
+      const [head] = await lake.query(
+         "SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake')",
+      );
+      const snapshot = Number(head.s);
+      expect(await placeOf(snapshot)).toBeUndefined();
+      const moved = () => destinationAt("s3://other/lake");
+      const g4 = await build(p, 4, on(moved), {
+         ...g2.entry,
+         generation: 3,
+         extract: { ...g2.entry.extract!, snapshot },
+      });
+      expect(g4.failure).toBeUndefined();
+      expect(g4.entry.physicalTableName).toBe(`${ADDRESS}__g1`);
+      expect(await placeOf(g4.entry.extract!.snapshot!)).toBe(
+         buildPlaceDigest(moved()),
+      );
+      // Its binding knows better.
+      const old = {
+         ...g2.entry,
+         generation: 3,
+         extract: { ...g2.entry.extract!, snapshot },
+      };
+      const places = new ExtractPlaces();
+      places.bound({ address: ADDRESS, generation: 3, snapshot }, rotated);
+      const known = await build(p, 5, on(moved, { places }), old);
+      expect(known.failure?.reason).toContain(
+         "is not where storage destination lake is now",
+      );
+   });
+
+   it("is not extended from another container of one Azure account", async () => {
+      const container = (name: string) =>
+         on(() =>
+            destinationAt(`abfss://${name}@acct.dfs.core.windows.net/data`),
+         );
+      const g1 = await build(p, 1, container("a"));
+      expect(g1.failure).toBeUndefined();
+      const g2 = await build(p, 2, container("b"), g1.entry);
+      expect(g2.failure?.reason).toContain("reseed with a full generation");
+   });
+});
+
 describe("an extract built over stored tables", () => {
    const stored = planned({
       storedUpstreams: [
@@ -956,27 +1181,138 @@ describe("a commit whose reply was lost", () => {
    });
 });
 
-describe("a chained full generation, and a cancel after COMMIT", () => {
-   const DOWN = "daily__x0123456789abcdef";
+const DOWN = "daily__x0123456789abcdef";
 
+/** `daily`, chained on `orders`. */
+const daily = () =>
+   planned({
+      sourceEntityId: DOWN,
+      sourceID: "daily_extract@a.malloy",
+      target: "credible.daily",
+      address: DOWN,
+      queryName: "daily_extract",
+      originConnection: "credible",
+      originDialect: "duckdb",
+      sql: `SELECT base."id" AS "id" FROM "lake"."main"."${ADDRESS}" AS base`,
+      columns: [{ name: "id", type: "number" }],
+      upstreams: ["credible.orders"],
+      upstreamAddresses: { "credible.orders": ADDRESS },
+   });
+
+describe("a build over a bound build, on a server that holds another in its place", () => {
+   const p = planned({
+      incremental: { watermark: "updated_at", mergeKey: "id" },
+   });
+   let bound: ManifestEntry;
+   let places: ExtractPlaces;
+
+   beforeEach(async () => {
+      bound = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const { snapshot } = bound.extract!;
+      const own = (
+         await taggedSnapshots((sql) => lake.query(sql), "lake", [ADDRESS])
+      ).find((t) => t.snapshot === snapshot)!;
+      places = new ExtractPlaces();
+      expect(places.standing(own, lake.destination, own)).toBe("here");
+      // Another server, its catalog built on by itself: all but the id is equal.
+      lake.serveCatalog("another");
+      const other = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      expect(other.extract!.snapshot).toBe(snapshot);
+   });
+
+   /** `daily`, over the bound build its instruction names. */
+   async function chain(ctx: ExtractBuildContext) {
+      const down = daily();
+      const checked = checkExtractInstructions(
+         [
+            {
+               sourceEntityId: DOWN,
+               materializedTableId: "m-daily",
+               physicalTableName: `${DOWN}__g1`,
+               destination: "lake",
+               generation: 1,
+               extract: { upstreams: [bound] },
+            },
+         ],
+         [p, down],
+      );
+      expect(checked.problems).toEqual([]);
+      const result = await buildExtracts(checked.extracts, {
+         ...ctx,
+         managedSchemas: async () => new Set(),
+      });
+      return result.failures[DOWN]?.reason;
+   }
+
+   it("does not extend it, nor copy it", async () => {
+      const extended = await build(
+         p,
+         2,
+         context(() => ROWS, { places }),
+         bound,
+      );
+      expect(extended.failure?.reason).toContain(
+         "or its catalog there holds another build: reseed with a full generation",
+      );
+      expect(await chain(context(() => ROWS, { places }))).toContain(
+         "or its catalog there holds another build: build credible.orders again first",
+      );
+   });
+
+   it("does not extend a commit with no tag of ours in its place", async () => {
+      await lake.query(
+         `INSERT INTO lake.main.${ADDRESS}__g1 VALUES (3, TIMESTAMP '2026-01-03', 3.30)`,
+      );
+      const [head] = await lake.query(
+         "SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake')",
+      );
+      const snapshot = Number(head.s);
+      const at = { address: ADDRESS, generation: 1, snapshot };
+      const base = { ...bound, extract: { ...bound.extract!, snapshot } };
+      places.standing(at, lake.destination, { ...at, nonce: "own" });
+      const extended = await build(
+         p,
+         2,
+         context(() => ROWS, { places }),
+         base,
+      );
+      expect(extended.failure?.reason).toContain(
+         "or its catalog there holds another build",
+      );
+   });
+
+   it("does both on the server that has it", async () => {
+      lake.serveCatalog(FIRST_CATALOG);
+      expect(await chain(context(() => ROWS, { places }))).toBeUndefined();
+      const extended = await build(
+         p,
+         2,
+         context(() => ROWS, { places }),
+         bound,
+      );
+      expect(extended.failure).toBeUndefined();
+   });
+});
+
+describe("a chained full generation, and a cancel after COMMIT", () => {
    /** `orders`, and `daily`, chained on it: built together, upstream first. */
    async function buildChain(
       ctx: ExtractBuildContext,
    ): Promise<Awaited<ReturnType<typeof build>>> {
       const up = planned();
-      const down = planned({
-         sourceEntityId: DOWN,
-         sourceID: "daily_extract@a.malloy",
-         target: "credible.daily",
-         address: DOWN,
-         queryName: "daily_extract",
-         originConnection: "credible",
-         originDialect: "duckdb",
-         sql: `SELECT base."id" AS "id" FROM "lake"."main"."${ADDRESS}" AS base`,
-         columns: [{ name: "id", type: "number" }],
-         upstreams: ["credible.orders"],
-         upstreamAddresses: { "credible.orders": ADDRESS },
-      });
+      const down = daily();
       const checked = checkExtractInstructions(
          [up, down].map((p) => ({
             sourceEntityId: p.sourceEntityId,

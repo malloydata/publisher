@@ -113,11 +113,13 @@ import {
    type EventLoopYielder,
 } from "../core/event_loop_yield";
 import {
+   outsideQueryPin,
    pinnedExtractEntries,
    pinnedExtractInstant,
    pinnedManifestUnread,
    pinnedRelations,
 } from "./extract_pin";
+import { ExtractPlaces, type NamedBuild } from "./extract_places";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
@@ -145,6 +147,7 @@ import {
    extractUnavailable,
    PackageManifestUnavailableError,
    SourceRefusedError,
+   StoredTableUnavailableError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
    isLoadRefusal,
@@ -239,9 +242,10 @@ import type { GeneratedDescription } from "./storage_rewrite";
 import { sourceRootOf, type SourceRoot } from "../model/ir/source_root";
 import { identifier, noteSource } from "../core/malloy_text";
 import {
+   commitNonce,
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
-   type SnapshotTag,
+   type CommitTag,
 } from "../materialization/domain/extract_snapshots";
 import { duckdbString } from "../materialization/domain/duckdb_sql";
 import {
@@ -435,6 +439,13 @@ export interface ExtractEnvironment {
    ): Promise<GeneratedDescription>;
    /** The current generation of destination connections. */
    destinationConfig(): MalloyConfig;
+   /**
+    * The destinations whose settings `config`, a generation of them, opens
+    * its sessions with. Absent, where a build is counts for nothing.
+    */
+   destinationsOf?(config: MalloyConfig): readonly ApiConnection[];
+   /** Where the builds that version `versionId` of the package bound are. */
+   placesOf?(packageName: string, versionId: string | undefined): ExtractPlaces;
    /** The environment's root, which an identity names local paths relative to. */
    root?: string;
    /**
@@ -1260,6 +1271,27 @@ function destinationUnconfigured(declared: string, connection: string): string {
    return `${declared}: no storage destination builds extracts for ${connection}: configure one over its catalog whose destinationSchema is not main or a schema ${connection} reads`;
 }
 
+/** The settings of destination `name` that `config` opens its sessions with. */
+const settingsIn = (
+   env: ExtractEnvironment,
+   config: MalloyConfig,
+   name: string,
+): ApiConnection | undefined =>
+   env
+      .destinationsOf?.(config)
+      .find((d) => d.name?.toLowerCase() === name.toLowerCase());
+
+/** The build `entry` names, when it names one in full. */
+function namedBuildOf(entry: ExtractManifestEntry): NamedBuild | undefined {
+   const { address, snapshot } = entry.extract ?? {};
+   const { generation } = entry;
+   return address !== undefined &&
+      snapshot !== undefined &&
+      generation !== undefined
+      ? { address, generation, snapshot }
+      : undefined;
+}
+
 /** What a statement was admitted on: the snapshot it was checked at, and what it reads. */
 interface Admission {
    snapshot: string;
@@ -1290,6 +1322,12 @@ export class ExtractBoundConnection implements Connection {
     * and table, at most {@link KNOWN_CHANGING_TABLES} tables.
     */
    private readonly knownChanging = new Map<string, ReadonlySet<number>>();
+   /**
+    * The settings each destination connection's sessions are opened with. An
+    * edit since does not reach them, so a statement is judged by the place it
+    * reads.
+    */
+   private readonly attachedWith = new WeakMap<Connection, ApiConnection>();
    /** The addresses last answered with one stand-in column, their query not compiling. */
    readonly standIns = new Set<string>();
    /** Predictions in flight or made, by address. */
@@ -1321,6 +1359,8 @@ export class ExtractBoundConnection implements Connection {
          originEncoding: (connection: string) => Promise<string | undefined>;
          /** The bound manifest entries that name an extract's generation. */
          manifestEntries: () => readonly ExtractManifestEntry[];
+         /** Where the package's bound builds are; undefined before it binds any. */
+         places?: () => ExtractPlaces | undefined;
          /** Report what the describe noticed of a declaration's columns. */
          notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
          /** Report an origin-state finding a declaration's bound generation outlasts, or none. */
@@ -1745,9 +1785,13 @@ export class ExtractBoundConnection implements Connection {
             this.args.unreachable ?? "extract-destination-unconfigured",
          );
       }
-      return (await this.args.env
-         .destinationConfig()
-         .connections.lookupConnection(destination.name)) as Connection;
+      const config = this.args.env.destinationConfig();
+      const connection = (await config.connections.lookupConnection(
+         destination.name,
+      )) as Connection;
+      const settings = settingsIn(this.args.env, config, destination.name);
+      if (settings) this.attachedWith.set(connection, settings);
+      return connection;
    }
 
    /**
@@ -2553,6 +2597,11 @@ export class ExtractBoundConnection implements Connection {
             if (pinnedManifestUnread()) {
                throw new PackageManifestUnavailableError(target.declared);
             }
+            if (state.elsewhere) {
+               throw new StoredTableUnavailableError({
+                  extract: target.declared,
+               });
+            }
             throw this.unavailable(
                "EXTRACT_AWAITING_BUILD",
                target,
@@ -2709,6 +2758,21 @@ export class ExtractBoundConnection implements Connection {
             outlasts: (finding, generationBound) =>
                originStateVerdict(finding, generationBound).state === "bound",
             readCatalog: (wanted) => this.generationFacts(wanted, destination),
+            standing: (address, { generation, snapshot }, commit) => {
+               const settings = this.attachedWith.get(destination);
+               if (!settings) {
+                  logger.warn(
+                     "The settings an extract catalog's session was opened with are not known, so where its builds are was not checked",
+                     { connectionName: destination.name },
+                  );
+                  return "here";
+               }
+               return (this.args.places?.() ?? new ExtractPlaces()).standing(
+                  { address, generation, snapshot },
+                  settings,
+                  commit,
+               );
+            },
             unreadable: (error, handles) =>
                this.unreadableProblem(error, handles),
             readable: () => {
@@ -3010,34 +3074,37 @@ export class ExtractBoundConnection implements Connection {
     * The tag of each of `snapshots`: its
     * commit's `commit_extra_info` ({@link readSnapshotTag}), as an
     * extract's build writes it, under its author
-    * (`SNAPSHOT_AUTHOR`). A snapshot that does not exist, carries no such
+    * (`SNAPSHOT_AUTHOR`), and the build's id its message names. A snapshot that does not exist, carries no such
     * tag, or was committed by another author, is absent.
     */
    private async snapshotTags(
       snapshots: readonly number[],
       destination: Connection,
-   ): Promise<Map<number, SnapshotTag>> {
+   ): Promise<Map<number, CommitTag>> {
       const d = this.args.destination!;
       const ids = [...new Set(snapshots)].filter((s) =>
          Number.isSafeInteger(s),
       );
-      const tags = new Map<number, SnapshotTag>();
+      const tags = new Map<number, CommitTag>();
       if (ids.length === 0) return tags;
       // One row, the snapshots as a list: the connection caps the rows a
       // statement returns, so a row per snapshot would lose all past it.
       const [listed] = (
          await this.internalSQL(
             destination,
-            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info}) AS l FROM ${quoteIdentifier(d.name, "duckdb")}.snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
+            `SELECT list({'snapshot_id': snapshot_id, 'commit_extra_info': commit_extra_info, 'commit_message': commit_message}) AS l FROM ${quoteIdentifier(d.name, "duckdb")}.snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
       ).rows as { l?: unknown }[];
       const rows = (Array.isArray(listed?.l) ? listed.l : []) as {
          snapshot_id?: unknown;
          commit_extra_info?: unknown;
+         commit_message?: unknown;
       }[];
       for (const row of rows) {
          const tag = readSnapshotTag(row.commit_extra_info);
-         if (tag) tags.set(Number(row.snapshot_id), tag);
+         if (!tag) continue;
+         const nonce = commitNonce(row.commit_message);
+         tags.set(Number(row.snapshot_id), { ...tag, ...(nonce && { nonce }) });
       }
       return tags;
    }
@@ -4730,6 +4797,64 @@ export class ExtractBinder {
       this.boundEntries = read;
    }
 
+   /** The version whose builds' places are kept, read when they are asked for. */
+   private boundVersion: (() => string | undefined) | undefined;
+
+   /** Keep where the builds bound from now on are, for the version `read` answers. */
+   keepPlacesFor(read: () => string | undefined): void {
+      this.boundVersion = read;
+   }
+
+   /** Where the version's bound builds are; undefined where none is kept. */
+   places(): ExtractPlaces | undefined {
+      return this.boundVersion
+         ? this.env.placesOf?.(this.pkg.packageName, this.boundVersion())
+         : undefined;
+   }
+
+   /**
+    * `entries` are being bound: keep, of each build not bound before, that it
+    * is where its destination is now. In one step with the bind, so a move
+    * lands either before both or after both. Then, behind the bind, read each
+    * new build's commit, whose id tells it from another server's. A catalog
+    * that does not answer fails no bind: the next read of the build keeps the
+    * id.
+    */
+   entriesBound(entries: readonly ExtractManifestEntry[]): void {
+      const places = this.places();
+      if (!places) return;
+      let unread = false;
+      for (const entry of entries) {
+         const build = namedBuildOf(entry);
+         const settings = this.settingsNow(entry.destination);
+         if (build && settings)
+            unread = places.bound(build, settings) || unread;
+      }
+      if (!unread) return;
+      // It outlives the bind: never under a query's pin.
+      void outsideQueryPin(() => this.statuses()).catch((error: unknown) =>
+         logger.warn("Could not read the commits of the extracts just bound", {
+            environmentName: this.env.environmentName,
+            packageName: this.pkg.packageName,
+            code: errorCodeOf(error),
+         }),
+      );
+   }
+
+   /** Whether `entry`'s build is known to be at another place than its destination has now. */
+   isElsewhere(entry: ExtractManifestEntry): boolean {
+      const build = namedBuildOf(entry);
+      const destination = this.settingsNow(entry.destination);
+      if (!build || !destination) return false;
+      return this.places()?.elsewhere(build, destination) ?? false;
+   }
+
+   private settingsNow(name: string | undefined): ApiConnection | undefined {
+      return name === undefined
+         ? undefined
+         : settingsIn(this.env, this.env.destinationConfig(), name);
+   }
+
    /**
     * Why the plan refuses an extract whatever generation is bound
     * (`withheldFrom`, extract_stored_upstreams.ts): set by the package once
@@ -6177,6 +6302,7 @@ export class ExtractBinder {
          originEncoding: async (connection) =>
             this.describesOnLoad ? this.originEncoding(connection) : undefined,
          manifestEntries: () => this.manifestEntries(),
+         places: () => this.places(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
          upstreamRefusal: (declared) => this.upstreamRefusals(declared),

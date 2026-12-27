@@ -239,8 +239,8 @@ export interface Snapshot {
     */
    readonly unboundSince?: (addresses: Iterable<string>) => boolean;
    /**
-    * Whether the table at `address` is no longer where its connection points.
-    * No query reads one, as none reads a table past its bound.
+    * Whether the table at `address` is no longer where its connection or its
+    * destination points. No query reads one, as none reads a table past its bound.
     * Absent: not known, so each is where it was.
     */
    readonly lost?: (address: string) => boolean;

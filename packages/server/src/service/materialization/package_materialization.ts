@@ -184,6 +184,8 @@ export interface PackageMaterializationOwner {
       entries: readonly ManifestEntry[],
       extract: PlannedExtract,
    ): boolean;
+   /** These extract entries are being bound, in the same step. */
+   extractsBound?(entries: readonly ManifestEntry[]): void;
    /** A read or a build found the tables at `addresses` altered: they are to be bound anew. */
    incompatibleFound?(addresses: readonly string[]): void;
    /** Of a version that keeps no model in memory: see `ServeVerdictsHost`. */

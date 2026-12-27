@@ -10,7 +10,8 @@
  */
 
 import { unloadVersion } from "../../../src/test_helpers/unload_version";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -27,7 +28,10 @@ import type { StartingEnvironment } from "../../../src/service/environment/envir
 import type { LiveChecks } from "../../../src/service/inputs/live_checks";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
 import { HeldVersions } from "../../../src/service/start/held_versions";
-import type { VersionContractStore } from "../../../src/storage/DatabaseInterface";
+import type {
+   VersionBindingStore,
+   VersionContractStore,
+} from "../../../src/storage/DatabaseInterface";
 import {
    type ExtractEnvironment,
    openExtractEnvironment,
@@ -212,6 +216,7 @@ describe.each(URL ? ["credible", "store"] : [])(
                await fs.promises.cp(location, staging, { recursive: true });
             },
             contracts: repository as VersionContractStore,
+            bindings: repository as VersionBindingStore,
          });
          pool = new PackageLoadPool(1);
          const { checks: live, held: checks } = await checksOver(environment)();
@@ -510,6 +515,70 @@ describe.each(URL ? ["credible", "store"] : [])(
             () => publish(folderWith(NEXT), { location }),
          );
          expect(await copied(NEXT)).toContain("The other's id");
+      }, 300_000);
+
+      it("asks nothing of a table outside the readable schemas, for the extract's labels neither", async () => {
+         await lake([
+            ...OF_KEPT,
+            ...mine("1::INTEGER"),
+            ...["elsewhere", "extracts"].flatMap((schema) => [
+               `CREATE SCHEMA IF NOT EXISTS credible.${schema}`,
+               `CREATE OR REPLACE TABLE credible.${schema}.unlisted AS SELECT 1 AS id`,
+            ]),
+         ]);
+         const { malloyConfig } = x.environment.atStart();
+         const base =
+            await malloyConfig().connections.lookupConnection("credible");
+         const asked = [
+            spyOn(base as DuckDBConnection, "runRawSQL"),
+            spyOn(base as DuckDBConnection, "runSQL"),
+            spyOn(base, "fetchSchemaForTables"),
+            spyOn(base, "fetchSchemaForSQLStruct"),
+         ];
+         try {
+            // One is where the copies of extracts are.
+            const paths = ["elsewhere", "extracts"].flatMap((schema) => [
+               `${schema}.unlisted`,
+               `credible.${schema}.unlisted`,
+            ]);
+            const reads = paths.flatMap((table) => [
+               `credible.table('${table}')`,
+               `credible.sql("SELECT id FROM ${table}")`,
+            ]);
+            for (const [i, read] of reads.entries()) {
+               const folder = folderWith(`4.${i}.0`);
+               fs.appendFileSync(
+                  path.join(folder, "m.malloy"),
+                  `source: outside is ${read}\n`,
+               );
+               // One error for all that the publish refuses.
+               await expect(publish(folder)).rejects.toThrow(
+                  "which it may not",
+               );
+            }
+            // Nor has a text a name for what an extract makes.
+            const targets = ["", "main.", "credible.main."];
+            for (const [i, schema] of targets.entries()) {
+               const folder = folderWith(`5.${i}.0`);
+               fs.appendFileSync(
+                  path.join(folder, "m.malloy"),
+                  `source: outside is credible.sql("SELECT id FROM ${schema}held_beside")\n`,
+               );
+               await expect(publish(folder)).rejects.toThrow(
+                  "read an extract through its target's .table()",
+               );
+            }
+            const texts = asked.flatMap(({ mock }) =>
+               mock.calls.map(([what]) => JSON.stringify(what)),
+            );
+            // The tables that it may read are asked for by the same way.
+            expect(texts.some((text) => text.includes("mine"))).toBe(true);
+            expect(texts.filter((text) => text.includes("unlisted"))).toEqual(
+               [],
+            );
+         } finally {
+            for (const each of asked) each.mockRestore();
+         }
       }, 300_000);
    },
 );

@@ -270,8 +270,38 @@ export interface InputObservationStore {
    putInputObservations(rows: readonly StoredInputObservation[]): Promise<void>;
 }
 
+/** What a version is bound to, as `version_bindings` keeps it. */
+export interface StoredVersionBinding {
+   /** The content the row is of. */
+   contentHash: string;
+   /** The location, with no query, and the digest of the manifest whose tables it holds. */
+   manifestPath: string | null;
+   manifestDigest: string | null;
+   /** JSON with a format number, and no credential (service/extracts/extract_places.ts). */
+   binding: string;
+}
+
+/** The store of version bindings; a repository without one keeps none. */
+export interface VersionBindingStore {
+   getVersionBinding(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionBinding | null>;
+   /** Every version's, of every environment. */
+   listVersionBindings(): Promise<Pick<StoredVersionBinding, "binding">[]>;
+   /** Whether it was written: only while the version is registered with `contentHash`. */
+   putVersionBinding(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      binding: StoredVersionBinding,
+   ): Promise<boolean>;
+}
+
 export interface ResourceRepository
    extends Partial<VersionContractStore>,
+      Partial<VersionBindingStore>,
       Partial<InputObservationStore> {
    // Environments
    listEnvironments(): Promise<EnvironmentRecord[]>;

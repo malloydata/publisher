@@ -59,6 +59,7 @@ import type {
    ResourceRepository,
    StoredVersionContract,
    Version,
+   VersionBindingStore,
    VersionContractStore,
 } from "../../storage/DatabaseInterface";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
@@ -95,8 +96,10 @@ import {
    MAX_CONCURRENT_DRY_RUNS,
 } from "../../constants";
 import {
+   type AffectedVersion,
    BadRequestError,
    ConnectionNotFoundError,
+   DestinationInUseError,
    DestinationNotFoundError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
@@ -214,7 +217,6 @@ import {
 } from "../syncs/sync_schemas";
 import {
    type BindFrom,
-   type BoundVersion,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -231,6 +233,7 @@ import { applyLoadGates } from "../package/package_load_gates";
 import { readPackageManifest } from "../core/package_manifest";
 import type { ExtractEnvironment } from "../extracts/extract_binding";
 import { unlessAborted } from "../core/unless_aborted";
+import type { BoundTables } from "../extracts/extract_places";
 import { describeExtractColumns } from "../extracts/describe_extract";
 import { resolvePatchedSettings } from "../package/package_patch";
 import { environmentResource, packageResource } from "../core/api_resource";
@@ -331,7 +334,10 @@ import {
    storedIdentity,
    UnknownConnectionKeys,
 } from "../address/stored_identity";
-import { connectionIdentity } from "../address/connection_identity";
+import {
+   connectionIdentity,
+   sameDestination,
+} from "../address/connection_identity";
 
 /**
  * Sibling dirs under `environmentPath` that keep long downloads off the
@@ -955,6 +961,8 @@ interface VersionRowHooks {
    ): Promise<void>;
    /** Where a standalone server keeps its versions' input contracts. */
    contracts?: VersionContractStore;
+   /** Where a server keeps what its versions are bound to. */
+   bindings?: VersionBindingStore;
 }
 
 /**
@@ -1024,10 +1032,17 @@ export interface StartingEnvironment {
       version: Version,
       options: { versionScoped: boolean },
    ): Promise<BindFrom>;
-   /** Keeps what its manifest named in its row. False: the row does not hold it. */
-   keepNamed(
+   /**
+    * Keeps in its row what its manifest named, and the keys of the saved models that
+    * its bind uses, which stay on disk by it. `isWhole`: the bind could read all it
+    * needs. False: the row does not hold what the manifest named.
+    */
+   keepBound(
       version: Version,
-      named: NonNullable<BoundVersion["row"]>,
+      bound: {
+         named?: BoundTables;
+         models: { keys: readonly string[]; isWhole: boolean };
+      },
    ): Promise<boolean>;
    /** The version answers from `tables` now. */
    isBoundTo(version: Version, tables: BindFrom): void;
@@ -1503,6 +1518,11 @@ export class Environment {
     * unchanged empty list.
     */
    private destinationMalloyConfig!: EnvironmentMalloyConfig;
+   /** The settings each generation of {@link destinationMalloyConfig} was made from. */
+   private readonly destinationsOfConfig = new WeakMap<
+      EnvironmentMalloyConfig["malloyConfig"],
+      readonly ApiConnection[]
+   >();
    /**
     * False when a load could not read the stored destinations: the list is
     * then unknown, not empty, and the database sync must not prune rows
@@ -1804,22 +1824,35 @@ export class Environment {
     * none), under the connection lock and after every check that can refuse. The README file is written first and put back if that write
     * fails; memory changes last, so a write that fails leaves the
     * environment as it was.
+    *
+    * `onMoveRefused`, which a request passes, keeps as it is each storage
+    * destination the body would move while published versions read through it
+    * ({@link versionsReading}), and is called with the refusal once the rest
+    * is applied. Without it (a config the server loads) nothing is refused.
     */
    public async update(
       payload: ApiEnvironment,
-      options: { persist?: (change: EnvironmentUpdate) => Promise<void> } = {},
+      options: {
+         persist?: (change: EnvironmentUpdate) => Promise<void>;
+         onMoveRefused?: (refusal: DestinationInUseError) => void;
+      } = {},
    ) {
       const payloadConnections = payload.connections;
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
             // Resolved under the lock so a keep reference reads the previous update's result; refused before anything changes.
-            const nextDestinations =
+            let nextDestinations =
                payload.storageDestinations === undefined
                   ? undefined
                   : this.resolveStorageDestinations(
                        payload.storageDestinations,
                        true,
                     );
+            let refusal: DestinationInUseError | undefined;
+            if (nextDestinations && options.onMoveRefused) {
+               ({ destinations: nextDestinations, refusal } =
+                  await this.withoutMovesInUse(nextDestinations));
+            }
             let nextMalloyConfig:
                | ReturnType<typeof buildEnvironmentMalloyConfig>
                | undefined;
@@ -1915,6 +1948,7 @@ export class Environment {
                   },
                );
             }
+            if (refusal) options.onMoveRefused?.(refusal);
          });
       } else if (payload.readme !== undefined || options.persist) {
          const readme = payload.readme;
@@ -2338,6 +2372,148 @@ export class Environment {
          : processStorageDestinations(requested);
    }
 
+   /**
+    * `next` with each destination it would move while published versions read
+    * through it left as it is stored, and the refusal that names them. One
+    * that is removed is not a move.
+    *
+    * Not excluded here: a version that binds a table in the old place after
+    * its readers are listed and before the move is applied, and an unversioned
+    * package, which is no reader. Such a table is lost with the move, and is
+    * not read at the new place: its binding says where it was built
+    * (extracts/extract_places.ts).
+    */
+   private async withoutMovesInUse(next: ApiConnection[]): Promise<{
+      destinations: ApiConnection[];
+      refusal?: DestinationInUseError;
+   }> {
+      const moved = new Map<string, ApiConnection>();
+      for (const stored of this.namedDestinations()) {
+         const edited = next.find((d) => d.name === stored.name);
+         if (edited && !sameDestination(stored, edited)) {
+            moved.set(stored.name as string, stored);
+         }
+      }
+      if (moved.size === 0) return { destinations: next };
+      const readers = await this.versionsReading(new Set(moved.keys()));
+      const refused = [...moved.keys()].filter((name) =>
+         readers.some((r) => r.destinations.has(name)),
+      );
+      if (refused.length === 0) return { destinations: next };
+      return {
+         destinations: next.map((d) =>
+            refused.includes(d.name as string)
+               ? (moved.get(d.name as string) as ApiConnection)
+               : d,
+         ),
+         refusal: new DestinationInUseError(
+            refused,
+            readers.map(({ version }) => version),
+         ),
+      };
+   }
+
+   /**
+    * The published versions not archived that read a table in one of the
+    * destinations `names`, loaded or not: by what a loaded copy is bound to,
+    * and by the manifest or the run a load would bind. One whose manifest or
+    * runs cannot be read now counts as reading through every one of them:
+    * nothing shows that it does not.
+    */
+   private async versionsReading(
+      names: ReadonlySet<string>,
+   ): Promise<
+      { version: AffectedVersion; destinations: ReadonlySet<string> }[]
+   > {
+      const within = (entries: Iterable<ManifestEntry>): Set<string> => {
+         const found = new Set<string>();
+         for (const { destination } of entries) {
+            if (destination && names.has(destination)) found.add(destination);
+         }
+         return found;
+      };
+      const read = await Promise.all(
+         ((await this.versionService?.registeredVersions()) ?? [])
+            .filter((row) => !row.archived)
+            .map(async (row) => {
+               const { packageName, versionId } = row;
+               const bound = within(
+                  this.peekVersion(packageName, versionId)
+                     ?.materialization()
+                     .boundTables()
+                     .boundExtractEntries() ?? [],
+               );
+               let atLoad: ReadonlySet<string>;
+               try {
+                  atLoad = within(await this.entriesAtNextLoad(row));
+               } catch (error) {
+                  logger.warn(
+                     "Counting a version as a reader of a storage destination an update would move: what it reads could not be read",
+                     {
+                        environmentName: this.environmentName,
+                        packageName,
+                        versionId,
+                        code: errorCodeOf(error),
+                     },
+                  );
+                  atLoad = names;
+               }
+               return {
+                  version: { packageName, versionId },
+                  destinations: new Set([...bound, ...atLoad]),
+               };
+            }),
+      );
+      // A version being rebound is registered twice, by both its manifests.
+      const byVersion = new Map<string, (typeof read)[number]>();
+      for (const reader of read) {
+         if (reader.destinations.size === 0) continue;
+         const key = versionKey(
+            reader.version.packageName,
+            reader.version.versionId,
+         );
+         const seen = byVersion.get(key);
+         byVersion.set(key, {
+            version: reader.version,
+            destinations: new Set([
+               ...(seen?.destinations ?? []),
+               ...reader.destinations,
+            ]),
+         });
+      }
+      return [...byVersion.values()];
+   }
+
+   /** The extract entries a load of the version would bind now: its manifest's, or those of the run it serves. Rejects when they cannot be read. */
+   private async entriesAtNextLoad(row: Version): Promise<ManifestEntry[]> {
+      const { packageName, versionId, manifestPath } = row;
+      if (manifestPath) {
+         try {
+            const manifest =
+               this.credentialedRecord(packageName, versionId, manifestPath) ??
+               (await this.readRegisteredManifest(manifestPath));
+            return Object.values(manifest.extractEntries);
+         } catch (error) {
+            // Nothing usable is there, so a load binds nothing.
+            if (error instanceof ManifestUnusableError) return [];
+            throw error;
+         }
+      }
+      if (this.isVersionHostOwned(row) || !this.runStoreBindingResolver) {
+         return [];
+      }
+      // As a package-scoped version and as one that owns its runs: which it
+      // is is not known without reading its files.
+      const runs = await Promise.all([
+         this.runStoreBindingResolver(packageName, { versionId }),
+         this.runStoreBindingResolver(packageName, {
+            versionId,
+            owned: versionId,
+         }),
+      ]);
+      return runs.flatMap((entries) => Object.values(entries));
+   }
+
    private applyStorageDestinations(next: ApiConnection[]): void {
       const previous = this.destinations;
       this.destinations = next;
@@ -2469,6 +2645,10 @@ export class Environment {
                origin: "storage-destination",
                environmentName: this.environmentName,
             },
+         );
+         this.destinationsOfConfig.set(
+            this.destinationMalloyConfig.malloyConfig,
+            named,
          );
       } catch (error) {
          logger.error(
@@ -2620,6 +2800,10 @@ export class Environment {
          connections: () => this.apiConnections,
          describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
+         destinationsOf: (config) =>
+            this.destinationsOfConfig.get(config) ?? [],
+         placesOf: (packageName, versionId) =>
+            this.stateSlot(packageName, versionId).extractPlaces,
          root: this.environmentPath,
          snapshotsChangingTables,
       };
@@ -5617,6 +5801,11 @@ export class Environment {
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
+               // A publish binds before its version has a row to keep it by.
+               void this.peekSlot(
+                  packageName,
+                  loaded.getVersionId(),
+               )?.extractPlaces.save();
                // The package's load failure, and the retrieval index (keyed
                // by package name), both belong to the version a request
                // without a version reaches: only `latest` clears or feeds them.
@@ -5651,6 +5840,56 @@ export class Environment {
 
    /** The content each version's copy was loaded for: what its check is stored for. */
    private readonly contentOf = new WeakMap<Package, string>();
+
+   /**
+    * Keep where `version`'s extract builds are in its binding row, read here
+    * before its load binds any. A row that cannot be read or written stops
+    * neither the load nor a query: what is in memory stands.
+    */
+   private async keepExtractPlaces(
+      packageName: string,
+      { versionId, contentHash }: { versionId: string; contentHash?: string },
+   ): Promise<void> {
+      if (!this.versionHooks?.bindings || contentHash === undefined) return;
+      const store = () => {
+         const bindings = this.versionHooks?.bindings;
+         const environmentId = this.boundEnvironmentId;
+         if (this.closed || !bindings || environmentId === null) {
+            throw new Error("The environment is closed");
+         }
+         return { bindings, environmentId };
+      };
+      await this.stateSlot(packageName, versionId).extractPlaces.keepIn({
+         content: contentHash,
+         read: async () => {
+            const { bindings, environmentId } = store();
+            const row = await bindings.getVersionBinding(
+               environmentId,
+               packageName,
+               versionId,
+            );
+            return row?.contentHash === contentHash ? row : undefined;
+         },
+         write: async (row) => {
+            const { bindings, environmentId } = store();
+            return bindings.putVersionBinding(
+               environmentId,
+               packageName,
+               versionId,
+               { ...row, contentHash },
+            );
+         },
+         failed: (what, error) => {
+            if (this.closed) return;
+            logger.warn(`Could not ${what} where a version's extracts are`, {
+               environmentName: this.environmentName,
+               packageName,
+               versionId,
+               code: errorCodeOf(error),
+            });
+         },
+      });
+   }
 
    /**
     * Checks every input of a version now, for `POST …/checks`: a version whose
@@ -6659,7 +6898,14 @@ export class Environment {
          manifestTables: (row, signal) => this.tablesOfManifest(row, signal),
          runTables: (row, { versionScoped }) =>
             this.tablesOfRuns(row, versionScoped),
-         keepNamed: async () => true,
+         keepBound: async ({ packageName, versionId }, { named, models }) => {
+            if (versionId === UNVERSIONED) return true;
+            const { extractPlaces } = this.stateSlot(packageName, versionId);
+            extractPlaces.keepModels(models.keys, models.isWhole);
+            if (named) return extractPlaces.keepTables(named);
+            await extractPlaces.save();
+            return true;
+         },
          isBoundTo: ({ packageName, versionId, manifestPath }, tables) => {
             const key = versionKey(packageName, versionId);
             const manifest = this.manifestOf.get(tables);
@@ -7316,6 +7562,7 @@ export class Environment {
    ): Promise<BindFrom | "away" | null | undefined> {
       const { packageName, versionId, manifestPath } = row;
       const isUnversioned = versionId === UNVERSIONED;
+      if (!isUnversioned) await this.keepExtractPlaces(packageName, row);
       if (simulationActive()) return undefined;
       if (this.unversionedOf.get(row)?.neverBinds) return null;
       if (manifestPath === null) return undefined;
@@ -7372,14 +7619,28 @@ export class Environment {
             );
             return null;
          }
+         const held = isUnversioned
+            ? undefined
+            : this.stateSlot(packageName, versionId).extractPlaces.tablesOf(
+                 manifestPath,
+              );
          logger.warn(
-            "Could not read a version's manifest; none of its stored tables is bound",
+            held
+               ? "Could not read a version's manifest; binding the tables that it named when it was last bound"
+               : "Could not read a version's manifest, and no row holds what it named; none of its stored tables is bound",
             {
                ...which,
                code: signal.aborted ? "TIMED_OUT" : errorCodeOf(error),
             },
          );
-         return "away";
+         if (!held) return "away";
+         return {
+            from: "row",
+            location: manifestPath,
+            digest: held.digest,
+            tables: { ...held.tables },
+            extracts: { ...held.extracts },
+         };
       }
    }
 

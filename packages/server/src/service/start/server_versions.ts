@@ -12,12 +12,14 @@ import { logger } from "../../logger";
 import type {
    InputObservationStore,
    ResourceRepository,
+   VersionBindingStore,
 } from "../../storage/DatabaseInterface";
 import { ModelsInMemory } from "../compile/saves/models_in_memory";
 import { SaveStore } from "../compile/saves/save_store";
 import { emptySavesIfAsked } from "../compile/saves/version_file";
 import { VersionMaker } from "../compile/saves/version_maker";
 import { type ModelCache, serverModelCache } from "../model/model_cache";
+import { modelsOfRow } from "../extracts/extract_places";
 import type { PackageLoadPool } from "../package/load/package_load_pool";
 import type { EnvironmentStore } from "../server_root/environment_store";
 import { environmentKeyOf } from "../core/registry_keys";
@@ -45,7 +47,8 @@ type Store = Pick<
          ResourceRepository,
          "listEnvironments" | "listVersionsByEnvironment"
       > &
-         Partial<InputObservationStore>;
+         Partial<InputObservationStore> &
+         Partial<Pick<VersionBindingStore, "listVersionBindings">>;
    };
 };
 
@@ -169,7 +172,11 @@ async function inStore(
             repository.listVersionsByEnvironment(id),
          ),
       );
-      return { versions: versions.flat(), saves: new Set() };
+      const bindings = (await repository.listVersionBindings?.()) ?? [];
+      return {
+         versions: versions.flat(),
+         saves: new Set(bindings.flatMap(modelsOfRow)),
+      };
    } catch (error) {
       logger.error(
          "Could not list the versions in the store; no compiled model is deleted",

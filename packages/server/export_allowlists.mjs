@@ -240,7 +240,6 @@ export const SPEC_ONLY_EXPORTS = {
    "service/governance/gate_dimension.ts#containsNegatedMembership": SPEC_ONLY,
    "service/governance/given_type.ts#givenTypeIsList": SPEC_ONLY,
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
-   "service/address/connection_identity.ts#sameDestination": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,
    "service/model/probe_compiler.ts#currentTimeCalls": SPEC_ONLY,

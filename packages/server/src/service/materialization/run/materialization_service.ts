@@ -2736,6 +2736,7 @@ export class MaterializationService {
                planned.storedUpstreams ?? [],
                stored.inputRefusals(),
             ),
+         places: target.pkg.extractPlaces?.(),
          // One over stored tables is judged only now that they are there.
          refusedInput: (planned, compiled) =>
             target.pkg.extractBuildRefusal?.(planned, compiled),

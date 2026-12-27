@@ -155,7 +155,7 @@ const environment = async (): Promise<StartingEnvironment> => {
       folderPath: () => folder,
       manifestTables: async () => undefined,
       runTables: async () => ({ from: "runs", tables, extracts: {} }),
-      keepNamed: async () => true,
+      keepBound: async () => true,
       isBoundTo: () => {},
       digestShared: async () => NO_PEERS,
       connections: () => [{ name: "bq", type: "bigquery" }],

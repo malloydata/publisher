@@ -49,6 +49,7 @@ import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { connectionTypeOf } from "../../connections/connection_type";
+import type { ExtractPlaces } from "../../extracts/extract_places";
 import { renameIdentifiers } from "../../extracts/extract_rename";
 import { boundCatalogReads } from "../../connections/managed_catalog_scope";
 import {
@@ -87,6 +88,7 @@ import {
    type Site,
    confirmedWithRowCount,
    fullGenerationCommit,
+   isHere,
    buildWatermark,
    withClaimCheck,
 } from "./extract_catalog";
@@ -188,6 +190,8 @@ export interface ExtractBuildContext {
    refusedUpstream?(
       upstream: Pick<EchoedGeneration, "target" | "table" | "snapshot">,
    ): Promise<Error | undefined>;
+   /** Where the package's bound builds are (`MaterializationPackage.extractPlaces`). */
+   places?: ExtractPlaces;
    signal?: AbortSignal;
    now?: () => Date;
    /** Test seam for the passthrough (`buildGeneration`). */
@@ -465,6 +469,7 @@ function reseedStepReason(
 ):
    | "head_mismatch"
    | "base_snapshot_missing"
+   | "base_moved"
    | "merge_key_not_unique"
    | "shape_mismatch" {
    return error.reason === "merge_key_invalid"
@@ -538,7 +543,10 @@ async function buildOne(
 ): Promise<ExtractBuildOutcome> {
    const started = Date.now();
    const now = context.now ?? (() => new Date());
-   const site = siteOf(order.planned.destination!.name, context.environment);
+   const site: Site = {
+      ...siteOf(order.planned.destination!.name, context.environment),
+      ...(context.places ? { places: context.places } : {}),
+   };
    const nonce = randomUUID();
    const chained = order.planned.upstreams.length > 0;
    const upstreams = chained ? upstreamsOf(order, written) : [];
@@ -918,6 +926,11 @@ async function buildChained(
             if (own?.snapshot !== u.snapshot) {
                throw new ExtractBuildRefusedError(
                   `its upstream ${u.target}'s generation ${u.generation} is not at snapshot ${u.snapshot} in the catalog`,
+               );
+            }
+            if (!isHere(site, u, own)) {
+               throw new ExtractBuildRefusedError(
+                  `its upstream ${u.target}'s generation ${u.generation} is not where storage destination ${site.destinationName} is now, or its catalog there holds another build: build ${u.target} again first`,
                );
             }
             pinned.set(u.address, { table: u.table, snapshot: own.snapshot });
