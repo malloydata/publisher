@@ -203,6 +203,8 @@ interface BoundAs {
    extracts?: readonly string[];
    /** The manifest that names the tables cannot be read, and no row holds what it held. */
    manifestUnread?: boolean;
+   /** Whether discovery lists only what each file exports. */
+   curated?: boolean;
 }
 
 /** The bind of `made` over a manifest that names, for a source, a table of its connection. */
@@ -401,6 +403,7 @@ export async function servedVersion(
             modelPath,
             connections: config,
             policy: ModelPolicy.fixed({
+               discoveryCuration: as.curated,
                snapshot: () => snapshot,
                materializedTables: { planned, bound: snapshot.entries },
             }),

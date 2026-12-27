@@ -1262,16 +1262,13 @@ export class ServedCopyServe {
       pinned: Pinned,
       {
          sourceIDs,
-         asked,
       }: {
          sourceIDs: ReadonlySet<string>;
-         /** The source that it runs on. */
-         asked: string | undefined;
       },
    ): Promise<WholeQueryChoice> {
       const form = await this.formAt(pinned);
       const reached = storedTablesReached(pinned, sourceIDs, form.leftOut);
-      return chooseForQuery(reached, form.exists, asked, form.unread);
+      return chooseForQuery(reached, form.exists, form.unread);
    }
 
    /**

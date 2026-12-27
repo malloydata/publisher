@@ -415,6 +415,25 @@ describe("the caller's part of a broken input", () => {
       );
    });
 
+   it("names no source and no field where the caller may not see the source", async () => {
+      const source = await sourceOf("source: s is wh.table('t_orders')");
+      const unnamed = { ...source, name: undefined };
+      const findings: Finding[] = [
+         AMOUNT_GONE.finding,
+         AMOUNT_TEXT.finding,
+         { kind: "gone" },
+         { kind: "sql_refused" },
+         { kind: "connection_removed" },
+         { kind: "dialect_changed", expected: "duckdb", found: "postgres" },
+      ];
+      for (const finding of findings) {
+         const found = callerFinding([{ input: ORDERS, finding }], unnamed);
+         expect(found).not.toHaveProperty("location");
+         expect(found).not.toHaveProperty("fields");
+         expect(found.message).not.toMatch(/undefined|source s\b/);
+      }
+   });
+
    it("sends a break of the connection to the operator", async () => {
       const source = await sourceOf("source: s is wh.table('t_orders')");
       const findings: Finding[] = [

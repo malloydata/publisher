@@ -3191,11 +3191,12 @@ export class IndexSourceUnbuiltError extends Error {
    }
 
    constructor(
-      readonly sourceName: string,
+      /** The name for the caller (query/refused_source_name.ts), undefined for none. */
+      readonly sourceName: string | undefined,
       readonly unbuiltReason: IndexSourceUnbuiltReason,
    ) {
       super(
-         `Source "${sourceName}" declares a stored table, and index queries on it are answered only from that table, which is not ready: ${INDEX_SOURCE_UNBUILT_PHRASES[unbuiltReason]}. ` +
+         `${sourceName === undefined ? "This query reads a source that" : `Source "${sourceName}"`} declares a stored table, and index queries on it are answered only from that table, which is not ready: ${INDEX_SOURCE_UNBUILT_PHRASES[unbuiltReason]}. ` +
             `The query was not run against the warehouse. ` +
             (unbuiltReason === "refused"
                ? "It is answered once a change to the package or the server's settings lets the table be built."
@@ -3365,17 +3366,19 @@ export function extractExpired(
 }
 
 /**
- * `Source <name> is refused: <clause> <why>`: the source named once, in the
- * prefix, and the finding's text as a clause about it (`it reads a column its
- * input no longer has.`), never the finding's own sentence, which in the
- * caller's form names `a source`.
+ * `Source <name> is refused: <clause> <why>` (`This query is refused: …` with
+ * no name to give): the source named once, in the prefix, and the finding's
+ * text as a clause about it (`it reads a column its input no longer has.`),
+ * never the finding's own sentence, which in the caller's form names `a source`.
  */
 function sourceRefusalMessage(
-   sourceName: string,
+   sourceName: string | undefined,
    finding: LoadFinding,
    readThrough = false,
 ): string {
-   return `Source ${sourceName} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
+   const subject =
+      sourceName === undefined ? "This query" : `Source ${sourceName}`;
+   return `${subject} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
 }
 
 /**
@@ -3392,8 +3395,11 @@ export class SourceRefusedError extends Error {
    }
 
    constructor(
-      /** The refused source, as the model names it. */
-      readonly sourceName: string,
+      /**
+       * The refused source, as the model names it. In a query's answer, the
+       * name for the caller (query/refused_source_name.ts), undefined for none.
+       */
+      readonly sourceName: string | undefined,
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
       /**
@@ -3899,11 +3905,13 @@ export class InputCheckPendingError extends ServiceUnavailableError {
    readonly retryAfterSeconds: number;
 
    /** `unread`: the last check was tried and could not read it. */
-   constructor(sourceName: string, unread?: "file" | "input") {
+   constructor(sourceName: string | undefined, unread?: "file" | "input") {
+      const subject =
+         sourceName === undefined ? "This query" : `Source ${sourceName}`;
       super(
          unread
-            ? `Source ${sourceName} cannot answer yet: ${unread === "file" ? "a file of its package could not be read" : "the last check of something it reads got no answer from its database"}. It is tried again by the first query after a minute. The server's log names it and the reason.`
-            : `Source ${sourceName} cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.`,
+            ? `${subject} cannot answer yet: ${unread === "file" ? "a file of its package could not be read" : "the last check of something it reads got no answer from its database"}. It is tried again by the first query after a minute. The server's log names it and the reason.`
+            : `${subject} cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.`,
       );
       this.retryAfterSeconds = unread ? 60 : 5;
       this.name = "InputCheckPendingError";

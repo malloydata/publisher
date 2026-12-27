@@ -227,6 +227,11 @@ import {
 import { quotedIdentifier } from "../core/malloy_text";
 import { simulationActive } from "../core/simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
+import {
+   namesSource,
+   refusedSourceName,
+   sourceVisibility,
+} from "./refused_source_name";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {
    isAdHocRequest,
@@ -444,13 +449,25 @@ async function waitedFor(
    }
 }
 
-/** The source `query` reads, as the model names it. */
-function queriedSourceName(query: unknown, request: QueryRequest): string {
+/** The source a compiled query runs on, as its text or the model names it. */
+function queriedSourceName(
+   query: unknown,
+   request: QueryRequest,
+): string | undefined {
    const ref = (query as { structRef?: unknown } | undefined)?.structRef;
    if (typeof ref === "string") return ref;
    // Not its `name`, which names the table.
    const { as } = (ref ?? {}) as { as?: unknown };
-   return String(as ?? request.sourceName ?? "query");
+   return typeof as === "string" ? as : request.sourceName;
+}
+
+/** A stored table that cannot answer, before the caller is told of it. */
+interface UnnamedTable {
+   /** Its own source, where it is known. */
+   readonly sourceName?: string;
+   readonly address?: string;
+   /** Whether the table is a named query's. */
+   readonly storedQuery?: boolean;
 }
 
 /** What the pipeline reads from the model that owns the query. */
@@ -473,8 +490,10 @@ export interface ModelServingHost {
          givens: unknown;
       },
       asker: {
-         /** The source the query is on, as the answer names it. */
-         sourceName: string;
+         /** The source the query is on, where its caller may be told of it. */
+         sourceName: string | undefined;
+         /** The source it is on, for the server's log. */
+         queried?: string;
          /** Whether it will run; a compile that only shows its SQL does not. */
          runs: boolean;
          /** The stored tables that it answers from, though a bind has moved on since. */
@@ -1067,7 +1086,13 @@ export class ModelServing {
       const runnable =
          answer.leg === "live" ? liveRunnable : answer.answer.runnable;
       if (!pinned.snapshot.models) {
-         await this.assertNotExpired(ctx, runnable, pinned, answer);
+         await this.assertNotExpired(
+            ctx,
+            runnable,
+            liveRunnable,
+            pinned,
+            answer,
+         );
          await this.assertRunnableNotRefused(
             ctx,
             runnable,
@@ -1077,8 +1102,14 @@ export class ModelServing {
          return;
       }
       await this.assertRunnableNotRefused(ctx, runnable, liveRunnable, pinned);
-      await this.assertWholeQueryAnswers(ctx, runnable, pinned, answer);
-      await this.assertNotExpired(ctx, runnable, pinned, answer);
+      await this.assertWholeQueryAnswers(
+         ctx,
+         runnable,
+         liveRunnable,
+         pinned,
+         answer,
+      );
+      await this.assertNotExpired(ctx, runnable, liveRunnable, pinned, answer);
    }
 
    /**
@@ -1088,6 +1119,7 @@ export class ModelServing {
    private async assertWholeQueryAnswers(
       ctx: QueryContext,
       runnable: QueryMaterializer,
+      live: QueryMaterializer,
       pinned: Pinned,
       answer: Answer,
    ): Promise<void> {
@@ -1101,23 +1133,26 @@ export class ModelServing {
       const compiled = await compiledQueryOf(runnable);
       const choice = await this.host.servedCopy().choiceFor(pinned, {
          sourceIDs: this.sourcesReached(ctx, compiled, answer, pinned),
-         asked: queriedSourceName(compiled.query, ctx.request),
       });
       if ("unavailable" in choice) {
-         const { sourceName, state } = choice.table;
+         const { sourceName, state } = choice.unavailable;
          logger.info(
             state === "unread"
                ? "A query waits for its version's manifest to be read"
                : "A query waits for a stored table to be rebuilt",
             { modelPath: this.host.modelPath, table: sourceName, state },
          );
-         throw choice.unavailable;
+         const named = await this.nameOfTable(ctx, choice.unavailable, live);
+         throw state === "unread"
+            ? new PackageManifestUnavailableError(named)
+            : new StoredTableUnavailableError(named);
       }
       if ("refused" in choice) {
-         const { sourceName, code, reason, unread, unplanned } = choice.refused;
-         this.throwExpired(
+         const { code, reason, unread, unplanned } = choice.refused;
+         throw await this.expiredError(
             ctx,
-            sourceName ?? "query",
+            choice.refused,
+            live,
             pinned.asOf,
             code,
             unplanned
@@ -1183,6 +1218,7 @@ export class ModelServing {
    private async assertNotExpired(
       ctx: QueryContext,
       runnable: QueryMaterializer,
+      live: QueryMaterializer,
       pinned: Pinned,
       answer: Answer = LIVE_ANSWER,
    ): Promise<void> {
@@ -1191,7 +1227,9 @@ export class ModelServing {
       // answer stands in for it, so its fallback decides, not its base's.
       if (answer.leg === "live") {
          const covered = refusingCoveringTable(answer, pinned.store);
-         if (covered !== undefined) this.throwUnserved(ctx, covered, pinned);
+         if (covered !== undefined) {
+            throw await this.unservedError(ctx, covered, live, pinned);
+         }
       }
       // The store's refused stored handles: admission enforces them, since
       // the build manifest has no refused entry.
@@ -1204,7 +1242,14 @@ export class ModelServing {
                query?.modelPath === this.host.modelPath &&
                query.name === target.queryName,
          );
-         if (named) this.throwUnserved(ctx, named, pinned);
+         if (named) {
+            throw await this.unservedError(
+               ctx,
+               { ...named, storedQuery: true },
+               live,
+               pinned,
+            );
+         }
       }
       let reached: ReadonlySet<string>;
       try {
@@ -1213,12 +1258,12 @@ export class ModelServing {
       } catch {
          // What the query reaches is not known: fail closed, since a table
          // that refuses live has no stored answer here.
-         this.throwUnserved(ctx, unserved[0], pinned);
+         throw await this.unservedError(ctx, unserved[0], live, pinned);
       }
       const hit = unserved.find((t) =>
          t.sourceIDs.some((id) => reached.has(id)),
       );
-      if (hit) this.throwUnserved(ctx, hit, pinned);
+      if (hit) throw await this.unservedError(ctx, hit, live, pinned);
    }
 
    /**
@@ -1228,42 +1273,62 @@ export class ModelServing {
     * past its bound. One that is lost answers 503 `STORED_TABLE_UNAVAILABLE`, and
     * one that an unread manifest may name 503 `PACKAGE_MANIFEST_UNAVAILABLE`.
     */
-   private throwUnserved(
+   private async unservedError(
       ctx: QueryContext,
-      table: Omit<TableRefusal, "code"> & {
-         code: UnservedTableCode;
-         address?: string;
-      },
+      table: UnnamedTable &
+         Pick<TableRefusal, "unplanned"> & {
+            code: UnservedTableCode;
+         },
+      live: QueryMaterializer,
       { asOf, store }: Pinned,
-   ): never {
-      const { sourceName = "query", code, unplanned, address } = table;
+   ): Promise<Error> {
+      const { code, unplanned, address } = table;
       if (address !== undefined && store.lost(address)) {
-         throw new StoredTableUnavailableError(sourceName);
+         return new StoredTableUnavailableError(
+            await this.nameOfTable(ctx, table, live),
+         );
       }
       if (address !== undefined && store.unread(address)) {
-         throw new PackageManifestUnavailableError(sourceName);
+         return new PackageManifestUnavailableError(
+            await this.nameOfTable(ctx, table, live),
+         );
       }
-      this.throwExpired(
+      return this.expiredError(
          ctx,
-         sourceName,
+         table,
+         live,
          asOf,
          code,
          unplanned && unplannedTableWhy(unplanned),
       );
    }
 
-   /** 409 `SOURCE_REFUSED` with `load-table-expired` (or `code`) for `sourceName`. */
-   private throwExpired(
+   /** 409 `SOURCE_REFUSED` with `load-table-expired` (or `code`) for `table`. */
+   private async expiredError(
       ctx: QueryContext,
-      sourceName: string,
+      table: UnnamedTable,
+      live: QueryMaterializer,
       asOf: Date,
       code: UnservedTableCode = "load-table-expired",
       /** In place of what the code says of itself. */
       why?: string,
-   ): never {
+   ): Promise<SourceRefusedError> {
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
+      const { sourceName, address } = table;
+      logger.info(
+         "Query refused: no stored table of a source it reads serves",
+         {
+            packageName: this.host.packageName,
+            modelPath: this.host.modelPath,
+            source: sourceName,
+            ...(sourceName === undefined && { address }),
+            code,
+         },
+      );
+      const named = await this.nameOfTable(ctx, table, live);
+      // Made with the name that is given: the finding's id is a hash over it.
       const finding = tableExpiredFinding(
-         sourceName,
+         named,
          {
             environment: ctx.request.queryMetadataInput?.environment ?? "",
             package: this.host.packageName,
@@ -1272,9 +1337,46 @@ export class ModelServing {
          undefined,
          code,
       );
-      throw new SourceRefusedError(
-         sourceName,
+      return new SourceRefusedError(
+         named,
          why === undefined ? finding : { ...finding, why },
+         undefined,
+         named === undefined || named !== sourceName,
+      );
+   }
+
+   /** The source that the caller is told of for `table`, which cannot answer. */
+   private async nameOfTable(
+      ctx: QueryContext,
+      { sourceName, storedQuery }: UnnamedTable,
+      live: QueryMaterializer,
+   ): Promise<string | undefined> {
+      // A stored query was called by its own name, not on the source that its
+      // text reads, which may well answer.
+      const queried = storedQuery
+         ? undefined
+         : await compiledQueryOf(live).then(
+              ({ query }) => queriedSourceName(query, ctx.request),
+              () => ctx.request.sourceName,
+           );
+      return this.nameForCaller(sourceName, queried, ctx.privileges);
+   }
+
+   /** {@link refusedSourceName} for a caller with `privileges`. */
+   private nameForCaller(
+      refused: string | undefined,
+      queried: string | undefined,
+      privileges?: QueryPrivileges,
+   ): string | undefined {
+      const isVisible = sourceVisibility(
+         this.host.servingHost(this.host.servedCopy()),
+         privileges?.includeHiddenFilesAndSources ?? false,
+      );
+      const modelDef = this.host.modelDef();
+      return refusedSourceName(
+         refused,
+         queried,
+         (name) => namesSource(modelDef, name) && isVisible(name),
       );
    }
 
@@ -1343,9 +1445,12 @@ export class ModelServing {
          ctx,
          pinned,
          live = runnable,
+         privileges = ctx?.privileges,
       }: {
          runs: boolean;
          ctx?: QueryContext;
+         /** What the caller may see; none where this is not given. */
+         privileges?: QueryPrivileges;
          pinned?: Pinned;
          /** The query over the author's own model, where `runnable` is not that. */
          live?: QueryMaterializer;
@@ -1358,9 +1463,11 @@ export class ModelServing {
    > {
       if (!this.host.askPermit) return undefined;
       const compiled = await compiledFormsOf(runnable, live);
-      const sourceName = queriedSourceName(compiled.query, request);
+      const queried = queriedSourceName(compiled.query, request);
+      const named = this.nameForCaller(undefined, queried, privileges);
       const asked = this.host.askPermit(compiled, {
-         sourceName,
+         sourceName: named,
+         queried,
          runs,
          pinned: pinned?.snapshot,
       });
@@ -1373,13 +1480,13 @@ export class ModelServing {
       }
       if ("contractRequired" in answer) return new ContractRequiredError();
       if ("waiting" in answer) {
-         return new InputCheckPendingError(sourceName, answer.unread);
+         return new InputCheckPendingError(named, answer.unread);
       }
       return new SourceRefusedError(
-         sourceName,
+         named,
          answer.refused,
          undefined,
-         answer.refused.location?.sourceName !== sourceName,
+         named === undefined || answer.refused.location?.sourceName !== named,
       );
    }
 
@@ -1419,15 +1526,16 @@ export class ModelServing {
       );
       if (!refusal) return;
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
-      const sourceName = queriedSourceName(compiled.query, ctx.request);
+      const queried = queriedSourceName(compiled.query, ctx.request);
       // Name this source's own finding when the verdict has one; otherwise
       // the refused input is a join's or a base's, and the message says so.
-      const named = refusalFindingFor(refusal.verdict, sourceName);
+      const own = refusalFindingFor(refusal.verdict, queried ?? "query");
+      const named = this.nameForCaller(undefined, queried, ctx.privileges);
       throw new SourceRefusedError(
-         sourceName,
-         named?.finding ?? refusal.finding,
+         named,
+         own?.finding ?? refusal.finding,
          undefined,
-         named?.readThrough ?? true,
+         named === undefined || (own?.readThrough ?? true),
       );
    }
 
@@ -1786,7 +1894,7 @@ export class ModelServing {
          const refusal = await this.permitRefusal(
             answer.answer.runnable,
             request,
-            { runs: false, pinned, live: prepared.liveRunnable },
+            { runs: false, pinned, live: prepared.liveRunnable, privileges },
          );
          if (refusal) throw refusal;
          const routed = routedRead(
@@ -2094,16 +2202,18 @@ export class ModelServing {
             unbuiltReason: unbuilt.unbuiltReason,
          },
       );
+      const named = this.nameForCaller(
+         unbuilt.sourceName,
+         undefined,
+         ctx.privileges,
+      );
       if (
          unbuilt.unbuiltReason === "awaiting_build" &&
          args.pinned.snapshot.manifestUnread
       ) {
-         throw new PackageManifestUnavailableError(unbuilt.sourceName);
+         throw new PackageManifestUnavailableError(named);
       }
-      throw new IndexSourceUnbuiltError(
-         unbuilt.sourceName,
-         unbuilt.unbuiltReason,
-      );
+      throw new IndexSourceUnbuiltError(named, unbuilt.unbuiltReason);
    }
 
    // ---- Stage 5: run ----------------------------------------------------
@@ -2233,14 +2343,17 @@ export class ModelServing {
             const sourceName =
                failed.answer.tablesRead?.[0]?.sourceName ??
                governed.compiledSource ??
-               ctx.request.sourceName ??
-               "unknown";
+               ctx.request.sourceName;
+            const live = prepared.liveRunnable;
             if (lostSincePin(failed, args.pinned)) {
-               throw new StoredTableUnavailableError(sourceName);
+               throw new StoredTableUnavailableError(
+                  await this.nameOfTable(ctx, { sourceName }, live),
+               );
             }
-            this.throwUnserved(
+            throw await this.unservedError(
                ctx,
                { sourceName, code: "load-table-withdrawn" },
+               live,
                args.pinned,
             );
          }
@@ -2847,7 +2960,7 @@ const COVERING_DECLINES = new Set([
 function refusingCoveringTable(
    answer: Answer,
    store: Pinned["store"],
-): (TableRefusal & { sourceName: string; address: string }) | undefined {
+): (TableRefusal & UnnamedTable) | undefined {
    for (const c of answer.considered) {
       const declines = [
          ...(c.code !== undefined
@@ -2866,8 +2979,10 @@ function refusingCoveringTable(
             if (refusal) {
                return {
                   ...refusal,
-                  sourceName: refusal.sourceName ?? ("name" in d ? d.name : id),
+                  sourceName:
+                     refusal.sourceName ?? ("name" in d ? d.name : undefined),
                   address: id,
+                  storedQuery: d.code.startsWith("query_"),
                };
             }
          }

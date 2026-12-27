@@ -38,7 +38,7 @@ function answer(states: [State, State], hasForm = true): string {
    );
    const choice = chooseForQuery(reached, hasForm);
    if ("unavailable" in choice) {
-      return `503 ${choice.table.sourceName}`;
+      return `503 ${choice.unavailable.sourceName}`;
    }
    if ("refused" in choice) {
       return `409 ${choice.refused.sourceName} ${choice.refused.code}`;
@@ -146,17 +146,11 @@ describe("which model answers a whole query", () => {
       expect(chooseForQuery([], true)).toEqual({ model: "base", because: [] });
    });
 
-   it("names the source whose table must be rebuilt, and the one that was asked for only where that is not known", () => {
+   it("gives the table that must be rebuilt, not the one that is good", () => {
       const [refuse, plain] = reach("good", "expired");
-      const choice = chooseForQuery([refuse!, plain!], true, "asked");
-      if (!("unavailable" in choice)) throw new Error("it is not refused");
-      expect(choice.table.sourceName).toBe("plain");
-      expect(choice.unavailable.message).toContain("source plain must");
-      expect(choice.unavailable.message).not.toContain("asked");
-      const { sourceName: _, ...unnamed } = plain!;
-      const other = chooseForQuery([refuse!, unnamed], true, "asked");
-      if (!("unavailable" in other)) throw new Error("it is not refused");
-      expect(other.unavailable.message).toContain("source asked must");
+      expect(chooseForQuery([refuse!, plain!], true)).toEqual({
+         unavailable: plain!,
+      });
    });
 
    it("waits for an unread manifest only where the manifest could answer", () => {
@@ -170,14 +164,14 @@ describe("which model answers a whole query", () => {
       const choose = (...reached: ReachedTable[]) => {
          const choice = chooseForQuery(reached, false);
          return "unavailable" in choice
-            ? [choice.unavailable.name, choice.table.sourceName]
+            ? [choice.unavailable.state, choice.unavailable.sourceName]
             : "refused" in choice
               ? choice.refused.code
               : choice.model;
       };
       expect(choose(unread(plain!))).toBe("base");
       expect(choose(unread(plain!), unread(refuse!))).toEqual([
-         "PackageManifestUnavailableError",
+         "unread",
          "refuse",
       ]);
       // One with no address is in no manifest, so its refusal is final.
@@ -188,9 +182,7 @@ describe("which model answers a whole query", () => {
    it("says whether a good table has no form, or one that could not be read", () => {
       const [refuse] = reach("good", "good");
       for (const unread of [true, false]) {
-         expect(
-            chooseForQuery([refuse!], false, undefined, unread),
-         ).toMatchObject({
+         expect(chooseForQuery([refuse!], false, unread)).toMatchObject({
             refused: { unread: unread ? "form_unread" : "no_form" },
          });
       }

@@ -19,6 +19,7 @@ import {
 import { boundOverPlan } from "../../test_helpers/bound_over_plan";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { SourceRefusedError } from "../../errors";
+import { QueryPrivileges } from "../query/model_query_request";
 import { ModelServing, type ModelServingHost } from "../query/model_serving";
 import { pin, refusingAt, type Snapshot } from "./domain/binding";
 import { freshnessOf } from "./domain/freshness";
@@ -115,7 +116,10 @@ const stage = () =>
       packageName: "p",
       modelPath: "m.malloy",
       servedCopy: () => ({}),
+      modelDef: () => undefined,
       servingHost: () => ({
+         publishedNames: () => undefined,
+         admitsSourceByName: () => true,
          materializedTables: () => ({
             planned: new Map([[SOURCE_ID, { sourceEntityId: ADDRESS }]]),
          }),
@@ -178,7 +182,7 @@ describe("a declared refuse table whose host manifest says live", () => {
          };
          await expect(
             stage().assertNotRefused(
-               { request: {}, target: ADHOC },
+               { request: {}, target: ADHOC, privileges: QueryPrivileges.none },
                { liveRunnable: runnable },
                live,
                pin(snapshot, new Date()),
@@ -299,7 +303,7 @@ describe("a host-bound table with a window and no dataAsOf", () => {
          };
          const refused = await stage()
             .assertNotRefused(
-               { request: {}, target: ADHOC },
+               { request: {}, target: ADHOC, privileges: QueryPrivileges.none },
                { liveRunnable: runnable },
                {
                   leg: "live",
@@ -338,7 +342,7 @@ describe("a refuse table the bind takes out of serving", () => {
       };
       const refused = await stage()
          .assertNotRefused(
-            { request: {}, target: ADHOC },
+            { request: {}, target: ADHOC, privileges: QueryPrivileges.none },
             { liveRunnable: runnable },
             { leg: "live", considered: [], databaseRead: new Set() } as never,
             pin(snapshot, new Date()),

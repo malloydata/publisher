@@ -1285,7 +1285,8 @@ export type UnservedTableCode =
  * (docs/inputs.md, §5, Appendix A), in the caller's form.
  */
 export function tableExpiredFinding(
-   sourceName: string,
+   /** Undefined: the finding is the package's. */
+   sourceName: string | undefined,
    where: { environment: string; package: string; versionId?: string },
    at: Date,
    detail?: LoadFinding["detail"],
@@ -1306,7 +1307,7 @@ export function tableExpiredFinding(
             severity: "error",
             message: words.message,
             why: words.why,
-            location: { sourceName },
+            ...(sourceName !== undefined && { location: { sourceName } }),
             ...(detail ? { detail } : {}),
          },
          where,
