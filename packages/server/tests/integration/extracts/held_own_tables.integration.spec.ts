@@ -14,14 +14,15 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { storedTextAddress } from "../../../src/service/address/stored_address";
+import { UnknownConnectionKeys } from "../../../src/service/address/stored_identity";
 import { VersionMaker } from "../../../src/service/compile/saves/version_maker";
 import { parsePackageName } from "../../../src/service/core/identity";
 import { runStoreBindingResolverFor } from "../../../src/service/materialization";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import { withModel } from "../../../src/service/package/load_package";
-import { packageFromFolder } from "../../../src/test_helpers/package_from_folder";
-import { upstreamTableKey } from "../../../src/service/materialization/domain/upstream_schemas";
 import type { Package } from "../../../src/service/package/package";
+import { connectionStoredIdentity } from "../../../src/service/package/stored_address_port";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import type { LiveChecks } from "../../../src/service/inputs/live_checks";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
@@ -72,6 +73,117 @@ const mine = (id: string) => [
 const OF_KEPT = [
    "CREATE OR REPLACE TABLE credible.main.of_kept AS SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount",
 ];
+
+/** What a version that 0.30.x published declares: its table, beside an extract. */
+const BEFORE_MODEL = `#(extract) into="credible.held_beside"
+query: copied is pg.table('public.others') -> { select: id }
+#(materialize)
+source: kept is credible.table('of_kept')
+`;
+
+/**
+ * What 0.30.1 recorded of {@link BEFORE_MODEL}, and what it made the address of
+ * its table from. It read the types of `of_kept` where the storage destination
+ * is named, so it found none under a name that is not the connection's.
+ */
+const recorded = (destination: string) => {
+   const ofKept = `${destination}.main.of_kept`;
+   const isRead = destination === "credible";
+   const native = (nativeType: string) => (isRead ? { nativeType } : {});
+   const table = (
+      connection: string,
+      tablePath: string,
+      name: string,
+      dialect: string,
+      columns: { name: string; numberKind: string; nativeType?: string }[],
+   ) => ({
+      connectionName: connection,
+      handle: tablePath,
+      kind: "table",
+      origin: "inferred",
+      columns: columns.map((each) => ({ type: "number", ...each })),
+      schema: {
+         type: "table",
+         name: `${connection}:${name}`,
+         dialect,
+         tablePath,
+         connection,
+         fields: columns.map(({ name, numberKind }) => ({
+            name,
+            type: "number",
+            numberType: numberKind,
+         })),
+      },
+   });
+   return {
+      contract: {
+         formatVersion: 1,
+         capturedAt: "2026-12-27T08:10:57.520Z",
+         capturedBy: { publisher: "0.30.1", malloy: "0.0.442" },
+         inputs: [
+            // Where the extract's copy was, in the catalog of that server.
+            table(
+               "credible",
+               `${destination}.extracts.held_beside__x2d574050956b5cdf`,
+               "held_beside",
+               "duckdb",
+               [{ name: "id", numberKind: "bigint" }],
+            ),
+            table("credible", ofKept, "of_kept", "duckdb", [
+               { name: "id", numberKind: "integer", ...native("INTEGER") },
+               {
+                  name: "amount",
+                  numberKind: "float",
+                  ...native("DECIMAL(10,2)"),
+               },
+            ]),
+            table("pg", "public.others", "public.others", "postgres", [
+               { name: "id", numberKind: "bigint", nativeType: "bigint" },
+            ]),
+         ],
+         holdsExtractInputs: true,
+         upstreamSchemas: {
+            [JSON.stringify(["credible", ofKept])]: isRead
+               ? {
+                    columns: [
+                       { name: "id", nativeType: "INTEGER" },
+                       { name: "amount", nativeType: "DECIMAL(10,2)" },
+                    ],
+                    dialect: "duckdb",
+                 }
+               : { unread: "not_found" },
+         },
+      },
+      /** The rest of its address is the connection, which each run makes anew. */
+      address: {
+         environmentName: "e1",
+         packageName: PACKAGE,
+         connectionName: "credible",
+         dialect: "ducklake",
+         text: {
+            kind: "source" as const,
+            body: "is credible . table ( 'of_kept' )",
+            ancestors: [],
+            aliases: [],
+            givens: [],
+            flags: [],
+         },
+         upstream: [
+            [
+               "credible",
+               "table",
+               ofKept,
+               isRead
+                  ? [
+                       ["amount", "DECIMAL(10,2)"],
+                       ["id", "INTEGER"],
+                    ]
+                  : "unread",
+            ],
+         ],
+      },
+   };
+};
 
 describe.each(URL ? ["credible", "store"] : [])(
    "a held version beside an extract, stored through %s",
@@ -129,11 +241,14 @@ describe.each(URL ? ["credible", "store"] : [])(
       };
 
       /** A folder with the files of the version. */
-      const folderWith = (version = VERSION): string => {
+      const folderWith = (
+         version = VERSION,
+         model = modelFor(destination),
+      ): string => {
          const folder = fs.mkdtempSync(path.join(directory, "files-"));
          writePackageFiles(
             folder,
-            { "m.malloy": modelFor(destination) },
+            { "m.malloy": model },
             {
                manifest: {
                   name: PACKAGE,
@@ -287,42 +402,19 @@ describe.each(URL ? ["credible", "store"] : [])(
             const { sources } = pkg.getBuildPlan({ mechanism: "stored" })!;
             return Object.values(sources ?? {}).map((s) => s.sourceEntityId);
          };
-         // What 0.30.x recorded and stored under: it read the table where the
-         // storage destination is named, so under another name it found no types.
-         const folder = folderWith(BEFORE);
-         const { atStart } = x.environment;
-         const { malloyConfig, extracts } = atStart.call(x.environment);
-         const old = await packageFromFolder({
-            environmentName: "e1",
-            packageName: PACKAGE,
-            packagePath: folder,
-            connections: malloyConfig,
-            versionId: BEFORE,
-            extracts: extracts(),
+         const folder = folderWith(BEFORE, BEFORE_MODEL);
+         const { contract, address } = recorded(destination);
+         const { malloyConfig } = x.environment.atStart();
+         const stored = storedTextAddress({
+            ...address,
+            connectionIdentity: connectionStoredIdentity(
+               "credible",
+               await malloyConfig().connections.lookupConnection("credible"),
+               new UnknownConnectionKeys(() => undefined),
+            ),
          });
-         const contract = old.getInputContract()!;
-         const [stored] = storedOf(old);
-         await old.releaseConnections();
-         const table = upstreamTableKey({
-            connectionName: "credible",
-            table: `${destination}.main.of_kept`,
-         });
-         expect(contract.needsTypes).toBeUndefined();
-         expect(contract.upstreamSchemas?.[table]).toMatchObject(
-            destination === "credible"
-               ? { columns: expect.any(Array) }
-               : { unread: "not_found" },
-         );
          const location = path.join(directory, "files-contract-0-30.json");
-         fs.writeFileSync(
-            location,
-            JSON.stringify({
-               schema: {
-                  ...contract,
-                  capturedBy: { ...contract.capturedBy, publisher: "0.30.1" },
-               },
-            }),
-         );
+         fs.writeFileSync(location, JSON.stringify({ schema: contract }));
 
          const query = "run: kept -> { select: id, amount }";
          const answers = async (version: string) => {
