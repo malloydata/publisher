@@ -110,6 +110,8 @@ API clients and hosts:
 - In a run's `targets`, `updatedAt` also moves every 30 seconds while a table is being built.
 - A build over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade,
   fails with the code `source_refused`.
+- From 0.30.2, a build with `buildInstructions` fails when it reads one of two stored sources with the same
+  SQL and the `referenceManifest` names only the other one's table.
 - The package warning for a build plan that could not be derived has the severity `error`, not `warn`.
 - A published version's DuckDB `.sql()` that DuckDB refuses answers 409 `SOURCE_REFUSED` with
   `load-sql-refused`, not 400.
@@ -627,6 +629,7 @@ version, although the answer says `unchanged`.
 | SQL on a DuckDB, DuckLake or MotherDuck connection that Publisher has no memory left to check, because the statement is very large or many are checked at once | a correct SELECT can answer 400 with "it is not a SELECT", or 500; the check made as a statement runs can answer that the query needs more memory than the server allows | each answers 503 with the reason `UNAVAILABLE` and no `Retry-After`. A package load answers the same 503, or a compile error with the same words for a `.sql()` source | retry the 503 shortly; if one statement keeps failing, it is too large to check, so make it smaller |
 | (0.30.1) A manifest bind that sends `contractHash` (additive) | 400 `INVALID_REQUEST`, an unknown field | accepted and not checked, as on a publish and a reload. With a `contractLocation` that is an `https://` link this release does not read, the request names no contract, and a warning is logged | none; do not rely on the hash being checked |
 | (0.30.1) A publish, manifest bind or reload that names a `contractLocation` this server cannot use | 400, with `reason` `CONTRACT_UNREADABLE` or `CONTRACT_LOCATION_NOT_ALLOWED`; an `https://` link other than a plain Azure blob URL is a 400 `INVALID_REQUEST` on a bind | 424, with the same two reasons; the link is `CONTRACT_LOCATION_NOT_ALLOWED`. A malformed location is still a 400, and a read that failed for another cause still a 500 | branch on `reason`, not on the status |
+| (0.30.2) A stored source that reads one of two stored sources with the same SQL and different tables, in a build with `buildInstructions` or in Publisher's own run ([#3329](https://github.com/malloydata/publisher/issues/3329)) | the build can read the other source's table and succeed, with that table's rows. It also does so when the `referenceManifest` names only the other source's table | the build reads the table of the source it names. When the `referenceManifest` names only the other source's table, the build fails and names the source whose table is missing | name the table of the source that the build reads. The upgrade does not repair a table that was built from the wrong one, and an ordinary run keeps it while it counts as up to date: build it again with `forceRefresh`, or with a new instruction. A stored source that reads or joins both of the two, also through a join that its query does not use, still reads the first one's table for both. So does one that reads only the second when that one joins the first. In these cases, build both tables in the same run |
 
 ## 3. Operators
 
@@ -785,6 +788,7 @@ Then read the rows above that apply to you, and check:
 - Find clients that read a package field the short entry does not have, such as `status`, from an environment or a package list, or that take a listed package for one that compiles.
 - Search your clients for `queryData`, and for a generated client's `getQuerydata` and `getQuerydataInPackage`.
 - Find clients that expect a 400 for `CONTRACT_UNREADABLE` or `CONTRACT_LOCATION_NOT_ALLOWED`.
+- Look for two stored sources of a package that have the same SQL and different tables. In the manifest entries of the stored sources that read either, `builtFrom` names the table that each was built from. If it is the other source's, build that stored source again.
 - Find alerts on `publisher_heap_used_bytes` and `publisher_memory_native_bytes`, and check their thresholds.
 - Find each DuckLake catalog that is kept in a DuckDB file: only SQL of your own, such as an `ATTACH` in `setupSQL`, makes one, since Publisher keeps its catalogs in Postgres. Before the upgrade, stop the server and copy that file, the `.wal` file beside it if there is one, and the catalog's data files. Once DuckDB 2.0.1 has rewritten the file, 0.29.x cannot open it, and only this copy lets you roll back.
 - Find alerts and dashboards on `v8js_memory_heap_*` series.

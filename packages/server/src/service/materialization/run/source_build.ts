@@ -30,8 +30,12 @@ import {
    mergeQueryMetadata,
    type QueryMetadata,
 } from "../../connections/query_metadata";
-import { buildSQLOf, resolveQueryMetadata } from "./run_plan";
-import { authorModelLiftContext } from "../text/author_model";
+import {
+   buildSQLOf,
+   compiledSourceIDOf,
+   resolveQueryMetadata,
+} from "./run_plan";
+import { authorModelLiftContext, withEverySource } from "../text/author_model";
 import { reachPersisted } from "../text/source_map";
 import {
    BuildInstruction,
@@ -76,7 +80,9 @@ import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
  * (`reachPersisted`), with the lift context the walk used: `reached`, the
  * stored tables a build stacks on or reports, and `reachedIds`, those and
  * every persisted source below them, which alone may fill a compiler key
- * they map to (`BuildPin.compilerManifest`).
+ * they map to (`BuildPin.compilerManifest`). `checkedIds` are the same, from
+ * the author's name for the source: those whose tables the build checks for a
+ * change since their build ({@link driftCheckedSourceIds}).
  */
 export function persistedReach(
    persistSource: PersistSource,
@@ -86,6 +92,7 @@ export function persistedReach(
    lift: ReturnType<typeof authorModelLiftContext>;
    reached: ReturnType<typeof reachPersisted>;
    reachedIds: ReadonlySet<string>;
+   checkedIds: ReadonlySet<string>;
 } {
    const plannedDef = plannedModelDefOf(persistSource);
    const lift = authorModelLiftContext(
@@ -104,14 +111,38 @@ export function persistedReach(
    // An upstream the render inlines (its table absent) is compiled through to
    // what it reads, so the compiler can look up any persisted source below
    // it: those keys belong to this source's reach too.
-   const reachedIds = new Set<string>();
-   const pending = [...reached.persisted];
-   for (let next = pending.pop(); next; next = pending.pop()) {
-      if (reachedIds.has(next.sourceID)) continue;
-      reachedIds.add(next.sourceID);
-      pending.push(...reachPersisted(lift, next.name, isPersisted).persisted);
-   }
-   return { lift, reached, reachedIds };
+   const throughAll = (
+      context: Parameters<typeof reachPersisted>[0],
+      first: typeof reached.persisted,
+   ) => {
+      const ids = new Set<string>();
+      const pending = [...first];
+      for (let next = pending.pop(); next; next = pending.pop()) {
+         if (ids.has(next.sourceID)) continue;
+         ids.add(next.sourceID);
+         pending.push(
+            ...reachPersisted(context, next.name, isPersisted).persisted,
+         );
+      }
+      return ids;
+   };
+   const checkedIds = throughAll(lift, reached.persisted);
+   // The model of a `#(materialize)` source's build declares it under a
+   // generated name, which is the one that reaches what the compiler reads.
+   const every = withEverySource(lift, plannedDef);
+   const declared = every.sourceNameById.get(
+      compiledSourceIDOf(persistSource) ?? persistSource.sourceID,
+   );
+   const reachedIds =
+      declared === undefined ||
+      declared === persistSource.name ||
+      planFacts.originalsSourceIds?.has(persistSource.sourceID)
+         ? checkedIds
+         : throughAll(
+              every,
+              reachPersisted(every, declared, isPersisted).persisted,
+           );
+   return { lift, reached, reachedIds, checkedIds };
 }
 
 /**
@@ -183,7 +214,7 @@ async function movedUpstreams(args: {
    const tables = new Map<string, { name: string; entry: ManifestEntry }>();
    const parent = extensionParentChecked(args.sourceID, planFacts);
    for (const sourceID of driftCheckedSourceIds(
-      reach.reachedIds,
+      reach.checkedIds,
       args.sourceID,
       planFacts,
    )) {
