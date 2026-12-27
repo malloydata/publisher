@@ -137,7 +137,8 @@ class Store(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 run_store.shell(command)
             self.assertNotIn("s3cret", str(e.exception))
-            self.assertIn("command failed (4): no such bucket" if "exit" in command else "syntax error", str(e.exception))
+            # sh and dash spell "Syntax error" differently.
+            self.assertIn("command failed (4): no such bucket" if "exit" in command else "syntax error", str(e.exception).lower())
         self.assertEqual(list((cfg.workdir() / "runs").iterdir()), [])
         (remote / "base" / "run.json").write_text('{"status": "complete"}')
         self.assertEqual(run_store.pull(cfg, "base"), "pulled base")
