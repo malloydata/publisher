@@ -21,8 +21,8 @@ Patch gates: patch-gate.mjs v0.30.0 against the branch, with the waiver below fo
 | merge-3274 | — | done | squash-merged on main |
 | merge-3319 | — | done | squash-merged on main |
 | cut | merge-3250, merge-3257, merge-3247, merge-3266, merge-3270, merge-3274, merge-3319 | done | release/0.30.1 is on origin at the main commit named here |
-| fix-3241 | cut | pending | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
-| fix-3317 | fix-3241 | pending | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
+| fix-3241 | cut | done | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
+| fix-3317 | fix-3241 | done | test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1 |
 | branch-green | fix-3241, fix-3317 | pending | Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip |
 | landing | branch-green | pending | landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
 | gates-on-main | landing | pending | the three release gate marks pass on the landing commit |

@@ -175,11 +175,17 @@
         "title": "An extract's build stops when a column its query reads changes type"
       },
       "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 3323,
+        "head": "8b476c24d96f8d364a08e94f7fb84919c4d94415",
+        "mergeCommit": "f1e38ac8b9a1d6b7c3bc21c2a012cf3fd821deff"
+      },
+      "evidence": [
+        "#3323 squash-merged into release/0.30.1 as f1e38ac8b9; review and security-review markers at 8b476c24d9"
+      ],
       "regressionTest": "extract_origin_inputs.spec.ts; drift_refusal_postgres.integration.spec.ts",
       "rolloutCheck": "packages with load-extract-unchecked are listed and published again; no extract build fails with source_refused on an unchanged database"
     },
@@ -193,11 +199,17 @@
         "title": "An extract's build reads Postgres in UTC, as the live query does"
       },
       "doneCheck": "test-first evidence; one full independent review and its security review passed at the final head; merged into release/0.30.1",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 3324,
+        "head": "b6c74826227d34cc3fb3cf0a75d2b7a19b3f0aae",
+        "mergeCommit": "ada69a22c40e43a5d104eef567101d4e81afad4e"
+      },
+      "evidence": [
+        "#3324 squash-merged into release/0.30.1 as ada69a22c4; review and security-review markers at b6c7482622"
+      ],
       "regressionTest": "federation_time_zone_postgres.spec.ts; connection_federation.spec.ts",
       "rolloutCheck": "connections with the log codes postgres_build_session_in_utc and postgres_build_time_zone_unread are listed, and their extracts rebuilt in full"
     },
