@@ -62,7 +62,7 @@ naming is called from `service/extracts/extract_binding.ts`
 - [`compiled_model_key.ts`](./compiled_model_key.ts): `compiledModelKey`,
   `compileInputsHash`, `compiledVersionKey` and `servedRevisionKey`, the keys of
   saved compiled models ([`service/compile/saves/`](../compile/saves/README.md)).
-  Nothing calls them yet.
+  Called by that directory and by `service/start/`.
 - [`compiler_output.ts`](./compiler_output.ts): `COMPILER_OUTPUT`, the release's
   own part in those keys: the digest of `compiler_output.json`, which names the
   versions, the patches and the changes that shape a compiled model.

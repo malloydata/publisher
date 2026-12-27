@@ -21,6 +21,7 @@ import {
    loadFixture,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { renderFiles, SHAPES } from "./conformance/shapes";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const SHAPE = "joined persisted source from another file";
 const FACTS_ALONE = "run: order_facts -> { aggregate: t is amount.sum() }";
@@ -59,7 +60,7 @@ export { order_facts, c_only }
    });
 
    async function servedBy(query: string) {
-      const model = fixture.pkg.getModel("index.malloy")!;
+      const model = (await heldModel(fixture.pkg, "index.malloy"))!;
       const result = await model.runQuery(unrecordedAudit(), { query });
       return result.path?.servedBy as
          | {
@@ -102,13 +103,10 @@ export { order_facts, c_only }
 });
 
 /**
- * P2-32 (F-11): a query on a source whose join reaches a source with two
- * rollups declines both, each for its own reason, and the path report gives
- * each rollup that reason. It stamped the first rollup's reason on both: the
- * `[start_day]` grain's `GRAIN_TOO_COARSE` on the `[start_station_id]`
- * rollup, whose own reason is the join's key (`COUNT_SEMANTICS`).
+ * A rollup answers no query through a join (docs/preaggregation.md): the path report
+ * names each rollup of the joined source, whichever is declared first.
  */
-describe("P2-32: each rollup read through a join carries its own reason", () => {
+describe("each rollup read through a join is named, and answers nothing", () => {
    const join = (grains: string[]) => `##! experimental.persistence
 source: trips is duckdb.sql("""
   SELECT * FROM (VALUES (DATE '2020-01-01', 1), (DATE '2020-01-01', 2), (DATE '2020-01-02', 2), (DATE '2020-01-03', 3)) AS t(start_day, start_station_id)
@@ -137,7 +135,7 @@ source: stations_j is duckdb.sql("""
          try {
             const live = await loader.run("join.malloy", QUERY);
             const bound = await loader.bind({ includeRollups: true });
-            const model = bound.pkg.getModel("join.malloy")!;
+            const model = (await heldModel(bound.pkg, "join.malloy"))!;
             const result = await model.runQuery(unrecordedAudit(), {
                query: QUERY,
             });
@@ -155,8 +153,8 @@ source: stations_j is duckdb.sql("""
                   .map((c) => [grainOf(c.tableId), c.reason]),
             );
             expect(reasons).toEqual({
-               start_day: "GRAIN_TOO_COARSE",
-               start_station_id: "COUNT_SEMANTICS",
+               start_day: "MISSING_FIELD",
+               start_station_id: "MISSING_FIELD",
             });
          } finally {
             await loader.dispose();

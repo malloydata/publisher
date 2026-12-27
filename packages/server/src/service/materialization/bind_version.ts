@@ -16,9 +16,11 @@
  */
 
 import { errorCodeOf } from "../../error_code";
+import type { PackageAnnotationFinding } from "../core/annotations/annotation_reader";
 import { COMPILE_ROOT } from "../core/compile_root";
 import type { Snapshot } from "./domain/binding";
 import type { PackagePlan } from "./domain/package_plan";
+import { contractWithoutPassedKeys } from "./domain/column_contract";
 import type { BindDeclineReason } from "./domain/source_decline";
 import {
    entryDestination,
@@ -40,6 +42,8 @@ import {
 } from "./plan_snapshot";
 import { packageRelativeSourceID } from "./text/read_text";
 
+type SkippedEntry = "no_table_name" | "unusable_name";
+
 /** Tables by address: a warehouse's, and those in a storage destination. */
 interface NamedTables {
    tables: FreshnessManifest;
@@ -54,8 +58,14 @@ export type BindFrom = NamedTables &
            /** As it was given: a rebind compares it, and reads from it again. */
            location: string;
            digest: string | null;
+           /** The entries that name no table, or one that no SQL may hold, by address. */
+           skipped?: Readonly<Record<string, SkippedEntry>>;
         }
-      | { from: "runs" }
+      | {
+           from: "runs";
+           /** A simulated build's tables, which do not exist: their columns, by address. */
+           predicted?: ReadonlyMap<string, ObservedColumns>;
+        }
    );
 
 const NONE: NamedTables = { tables: {}, extracts: {} };
@@ -70,7 +80,8 @@ export interface BindVersion extends Settings {
    /** Null: a manifest is named that cannot be read, and no row holds what it held. */
    tables: BindFrom | null;
    /** The connections that may share a digest with another. */
-   digestShared: NonNullable<ConnectionGuard["digestShared"]>;
+   digestShared: NonNullable<ConnectionGuard["digestShared"]> &
+      Settings["digestShared"];
    /** The columns of `entries` as their warehouses hold them now. */
    readColumns(
       entries: FreshnessManifest,
@@ -79,6 +90,20 @@ export interface BindVersion extends Settings {
    mode: Snapshot["mode"];
    signal?: AbortSignal;
 }
+
+/** What a bind read of the databases. A later one goes on from it while one has no room. */
+export interface BindReads {
+   connections: ReadonlyMap<string, ConnectionNow>;
+   columns: ReadonlyMap<string, ObservedColumns>;
+}
+
+/**
+ * A connection as a bind found it. `config`: its settings then, by reference.
+ * `login`: as whom it is read.
+ */
+export type ConnectionNow = NonNullable<
+   ReturnType<BindVersion["connection"]>
+> & { config: object | undefined; login: string | undefined };
 
 /** The tables that a version's manifest names when it is bound. */
 interface BoundTables {
@@ -94,13 +119,19 @@ interface BoundTables {
 
 export interface BoundVersion {
    /** Null: the stored tables could not be planned, or the version plans none. */
-   plan: PackagePlan | null;
+   plan: PackagePlan<PackageAnnotationFinding> | null;
    /**
     * Why the stored tables could not be planned: what the version stores is unknown,
     * not empty. For operators only: it can hold SQL.
     */
    planFailed?: string;
    snapshot: Snapshot;
+   /** The entries that the bind admitted, also of a table that its columns then left out. */
+   admitted: FreshnessManifest;
+   /** The entries of the extracts that are bound, by address. */
+   extracts: Readonly<Record<string, ManifestEntry>>;
+   /** The sourceIDs of the stored tables that are bound. */
+   boundSources: ReadonlySet<string>;
    outcome: PlanSnapshot["outcome"] & {
       declined: {
          address: string;
@@ -108,6 +139,14 @@ export interface BoundVersion {
          /** Of the error that a step failed on, its code: its text can name a host's table. */
          code?: string;
       }[];
+      /**
+       * The sourceIDs of the stored tables that a manifest has no entry for, where it
+       * has entries that the version does not plan. A release that wrote addresses by
+       * another rule may have built those. Empty while a connection is away.
+       */
+      notFound: string[];
+      /** The entries of a manifest that no bind tries, by address. */
+      leftOut: ReadonlyMap<string, SkippedEntry | "storage_destination">;
    };
    status: {
       manifestBindingStatus: "unbound" | "bound" | "bind_failed";
@@ -169,6 +208,15 @@ export async function boundVersion(given: BindVersion): Promise<BoundVersion> {
       ...at(some, extracts),
       bound: Object.keys(some).length,
    }));
+   // A host compares this with what it wrote, so an entry that the plan does not
+   // admit counts too. One whose name cannot be read does not.
+   const unread = new Set([
+      ...failed.map(({ address }) => address),
+      ...declined.flatMap(({ reason, sourceEntityId }) =>
+         reason === "unquotable_name" ? sourceEntityId : [],
+      ),
+   ]);
+   const taken = Object.keys(tables).filter((address) => !unread.has(address));
    return {
       plan,
       ...(planFailed !== undefined && { planFailed }),
@@ -176,6 +224,18 @@ export async function boundVersion(given: BindVersion): Promise<BoundVersion> {
          given.tables === null
             ? Object.freeze({ ...snapshot, manifestUnread: true as const })
             : snapshot,
+      admitted: entries,
+      extracts: Object.fromEntries(
+         Object.entries(destinations).filter(([, entry]) =>
+            extracts.includes(entry),
+         ),
+      ),
+      boundSources: new Set(
+         Object.entries(inForce.sources).flatMap(
+            ([sourceID, { sourceEntityId = "" }]) =>
+               sourceEntityId in snapshot.entries ? sourceID : [],
+         ),
+      ),
       outcome: {
          ...outcome,
          declined: [
@@ -192,8 +252,18 @@ export async function boundVersion(given: BindVersion): Promise<BoundVersion> {
                reason: "bind_failed" as const,
             })),
          ],
+         notFound: notFoundIn(given, stored, plan),
+         leftOut: new Map([
+            ...Object.entries(skippedIn(given)),
+            ...elsewhere.map(
+               (address) => [address, "storage_destination"] as const,
+            ),
+         ]),
       },
-      status: statusOf(given.tables, bound),
+      status: statusOf(
+         given.tables,
+         given.tables?.from === "runs" ? bound : taken.length,
+      ),
       ...(given.tables?.from === "manifest" && {
          row: {
             location: given.tables.location,
@@ -204,6 +274,112 @@ export async function boundVersion(given: BindVersion): Promise<BoundVersion> {
       }),
    };
 }
+
+/**
+ * `bound` without the key checks that passed for the tables at `addresses`, which are
+ * about to be written: they say nothing of the new rows. One that found its key
+ * repeated stays, as it only declines.
+ */
+export function withoutPassedKeys(
+   bound: BoundVersion,
+   addresses: ReadonlySet<string>,
+): BoundVersion {
+   const entryOf = <E extends FreshnessManifest[string]>(entry: E): E => {
+      const { keyUniqueness, ...rest } = entry;
+      const checks = keyUniqueness && withoutTrue(keyUniqueness);
+      return {
+         ...rest,
+         ...(checks && { keyUniqueness: checks }),
+         ...(entry.contract !== undefined && {
+            contract: contractWithoutPassedKeys(entry.contract),
+         }),
+      } as E;
+   };
+   const entriesOf = (entries: Readonly<FreshnessManifest>) =>
+      Object.fromEntries(
+         Object.entries(entries).map(([address, entry]) => [
+            address,
+            addresses.has(address) ? entryOf(entry) : entry,
+         ]),
+      );
+   const { snapshot } = bound;
+   const bindings = snapshot.bindings.map((binding) =>
+      binding.primaryKeys && addresses.has(binding.virtualHandle)
+         ? { ...binding, primaryKeys: withoutTrue(binding.primaryKeys) }
+         : binding,
+   );
+   const entries = entriesOf(snapshot.entries);
+   const handles = new Map(
+      [...snapshot.handles].map(([name, handle]) => [
+         name,
+         handle.kind === "stored" && addresses.has(handle.address)
+            ? {
+                 ...handle,
+                 entries: handle.entries.map(entryOf),
+                 bindings: bindings.filter(
+                    (b) => b.virtualHandle === handle.address,
+                 ),
+              }
+            : handle,
+      ]),
+   );
+   return {
+      ...bound,
+      admitted: entriesOf(bound.admitted),
+      snapshot: { ...snapshot, bindings, entries, handles },
+   };
+}
+
+/** `checks` without each that is true, those one level down too. */
+function withoutTrue<T extends object>(checks: T): T {
+   return Object.fromEntries(
+      Object.entries(checks).flatMap(([name, value]) =>
+         value === true
+            ? []
+            : [
+                 [
+                    name,
+                    value && typeof value === "object"
+                       ? withoutTrue(value)
+                       : value,
+                 ],
+              ],
+      ),
+   ) as T;
+}
+
+const skippedIn = ({ tables }: BindVersion) =>
+   (tables?.from !== "runs" && tables?.skipped) || {};
+
+function notFoundIn(
+   given: BindVersion,
+   stored: StoredTables | undefined,
+   plan: PackagePlan | null,
+): string[] {
+   const { tables } = given;
+   if (!tables || tables.from === "runs" || !stored || !plan) return [];
+   const named = { ...skippedIn(given), ...tables.tables };
+   const { connectionDigests = {}, addresses = {} } = plan;
+   if (!stored.connections.every((name) => name in connectionDigests))
+      return [];
+   const planned = new Set(Object.values(addresses));
+   if (Object.keys(named).every((address) => planned.has(address))) return [];
+   return Object.entries(plan.plan?.sources ?? {}).flatMap(
+      ([sourceID, { sourceEntityId }]) =>
+         sourceEntityId && !(sourceEntityId in named) ? sourceID : [],
+   );
+}
+
+/** The address that each stored table of a version has at `settings`. */
+export const addressesNow = (
+   storedTables: StoredTables,
+   settings: Settings,
+): ReadonlySet<string> =>
+   new Set(
+      Object.values(planAtSettings(storedTables, settings).addresses).filter(
+         (address) => typeof address === "string",
+      ),
+   );
 
 interface FailedEntry {
    address: string;

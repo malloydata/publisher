@@ -94,6 +94,7 @@ export class QueryController {
                rowLimitSource,
                queryCorrelationId,
                servedFrom,
+               inputsCheckedAt,
                path,
                executionTimeMs,
                queryCostBytes,
@@ -118,6 +119,7 @@ export class QueryController {
                // `live_fallback`, or `null` for a live answer. See the field's description in
                // `api-doc.yaml`.
                servedFrom,
+               ...(inputsCheckedAt ? { inputsCheckedAt } : {}),
                // What answered and why, every tier included (D1). A compact
                // response stays SQL-free, as it always was: the SQL that read
                // the table rides only beside the full response's own `sql`.

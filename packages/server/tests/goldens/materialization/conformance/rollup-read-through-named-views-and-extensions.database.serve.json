@@ -229,13 +229,16 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_missing_field",
+            "detail": "a rollup answers the queries on the source that declares it, not those on a source that extends it",
             "grain": [
               "region"
             ],
             "kind": "rollup",
             "origin": "rollup",
-            "outcome": "used",
+            "outcome": "skipped",
             "queryKind": "extension",
+            "reason": "MISSING_FIELD",
             "sourceName": "orders",
             "tableId": "b28259cc3edc01234c4a6e6ca19b9189aa96fb3dddde40dadc6fc920e4e45836",
             "viewCount": 0
@@ -253,20 +256,13 @@
           "sourceName": "orders_ext"
         },
         "servedBy": {
-          "dataAsOf": "<timestamp>",
-          "kind": "rollup",
-          "measuredOn": "table",
-          "mode": "local",
-          "origin": "rollup",
-          "tableId": "b28259cc3edc01234c4a6e6ca19b9189aa96fb3dddde40dadc6fc920e4e45836",
-          "tableSql": "sha256:1d11f461f65a5eed",
-          "tier": "database"
+          "kind": "live"
         },
         "warnings": []
       },
       "query": "an extension, by a grain dimension",
-      "servedBy": "rollup",
-      "servedFrom": "database",
+      "servedBy": "live",
+      "servedFrom": null,
       "switch": "on"
     },
     {
@@ -316,13 +312,16 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_missing_field",
+            "detail": "a rollup answers the queries on the source that declares it, not those on a source that extends it",
             "grain": [
               "region"
             ],
             "kind": "rollup",
             "origin": "rollup",
-            "outcome": "used",
+            "outcome": "skipped",
             "queryKind": "extension",
+            "reason": "MISSING_FIELD",
             "sourceName": "orders",
             "tableId": "b28259cc3edc01234c4a6e6ca19b9189aa96fb3dddde40dadc6fc920e4e45836",
             "viewCount": 0
@@ -341,20 +340,13 @@
           "sourceName": "orders_ext"
         },
         "servedBy": {
-          "dataAsOf": "<timestamp>",
-          "kind": "rollup",
-          "measuredOn": "table",
-          "mode": "local",
-          "origin": "rollup",
-          "tableId": "b28259cc3edc01234c4a6e6ca19b9189aa96fb3dddde40dadc6fc920e4e45836",
-          "tableSql": "sha256:332d6e44ed378f63",
-          "tier": "database"
+          "kind": "live"
         },
         "warnings": []
       },
       "query": "an extension, by its own dimension over the grain",
-      "servedBy": "rollup",
-      "servedFrom": "database",
+      "servedBy": "live",
+      "servedFrom": null,
       "switch": "on"
     }
   ]

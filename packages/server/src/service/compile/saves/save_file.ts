@@ -14,10 +14,9 @@
  * `QuerySource-…` and `internal://…` ones), and in their compressed size. So
  * never compare two saves to say whether they are the same.
  *
- * Packing is synchronous and slow: work for a worker. Unpacking takes tens of
- * milliseconds for a large model, so {@link unpackSaveInTurns} lets others run
- * between its steps. Its longest step is the parse of the whole text, which
- * cannot stop.
+ * Both ways take tens of milliseconds for a large model, so {@link packSave}
+ * and {@link unpackSaveInTurns} let others run between their steps. The longest are
+ * those over the whole text or graph, which cannot stop.
  */
 
 import { constants, zstdCompressSync, zstdDecompressSync } from "zlib";
@@ -53,15 +52,24 @@ export interface Unpacked {
    rawBytes: number;
 }
 
+interface Packed {
+   bytes: Uint8Array;
+   rawBytes: number;
+}
+
 /**
  * `value` as the bytes of the save of `key`. They are read back and compared
- * first. Throws when `value` cannot be kept exactly.
+ * first, with a turn of the event loop after each step. Rejects when `value` cannot
+ * be kept exactly.
  */
-export function packSave(
-   key: string,
-   value: unknown,
-): { bytes: Uint8Array; rawBytes: number } {
+export function packSave(key: string, value: unknown): Promise<Packed> {
+   return inTurns(packing(key, value));
+}
+
+/** Stops after each step that takes time. */
+function* packing(key: string, value: unknown): Generator<void, Packed> {
    const raw = Buffer.from(encodeObjectGraph(value), "utf8");
+   yield;
    // Level 1: the higher levels take longer and save little on this text.
    const packed = zstdCompressSync(raw, {
       params: { [constants.ZSTD_c_compressionLevel]: 1 },
@@ -77,7 +85,10 @@ export function packSave(
       Buffer.from(`${JSON.stringify(header)}\n`, "utf8"),
       packed,
    ]);
-   const difference = graphDifference(value, unpackSave(key, bytes).value);
+   yield;
+   const read = yield* unpacking(key, bytes);
+   yield;
+   const difference = graphDifference(value, read.value);
    if (difference !== undefined) {
       throw new Error(
          `A save does not read back as it was given: ${difference}.`,
@@ -109,7 +120,7 @@ function readHeader(
 /**
  * Whether a file of `fileBytes` that starts with `start` is a whole save of
  * `key` that this release reads. A changed byte in the content is not seen:
- * {@link unpackSave} finds it.
+ * {@link unpackSaveInTurns} finds it.
  */
 export function looksWhole(
    key: string,
@@ -120,29 +131,23 @@ export function looksWhole(
       const { header, contentAt } = readHeader(key, start);
       return contentAt + (header.packedBytes ?? NaN) === fileBytes;
    } catch {
-      // Any fault here is one that unpackSave names when the file is read.
+      // Any fault here is one that unpackSaveInTurns names when the file is read.
       return false;
    }
 }
 
 /**
- * What is saved in `bytes`, a whole file. Throws, saying why, when they are
- * not a sound save of `key`.
+ * What is saved in `bytes`, a whole file, with a turn of the event loop after each
+ * step. Rejects, saying why, when they are not a sound save of `key`.
  */
-export function unpackSave(key: string, bytes: Uint8Array): Unpacked {
-   const steps = unpacking(key, bytes);
-   for (;;) {
-      const step = steps.next();
-      if (step.done) return step.value;
-   }
-}
-
-/** {@link unpackSave}, with a turn of the event loop after each step. */
-export async function unpackSaveInTurns(
+export function unpackSaveInTurns(
    key: string,
    bytes: Uint8Array,
 ): Promise<Unpacked> {
-   const steps = unpacking(key, bytes);
+   return inTurns(unpacking(key, bytes));
+}
+
+async function inTurns<T>(steps: Generator<void, T>): Promise<T> {
    for (;;) {
       const step = steps.next();
       if (step.done) return step.value;

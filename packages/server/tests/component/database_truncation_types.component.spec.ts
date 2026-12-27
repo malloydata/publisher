@@ -51,6 +51,7 @@ import {
 } from "../../src/test_helpers/metrics_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -181,7 +182,7 @@ async function ask(
    columns = COLUMNS,
 ): Promise<{ rows: unknown[]; kind?: string; reasons: unknown[] }> {
    const tz = timezone ? `timezone: '${timezone}'\n` : "";
-   const result = await f.pkg.getModel("m.malloy")!.runQuery(
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
       unrecordedAudit(),
       {
          query: `run: ${source} -> { ${tz}select: ${columns}\norder_by: total }`,
@@ -434,7 +435,8 @@ for (const tier of tiers) {
          for (const { physicalTableName } of entries) {
             await warehouse.runSQL(tier.alter(physicalTableName, "d_month"));
          }
-         await f.pkg.reloadAllModels(
+         await bindTables(
+            f.pkg,
             f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const incompatible = f.pkg

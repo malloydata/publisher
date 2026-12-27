@@ -38,6 +38,7 @@ identifiers of `service/core/identity.ts`; errors map to status codes through `e
   [`report_write.ts`](./report_write.ts) add their routes to it.
 - Guards: [`host_origin_guard.ts`](./host_origin_guard.ts), [`frame_ancestors.ts`](./frame_ancestors.ts),
   [`rate_limit.ts`](./rate_limit.ts), [`role_guard.ts`](./role_guard.ts),
+  [`starting_guard.ts`](./starting_guard.ts),
   [`authorize_bypass_header.ts`](./authorize_bypass_header.ts).
 - Legacy surfaces: [`server-old.ts`](./server-old.ts) (`/projects` aliases) and
   [`legacy_package_name.ts`](./legacy_package_name.ts).

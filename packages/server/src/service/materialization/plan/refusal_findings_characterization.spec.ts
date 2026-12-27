@@ -21,7 +21,7 @@ import {
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
 import { COMPILE_ROOT } from "../../core/compile_root";
-import { packageFromFolder } from "../../package/load_package";
+import { packageFromFolder } from "../../../test_helpers/package_from_folder";
 import type { Package } from "../../package/package";
 import { materializeRefusal } from "./materialize_plan";
 import { queryRefusal, viewRefusal } from "./persisted_view";

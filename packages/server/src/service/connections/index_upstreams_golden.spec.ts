@@ -32,6 +32,7 @@ import {
 import fs from "fs";
 import path from "path";
 import type { components } from "../../api";
+import { servedFromFolder } from "../../test_helpers/package_from_folder";
 import {
    loadTempPackage,
    usePackageLoadPool,
@@ -206,19 +207,20 @@ describe("BuildPlan.indexes golden", () => {
       expect(rendered).toEqual(JSON.parse(fs.readFileSync(GOLDEN, "utf8")));
    });
 
-   it("walks no source on the main thread when the load worker computed the reach, and the main thread's fallback walk agrees", async () => {
+   it("walks no source on the main thread, whether the load worker plans the package or its saves are read", async () => {
       const walks = spyOn(RootReaches.prototype, "of");
       try {
          loaded = await loadTempPackage(PACKAGES.mixed);
+         const { pkg, reload } = await servedFromFolder({
+            environmentName: "env",
+            packageName: "mixed",
+            packagePath: loaded.dir,
+            connections: loaded.malloyConfig,
+         });
+         const planned = normalized(pkg.getBuildPlan());
+         expect(planned.length).toBeGreaterThan(0);
+         expect(normalized((await reload()).getBuildPlan())).toEqual(planned);
          expect(walks).not.toHaveBeenCalled();
-         const fromWorker = normalized(loaded.pkg.getBuildPlan());
-         // The fallback: every source walked here, one per task.
-         await loaded.pkg["mz"].recordIndexUpstreams(
-            loaded.pkg["indexedDimensions"],
-            undefined,
-         );
-         expect(walks).toHaveBeenCalled();
-         expect(normalized(loaded.pkg.getBuildPlan())).toEqual(fromWorker);
       } finally {
          walks.mockRestore();
       }

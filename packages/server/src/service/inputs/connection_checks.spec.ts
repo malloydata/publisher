@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it } from "bun:test";
+import { resetInstrumentsForTesting } from "../../telemetry";
 import { HeldClock, settled } from "../../test_helpers/check_clock";
+import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import {
    statementAbortSignal,
    withStatementAbort,
 } from "../connections/statement_cancel";
+import { backgroundWorkInFlight } from "../core/background_work";
 import { currentSessionScope, withSessionScope } from "../sessions/scope";
 import { ConnectionChecks, endedInTime } from "./connection_checks";
 import type { InputName, Reading } from "./read_inputs";
@@ -107,6 +110,19 @@ describe("one check at a time", () => {
       expect(reads).toHaveLength(1);
    });
 
+   it("counts as work of the server until it ends, whoever waits for it", async () => {
+      const before = backgroundWorkInFlight();
+      const first = checks.check([A]);
+      const next = checks.check([B]);
+      expect(backgroundWorkInFlight()).toBe(before + 1);
+      reads[0].end();
+      await first;
+      expect(backgroundWorkInFlight()).toBe(before + 1);
+      reads[1].fail();
+      await next;
+      expect(backgroundWorkInFlight()).toBe(before);
+   });
+
    it("puts what the running one does not cover into one that follows, for all", async () => {
       const first = checks.check([A]);
       const second = checks.check([B]);
@@ -194,6 +210,23 @@ describe("a check that ends otherwise", () => {
       await checks.check([A]);
       expect(records).toEqual([]);
       expect(reads).toHaveLength(1);
+   });
+
+   it("counts what it could not read, and times itself", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      const done = checks.check([A, B]);
+      clock.ms = 2_000;
+      reads[0].end({ notFinished: true } as unknown as Reading, [A]);
+      await done;
+      expect(
+         await harness.collectCounter("publisher_input_check_incomplete_total"),
+      ).toBe(1);
+      const TIME = "publisher_input_check_duration_seconds";
+      expect(await harness.collectAttributes(TIME)).toEqual([
+         { trigger: "recheck" },
+      ]);
+      await harness.shutdown();
    });
 
    it("records that nothing finished when the read fails, with no secret, and goes on", async () => {

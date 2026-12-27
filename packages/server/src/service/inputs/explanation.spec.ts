@@ -129,6 +129,24 @@ describe("the caller's part of a broken input", () => {
       ]);
    });
 
+   it("tells of an earlier release's refusal by its code, and that no check has read the input since", async () => {
+      const source = await sourceOf("source: s is wh.table('t_orders')");
+      const code = "load-type-field-mismatch";
+      const finding = {
+         kind: "refused_before",
+         code,
+         cause: "origin",
+      } as const;
+      const found = callerFinding([{ input: ORDERS, finding }], source);
+      expect(found).toMatchObject({
+         code,
+         cause: "origin",
+         fixedBy: "operator",
+      });
+      expect(found.message).toContain("no check has read it since");
+      expect(JSON.stringify(found)).not.toContain("t_orders");
+   });
+
    it("tells the operator of a column that only the catalog no longer lists, unless another is gone", async () => {
       const hidden = {
          name: "c_amount",
@@ -439,6 +457,18 @@ describe("the operator's part of a broken input", () => {
       expect(
          operatorFinding({ input: ORDERS, finding: dialect }, "s").why,
       ).toEndWith("The connection was duckdb and is postgres now.");
+   });
+
+   it("has Malloy's own code where a declared type names the column, and only there", () => {
+      const codeOf = (broken: BrokenInput) =>
+         operatorFinding(broken, "s").detail?.compilerCode;
+      const declared = (broken: BrokenInput): BrokenInput => ({
+         ...broken,
+         input: { ...broken.input, origin: "declared" },
+      });
+      expect(codeOf(declared(AMOUNT_GONE))).toBe("user-type-field-missing");
+      expect(codeOf(declared(AMOUNT_TEXT))).toBe("user-type-type-mismatch");
+      expect(codeOf(AMOUNT_GONE)).toBeUndefined();
    });
 
    it("says to name each column, where another has the name of one that is gone", async () => {

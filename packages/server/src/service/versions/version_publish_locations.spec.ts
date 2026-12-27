@@ -26,6 +26,7 @@ import { EnvironmentStore } from "../server_root/environment_store";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 import { startClosingListener } from "../../test_helpers/closing_listener";
+import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 /**
@@ -216,12 +217,14 @@ const AZURE_ZIP_FORMS = [
 function host(): VersionHost<Loaded> {
    const packageLock = new Mutex();
    return {
-      loadVersion: async (_packageName, versionPath, version) => {
-         loadedRefs.push(version.gitRef ?? null);
-         return { versionId: version.versionId, path: versionPath };
-      },
+      ...preparedByLoad<Loaded>(
+         () => envPath,
+         async (_packageName, versionPath, version) => {
+            loadedRefs.push(version.gitRef ?? null);
+            return { versionId: version.versionId, path: versionPath };
+         },
+      ),
       releaseVersion: () => {},
-      bindVersionManifest: async () => {},
       downloaderFor: (packageName, location) => (stagingPath) =>
          downloads.downloadPackageInto(
             ENV_NAME,

@@ -93,26 +93,6 @@ export async function readPackageManifest(
 }
 
 /**
- * The materialization scope the package at `packagePath` declares, read as a
- * load resolves it (both homes, see {@link resolvePackageScope}); undefined
- * when the manifest cannot be read or resolved, which its load reports.
- */
-export async function declaredPackageScope(
-   packagePath: string,
-): Promise<PackageScope | undefined> {
-   try {
-      const read = await readPackageManifest(packagePath);
-      if (!("manifest" in read)) return undefined;
-      return resolvePackageScope(
-         read.manifest.scope,
-         read.manifest.materialization,
-      ).scope;
-   } catch {
-      return undefined;
-   }
-}
-
-/**
  * Package-level Malloy Persistence scope, applied to every persist source and
  * index. `package` (default): artifacts are reused across versions when fresh;
  * `version`: each artifact is owned by one published version (the only mode a

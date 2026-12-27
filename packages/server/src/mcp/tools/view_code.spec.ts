@@ -16,7 +16,7 @@ import * as os from "os";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { registerGetContextTool } from "./get_context_tool";
-import { sliceRange } from "../../retrieval/model/package_entities";
+import { sliceRange } from "../../service/model/declared_texts";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 
 const MODEL = `source: orders is duckdb.sql("select 'CA' as state, 1 as amt") extend {

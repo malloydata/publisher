@@ -35,8 +35,8 @@ error is refused, with every finding), in `src/settings/registry/server.ts`. A p
 a `contractLocation` is not strict unless it says `strict=true`.
 
 A consumer that reconciles versions compares `contentHash` on a version's `GET /status` entry with
-`PackageVersion.contentHash`, so its meaning is contract too: for a loaded version it is the hash of
-the copy in memory, never of the version row when the two differ (`contentHashField` in
+`PackageVersion.contentHash`, so its meaning is contract too: it is the hash of the
+content that the server takes queries for, never of the version row when the two differ, and for a version that is not loaded, of the content as published (`contentHashField` in
 `src/service/environment/environment.ts`, pinned by `src/service/package/status_per_version.spec.ts`).
 Every route that answers a `Package` for a version, the publish included, carries the same hash (pinned
 by `src/controller/package_content_hash.spec.ts`).

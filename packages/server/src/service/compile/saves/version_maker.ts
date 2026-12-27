@@ -23,7 +23,8 @@ import type { SavesJob } from "./make_saves";
 import type { MissingInput } from "./model_keys";
 import { SaveStore } from "./save_store";
 import { type VersionFile, VersionFiles } from "./version_file";
-import type { WrittenModel } from "../../materialization";
+import { reportPlanMade, type WrittenModel } from "../../materialization";
+import { isSaved } from "./copy_reports";
 import type { WrittenJob, WrittenSave } from "./written_saves";
 import {
    savesAnswerOf,
@@ -36,12 +37,14 @@ import {
 
 /** A version to make: its job, and what its file says beside the saves. */
 export interface VersionToMake
-   extends Pick<VersionFile, "contentHash" | "warnings">,
+   extends Pick<VersionFile, "contentHash">,
       Pick<MakeSavesJob, "packageName" | "background" | "signal"> {
    environmentName: string;
    job: SavesJob;
    /** Reads the inputs that the job lacks. Absent: they are refused. */
    read?: Read<ReadInputs>;
+   /** Works out `VersionFile.listing` from its saves. One that throws fails this version alone. */
+   list?(saves: WholeSaves): Promise<object>;
 }
 
 /** What came of a version. */
@@ -94,25 +97,24 @@ export class VersionMaker {
       }: Pick<VersionToMake, "packageName" | "background" | "signal"> &
          Pick<WrittenJob, "directory">,
       written: readonly WrittenModel[],
-      rest: () => Promise<Omit<WrittenJob, "directory" | "written">>,
+      rest: () => Promise<
+         Omit<WrittenJob, "directory" | "written"> & Pick<VersionToMake, "read">
+      >,
    ): Promise<Extract<WrittenSave, { state: "unsaved" }>[]> {
       const store = new SaveStore(directory);
       const missing: WrittenModel[] = [];
       for (const one of written) {
-         if (!(await store.has(one.key))) missing.push(one);
+         if (!(await isSaved(store, one))) missing.push(one);
       }
       if (missing.length === 0) return [];
-      const job: WrittenJob = {
-         ...(await rest()),
-         directory,
-         written: missing,
-      };
+      const { read = readsNothing, ...given } = await rest();
+      const job: WrittenJob = { ...given, directory, written: missing };
       const made = writtenAnswerOf(
          await this.pool.makeSaves({
             packageName,
             packagePath: job.folder,
             job,
-            read: async () => ({ inputs: [], connections: [] }),
+            read: (lacking) => read(lacking as MissingInput[]),
             background,
             signal,
          }),
@@ -125,9 +127,9 @@ export class VersionMaker {
       background,
       signal,
       job,
-      read = async () => ({ inputs: [], connections: [] }),
+      read = readsNothing,
       contentHash,
-      warnings,
+      list,
    }: VersionToMake): Promise<MadeVersion> {
       let saves: WholeSaves | undefined;
       try {
@@ -141,12 +143,17 @@ export class VersionMaker {
                signal,
             }),
          );
+         reportPlanMade(saves, packageName);
+         // One with an `unsaved` file is not kept: no version file is written.
+         const listing = saves.made.some(({ state }) => state === "unsaved")
+            ? undefined
+            : await list?.(saves);
          const written = await writeVersionFile(
             new VersionFiles(job.directory),
             {
                ...saves,
                contentHash,
-               warnings,
+               listing,
             },
          );
          return written === undefined
@@ -158,6 +165,11 @@ export class VersionMaker {
       }
    }
 }
+
+const readsNothing: Read<ReadInputs> = async () => ({
+   inputs: [],
+   connections: [],
+});
 
 function whyUnsaved({ made }: WholeSaves): string {
    const files = made.flatMap((file) =>

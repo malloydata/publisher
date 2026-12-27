@@ -546,8 +546,9 @@ describe.skipIf(!POSTGRES_URL)(
          expect(code.fix[0].note).toContain(
             "equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ')",
          );
-         expect(code.fix[0].note).toContain(
-            "orders by the database default (en_US.utf8)",
+         // As the server's system spells it.
+         expect(code.fix[0].note).toMatch(
+            /orders by the database default \(en_US\.(utf8|UTF-8)\)/,
          );
          expect(code.fix).toHaveLength(1);
          expect(code.fix[0].requiresConfirmation).toBe(true);

@@ -21,7 +21,6 @@ import type { Connection } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { Environment } from "../../src/service/environment/environment";
-import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
@@ -139,28 +138,14 @@ describe("a version whose target schema is created after its publish", () => {
       };
    }
 
-   const warned = async () => {
-      const pkg = await env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse(VERSION),
-      });
-      return (pkg.getPackageMetadata().warnings ?? [])
-         .filter((w) => w.reason === "container_not_found")
-         .map((w) => w.subject);
-   };
-
    it("fails that build alone, then builds it once the schema exists", async () => {
-      expect(await warned()).toEqual(["missing"]);
-
       const first = await build();
       expect(first.built).toEqual(["placed"]);
       expect(first.failures).toHaveLength(1);
       expect(first.failures[0]).toContain('its table in schema "later"');
-      expect(await warned()).toEqual(["missing"]);
-
       await warehouse.runSQL("CREATE SCHEMA later");
       const second = await build();
       expect(second.built).toEqual(["missing", "placed"]);
       expect(second.failures).toEqual([]);
-      expect(await warned()).toEqual([]);
    });
 });

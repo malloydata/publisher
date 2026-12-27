@@ -290,6 +290,17 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
             )
          ).status,
       ).toBe(200);
+      const status = (await (
+         await fetch(`${server.baseUrl}/api/v0/status`)
+      ).json()) as {
+         degraded?: { package: string; refused: { source: string }[] }[];
+      };
+      expect(
+         status.degraded
+            ?.find((d) => d.package === "drift")
+            ?.refused.map((r) => r.source)
+            .sort(),
+      ).toEqual(["customer_orders", "orders"]);
 
       await origin.runSQL(
          "ALTER TABLE public.orders ADD COLUMN amount numeric(12,2)",
@@ -339,6 +350,19 @@ describe.skipIf(!url)("drift to refusal, on Postgres", () => {
             )
          ).status,
       ).toBe(200);
+
+      await origin.runSQL(`GRANT SELECT ON public.secret TO ${reader}`);
+      const healed = await recheck("refusal");
+      expect(healed.find((i) => i.handle.includes("secret"))).toMatchObject({
+         verdict: "bound",
+         reason: "healed",
+      });
+      const again = await query(
+         "refusal",
+         "refusal.malloy",
+         "run: secret -> { aggregate: n is count() }",
+      );
+      expect(again.status).toBe(200);
    });
 
    it("F-58: refuses only an undescribable extract's readers; the rest of its file serves", async () => {

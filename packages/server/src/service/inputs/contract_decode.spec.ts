@@ -72,7 +72,7 @@ describe("a contract's inputs", () => {
          decodeContract(contract(table("a"), table("b"))),
       ).not.toThrow();
       expect(() => decodeContract(contract(table("a"), table("a")))).toThrow(
-         /names input a on lake twice/,
+         /names an input twice/,
       );
    });
 });

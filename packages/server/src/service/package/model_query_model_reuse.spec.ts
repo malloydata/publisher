@@ -35,6 +35,7 @@ import type { Package } from "./package";
 import { installSettings } from "../../test_helpers/settings_env";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
@@ -186,7 +187,7 @@ describe("one QueryModel per hydrated model", () => {
       "builds it once for every query, and none at load when the worker prepared the render-tag results",
       async () => {
          const pkg = await loadPackage();
-         const model = pkg.getModel("m.malloy")!;
+         const model = (await heldModel(pkg, "m.malloy"))!;
          const modelDef = model.getModelDef();
          // The load worker prepares the render-tag targets (see
          // SerializedModel.renderTagResults), so the load builds none here.
@@ -203,7 +204,9 @@ describe("one QueryModel per hydrated model", () => {
       async () => {
          const shared = await loadPackage();
          const sharedWarnings = shared.getPackageMetadata().warnings;
-         const sharedAnswers = await answers(shared.getModel("m.malloy")!);
+         const sharedAnswers = await answers(
+            (await heldModel(shared, "m.malloy"))!,
+         );
          const sharedBuilds = builds;
 
          // The old behaviour: never build the shared one.
@@ -219,9 +222,9 @@ describe("one QueryModel per hydrated model", () => {
             expect(perCompile.getPackageMetadata().warnings).toEqual(
                sharedWarnings,
             );
-            expect(await answers(perCompile.getModel("m.malloy")!)).toEqual(
-               sharedAnswers,
-            );
+            expect(
+               await answers((await heldModel(perCompile, "m.malloy"))!),
+            ).toEqual(sharedAnswers);
             // Per compile: one per query.
             expect(builds).toBeGreaterThan(sharedBuilds);
          } finally {

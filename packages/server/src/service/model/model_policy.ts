@@ -189,11 +189,8 @@ export const ModelPolicy = {
  * queries live, as a model hydrated but not yet installed has always been.
  */
 export class PackageModelPolicy {
-   /**
-    * `versionFacts` is the version's, not the policy's: a reload hands its
-    * new policy the same one, so a model it keeps keeps its facts.
-    */
-   constructor(readonly versionFacts: VersionFacts = new VersionFacts()) {}
+   /** The version's, not the policy's: what is worked out once of each of its models. */
+   readonly versionFacts = new VersionFacts();
 
    private discoveryCuration = false;
    private boundaries: ReadonlyMap<string, QueryBoundaryPolicy> | undefined;
@@ -231,16 +228,6 @@ export class PackageModelPolicy {
          versionId: () => live().serving?.versionId?.(),
          inputContract: () => live().serving?.inputContract?.(),
       });
-   }
-
-   /**
-    * Make every model hydrated under this policy read `next` from now on: a
-    * reload that keeps a model it could not recompile installs it beside
-    * models hydrated under `next`, and all of them read the package's one
-    * current policy.
-    */
-   public handOffTo(next: PackageModelPolicy): void {
-      if (next !== this) this.successor = next;
    }
 
    /**

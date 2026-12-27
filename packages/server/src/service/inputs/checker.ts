@@ -15,6 +15,7 @@
  * described.
  */
 
+import { isDuckDBSqlRefused } from "../../relation_errors";
 import type { ConnectionIdentity } from "../address/connection_identity";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { type CheckAges, checkAges, checkNeed } from "./check_ages";
@@ -27,7 +28,12 @@ import {
 } from "./connection_checks";
 import type { ContractRelease, InputContract } from "./contract";
 import { ranDuckdb1 } from "./duckdb_contract_types";
-import { judge, type NeededColumn, neededColumns } from "./judge";
+import {
+   judge,
+   type NeededColumn,
+   neededColumns,
+   type RefusedBefore,
+} from "./judge";
 import type { InputObservations } from "./observations";
 import {
    type InputName,
@@ -44,6 +50,12 @@ export interface VersionInput {
    contract: InputContract;
    /** The release that captured the contract; undefined, one before 0.26.0. */
    capturedBy: ContractRelease | undefined;
+   /**
+    * Set where an earlier release did not answer from it: why it refused it,
+    * or `"unread"` where it only waited for a check. It holds until a check
+    * has read the input.
+    */
+   refusedBefore?: RefusedBefore | "unread";
 }
 
 /** What a capture read of an input, when, and of which place. */
@@ -57,7 +69,8 @@ interface CapturedReading {
 /** What the settings say of a connection now, and what is known of its kind of database. */
 interface ConnectionFacts {
    identity: ConnectionIdentity;
-   dialect: string;
+   /** Undefined for a proxy that was not opened yet: its remote decides. */
+   dialect: string | undefined;
    /** When its settings were last edited, or read at the start. */
    editedAt: Date;
    /** Whether what a check costs has been measured on this kind of database. */
@@ -95,14 +108,16 @@ export interface CheckerParts {
 /** How an input stands. */
 export interface InputState {
    verdict: ReturnType<typeof judge>;
+   /** The last check that finished is older than the ages allow. */
+   overdue?: true;
    /** When the last check that finished began, of the place it is read from now. */
    checkedAt?: Date;
-}
-
-interface Judged extends InputState {
+   /** When a finished check last found other than the one before it. */
+   changedAt?: Date;
+   /** When a check last tried to read it. */
    lastAttempt?: Date;
-   /** The last check did not finish. */
-   unfinished?: boolean;
+   /** Why that one did not finish: the database's own words, for no caller. */
+   unfinished?: string;
 }
 
 export class InputChecker {
@@ -113,7 +128,7 @@ export class InputChecker {
     * How each of `inputs` stands for a query that is about to read them, after
     * the check it has to wait for, if any. A `waiting` one is answered with
     * `INPUT_CHECK_PENDING`; where age starts no checks, only one that
-    * {@link mayReadOtherwise} is.
+    * {@link isUntrusted} is.
     * `loadedAt` is when the version was loaded.
     *
     * `runsSqlOn` names the connections that the query itself will run SQL on,
@@ -154,7 +169,7 @@ export class InputChecker {
             state.verdict.state === "waiting" &&
             facts &&
             !this.ages(facts, false) &&
-            !mayReadOtherwise(input, facts);
+            !isUntrusted(input, facts, state);
          return trusted ? { ...state, verdict: BOUND } : state;
       });
    }
@@ -162,7 +177,8 @@ export class InputChecker {
    /**
     * How each of `inputs` stands after a check that began at `notBefore` or
     * later, whatever their age. One whose `checkedAt` is earlier was not
-    * reached by it, and stands as it did.
+    * reached by it, or not in the minute that this waits at most, and stands
+    * as it did.
     */
    async check(
       environmentId: string,
@@ -170,7 +186,7 @@ export class InputChecker {
       notBefore: Date,
    ): Promise<InputState[]> {
       const before = this.factsOf(environmentId);
-      await Promise.all(
+      const checks = Promise.all(
          [...this.byConnection(inputs)].map(([name, group]) => {
             const reachable = group.filter((input) =>
                canCheck(this.judged(environmentId, input, before(name))),
@@ -182,7 +198,8 @@ export class InputChecker {
                  )
                : undefined;
          }),
-      );
+      ).then(() => {});
+      await endedInTime(checks, this.parts.clock, LONGEST_WAIT_MS);
       const after = this.factsOf(environmentId);
       return inputs.map((input) =>
          this.judged(environmentId, input, after(input.name.connectionName)),
@@ -219,6 +236,17 @@ export class InputChecker {
                read,
             );
          }),
+      );
+   }
+
+   /** How each of `inputs` stands by the last check; starts none. */
+   states(
+      environmentId: string,
+      inputs: readonly VersionInput[],
+   ): InputState[] {
+      const factsOf = this.factsOf(environmentId);
+      return inputs.map((input) =>
+         this.judged(environmentId, input, factsOf(input.name.connectionName)),
       );
    }
 
@@ -281,13 +309,14 @@ export class InputChecker {
          const need = checkNeed(
             {
                ...judged,
+               unfinished: judged.unfinished !== undefined,
                state: verdict.state,
                notLookedFor:
                   verdict.state === "waiting" &&
                   verdict.notLookedFor === true &&
-                  !judged.unfinished &&
+                  judged.unfinished === undefined &&
                   !checks.lookedFor(asked, judged.lastAttempt),
-               untrusted: mayReadOtherwise(input, facts),
+               untrusted: isUntrusted(input, facts, judged),
                ...(runsSql ? { mayWake: checks.lastWakeOf(asked) } : {}),
             },
             connection,
@@ -360,9 +389,9 @@ export class InputChecker {
 
    private judged(
       environmentId: string,
-      { name, contract, capturedBy }: VersionInput,
+      { name, contract, capturedBy, refusedBefore }: VersionInput,
       facts: ConnectionFacts | undefined,
-   ): Judged {
+   ): InputState {
       if (this.passesOver(name)) return { verdict: BOUND };
       if (!facts) {
          return {
@@ -379,17 +408,34 @@ export class InputChecker {
          name.connectionName,
          name,
       );
-      const verdict = judge(contract, seen, now, capturedBy);
+      const verdict = asBefore(
+         judge(contract, seen, now, capturedBy),
+         refusedBefore,
+      );
       const ofNow =
          seen?.connectionIdentity === now.identity &&
          seen.readerVersion === now.readerVersion;
+      const quiet = this.connections
+         .get(connectionKey(environmentId, name.connectionName))
+         ?.looksQuiet(this.parts.intervalMs());
+      const ages = this.ages(facts, quiet ?? true);
+      const overdue =
+         ofNow &&
+         ages !== undefined &&
+         seen.checkedAt !== undefined &&
+         this.parts.clock.now().getTime() - seen.checkedAt.getTime() >
+            ages.overdueMs;
       return {
          verdict,
+         ...(overdue ? { overdue } : {}),
          ...(ofNow
             ? {
                  checkedAt: seen.checkedAt,
                  lastAttempt: seen.lastAttempt,
-                 ...(seen.unfinished ? { unfinished: true } : {}),
+                 changedAt: seen.changedAt,
+                 ...(seen.unfinished !== undefined
+                    ? { unfinished: seen.unfinished }
+                    : {}),
               }
             : {}),
       };
@@ -399,7 +445,7 @@ export class InputChecker {
       environmentId: string,
       connectionName: string,
    ): ConnectionChecks {
-      const key = JSON.stringify([environmentId, connectionName]);
+      const key = connectionKey(environmentId, connectionName);
       let checks = this.connections.get(key);
       if (!checks) {
          const { observations, facts, open, describe, broken, columns, clock } =
@@ -407,15 +453,19 @@ export class InputChecker {
          checks = new ConnectionChecks(
             {
                identity: () => facts(environmentId, connectionName)?.identity,
-               read: (inputs) =>
-                  readInputs(
+               read: async (inputs) => {
+                  const readings = await readInputs(
                      toldNativeTypes(
                         environmentId,
                         (name) => open(environmentId, name),
                         describe,
                      ),
                      inputs,
-                  ),
+                  );
+                  return this.parts.ofOwnFiles
+                     ? readings.map(readAgainWhereRefused)
+                     : readings;
+               },
                record: (check, readings) => {
                   logUnread(
                      environmentId,
@@ -465,8 +515,39 @@ export class InputChecker {
    }
 }
 
+/** A build may ask while a transaction of its own is open, and a request holds a caller. */
+const LONGEST_WAIT_MS = 60_000;
+
+const connectionKey = (environmentId: string, connectionName: string): string =>
+   JSON.stringify([environmentId, connectionName]);
 /** An input that its contract alone vouches for. */
 const BOUND: InputState["verdict"] = { state: "bound", widened: [] };
+
+/** `verdict`, or while no check has read the input, what `refusedBefore` says of it. */
+function asBefore(
+   verdict: InputState["verdict"],
+   refusedBefore: VersionInput["refusedBefore"],
+): InputState["verdict"] {
+   const isRead =
+      verdict.state === "broken" ||
+      (verdict.state === "bound" ? !verdict.unread : verdict.readBefore);
+   if (!refusedBefore || isRead) return verdict;
+   if (refusedBefore === "unread") {
+      return verdict.state === "waiting" ? verdict : { state: "waiting" };
+   }
+   const finding = { kind: "refused_before", ...refusedBefore } as const;
+   return { state: "broken", finding, unread: true };
+}
+
+/** Whether nothing vouches for a waiting input until a check has read it. */
+const isUntrusted = (
+   input: VersionInput,
+   facts: ConnectionFacts,
+   { verdict }: InputState,
+): boolean =>
+   mayReadOtherwise(input, facts) ||
+   (input.refusedBefore === "unread" &&
+      !(verdict.state === "waiting" && verdict.readBefore));
 
 /** Whether a check can change how it stands: not where the settings alone decide. */
 const canCheck = ({ verdict }: InputState): boolean =>
@@ -501,3 +582,14 @@ export const mayReadOtherwise = (
    { capturedBy }: Pick<VersionInput, "capturedBy">,
    { dialect }: Partial<ConnectionFacts>,
 ): boolean => dialect === "duckdb" && ranDuckdb1(capturedBy);
+
+/**
+ * SQL over a file that DuckDB refuses did not read: the data alone may be why, and
+ * no other check would find it back.
+ */
+const readAgainWhereRefused = (reading: Reading): Reading =>
+   "gone" in reading &&
+   reading.detail !== undefined &&
+   isDuckDBSqlRefused(reading.detail, true)
+      ? { notFinished: reading.detail }
+      : reading;

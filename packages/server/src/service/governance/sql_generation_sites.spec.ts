@@ -21,7 +21,6 @@
  *   `QueryGovernor.governBuild()` let through) into a build's SQL;
  * - `service/model/compile_facts.ts`: an inspection into facts, never SQL text,
  *   and never a run;
- * - `service/package/raw_table_facts.ts`: a package data file's row count.
  *
  * There is no allowlist of sites. Two ratchets pin what hides a SQL member
  * from the scan (casts, and hand-offs to erasing parameters), by file and
@@ -55,9 +54,9 @@ import {
 const CALLER_MODULE = "service/query/query_execution.ts";
 const BUILD_MODULE = "service/governance/build_statement.ts";
 const FACTS_MODULE = "service/model/compile_facts.ts";
-/** A package data file's row count: a raw read with no model, pinned to the listing. */
+/** A package data file's row count: SQL with no model, pinned to the listing. */
 const RAW_MODULE = "service/package/raw_table_facts.ts";
-const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE, RAW_MODULE];
+const SQL_MODULES = [CALLER_MODULE, BUILD_MODULE, FACTS_MODULE];
 
 /**
  * Every `@malloydata/malloy` member that generates, runs or hands out a
@@ -660,6 +659,11 @@ describe("K-1: a compiled query becomes SQL in three modules, by type", () => {
             .sort();
       // Each hands SQL to its reader; the reader returns facts only.
       expect(users("readMetadata")).toEqual([...METADATA_READERS].sort());
+      // A probe goes into a version's file, and comes out for a reader, at one place each.
+      expect([users("savedProbe"), users("probeSaved")]).toEqual([
+         ["service/materialization/plan/string_reads.ts"],
+         ["service/materialization/serve/string_answers.ts"],
+      ]);
       expect([...importersOf(RAW_MODULE).keys()]).toEqual([
          "service/package/package.ts",
       ]);
@@ -845,7 +849,8 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    // Whether it runs SQL that its author wrote; no SQL is made of it.
    "service/materialization/plan/stored_tables.ts#StoredTablesPlanner.finish": 1,
    // What a build reads, matched to its refused inputs; no SQL is made of it.
-   "service/materialization/run/materialization_service.ts#inputRefusalsOf": 1,
+   "service/materialization/run/input_refusals.ts#inputRefusalsOf": 1,
+   "service/materialization/run/instructed_build.ts#InstructedBuild.buildInstructedSource": 1,
    "service/materialization/serve/read_admission.ts#queryReadsAccess": 2,
    "service/materialization/serve/served_copy_pairs.ts#pairGatesRead.reads": 1,
    "service/materialization/simulated_build.ts#declaredFields": 1,

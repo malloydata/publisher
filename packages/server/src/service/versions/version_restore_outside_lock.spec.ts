@@ -22,6 +22,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
+import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
@@ -49,11 +50,13 @@ const slots = standaloneVersionSlots();
 
 function host(): VersionHost<Loaded> {
    return {
-      loadVersion: async (_packageName, _versionPath, version) => ({
-         versionId: version.versionId,
-      }),
+      ...preparedByLoad<Loaded>(
+         () => envPath,
+         async (_packageName, _versionPath, version) => ({
+            versionId: version.versionId,
+         }),
+      ),
       releaseVersion: () => {},
-      bindVersionManifest: async () => {},
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          fetches++;
          heldDuringFetch = heldLocks();
@@ -227,7 +230,7 @@ describe("a lazy load's restore of a missing folder", () => {
             // caller's own load.
             withPackageLoadDeadline(
                PKG,
-               () => svc.reloadBeside(PKG, "1.0.0", () => {}),
+               () => svc.setManifest(PKG, "1.0.0", null),
                { disconnect: client.signal },
             ),
          ).rejects.toThrow("the client left");

@@ -42,6 +42,7 @@ import {
    VersionRef,
 } from "../../core/identity";
 import { startedStore } from "../../../test_helpers/started_store";
+import { withModel } from "../../package/load_package";
 import { failNthWrite } from "../../../test_helpers/write_failure";
 import { RetrievalService } from "../../../retrieval/service";
 import { testRetrieval } from "../../../test_helpers/test_retrieval";
@@ -371,11 +372,11 @@ describe("reclaiming an archived version's tables", () => {
       const pkg = await env.getPackage(parsePackageName(PKG), false, {
          versionId: VersionRef.parse(versionId),
       });
-      const result = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
+      const result = await withModel(pkg, "model.malloy", (model) =>
+         model!.runQuery(unrecordedAudit(), {
             query: "run: summary -> { select: answer }",
-         });
+         }),
+      );
       const rows = (
          result as unknown as { compactResult?: { answer: number }[] }
       ).compactResult;
@@ -2779,11 +2780,11 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       const pkg = await environment.getPackage(parsePackageName(PKG), false, {
          versionId: VersionRef.parse(versionId),
       });
-      const result = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
+      const result = await withModel(pkg, "model.malloy", (model) =>
+         model!.runQuery(unrecordedAudit(), {
             query: "run: summary -> { select: answer }",
-         });
+         }),
+      );
       const rows = (
          result as unknown as { compactResult?: { answer: number }[] }
       ).compactResult;

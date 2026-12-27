@@ -24,7 +24,7 @@ import {
    __setPackageLoadPoolForTests,
 } from "../package/load/package_load_pool";
 import { attachedCells } from "../../test_helpers/attached_cells";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 
 /** The grid reports a package lists. */

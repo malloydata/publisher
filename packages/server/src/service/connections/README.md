@@ -21,7 +21,8 @@ contract is [`docs/connections.md`](../../../../../docs/connections.md).
 ## Interface
 
 **Public files:** `connection.ts`, `connection_config.ts`, `connection_type.ts`,
-`managed_catalog_scope.ts`, `query_metadata.ts` and `types/index.ts`.
+`managed_catalog_scope.ts`, `query_metadata.ts`, `types/index.ts` and
+`unreadable_secret.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 

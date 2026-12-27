@@ -117,8 +117,11 @@ describe("a file holding an extract note the load did not bind", () => {
          const refused = await env
             .dryRunInstall(
                "pkg",
-               async (stagingPath) => writePackageFiles(stagingPath, files),
-               { readVersion: false, describe: () => undefined },
+               async (stagingPath) =>
+                  writePackageFiles(stagingPath, files, {
+                     manifest: { name: "pkg", version: "1.0.0" },
+                  }),
+               { describe: () => undefined },
             )
             .then(
                () => undefined,
@@ -134,7 +137,7 @@ describe("a file holding an extract note the load did not bind", () => {
    for (const via of ["load", "dry run"] as const) {
       it(`F-52: the import reader's refusal never escapes a ${via} as a plain error (a 500), even for a model that is the unbound file itself`, async () => {
          const answer = await refusalMissed({ "v.malloy": DECLARING }, via);
-         expect(answer.status).toBe(424);
+         expect(answer).toMatchObject({ status: 424 });
          expect(answer.json.message).toContain(
             "v.malloy: [extract-invalid] declares an extract the package's load did not bind",
          );
@@ -150,7 +153,7 @@ describe("a file holding an extract note the load did not bind", () => {
             },
          ]) {
             const answer = await refusalMissed(files, via);
-            expect(answer.status).toBe(424);
+            expect(answer).toMatchObject({ status: 424 });
             expect(answer.json.message).toContain(
                "Unsupported keyword 'as'. Use 'is' to name something",
             );
@@ -159,7 +162,7 @@ describe("a file holding an extract note the load did not bind", () => {
       });
    }
 
-   it("F-52: a file changed since the load scanned it compiles as itself, never as the rewrite of the text it replaced", async () => {
+   it("F-52: a file changed since the load scanned it is refused, never compiled as the rewrite of the text it replaced", async () => {
       const note = `#(extract) into="duckdb.x"\n`;
       const scannedText = `${note}query: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
       const at = scannedText.indexOf("SELECT 1");
@@ -192,9 +195,9 @@ describe("a file holding an extract note the load did not bind", () => {
       );
       try {
          const answer = await refusalOf({ "v.malloy": scannedText });
-         expect(answer.status).toBe(424);
+         expect(answer).toMatchObject({ status: 424 });
          expect(answer.json.message).toContain(
-            "Unsupported keyword 'as'. Use 'is' to name something",
+            "v.malloy changed while the package was loaded",
          );
       } finally {
          scan.mockRestore();

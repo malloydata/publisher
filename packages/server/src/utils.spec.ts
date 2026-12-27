@@ -17,9 +17,7 @@ import {
    packageTextReader,
    readPackageURL,
    readPackageURLSync,
-   readCompiledTexts,
 } from "./utils";
-import { createHash } from "crypto";
 import { restoredSpies } from "./test_helpers/restored_spies";
 
 const spied = restoredSpies();
@@ -292,18 +290,10 @@ describe("compiledTextReader and compiledImports", () => {
 
    it("reads the texts a model compiled from when it is handed them, whatever the files hold now", () => {
       const def = modelDef();
-      const sha = (t: string) => createHash("sha256").update(t).digest("hex");
-      // A digest that is not the file's text now: nothing is kept.
-      expect(
-         readCompiledTexts(pkg, new Map([[own(), sha("not b")]])),
-      ).toBeUndefined();
-      const texts = readCompiledTexts(
-         pkg,
-         new Map([
-            [own(), sha("b")],
-            [imported(), sha("a")],
-         ]),
-      );
+      const texts = new Map([
+         [own(), "b"],
+         [imported(), "a"],
+      ]);
       const file = path.join(pkg, "models", "sub", "b.malloy");
       fs.writeFileSync(file, "saved since, broken");
       try {

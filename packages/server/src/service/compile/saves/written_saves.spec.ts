@@ -25,6 +25,8 @@ import {
 } from "../../../test_helpers/steady_names";
 import { EMBEDS_ALIKE } from "../../inputs/embedded_texts";
 import { answerTo } from "../../../test_helpers/every_query";
+import { copyReportsIn, reportKeyOf } from "./copy_reports";
+import { SaveStore } from "./save_store";
 import {
    addressesOf,
    makeVersion,
@@ -222,7 +224,7 @@ async function ask(
 const isRollup = (name: string) => name.includes("rollup");
 
 /** What is saved of each model of `served`, which says what each is of. */
-const savesOf = ({ written, models }: ServedVersion) =>
+const savesOf = ({ record, written, models }: ServedVersion) =>
    Promise.all(
       written.map(async (one) => {
          const { kind, modelPath, key } = one;
@@ -231,7 +233,11 @@ const savesOf = ({ written, models }: ServedVersion) =>
                ? await models.form(modelPath, one.block)
                : await models.small(modelPath, one.table.sourceID);
          expect(save!.key).toBe(key);
-         return { kind, modelPath, save: save!.value };
+         const report = record.current.binding.reports!.get(key);
+         expect(report !== undefined).toBe(
+            one.kind === "form" && one.block === 0,
+         );
+         return { kind, modelPath, save: save!.value, report };
       }),
    );
 
@@ -397,6 +403,21 @@ source: joining is raw extend { join_one: at is orders on id = at.id }
             servedFrom: "database",
          });
       }
+   });
+
+   it("are made again when the report of one is gone", async () => {
+      const made = await version();
+      const first = await servedVersion(made, TABLES);
+      const form = first.written.find(
+         (one) => one.kind === "form" && one.modelPath === "base.malloy",
+      )!;
+      const store = new SaveStore(made.directory);
+      await store.delete(reportKeyOf(form)!);
+      const again = await servedVersion(made, TABLES, { build: "build_2" });
+      expect(again.jobs.flat()).toEqual([form]);
+      expect(await copyReportsIn(store, first.written)).toEqual(
+         new Map(again.record.current.binding.reports),
+      );
    });
 
    it("answer nothing from a table past its bound, and all from those within", async () => {

@@ -336,12 +336,8 @@ export const MATERIALIZATION_OUTCOMES = [
    "swept",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
-/**
- * Manifest bind outcome: timeout is split out from generic failure on
- * purpose, and `unchanged` is a rebind of the manifest already bound that
- * read and committed nothing.
- */
-type ManifestBindOutcome = "bound" | "failed" | "timeout" | "unchanged";
+/** Manifest bind outcome. */
+type ManifestBindOutcome = "bound" | "failed";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
@@ -398,13 +394,7 @@ void ROUTE_REASONS_COVER_SKIP_REASONS;
 /** `publisher_served_copy_bind_total{scope}`. */
 export const BIND_SCOPES = ["manifest", "source"] as const;
 /** `publisher_served_copy_bind_total{outcome}`, by scope. */
-export const BIND_OUTCOMES = [
-   "bound",
-   "declined",
-   "failed",
-   "timeout",
-   "unchanged",
-] as const;
+export const BIND_OUTCOMES = ["bound", "declined", "failed"] as const;
 /**
  * `publisher_served_copy_outcome_total{outcome}`: a source the served copy
  * serves with part of its copy read as written or left out (`partial`), or
@@ -507,18 +497,15 @@ const incrementalStepCounter = lazyCounter(
 );
 const buildPlanComputeDuration = lazyHistogram(
    "publisher_materialization_build_plan_compute_duration_ms",
-   "Wall-clock duration of compiling a package's build plan at load " +
-      "(Package.buildPlan). Label: computed_in ('worker': the package-load " +
-      "worker, from the compile it already ran; 'main_thread': compiled " +
-      "again on the event loop, when the worker left it).",
+   "Wall-clock duration of deriving a version's build plan while its " +
+      "models are compiled. Label: computed_in ('worker').",
 );
 const buildPlanComputeFailedCounter = lazyCounter(
    "publisher_materialization_build_plan_compute_failed_total",
-   "Package loads whose build plan failed to compute. The ROOT-CAUSE signal for " +
+   "Compiles of a version whose build plan failed to compute. The " +
+      "ROOT-CAUSE signal for " +
       "served_copy_bind{reason='build_plan_unavailable'}, which fires only " +
-      "per declined entry per load -- a package that loads once and is never " +
-      "reloaded ticks that counter once and then sits with its database tier " +
-      "off and a flat total, indistinguishable from healthy.",
+      "per declined entry per bind.",
 );
 const autoLoadCounter = lazyCounter(
    "publisher_materialization_auto_load_total",
@@ -533,16 +520,14 @@ const servedCopyBindCounter = lazyCounter(
    "Serving's binds, once per stored table per bind. Labels: scope " +
       "('manifest': one manifest bind, from REST, auto-load or a rebind; " +
       "'source': one stored table deciding whether it serves), outcome " +
-      "('bound'|'failed'|'timeout'|'unchanged' for a manifest; 'bound'|'declined' " +
+      "('bound'|'failed' for a manifest; 'bound'|'declined' " +
       "for a source), reason ('none' when bound, else why: " +
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
       "'missing_table'; 'unquotable_name'; 'connection_mismatch' when the " +
       "table was built on another connection than its sources read; " +
       "'address_moved' when its entry's builtAddress is not its key; " +
-      "'bind_failed' when a step of the bind failed on that table alone). The " +
-      "served copy's own outcomes " +
-      "are publisher_served_copy_outcome_total.",
+      "'bind_failed' when a step of the bind failed on that table alone).",
 );
 const servedCopyOutcomeCounter = lazyCounter(
    "publisher_served_copy_outcome_total",
@@ -1208,17 +1193,10 @@ export function recordNotRerooted(tier: BuildTier): void {
  * (`publisher_materialization_rebind_total{trigger}`): `store`, the
  * package's loaded copies rebound from the run store (after a run commits, a
  * table is dropped or a run deleted); `lapse`, a
- * bound table's freshness window lapsing; `capability`, a string capability
- * read that re-derived the plan; `catalog`, the bound tables read again after
+ * bound table's freshness window lapsing; `catalog`, the bound tables read again after
  * a stored read failed; `retry`, a retry of the tables a bind left unread.
  */
-export const REBIND_TRIGGERS = [
-   "store",
-   "lapse",
-   "capability",
-   "catalog",
-   "retry",
-] as const;
+export const REBIND_TRIGGERS = ["store", "lapse", "catalog", "retry"] as const;
 export type RebindTrigger = (typeof REBIND_TRIGGERS)[number];
 
 /**
@@ -1270,11 +1248,11 @@ export type SimulationReadOutcome = (typeof SIMULATION_READ_OUTCOMES)[number];
 
 const rebindCounter = lazyCounter(
    "publisher_materialization_rebind_total",
-   "Refreshes of a package's serve bindings outside a load. Labels: trigger " +
-      "('store'|'lapse'|'capability'|'catalog'|'retry'), outcome " +
-      "('success'|'failed'). A failure leaves the bindings as they were: " +
-      "the stored tables a refresh would have served answer live, or stale " +
-      "ones keep serving, until the next bind.",
+   "Refreshes of a package's serve bindings outside a load. Labels: " +
+      "trigger ('store'|'catalog'), outcome ('success'|'failed'). A failure " +
+      "leaves the bindings as they were: the stored tables a refresh would " +
+      "have served answer live, or stale ones keep serving, until the next " +
+      "bind.",
 );
 const tableReadCounter = lazyCounter(
    "publisher_materialization_table_read_total",
@@ -1286,10 +1264,9 @@ const tableReadCounter = lazyCounter(
 );
 const readRetryCounter = lazyCounter(
    "publisher_materialization_read_retry_total",
-   "Retries of the bound tables a bind left unread, with backoff, up to ten " +
-      "tries. Labels: tier ('database'), outcome ('scheduled'|" +
-      "'recovered'|'exhausted'). 'exhausted' means the tables still unread " +
-      "answer live until the next bind; a WARN log names the package.",
+   "Binds that left tables unread. Labels: tier ('database'), outcome " +
+      "('scheduled': some are unread, and are read again until they answer; " +
+      "'recovered': a retry left none unread).",
 );
 const planOmittedCounter = lazyCounter(
    "publisher_materialization_plan_omitted_total",

@@ -70,6 +70,7 @@ import {
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../../errors";
+import { ownRefusal } from "../core/own_refusal";
 import { unreadableSecretField } from "../../storage/sealed_values";
 import { logAxiosError, logger } from "../../logger";
 import {
@@ -1286,8 +1287,10 @@ class DuckLakeConnection extends DuckDBConnection {
       if (!schemas) return;
       const refused = await refusal(schemas);
       if (refused) {
-         throw new BadRequestError(
-            managedCatalogMessage(what, this.connectionName, refused),
+         throw ownRefusal(
+            new BadRequestError(
+               managedCatalogMessage(what, this.connectionName, refused),
+            ),
          );
       }
    }

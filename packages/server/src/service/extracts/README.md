@@ -28,8 +28,8 @@ query checks**. It does not:
 
 ## Interface
 
-**Public files:** `extract_binding.ts`, `extract_scan.ts` and
-`extract_types.ts`.
+**Public files:** `describe_extract.ts`, `extract_binding.ts`,
+`extract_scan.ts`, `extract_types.ts`, `glob_re.ts` and `origin_checks.ts`.
 
 Other outside imports are recorded ratchet entries (`MODULE_PUBLIC_ALLOWLIST`)
 or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
@@ -45,7 +45,8 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
 - [`extract_types.ts`](./extract_types.ts): the conversion of an origin
   type to the DuckDB type an extract stores. Used by materialization's build
   (`host.ts`, `run/extract_build.ts`, `run/*_origin_read.ts`).
-- [`describe_extract.ts`](./describe_extract.ts): `describeExtractColumns`.
+- [`describe_extract.ts`](./describe_extract.ts): `describeExtractColumns`, and
+  `describeOutputTypes`, the types that a `.sql()` text gives.
   Used by `package/`, `environment/` and `controller/connection.controller.ts`
   (the describe route, with [`describe_request.ts`](./describe_request.ts)
   and [`proxy_route.ts`](./proxy_route.ts)).
@@ -57,6 +58,9 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   `package/package.ts`.
 - [`extract_route_policy.ts`](./extract_route_policy.ts): used by
   `controller/connection.controller.ts`.
+- [`origin_checks.ts`](./origin_checks.ts): `OriginChecks`, when a served version's
+  extracts are described at their origins again: on a request, and beside a query once
+  the last time is long ago. The findings are kept with the version's last check.
 - [`extract_status_cache.ts`](./extract_status_cache.ts):
   `ExtractStatusCache`, used by `package/package.ts` for `/status`.
 - [`extract_pin.ts`](./extract_pin.ts),
@@ -66,8 +70,7 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   modules materialization reads (`binding_lifecycle.ts`,
   `package_materialization.ts`, `plan_lifecycle.ts`,
   `run/extract_build.ts`, `serve/served_copy_*`). `extract_rerooter.ts` is
-  also read by `model/model_runtime.ts` and
-  `package/load/served_copy_compile.ts`, `extract_pin.ts` by
+  also read by `model/model_runtime.ts`, `extract_pin.ts` by
   `query/model_serving.ts`, and `extract_stored_upstreams.ts` by
   `package/package.ts`.
 - [`storage_rewrite.ts`](./storage_rewrite.ts): used by

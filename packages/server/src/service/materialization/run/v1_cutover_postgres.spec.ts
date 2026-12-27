@@ -24,6 +24,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * The v1 cutover on a real Postgres (the R4 subset the
@@ -193,7 +194,7 @@ for (const flag of [true, false])
          }
 
          async function run(query: string) {
-            const model = (await pkg()).getModel("model.malloy");
+            const model = await heldModel(await pkg(), "model.malloy");
             if (!model) throw new Error("model.malloy did not load");
             return model.runQuery(
                unrecordedAudit(),

@@ -33,6 +33,7 @@ import { buildThatHolds } from "./plan/table_build";
 import type { MaterializedTableCatalog } from "./serve/query_path";
 import { PersistedQueryServe } from "./serve/query_variants";
 import { RollupVariantServe } from "./serve/rollup_variants";
+import type { CopyReport } from "./serve/copy_report";
 import {
    openedModel,
    savedVariantOf,
@@ -65,12 +66,12 @@ interface WrittenFrom {
 export async function compileWritten(
    written: WrittenModel,
    from: WrittenFrom,
-): Promise<SavedServedCopy | SavedVariant> {
+): Promise<{ save: SavedServedCopy | SavedVariant; report?: CopyReport }> {
    const config = new MalloyConfig({ connections: {} });
    config.wrapConnections(() => knowingEmbeds(from.models, from.connections));
    return written.kind === "form"
       ? formOf(written, from, config)
-      : savedVariantOf(await smallModelOf(written, from, config));
+      : { save: savedVariantOf(await smallModelOf(written, from, config)) };
 }
 
 function hostOf(modelPath: string, { model, texts }: WrittenFrom) {
@@ -87,7 +88,7 @@ async function formOf(
    { modelPath, bindings, plans, block }: WrittenModel & { kind: "form" },
    from: WrittenFrom,
    config: MalloyConfig,
-): Promise<SavedServedCopy> {
+): ReturnType<ServedCopyServe["compileOne"]> {
    const { folder, model, modelAt, texts } = from;
    const files = servedPackageFiles(folder, modelPath, config, texts);
    const runtime = makeHydrationRuntime(folder, config);

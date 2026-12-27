@@ -148,6 +148,12 @@ export interface PlannedExtract {
       unlocated?: boolean;
    }[];
    /**
+    * Each relation its own query reaches, by input key (`inputKey`): what a
+    * build of it reads. The served models read its target instead, so they
+    * do not say. Absent when its model could not be read. Never on the wire.
+    */
+   inputs?: string[];
+   /**
     * The sources its compiled query reads with an argument other than their
     * default, by name and file, with those parameters, and the query-shaped
     * sources each read is inside (model/ir/extract_view_reads.ts). A stored

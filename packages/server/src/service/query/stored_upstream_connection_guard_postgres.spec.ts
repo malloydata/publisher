@@ -35,6 +35,7 @@ import { parsePackageName } from "../core/identity";
 import type { MaterializationService } from "../materialization/run/materialization_service";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "../package/package";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
@@ -134,13 +135,11 @@ describe.skipIf(!POSTGRES_URL)(
 
       /** What `d_zeta` answers, and from where. */
       const answered = async () => {
-         const res = await pkg
-            .getModel("m.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               { query: "run: d_zeta -> { group_by: tenant, n }" },
-               QueryPrivileges.of({ bypassFilters: true }),
-            );
+         const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query: "run: d_zeta -> { group_by: tenant, n }" },
+            QueryPrivileges.of({ bypassFilters: true }),
+         );
          return {
             rows: res.compactResult as unknown as {
                tenant: string;
@@ -386,11 +385,11 @@ describe.skipIf(!POSTGRES_URL)(
                   ),
                }),
             );
-            await (
-               env as unknown as {
-                  bindManifest(pkg: Package, uri: string): Promise<void>;
-               }
-            ).bindManifest(pkg, manifest);
+            await env.updatePackage(PKG, {
+               name: PKG,
+               manifestLocation: manifest,
+            });
+            pkg = env.peekPackage(PKG)!;
             expect(
                Object.keys(
                   pkg.materialization().binding.getBuildManifestEntries() ?? {},

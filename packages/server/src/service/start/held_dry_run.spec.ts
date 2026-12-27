@@ -1,0 +1,307 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/** A dry run of a version that the server already has. */
+
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { resetDeprecatedUsageMetricsForTest } from "../../deprecations/deprecated_usage_metrics";
+import { logger } from "../../logger";
+import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import { answerTo } from "../../test_helpers/every_query";
+import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { startMetricsHarness } from "../../test_helpers/metrics_harness";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { sha256Hex } from "../address/digest";
+import { withModel } from "../package/load_package";
+import { Package } from "../package/package";
+
+const FILES = {
+   "orders.malloy": `source: orders is warehouse.table('orders') extend { measure: n is count() }
+#(materialize)
+source: kept is orders -> { group_by: region; aggregate: n }`,
+};
+const NAME = { environmentName: "e1", packageName: "pkg", versionId: "1.0.0" };
+const KEY = ["pkg", "1.0.0"] as const;
+
+const definesRunSQL = Object.getPrototypeOf(
+   DuckDBConnection.prototype,
+) as DuckDBConnection;
+
+let stand: HeldServer;
+beforeEach(async () => {
+   stand = await heldServer();
+});
+afterEach(() => stand.close());
+
+const answer = (pkg: Package) =>
+   withModel(pkg, "orders.malloy", (model) =>
+      answerTo(model!, "run: kept -> { select: *; order_by: region }"),
+   );
+const kept = () => stand.server.store.getWholeVersionContract!("env-1", ...KEY);
+
+it("is of the files that it sends, also with the contract that the version has", async () => {
+   const { server, held } = stand;
+   await server.publish(FILES);
+   await server.build();
+   const { environment } = server;
+   const loaded = (await environment.getVersionService()!.getLoaded(...KEY))!
+      .loaded;
+   expect(await answer(loaded)).toMatchObject({ servedFrom: "database" });
+   const before = { contract: await kept(), held: held.get(NAME) };
+   const [row] = await environment.atStart().versions();
+   const location = path.join(
+      await environment.atStart().folderOf(row!),
+      "..",
+      "hosts-contract.json",
+   );
+   fs.writeFileSync(location, before.contract!.file);
+   const contract = { location, hash: sha256Hex(before.contract!.file) };
+
+   for (const [measure, n] of [
+      ["count()", [1, 2]],
+      ["count() + 10", [11, 12]],
+   ] as const) {
+      const answered = await environment.dryRunInstall(
+         "pkg",
+         async (staging) => {
+            writePackageFiles(
+               staging,
+               {
+                  "orders.malloy": FILES["orders.malloy"].replace(
+                     "count()",
+                     measure,
+                  ),
+               },
+               { manifest: { name: "pkg", version: "1.0.0" } },
+            );
+         },
+         {
+            publish: { contract, accepted: false },
+            describe: answer,
+         },
+      );
+      expect(answered).toMatchObject({
+         rows: [
+            `{"n":${n[0]},"region":"west"}`,
+            `{"n":${n[1]},"region":"east"}`,
+         ],
+         servedFrom: null,
+      });
+   }
+   expect(await kept()).toEqual(before.contract);
+   expect(held.get(NAME)).toBe(before.held!);
+});
+
+it("says how each stored source would be served, and reads and binds no table for it", async () => {
+   const { environment } = stand.server;
+   const asked = spyOn(definesRunSQL, "runSQL");
+   const said = await environment.dryRunInstall(
+      "pkg",
+      async (staging) =>
+         void writePackageFiles(
+            staging,
+            {
+               "orders.malloy": `${FILES["orders.malloy"]}
+#(materialize)
+source: listed is orders -> { group_by: region; nest: each is { group_by: customer_id } }
+source: over is kept extend { dimension: loud is upper(region) }`,
+            },
+            { manifest: { name: "pkg", version: "1.0.0" } },
+         ),
+      {
+         describe: async (pkg) => {
+            const before = asked.mock.calls.length;
+            const verdicts = await pkg.previewServeVerdicts();
+            return {
+               asked: asked.mock.calls.length - before,
+               paths: Object.fromEntries(
+                  verdicts.map((v) => [v.sourceName, v.servePath]),
+               ),
+            };
+         },
+      },
+   );
+   asked.mockRestore();
+   expect(said).toMatchObject({
+      asked: 0,
+      paths: { kept: "served_copy", listed: "served_copy" },
+   });
+});
+
+it("is refused by a check of its publish, and leaves none of its connections open", async () => {
+   const { environment } = stand.server;
+   const close = spyOn(Package.prototype, "releaseConnections");
+   const refused = await environment
+      .dryRunInstall(
+         "pkg",
+         async (staging) =>
+            void writePackageFiles(staging, FILES, {
+               manifest: { name: "pkg", version: "1.0.0" },
+            }),
+         {
+            validate: () => "It is refused.",
+            describe: () => "described",
+         },
+      )
+      .then(String, String);
+   expect(refused).toContain("It is refused.");
+   const closes = close.mock.calls.length;
+   close.mockRestore();
+   expect(closes).toBeGreaterThan(0);
+   expect(stand.held.all()).toEqual([]);
+});
+
+it("counts and logs nothing as served", async () => {
+   const { environment } = stand.server;
+   const metrics = await startMetricsHarness();
+   resetDeprecatedUsageMetricsForTest();
+   const warn = spyOn(logger, "warn");
+   const files = {
+      ...FILES,
+      "skills/old/SKILL.md": "---\nname: old\ndescription: d\n---\n\nbody\n",
+   };
+   const manifest = {
+      name: "pkg",
+      version: "1.0.0",
+      workflows: { refused: { surprise: 1 } },
+   };
+   const seen = async () => ({
+      logged: warn.mock.calls.filter(
+         ([message]) => String(message) === "Workflow is not served",
+      ).length,
+      counted: await metrics.collectCounter(
+         "publisher_deprecated_usage_total",
+         { feature: "skills_dir" },
+      ),
+   });
+   try {
+      const codes = await environment.dryRunInstall(
+         "pkg",
+         async (staging) =>
+            void writePackageFiles(staging, files, { manifest }),
+         {
+            describe: (pkg) =>
+               (pkg.getPackageMetadata().warnings ?? []).map(
+                  ({ code }) => code,
+               ),
+         },
+      );
+      expect(codes).toContain("workflow-not-served");
+      expect(await seen()).toEqual({ logged: 0, counted: 0 });
+      // Published, it is both.
+      await environment
+         .getVersionService()!
+         .publish(
+            "pkg",
+            async (staging) =>
+               void writePackageFiles(staging, files, { manifest }),
+            { sourceLocation: "test", promotion: "on-publish" },
+         );
+      const { logged, counted } = await seen();
+      expect(Math.min(logged, counted)).toBeGreaterThan(0);
+   } finally {
+      warn.mockRestore();
+      await metrics.shutdown();
+   }
+});
+
+it("does not count a stored entry with no generation, which each bind of the version does", async () => {
+   const { server } = stand;
+   await server.publish(FILES);
+   await server.build();
+   const repo = server.store as ResourceRepository;
+   const [run] = await repo.listMaterializations("env-1", "pkg");
+   const [[address, built]] = Object.entries(run!.manifest!.entries!) as [
+      [string, object],
+   ];
+   const { generation: _, ...old } = built as { generation?: number };
+   const at = fs.mkdtempSync(path.join(os.tmpdir(), "no-generation-"));
+   const manifest = path.join(at, "manifest.json");
+   fs.writeFileSync(manifest, JSON.stringify({ entries: { [address]: old } }));
+   const metrics = await startMetricsHarness();
+   resetDeprecatedUsageMetricsForTest();
+   const counted = () =>
+      metrics.collectCounter("publisher_deprecated_usage_total", {
+         feature: "stored_entry_without_generation",
+      });
+   try {
+      const versions = server.environment.getVersionService()!;
+      for (const binds of [1, 2]) {
+         await versions.setManifest(...KEY, manifest);
+         expect(await counted()).toBe(binds);
+      }
+      await server.environment.dryRunInstall(
+         "pkg",
+         async (staging) =>
+            void writePackageFiles(staging, FILES, {
+               manifest: {
+                  name: "pkg",
+                  version: "1.0.0",
+                  manifestLocation: manifest,
+               },
+            }),
+         { describe: () => undefined },
+      );
+      expect(await counted()).toBe(2);
+      // What a bind refused is not bound, and one that names a generation is not old.
+      await expect(
+         versions.setManifest(...KEY, `${manifest}.none`),
+      ).rejects.toThrow();
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({ entries: { [address]: built } }),
+      );
+      await versions.setManifest(...KEY, manifest);
+      expect(await counted()).toBe(2);
+   } finally {
+      await metrics.shutdown();
+      fs.rmSync(at, { recursive: true, force: true });
+   }
+});
+
+it("leaves the version as it was, with the manifest that it last bound", async () => {
+   const { server, held } = stand;
+   await server.publish(FILES);
+   await server.build();
+   const { environment } = server;
+   const repo = server.store as ResourceRepository;
+   const [run] = await repo.listMaterializations("env-1", "pkg");
+   const at = fs.mkdtempSync(path.join(os.tmpdir(), "bound-before-"));
+   const manifest = path.join(at, "manifest.json");
+   fs.writeFileSync(
+      manifest,
+      JSON.stringify({ entries: run!.manifest!.entries }),
+   );
+   const bound = () => [
+      ...(environment as unknown as { lastBoundManifests: Map<string, object> })
+         .lastBoundManifests,
+   ];
+   try {
+      const versions = environment.getVersionService()!;
+      await versions.setManifest(...KEY, manifest);
+      const before = { bound: bound(), held: held.get(NAME) };
+      expect(before.bound).toHaveLength(1);
+      for (const added of ["", "\nsource: more is orders"]) {
+         await environment.dryRunInstall(
+            "pkg",
+            async (staging) =>
+               void writePackageFiles(
+                  staging,
+                  { "orders.malloy": FILES["orders.malloy"] + added },
+                  { manifest: { name: "pkg", version: "1.0.0" } },
+               ),
+            { describe: () => undefined },
+         );
+         expect(bound()).toEqual(before.bound);
+         expect(held.get(NAME)).toBe(before.held!);
+      }
+      const { loaded } = (await versions.getLoaded(...KEY))!;
+      expect(await answer(loaded)).toMatchObject({ servedFrom: "database" });
+   } finally {
+      fs.rmSync(at, { recursive: true, force: true });
+   }
+});

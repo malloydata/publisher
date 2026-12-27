@@ -175,10 +175,19 @@ export function recordConnectionsManagedForTests(
 
 function managedOverrideOf(connection: object): boolean {
    const name = (connection as { name?: unknown }).name;
-   return (
-      typeof name === "string" &&
-      managedOverrides.some((layer) => layer.has(name))
-   );
+   return typeof name === "string" && isOverriddenManaged(name);
+}
+
+function isOverriddenManaged(name: string): boolean {
+   return managedOverrides.some((layer) => layer.has(name));
+}
+
+/** Whether the connection `name` is configured `managed`, by its settings alone. */
+export function isConfiguredManaged(
+   name: string,
+   config: { managed?: boolean } | undefined,
+): boolean {
+   return config?.managed === true || isOverriddenManaged(name);
 }
 
 function overrideOf(connection: object): string | undefined {
@@ -394,6 +403,8 @@ export interface BoundCatalogScope {
    extractSchema: string;
    /** The package's own extract tables in it, lower case. */
    extracts: ReadonlySet<string>;
+   /** The targets that the package declares on the connection, lower case. */
+   targets?: ReadonlySet<string>;
    /**
     * The snapshot each extract table may be read at, when its bound
     * generation names one: a read of it must be `AT (VERSION => <that>)`,

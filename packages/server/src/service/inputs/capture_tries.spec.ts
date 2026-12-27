@@ -30,55 +30,24 @@ describe("when a query starts a capture", () => {
    });
 });
 
-describe("what a refused file answers", () => {
-   const table = {
-      connectionName: "wh",
-      kind: "table" as const,
-      asked: "hidden_place.orders",
-      lacks: "schema" as const,
-   };
-   const said = (tries: CaptureTries) => tries.refusedFile("m.malloy", table);
+it("waits five minutes at most where a database did not answer, or for the time of the next try", () => {
+   const tries = new CaptureTries();
+   for (const minute of [0, 1, 3, 7]) tries.begin(at(minute));
+   expect(tries.secondsToNext(at(7))).toBe(8 * 60);
+   tries.foundAway();
+   expect(tries.secondsToNext(at(7))).toBe(5 * 60);
+   expect(tries.beginForQuery(at(11.9))).toBe(false);
+   tries.nextIn(4_000, at(8));
+   expect(tries.secondsToNext(at(8))).toBe(4);
+   expect(tries.beginForQuery(at(8.1))).toBe(true);
+});
 
-   it("says by the last try why, and names the table to the operator alone", () => {
-      const tries = new CaptureTries();
-      tries.ended([
-         { ...table, reason: "table_unreadable", detail: "no hidden_place" },
-      ]);
-      const { detail, ...caller } = said(tries);
-      expect(caller).toMatchObject({ code: "load-model-refused" });
-      expect(caller.message).toContain("gone or could not be read");
-      expect(JSON.stringify(caller)).not.toContain("hidden_place");
-      expect(detail).toEqual({ connection: "wh", table: table.asked });
-      // The next try ends otherwise: the first one's reason is not kept.
-      tries.ended([{ ...table, reason: "not_finished" }]);
-      expect(said(tries).message).toContain(
-         "something that it reads could not be read",
-      );
-   });
-
-   it("has fixed words after a restart, until a try ends", () => {
-      expect(said(new CaptureTries()).message).toBe(
-         "Model file m.malloy is refused: something that it reads could not be read. Publisher will try again.",
-      );
-   });
-
-   it("masks a signed link", () => {
-      const link = {
-         ...table,
-         asked: "s3://b/hidden_place.csv?X-Amz-Signature=0123abcd",
-      };
-      const tries = new CaptureTries();
-      tries.ended([{ ...link, reason: "table_unreadable" }]);
-      const { detail, ...caller } = tries.refusedFile("m.malloy", link);
-      expect(detail?.table).toContain("hidden_place.csv");
-      expect(detail?.table).not.toContain("0123abcd");
-      expect(JSON.stringify(caller)).not.toContain("hidden_place");
-      expect(JSON.stringify(caller)).not.toContain("0123abcd");
-   });
-
-   it("quotes no SQL text, which may hold what a caller may not see", () => {
-      const sql = { ...table, kind: "sql" as const, asked: "SELECT secret" };
-      const refused = new CaptureTries().refusedFile("m.malloy", sql);
-      expect(JSON.stringify(refused)).not.toContain("SELECT");
-   });
+it("starts one at once after an edit of its connections, and waits a minute again", () => {
+   const tries = new CaptureTries();
+   for (const minute of [0, 1, 3]) tries.begin(at(minute));
+   expect(tries.beginForQuery(at(4))).toBe(false);
+   tries.mayBeginNow();
+   expect(tries.beginForQuery(at(4))).toBe(true);
+   expect(tries.beginForQuery(at(4.5))).toBe(false);
+   expect(tries.beginForQuery(at(5))).toBe(true);
 });

@@ -51,7 +51,6 @@ const VERSION: VersionFile = {
          ],
       },
    ],
-   warnings: [],
 };
 
 describe("the file of a version", () => {

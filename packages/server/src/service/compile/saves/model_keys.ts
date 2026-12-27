@@ -118,7 +118,11 @@ export class InputsNotWholeError extends Error {
 
 /** A compile asked for inputs that could not be read, so the text has no save. */
 export class InputsRefusedError extends Error {
-   constructor(readonly refused: readonly MissingInput[]) {
+   constructor(
+      readonly refused: readonly MissingInput[],
+      /** What the compile gave, where the text names a connection that is not configured. */
+      readonly unconfigured?: unknown,
+   ) {
       super(`Could not be read: ${refused.map(describe).join(", ")}.`);
    }
 }

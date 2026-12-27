@@ -283,7 +283,8 @@ function dedupe(findings: CheckFinding[]): CheckFinding[] {
  * local directory, every model there is compiled, so each error is reported
  * at its file, line and column rather than only the first the load stopped
  * at. Otherwise, or when that compile finds nothing (the load failed for
- * another reason, such as its publisher.json), the load error itself.
+ * another reason, such as its publisher.json), the load error itself. A
+ * publish refused for what it reads is reported both ways.
  */
 async function failedPackageFindings(
    store: EnvironmentStore,
@@ -338,7 +339,9 @@ async function failedPackageFindings(
             }),
          ),
       );
-      return findings.some((f) => f.severity === "error")
+      // A publish's refusal has a code, which no compile error here has.
+      return findings.some((f) => f.severity === "error") &&
+         !/\(load-[a-z-]+\)/.test(fallback.message)
          ? findings
          : [fallback, ...findings];
    } catch (error) {

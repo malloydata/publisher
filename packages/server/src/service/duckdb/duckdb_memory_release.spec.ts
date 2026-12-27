@@ -31,15 +31,12 @@ import {
    isLockedConfigurationError,
    openSqueezeTargets,
    type MemoryReleaseDeps,
-   pickVersionToUnload,
    releaseDuckDBMemory,
    type SqueezeTarget,
    rotatedPast,
    SQUEEZES_PER_PASS,
    squeezeIdleInstances,
    squeezeNativeInstance,
-   type UnloadCandidate,
-   UNLOAD_IDLE_MS,
 } from "./duckdb_memory_release";
 
 function target(
@@ -182,79 +179,17 @@ describe("a pass's bounded squeeze", () => {
       const targets = Array.from({ length: SQUEEZES_PER_PASS + 5 }, (_, i) =>
          target({ id: 1000 + i }),
       );
-      const outcome = await releaseDuckDBMemory(
-         {
-            stopIdleLoadWorkers: async () => 0,
-            flush: async () => {},
-            squeezeTargets: () => targets,
-            unloadCandidates: () => [],
-            unload: () => {},
-            now: () => 0,
-         },
-         { unload: () => false },
-      );
+      const outcome = await releaseDuckDBMemory({
+         stopIdleLoadWorkers: async () => 0,
+         flush: async () => {},
+         squeezeTargets: () => targets,
+      });
       expect(outcome.squeeze.squeezed).toBe(SQUEEZES_PER_PASS);
-   });
-});
-
-describe("pickVersionToUnload", () => {
-   const NOW = 10 * UNLOAD_IDLE_MS;
-   const candidate = (
-      versionId: string,
-      overrides: Partial<UnloadCandidate> = {},
-   ): UnloadCandidate => ({
-      environmentName: "env",
-      packageName: "pkg",
-      versionId,
-      lastUsedAt: 0,
-      mayBeLatest: false,
-      pinned: false,
-      ...overrides,
-   });
-
-   it("picks the least recently used idle version", () => {
-      expect(
-         pickVersionToUnload(
-            [
-               candidate("2.0.0", { lastUsedAt: 300 }),
-               candidate("1.0.0", { lastUsedAt: 100 }),
-               candidate("1.5.0", { lastUsedAt: 200 }),
-            ],
-            NOW,
-         )?.versionId,
-      ).toBe("1.0.0");
-   });
-
-   it("skips a version pinned by in-flight work, the latest, and one served recently", () => {
-      expect(
-         pickVersionToUnload(
-            [
-               candidate("1.0.0", { lastUsedAt: 0, pinned: true }),
-               candidate("1.1.0", { lastUsedAt: 1, mayBeLatest: true }),
-               candidate("1.2.0", { lastUsedAt: NOW - UNLOAD_IDLE_MS + 1 }),
-               candidate("1.3.0", { lastUsedAt: NOW - UNLOAD_IDLE_MS }),
-            ],
-            NOW,
-         )?.versionId,
-      ).toBe("1.3.0");
-   });
-
-   it("picks nothing when every version is held", () => {
-      expect(
-         pickVersionToUnload(
-            [
-               candidate("1.0.0", { pinned: true }),
-               candidate("2.0.0", { mayBeLatest: true }),
-            ],
-            NOW,
-         ),
-      ).toBeUndefined();
    });
 });
 
 describe("releaseDuckDBMemory", () => {
    function deps(overrides: Partial<MemoryReleaseDeps> = {}) {
-      const unloaded: string[] = [];
       let flushes = 0;
       const d: MemoryReleaseDeps = {
          stopIdleLoadWorkers: async () => 0,
@@ -262,45 +197,20 @@ describe("releaseDuckDBMemory", () => {
             flushes++;
          },
          squeezeTargets: () => [target({ freed: 5 })],
-         unloadCandidates: () => [
-            {
-               environmentName: "env",
-               packageName: "pkg",
-               versionId: "1.0.0",
-               lastUsedAt: 0,
-               mayBeLatest: false,
-               pinned: false,
-            },
-         ],
-         unload: (c) => unloaded.push(`${c.packageName}@${c.versionId}`),
-         now: () => UNLOAD_IDLE_MS,
          ...overrides,
       };
-      return { d, unloaded, flushes: () => flushes };
+      return { d, flushes: () => flushes };
    }
 
-   it("flushes and squeezes, and unloads nothing until pressure is sustained", async () => {
+   it("flushes and squeezes", async () => {
       const h = deps();
-      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
+      const outcome = await releaseDuckDBMemory(h.d);
       expect(outcome.flushed).toBe(true);
       expect(outcome.squeeze.squeezed).toBe(1);
-      expect(outcome.unloaded).toBeUndefined();
-      expect(h.unloaded).toEqual([]);
       expect(h.flushes()).toBe(1);
    });
 
-   it("unloads one version under sustained pressure", async () => {
-      const h = deps();
-      const outcome = await releaseDuckDBMemory(h.d, { unload: () => true });
-      expect(outcome.unloaded).toEqual({
-         environmentName: "env",
-         packageName: "pkg",
-         versionId: "1.0.0",
-      });
-      expect(h.unloaded).toEqual(["pkg@1.0.0"]);
-   });
-
-   it("stops the idle load workers on every pass, and has them gone before it decides to unload", async () => {
+   it("stops the idle load workers on every pass, before it flushes", async () => {
       const steps: string[] = [];
       const h = deps({
          stopIdleLoadWorkers: async () => {
@@ -310,13 +220,8 @@ describe("releaseDuckDBMemory", () => {
          },
          flush: async () => void steps.push("flushed"),
       });
-      const outcome = await releaseDuckDBMemory(h.d, {
-         unload: () => {
-            steps.push("unload?");
-            return false;
-         },
-      });
-      expect(steps).toEqual(["workers stopped", "flushed", "unload?"]);
+      const outcome = await releaseDuckDBMemory(h.d);
+      expect(steps).toEqual(["workers stopped", "flushed"]);
       expect(outcome.stoppedLoadWorkers).toBe(3);
    });
 
@@ -326,10 +231,9 @@ describe("releaseDuckDBMemory", () => {
             throw new Error("no pool");
          },
       });
-      const outcome = await releaseDuckDBMemory(h.d, { unload: () => true });
+      const outcome = await releaseDuckDBMemory(h.d);
       expect(outcome.stoppedLoadWorkers).toBe(0);
       expect(outcome.flushed).toBe(true);
-      expect(h.unloaded).toEqual(["pkg@1.0.0"]);
    });
 
    it("goes on past a failed flush", async () => {
@@ -338,7 +242,7 @@ describe("releaseDuckDBMemory", () => {
             throw new Error("no janitor");
          },
       });
-      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
+      const outcome = await releaseDuckDBMemory(h.d);
       expect(outcome.flushed).toBe(false);
       expect(outcome.squeeze.squeezed).toBe(1);
    });

@@ -8,6 +8,7 @@ import os from "os";
 import path from "path";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    CompileRefusedError,
    PackageLoadTimeoutError,
 } from "../../errors";
@@ -24,9 +25,12 @@ import { Environment } from "./environment";
 // across files) and none of its effects on the served model.
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parsePackageName } from "../core/identity";
+import * as extractQueryChecks from "../extracts/extract_query_checks";
 import type { Permit } from "../inputs/permit_proof";
 import type { Package } from "../package/package";
+import { Model } from "../package/model";
 import type { ModelServingHost } from "../query/model_serving";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 /** The names of the grid reports a package lists. */
 const gridReportNames = (pkg: Package) =>
@@ -92,7 +96,7 @@ describe("compile scopes (compileSource)", () => {
    it("withholds the SQL of a query that has no permit, and compiles it all the same", async () => {
       const pkg = await env.getPackage(parsePackageName("pkg"), false);
       const { host } = (
-         pkg.getModel("tracks.malloy") as unknown as {
+         (await heldModel(pkg, "tracks.malloy")) as unknown as {
             serving: { host: ModelServingHost };
          }
       ).serving;
@@ -117,7 +121,7 @@ describe("compile scopes (compileSource)", () => {
       ]);
       expect(await withheld(`${TRACKS_MODEL}\n${run}`, "file")).toEqual([
          undefined,
-         "sql is withheld: what the query reads is refused, or has not been checked yet.",
+         "sql is withheld: what the query reads is refused, is new in this text, or has not been checked yet.",
       ]);
       host.askPermit = async () => {
          throw new Error("not to be had");
@@ -133,6 +137,52 @@ describe("compile scopes (compileSource)", () => {
          undefined,
       ]);
       expect(runs).toEqual([false]);
+   });
+
+   it("shows no SQL, and says so, when the SQL cannot be shown, never live's for a stored table's", async () => {
+      const withheld = {
+         sql: undefined,
+         problems: [{ severity: "warn", code: "compile-sql-withheld" }],
+      };
+      const shown = spyOn(extractQueryChecks, "shownSQL");
+      try {
+         shown.mockResolvedValue(undefined);
+         expect(
+            await compile(
+               "tracks.malloy",
+               `${TRACKS_MODEL}\nrun: tracks -> v`,
+               "file",
+               true,
+            ),
+         ).toMatchObject(withheld);
+      } finally {
+         shown.mockRestore();
+      }
+
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      const plans = spyOn(pkg, "getBuildPlan").mockImplementation(() => {
+         throw new BuildPlanRefreshingError("pkg");
+      });
+      const routed = spyOn(Model.prototype, "routedSql");
+      const ofRun = () =>
+         compile("tracks.malloy", "run: tracks -> v", "append", true);
+      try {
+         routed.mockResolvedValue({ sql: undefined });
+         expect(await ofRun()).toMatchObject(withheld);
+         routed.mockResolvedValue({ sql: "SELECT stored" });
+         expect(await ofRun()).toMatchObject({
+            sql: "SELECT stored",
+            problems: [],
+         });
+         routed.mockResolvedValue(undefined);
+         expect(await ofRun()).toMatchObject({
+            sql: expect.stringContaining("SELECT"),
+            problems: [],
+         });
+      } finally {
+         plans.mockRestore();
+         routed.mockRestore();
+      }
    });
 
    it("file: withholds the SQL, and says so, in a package that serves no model", async () => {
@@ -677,16 +727,17 @@ source: broken is duckdb.sql("select 1 as id") extend {
       // served model still answers, and no reload happened (the package would
       // otherwise be marked stale by a failing one).
       const pkg = await env.getPackage(parsePackageName("pkg"));
-      const servedBefore = pkg.getModel("tracks.malloy");
+      const servedBefore = await heldModel(pkg, "tracks.malloy");
       await compile(
          "base.malloy",
          BASE_MODEL.replace(/base_source/g, "base_renamed"),
          "package",
       );
-      expect(pkg.getModel("tracks.malloy")).toBe(servedBefore);
-      const { result } = await pkg
-         .getModel("tracks.malloy")!
-         .runQuery(unrecordedAudit(), { sourceName: "tracks", queryName: "v" });
+      expect(await heldModel(pkg, "tracks.malloy")).toBe(servedBefore);
+      const { result } = await (await heldModel(
+         pkg,
+         "tracks.malloy",
+      ))!.runQuery(unrecordedAudit(), { sourceName: "tracks", queryName: "v" });
       expect(result.data).toBeDefined();
       expect(env.getFailedPackages().size).toBe(0);
    });
@@ -932,7 +983,7 @@ query: x is sales -> by_n
       await writeDashboard(CLEAN_DASHBOARD);
       const pkg = await env.getPackage(parsePackageName("pkg"), true);
       const before = pkg.getPackageMetadata().warnings;
-      const servedModel = pkg.getModel("dashboards/x.malloy");
+      const servedModel = await heldModel(pkg, "dashboards/x.malloy");
       expect(gridReportNames(pkg)).toEqual(["x"]);
 
       // A what-if that breaks the dashboard: compile reports it, and the
@@ -944,7 +995,7 @@ query: x is sales -> by_n
       );
       expect(reloadFindings(problems).length).toBe(3);
       expect(await env.getPackage(parsePackageName("pkg"))).toBe(pkg);
-      expect(pkg.getModel("dashboards/x.malloy")).toBe(servedModel);
+      expect(await heldModel(pkg, "dashboards/x.malloy")).toBe(servedModel);
       expect(pkg.getPackageMetadata().warnings).toEqual(before);
       expect(gridReportNames(pkg)).toEqual(["x"]);
       expect(env.getFailedPackages().size).toBe(0);

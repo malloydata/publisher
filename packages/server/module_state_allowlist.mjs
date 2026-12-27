@@ -120,8 +120,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/duckdb/duckdb_spill.ts -> spillRefusals": "SD-P8",
    "service/duckdb/duckdb_statement_gate.ts -> gates": "SD-P8",
    "service/model/compile_facts.ts -> probeTexts": "SD-P8",
-   "service/environment/environment.ts -> Environment.openEnvironments":
-      "SD-P7",
    "service/connections/gcp_impersonation.ts -> impersonatedClients": "SD-P8",
    "service/connections/types/snowflake_session.ts -> timedOutStatements":
       "SD-P8",
@@ -154,7 +152,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/model/ir/source_graph.ts -> renamedSignatures": "SD-P8",
    "service/model/ir/source_graph.ts -> sourcesMemo": "SD-P8",
    "service/package/join_bypass.ts -> gatesMemo": "SD-P8",
-   "service/package/load/check_reads.ts -> cachedCheckLogged": "SD-P8",
    "service/package/load/package_load_pool.ts -> connectionGenerations":
       "SD-P8",
    "service/package/load/package_load_pool.ts -> pendingExtractAdoptions":

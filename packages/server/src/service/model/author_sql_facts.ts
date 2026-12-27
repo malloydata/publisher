@@ -16,7 +16,11 @@ export interface AuthorSqlText {
    what: AuthorSqlInventory["byConnection"][number]["what"];
    /** A table path stands as `SELECT * FROM <path>`, an expression as `SELECT <expression>`. */
    sql: string;
-   /** The sources and named queries that hold it. Empty: the whole file. */
+   /**
+    * The sources and named queries of the file, imports included, whose
+    * definition holds the text at any depth, a join's too. Empty: it is in none,
+    * as in a given's default, and stands for the whole file.
+    */
    definitions: string[];
 }
 

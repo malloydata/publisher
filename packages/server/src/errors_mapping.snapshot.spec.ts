@@ -61,13 +61,13 @@ import {
    MaterializationConflictError,
    IndexSourceUnbuiltError,
    ExtractRefinementRefusedError,
+   VersionRefusedError,
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
    extractUnavailable,
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
-   CompileSupersededError,
    ModelRefusedError,
    VersionLoadRefusedError,
    MaterializationEligibilityError,
@@ -76,8 +76,12 @@ import {
    BuildInstructionsInvalidError,
    ContractLocationUnreadableError,
    ContractLocationNotAllowedError,
+   ContractRequiredError,
+   VersionContractNotFoundError,
+   ContractUnavailableError,
    ExtractCatalogUnreadableError,
    InputCheckPendingError,
+   ServerStartingError,
    PackageManifestUnavailableError,
    StoredTableUnavailableError,
    ExtractDeclarationsUnreadableError,
@@ -126,17 +130,15 @@ import {
    WriteVerifyError,
 } from "./errors";
 import { logger } from "./logger";
-import { classifyToolError, getModelForQuery } from "./mcp/handler_utils";
+import { classifyToolError, mapQuerySetupError } from "./mcp/handler_utils";
 import { AuthorizeGrammarError } from "./service/governance/authorize_grammar";
-import { fakeOf } from "./test_helpers/store_fakes";
-import type { PackageLookup } from "./service/server_root/environment_ports";
 
 /**
  * Pins how every error the server throws reaches a caller, on both transports:
  *
  *  - REST: internalErrorToHttpError's status and body, and whether it logged.
  *  - MCP: classifyToolError's message and suggestions (and what it logged), and
- *    getModelForQuery's setup path, whose private setupIdentifier decides
+ *    mapQuerySetupError, whose private setupIdentifier decides
  *    whether a setup failure is classified or reported as internal.
  *
  * One entry per exported error class in errors.ts (more where a field or the
@@ -658,6 +660,38 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    ["InputCheckPendingError", () => new InputCheckPendingError("orders")],
+   ["ServerStartingError", () => new ServerStartingError()],
+   [
+      "ContractLocationUnreadableError/why",
+      () =>
+         new ContractLocationUnreadableError(
+            "The file at gs://host/c.json is no contract that this release can read.",
+            "format_unsupported",
+         ),
+   ],
+   [
+      "VersionContractNotFoundError",
+      () =>
+         new VersionContractNotFoundError(
+            "Version 1.0.0 has no contract yet.",
+            [
+               {
+                  connectionName: "wh",
+                  handle: "s.orders",
+                  reason: "table_unreadable",
+               },
+            ],
+         ),
+   ],
+   ["ContractRequiredError", () => new ContractRequiredError()],
+   [
+      "ContractUnavailableError",
+      () =>
+         new ContractUnavailableError(
+            "The contract at gs://host/c.json could not be read now. Nothing was changed. Send the request again.",
+            "storage_unavailable",
+         ),
+   ],
    [
       "StoredTableUnavailableError",
       () => new StoredTableUnavailableError("orders"),
@@ -847,13 +881,6 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
    [
-      "CompileSupersededError",
-      () =>
-         new CompileSupersededError(
-            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
-         ),
-   ],
-   [
       "SourceRefusedError",
       () =>
          new SourceRefusedError("orders", {
@@ -903,6 +930,13 @@ const CASES: Array<[string, () => unknown]> = [
                detectedAt: "2026-12-12T00:00:00.000Z",
             },
          ]),
+   ],
+   [
+      "VersionRefusedError",
+      () =>
+         new VersionRefusedError(
+            "The version is not loaded. Its files are refused.",
+         ),
    ],
    [
       "ExtractRefinementRefusedError",
@@ -1254,18 +1288,13 @@ async function mapError(make: () => unknown) {
    const mcp = await capturingLogs(() =>
       classifyToolError(OPERATION, IDENTIFIER, make()),
    );
-   const setup = await capturingLogs(async () => {
-      const thrown = make();
-      const store = fakeOf<PackageLookup>({
-         getEnvironment: async () => {
-            throw thrown;
-         },
-      });
-      const result = await getModelForQuery(store, ENV, PKG, MODEL);
-      if (!("error" in result)) throw new Error("expected a setup failure");
-      expect(result.cause).toBe(thrown);
-      return result.error;
-   });
+   const setup = await capturingLogs(() =>
+      mapQuerySetupError(make(), {
+         environmentName: ENV,
+         packageName: PKG,
+         modelPath: MODEL,
+      }),
+   );
    return {
       class: sample instanceof Error ? sample.constructor.name : null,
       http,

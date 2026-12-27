@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    type Connection,
@@ -10,8 +11,10 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { canonicalJson } from "../address/digest";
+import { backgroundWorkInFlight } from "../core/background_work";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import {
    type UpstreamSchemaReadings,
@@ -29,14 +32,22 @@ import { heldByContract } from "./contract_config";
 import { ContractSchemas } from "./contract_schemas";
 import { SchemaSource } from "./schema_source";
 
+// A database of this file's own: connections to `:memory:` in one process share one
+// unless their working directories differ.
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "capture-spec-"));
+const inMemory = () => new DuckDBConnection("duckdb", ":memory:", directory);
+
 let connection: DuckDBConnection;
 beforeAll(async () => {
-   connection = new DuckDBConnection("duckdb", ":memory:");
+   connection = inMemory();
    await connection.runSQL(
       "CREATE OR REPLACE TABLE t (id INT, amount DECIMAL(12,2), tags VARCHAR[], secret VARCHAR)",
    );
 });
-afterAll(() => connection.close());
+afterAll(async () => {
+   await connection.close();
+   fs.rmSync(directory, { recursive: true, force: true });
+});
 
 const typesOf = (on: Connection): NativeTypeReader => ({
    tables: (tables) =>
@@ -66,13 +77,13 @@ async function capture(
    const model = await modelOver(captured.source, malloy)
       .getModel()
       .catch((error) => void (failed = error));
-   const finish = (
+   const finish = async (
       types: Partial<NativeTypeReader> = {},
       planTables?: UpstreamTable[],
       needsTypes = true,
    ) =>
       captured.finish(
-         model ? [model._modelDef] : [],
+         await modelColumns(model ? [model._modelDef] : []),
          { ...typesOf(on), ...types },
          planTables,
          needsTypes,
@@ -392,11 +403,15 @@ describe("a capture that is not whole", () => {
       const text = await capture(
          'source: q is duckdb.sql("SELECT 1 AS id, 2 AS two")',
       );
-      expect(
-         (await text.finish({ output: async () => ({ columns: id }) })).missing,
-      ).toMatchObject([
+      const lacking = await text.finish({
+         output: async () => ({ columns: id }),
+      });
+      expect(lacking.missing).toMatchObject([
          { reason: "sql_refused", unnamed: [{ position: 2, readAs: "two" }] },
       ]);
+      // Its source answers, and no check is to miss the other column.
+      expect(lacking.inputs[0].columns).toMatchObject(id);
+      expect(lacking.inputs[0].columns).toHaveLength(1);
    });
 
    it("tells two columns of one name apart as the model does", async () => {
@@ -673,9 +688,14 @@ describe("a capture of a version published before 0.31.0", () => {
    });
 
    it("lacks the types, and no schema, when something stored asks for them", async () => {
-      expect((await over([planTable], failing)).missing).toMatchObject([
+      const { missing, inputs } = await over([planTable], failing);
+      expect(missing).toMatchObject([
          { asked: "t", lacks: "types", detail: "permission denied" },
       ]);
+      expect(inputs.map(({ handle }) => handle)).toEqual(["t"]);
+      for (const column of inputs[0].columns) {
+         expect(column).not.toHaveProperty("nativeType");
+      }
    });
 
    it("keeps the readings that its plan asks for, and no other", async () => {
@@ -897,7 +917,7 @@ describe("dropping an unwatched column", () => {
    };
 
    it("changes nothing that a query answers", async () => {
-      const db = new DuckDBConnection("duckdb", ":memory:");
+      const db = inMemory();
       try {
          const make = (table: string) =>
             db.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${TABLES[table]}`);
@@ -970,4 +990,23 @@ source: q is duckdb.sql("SELECT * FROM changing")`;
    } finally {
       clock.mockRestore();
    }
+});
+
+it("counts a read that is given up as work of the server, until the database answers", async () => {
+   const answers = Promise.withResolvers<void>();
+   const slow = withSchemas({
+      fetchSchemaForTables: async (...of) => {
+         await answers.promise;
+         return connection.fetchSchemaForTables(...of);
+      },
+   });
+   const before = backgroundWorkInFlight();
+   const { inputs } = await new Capture(async () => slow).read(
+      [{ kind: "table", connection: "duckdb", dialect: "duckdb", name: "t" }],
+      20,
+   );
+   expect(inputs).toMatchObject([{ name: "t", schema: null }]);
+   expect(backgroundWorkInFlight()).toBe(before + 1);
+   answers.resolve();
+   while (backgroundWorkInFlight() > before) await Bun.sleep(5);
 });

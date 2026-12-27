@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What a load does on the main thread after its models are hydrated, up to
- * ready, gives the event loop a turn between its steps: other requests wait
+ * What a load does on the main thread once its models are compiled gives the event loop a turn between its steps: other requests wait
  * for the longest step, not for all of them. The load gates stay one step.
  */
 
@@ -18,28 +17,14 @@ import { Package } from "./package";
 
 type Method = (...args: unknown[]) => unknown;
 
-interface VersionLoader {
-   loadVersionPackage(
-      packageName: string,
-      versionPath: string,
-      version: {
-         versionId: string;
-         manifestPath: string | null;
-         sourceLocation: string | null;
-      },
-   ): Promise<Package>;
-}
-
 /** The steps, each from the first method it calls to the end of its last. */
 const STEPS: [step: string, first: string, last: string][] = [
    ["reports", "discoverReports", "discoverReports"],
-   ["extracts", "refreshExtracts", "refreshExtracts"],
-   ["gates", "formatAuthorSqlRefusals", "formatCarriesCeilingLeaks"],
    ["entities", "computeEntities", "computeEntities"],
-   ["indexes", "recordIndexUpstreams", "recordIndexUpstreams"],
+   ["gates", "loadRefusals", "loadRefusals"],
 ];
 
-describe("a load's steps after hydration", () => {
+describe("a load's steps after its compile", () => {
    let root: string;
    let env: Environment;
    let budget: number | undefined;
@@ -48,7 +33,7 @@ describe("a load's steps after hydration", () => {
       root = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-turns-"));
       await fs.mkdir(path.join(root, "env"));
       env = await Environment.create("testEnv", path.join(root, "env"), []);
-      writePackageFiles(path.join(root, "pkg"), {
+      writePackageFiles(path.join(root, "env", "pkg"), {
          "m.malloy": `source: orders is duckdb.sql("SELECT 1 AS id") extend {
    measure: n is count()
    view: counted is { aggregate: n }
@@ -95,11 +80,7 @@ describe("a load's steps after hydration", () => {
          }
       })();
       try {
-         await (env as unknown as VersionLoader).loadVersionPackage(
-            "pkg",
-            path.join(root, "pkg"),
-            { versionId: "1.0.0", manifestPath: null, sourceLocation: null },
-         );
+         await env.addPackage("pkg");
       } finally {
          loading = false;
          await turns;
@@ -127,16 +108,14 @@ describe("a load's steps after hydration", () => {
    it("each start with a turn once one is due", async () => {
       budget = setEventLoopYieldBudgetMsForTesting(0);
       expect(turnBefore(await stepsOfALoad())).toEqual({
-         extracts: true,
-         gates: true,
          entities: true,
-         indexes: true,
+         gates: true,
       });
    });
 
    it("run on without one while none is due", async () => {
       budget = setEventLoopYieldBudgetMsForTesting(Infinity);
       const before = turnBefore(await stepsOfALoad());
-      expect(before).toMatchObject({ gates: false, entities: false });
+      expect(before).toEqual({ entities: false, gates: false });
    });
 });

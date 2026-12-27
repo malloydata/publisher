@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { errMessage } from "../utils";
-import { packageFromFolder } from "../service/package/load_package";
+import { packageFromFolder } from "./package_from_folder";
 import {
    type EntitiesModelFile,
    type EntitiesQueryRoute,

@@ -41,7 +41,7 @@ import {
    modelAnnotations,
    ownModelNotes,
 } from "../core/annotations/annotations";
-import { packageFromFolder } from "./load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 /**

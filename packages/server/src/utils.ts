@@ -6,7 +6,6 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
-import { sha256Hex } from "./service/address/digest";
 import { diskFile, isCompileFile } from "./service/core/compile_root";
 
 /**
@@ -476,39 +475,6 @@ export function compiledTextReader(
          return undefined;
       }
    };
-}
-
-/**
- * The texts a model was compiled from, by href: each file `digests` names (by
- * URL, the sha256 of the text the compile read), read again from the package.
- * Undefined unless every one still hashes to its digest, so a file saved
- * again since the compile is never mistaken for what it read.
- *
- * A package keeps serving its last good model when a reload or a save fails
- * to compile, and what is compiled over that model (a rollup's or a persisted
- * view's query variant) reads these, not the broken files on disk.
- */
-export function readCompiledTexts(
-   packageRoot: string,
-   digests: ReadonlyMap<string, string>,
-): ReadonlyMap<string, string> | undefined {
-   if (digests.size === 0) return undefined;
-   const texts = new Map<string, string>();
-   for (const [url, digest] of digests) {
-      const href = hrefOf(url);
-      if (href === undefined) return undefined;
-      let text: string;
-      try {
-         text = readPackageURLSync(packageRoot, href);
-      } catch {
-         return undefined;
-      }
-      if (sha256Hex(text) !== digest) {
-         return undefined;
-      }
-      texts.set(href, text);
-   }
-   return texts;
 }
 
 /**

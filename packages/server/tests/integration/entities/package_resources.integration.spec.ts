@@ -92,6 +92,7 @@ const STATUS_ENTRY_FIELDS = new Set([
    "latestVersion",
    "contentHash",
    "loaded",
+   "saved",
    "archived",
    "status",
    "manifestBindingStatus",

@@ -26,7 +26,10 @@ import {
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../core/identity";
+import { relationsReached } from "../../inputs/refusal";
+import type { StoredRead } from "./extract_build";
 import type { MaterializationService } from "./materialization_service";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -197,9 +200,10 @@ for (const shape of SHAPES) {
          const pkg = await env.getPackage(parsePackageName("pa"), false);
          const out: Record<string, unknown> = {};
          for (const query of shape.queries) {
-            const r = await pkg
-               .getModel("model.malloy")!
-               .runQuery(unrecordedAudit(), { query });
+            const r = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+               unrecordedAudit(),
+               { query },
+            );
             out[query] = (
                r as unknown as { compactResult: unknown }
             ).compactResult;
@@ -234,9 +238,20 @@ for (const shape of SHAPES) {
                { modelPath: "model.malloy", queryExpression } as never,
                built.manifest?.entries ?? {},
             );
-         expect(await extract("by_cat -> { group_by: id }")).toHaveProperty(
-            "sql",
-         );
+         const routed = await extract("by_cat -> { group_by: id }");
+         expect(routed).toHaveProperty("sql");
+         // As compiled, it reads the stored table and nothing it was built from.
+         const { query, modelDef } = (
+            routed as { compiled: Required<StoredRead>["compiled"] }
+         ).compiled;
+         expect(
+            [
+               ...relationsReached(
+                  query,
+                  (modelDef as { contents: Record<string, unknown> }).contents,
+               ),
+            ].filter((key) => key.includes("rows_in") || key.includes("sql:")),
+         ).toEqual([]);
          expect(
             await extract("by_cat(cat is 'B') -> { group_by: id }"),
          ).toHaveProperty("notAnswered");

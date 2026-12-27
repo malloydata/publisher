@@ -42,6 +42,7 @@ import { Environment } from "../environment/environment";
 import { readReportModelFacts } from "./report_manifest";
 import { parsePackageName } from "../core/identity";
 import type { Package } from "../package/package";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
 const HEADER = `##! experimental { persistence composite_sources }\n`;
@@ -291,7 +292,7 @@ describe("one -key policy on every route", () => {
             const pkg = await load(
                `${HEADER}source: orders is ${ROWS} extend {\n  # drill { to="a" }\n  # -drill\n  # drill.to${op}"b"\n  dimension: c is category\n}\n`,
             );
-            const def = pkg.getModel("model.malloy")!.getModelDef()!;
+            const def = (await heldModel(pkg, "model.malloy"))!.getModelDef()!;
             expect([
                op,
                readReportModelFacts("model.malloy", def, []).drills.map(

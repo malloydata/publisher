@@ -714,18 +714,6 @@ export function withheldKeysOf(
    return known;
 }
 
-/** `entries` less every key in `withheld`; unchanged when it holds none. */
-export function withoutWithheldKeys<T>(
-   entries: Readonly<Record<string, T>>,
-   withheld: ReadonlySet<string>,
-): Readonly<Record<string, T>> {
-   if (withheld.size === 0) return entries;
-   if (!Object.keys(entries).some((k) => withheld.has(k))) return entries;
-   return Object.fromEntries(
-      Object.entries(entries).filter(([k]) => !withheld.has(k)),
-   );
-}
-
 /**
  * The content address of `source`, planned at `sourceID`, as its plan
  * recorded it ({@link PlanAddresses}): the address a build, a key check or

@@ -111,7 +111,7 @@ export type SourceRoots = ReadonlyMap<
 >;
 
 /** A file whose sources declare `storage=`, as the compile of their roots reads it. */
-interface StorageSourceFile {
+export interface StorageSourceFile {
    url: string;
    modelPath: string;
    /** Each source, with the name it is built on when it is copied over one. */
@@ -128,16 +128,6 @@ export interface StorageRewriteContext {
    managedOver(
       destination: string,
    ): string | { candidates: string[]; destinations: string[] } | undefined;
-   /**
-    * Each listed source's root in its file's compiled model, the files read
-    * as they are before the rewrite through `read`; for a file that does
-    * not compile, why. A declaration whose file is not compiled fails the
-    * load: whether it converts is never decided from its text.
-    */
-   sourceRoots?(
-      files: readonly StorageSourceFile[],
-      read: (url: string) => Promise<string | undefined>,
-   ): Promise<SourceRoots>;
 }
 
 /** A finding that fails the load, in the extract scan's shape. */

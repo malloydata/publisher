@@ -15,6 +15,8 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
+import { UnconfiguredConnectionError } from "../../../errors";
+import { PACKAGE_SANDBOX_CONNECTION } from "../../connections/connection_config";
 import type { CompileInput } from "../../address/compiled_model_key";
 import { SchemaSource, type HeldSchemas } from "../../inputs/schema_source";
 import type { UpstreamSchemaReading } from "../../materialization/domain/upstream_schemas";
@@ -106,11 +108,18 @@ export class GivenSchemas {
    ): Promise<T> {
       const missed = new Map<string, MissingInput>();
       const refused = new Map<string, MissingInput>();
+      let isUnconfigured = false;
       const dialectOf = (name = ""): string => {
          const connection = this.connections.get(name);
          if (!connection) {
-            // The names there are, are in the key: this failure may be saved.
-            throw new Error(`No connection found with name ${name}.`);
+            // It may be configured later, so no save holds this.
+            refused.set(name, { kind: "connection", connection: name });
+            isUnconfigured = true;
+            throw new UnconfiguredConnectionError(name, {
+               known: [...this.connections.keys()].filter(
+                  (known) => known !== PACKAGE_SANDBOX_CONNECTION,
+               ),
+            });
          }
          const dialect = this.dialects.get(name);
          if (dialect === undefined) {
@@ -140,7 +149,12 @@ export class GivenSchemas {
          (error: unknown) => ({ error }),
       );
       if (missed.size > 0) throw new InputsNotWholeError([...missed.values()]);
-      if (refused.size > 0) throw new InputsRefusedError([...refused.values()]);
+      if (refused.size > 0) {
+         throw new InputsRefusedError(
+            [...refused.values()],
+            isUnconfigured && "value" in settled ? settled.value : undefined,
+         );
+      }
       if ("error" in settled) throw settled.error;
       return settled.value;
    }

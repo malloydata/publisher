@@ -365,6 +365,20 @@ describe("materializationSummary", () => {
          materializationSummary(
             input(plan, {
                verdicts: [awaiting],
+               notFound: new Set([orders.sourceID]),
+            }),
+         )?.items[0],
+      ).toMatchObject({
+         state: "awaiting_build",
+         serves: "after_build",
+         message: expect.stringMatching(
+            /orders.*publish the version again and build it/s,
+         ),
+      });
+      expect(
+         materializationSummary(
+            input(plan, {
+               verdicts: [awaiting],
                failures: { addr_orders: { reason: "boom" } },
             }),
          )?.items[0],

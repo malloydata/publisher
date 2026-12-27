@@ -16,16 +16,13 @@ import {
 } from "../../test_helpers/temp_package";
 import { recordConnectionsAsConfigured } from "../connections/connection_type";
 import { compileRunPlan } from "../materialization/run/run_plan";
-import * as schemaReads from "../materialization/run/upstream_schema_read";
-import { packageFromFolder } from "../package/load_package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import type { Package } from "../package/package";
 import {
+   contractColumnOf,
    decodeContract,
    readingsThroughContract,
-   tablesLackingNativeTypes,
    upstreamTypesUnreadMessage,
-   withNativeTypes,
-   withReadingsNow,
    withUpstreamReadings,
    type PackageLoadInputs,
    type VersionContract,
@@ -72,7 +69,8 @@ async function load(inputs?: PackageLoadInputs): Promise<Package> {
       packagePath: dir,
       connections: config,
       versionId: "1.0.0",
-      ...(inputs ? { inputs } : {}),
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
    });
    loaded.push(pkg);
    return pkg;
@@ -128,7 +126,6 @@ describe("the upstream types a contract holds", () => {
             dialect: "duckdb",
          },
       });
-      expect(first.completedInputContract()).toBe(false);
    });
 
    it("address its tables after a restart, whatever the columns are by then", async () => {
@@ -136,7 +133,7 @@ describe("the upstream types a contract holds", () => {
       restart();
       const again = await load({ contract });
       expect(addresses(again)).toEqual(addresses(first));
-      expect(again.completedInputContract()).toBe(false);
+      expect(again.getInputContract()).toEqual(contract);
       await table();
    });
 
@@ -164,18 +161,25 @@ describe("the upstream types a contract holds", () => {
             packageName: "shop",
             packagePath: dir,
             connections: config,
+            // A server lists it, whether it opens or not.
+            configured: {
+               connections: [{ name: "lake", type: "duckdb" }],
+               destinations: [],
+            },
             versionId: "1.0.0",
-            ...(contract ? { inputs: { contract } } : {}),
+            contract,
          });
       const pkg = await load(contract);
       loaded.push(pkg);
       expect(addresses(pkg)).toEqual(addresses(first));
       expect(pkg.getModel("m.malloy")!.getSources()!.length).toBe(2);
-      // With no contract the compile reads the database, and fails with it.
-      await expect(load()).rejects.toThrow("ECONNREFUSED");
+      // With no contract the compile reads the database, and nothing compiles.
+      const bare = await load();
+      loaded.push(bare);
+      expect(Object.keys(bare.getBuildPlan()?.sources ?? {})).toEqual([]);
    });
 
-   it("address a plan derived again, and a run's own plan, with no column read", async () => {
+   it("address a run's own plan, with no column read", async () => {
       const pkg = await load({ contract });
       await table("1::BIGINT AS k, 1::DOUBLE AS v");
       restart();
@@ -186,11 +190,6 @@ describe("the upstream types a contract holds", () => {
       const read = spyOn(base, "fetchSchemaForTables");
       const readSql = spyOn(base, "fetchSchemaForSQLStruct");
       try {
-         pkg.markBuildPlanStale(["lake"]);
-         expect(await pkg.refreshBuildPlan({ refreshSchemas: true })).toBe(
-            true,
-         );
-         expect(addresses(pkg)).toEqual(addresses(first));
          const { packagePlan } = await compileRunPlan(pkg);
          expect(
             Object.values(packagePlan.plan?.sources ?? {})
@@ -209,20 +208,15 @@ describe("the upstream types a contract holds", () => {
    it("are read once for a contract captured before they were kept", async () => {
       const { upstreamSchemas: _none, ...older } = contract;
       restart();
-      const completed = await load({ contract: older, completes: true });
-      expect(addresses(completed)).toEqual(addresses(first));
-      expect(completed.completedInputContract()).toBe(true);
-      expect(completed.capturedInputContract()).toBe(false);
-      expect(completed.getInputContract()).toEqual(contract);
-   });
-
-   it("are not kept for a contract this release left inputs out of", async () => {
-      const { upstreamSchemas: _none, ...older } = contract;
-      const partly = await load({
-         contract: older,
-         skippedInputs: [{ index: 9, why: "a later kind" }],
-      });
-      expect(partly.completedInputContract()).toBe(false);
+      const read = spyOn(lake, "runSQL");
+      try {
+         const completed = await load({ contract: older });
+         expect(read).toHaveBeenCalled();
+         expect(addresses(completed)).toEqual(addresses(first));
+         expect(completed.getInputContract()).toEqual(contract);
+      } finally {
+         read.mockRestore();
+      }
    });
 });
 
@@ -245,22 +239,16 @@ source: opaque is lake.table('t') -> { group_by: x is sql_number("\${v} + 1") }
          { manifest: { name: "hides" } },
       );
       restart();
-      const real = schemaReads.readUpstreamSchemas;
-      const read = spyOn(schemaReads, "readUpstreamSchemas").mockImplementation(
-         async (args) =>
-            Object.fromEntries(
-               Object.entries(await real(args)).map(([key, reading]) => [
-                  key,
-                  "columns" in reading
-                     ? {
-                          ...reading,
-                          columns: reading.columns.filter(
-                             (c) => c.name !== "v",
-                          ),
-                       }
-                     : reading,
-               ]),
-            ),
+      // Malloy's own read of the table still gives the column.
+      const real = lake.runSQL.bind(lake);
+      const read = spyOn(lake, "runSQL").mockImplementation(
+         async (sql, ...rest) => {
+            const answer = await real(sql, ...rest);
+            const rows = answer.rows.filter(
+               (row) => !Object.values(row).includes("v"),
+            );
+            return { ...answer, rows };
+         },
       );
       try {
          const planned = async (inputs?: PackageLoadInputs) => {
@@ -278,7 +266,8 @@ source: opaque is lake.table('t') -> { group_by: x is sql_number("\${v} + 1") }
                packagePath: hides,
                connections: config,
                versionId: "1.0.0",
-               ...(inputs ? { inputs } : {}),
+               contract: inputs?.contract,
+               ...(inputs?.check === "later" && { isUnchecked: true }),
             });
             loaded.push(pkg);
             const names = Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
@@ -286,12 +275,14 @@ source: opaque is lake.table('t') -> { group_by: x is sql_number("\${v} + 1") }
             );
             return { names, contract: pkg.getInputContract()! };
          };
-         const { names, contract } = await planned({ isNewPublish: true });
+         const { names, contract } = await planned();
          expect(names).toEqual(["other"]);
          expect((await planned({ contract })).names).toEqual(["other"]);
          // One published before 0.31.0 keeps what it stores.
+         const { needsTypes: _, ...before } = contract;
          const all = ["named", "opaque", "other"];
-         expect((await planned()).names.sort()).toEqual(all);
+         const kept = await planned({ contract: before });
+         expect(kept.names.sort()).toEqual(all);
       } finally {
          read.mockRestore();
       }
@@ -311,48 +302,22 @@ describe("the native types a capture's catalog read did not get", () => {
       };
    };
 
-   it("are read again by the load that captures it", async () => {
+   it("are read by a later load for the addresses, which leaves the inputs as they were", async () => {
       restart();
-      const whole = (await load()).getInputContract()!;
+      const captured = await load();
+      const whole = captured.getInputContract()!;
       restart();
-      const real = schemaReads.readUpstreamSchemas;
-      // The plan's read and the capture's fail; the next one answers.
-      let failing = 2;
-      const read = spyOn(schemaReads, "readUpstreamSchemas").mockImplementation(
-         async (args) =>
-            failing-- > 0
-               ? Object.fromEntries(
-                    args.tables.map((t) => [
-                       JSON.stringify([t.connectionName, t.table]),
-                       { unread: "catalog_query_failed" as const },
-                    ]),
-                 )
-               : real(args),
-      );
-      try {
-         const captured = (await load()).getInputContract()!;
-         expect(read).toHaveBeenCalledTimes(3);
-         expect(captured.inputs).toEqual(whole.inputs);
-         expect(captured.upstreamSchemas).toEqual(whole.upstreamSchemas);
-      } finally {
-         read.mockRestore();
-      }
-   });
-
-   it("are read once by a later load of a contract this server keeps, and never by a host's", async () => {
-      restart();
-      const whole = (await load()).getInputContract()!;
-      restart();
-      const completed = await load({
-         contract: without(whole),
-         completes: true,
+      const completed = await load({ contract: without(whole) });
+      expect(completed.getInputContract()).toEqual({
+         ...without(whole),
+         upstreamSchemas: whole.upstreamSchemas,
       });
-      expect(completed.completedInputContract()).toBe(true);
-      expect(completed.getInputContract()).toEqual(whole);
-
-      const hosts = await load({ contract: without(whole) });
-      expect(hosts.completedInputContract()).toBe(false);
-      expect(hosts.getInputContract()).toEqual(without(whole));
+      const planned = (pkg: Package) =>
+         Object.values(pkg.getBuildPlan()!.sources!)
+            .map((s) => s.sourceEntityId!)
+            .sort();
+      expect(planned(captured).length).toBeGreaterThan(0);
+      expect(planned(completed)).toEqual(planned(captured));
    });
 
    it("are not taken from a table that changed since", async () => {
@@ -360,51 +325,9 @@ describe("the native types a capture's catalog read did not get", () => {
       const whole = (await load()).getInputContract()!;
       await table("'x' AS k, 1::INTEGER AS v");
       restart();
-      const drifted = await load({
-         contract: without(whole),
-         completes: true,
-      });
+      const drifted = await load({ contract: without(whole) });
       expect(drifted.getInputContract()!.inputs).toEqual(without(whole).inputs);
       await table();
-   });
-
-   it("fill only a column with none, from a reading the contract holds", () => {
-      const held = {
-         formatVersion: 1 as const,
-         capturedAt: "2026-01-01T00:00:00.000Z",
-         inputs: [
-            {
-               connectionName: "lake",
-               handle: "t",
-               kind: "table" as const,
-               origin: "inferred" as const,
-               columns: [
-                  { name: "k", type: "number", nativeType: "INTEGER" },
-                  { name: "v", type: "number" },
-               ],
-            },
-         ],
-         upstreamSchemas: {
-            [T]: {
-               columns: [
-                  { name: "k", nativeType: "BIGINT" },
-                  { name: "v", nativeType: "DOUBLE" },
-               ],
-            },
-         },
-      };
-      expect(withNativeTypes(held).inputs[0].columns).toEqual([
-         { name: "k", type: "number", nativeType: "INTEGER" },
-         { name: "v", type: "number", nativeType: "DOUBLE" },
-      ]);
-      expect(withNativeTypes(held, () => true)).toBe(held);
-      // A table no catalog can describe is not asked for again.
-      expect(
-         tablesLackingNativeTypes({
-            ...held,
-            upstreamSchemas: { [T]: { unread: "not_found" } },
-         }),
-      ).toEqual([]);
    });
 });
 
@@ -439,26 +362,6 @@ describe("a contract's upstream readings", () => {
       ).toBe(base);
    });
 
-   it("are what the tables hold now, and none where that is not known or not what the plan read", () => {
-      const t = { connectionName: "lake", table: "t" };
-      const u = { connectionName: "lake", table: "u" };
-      const failed = { unread: "catalog_query_failed" as const };
-      const now = (before: object, after: object) =>
-         withReadingsNow({ [T]: before, [U]: big } as never, [t], {
-            [T]: after,
-         } as never);
-      expect(now(int, int)).toEqual({ [T]: int, [U]: big });
-      expect(now(int, big)).toEqual({ [U]: big });
-      expect(now(int, failed)).toEqual({ [U]: big });
-      expect(now({ ...int, standIn: true }, int)).toEqual({
-         [T]: int,
-         [U]: big,
-      });
-      // A table the plan could not read moves no address.
-      expect(now(failed, int)).toEqual({ [T]: int, [U]: big });
-      expect(withReadingsNow({}, [u], { [U]: big })).toEqual({ [U]: big });
-   });
-
    it("decode without the ones that are not a catalog's reading", () => {
       const decode = (upstreamSchemas: unknown) =>
          decodeContract(
@@ -488,25 +391,13 @@ describe("a contract's upstream readings", () => {
          ),
       );
       expect(upstreamSchemas).toEqual({ [T]: { columns } });
-      const contract = withNativeTypes({
-         ...base,
-         inputs: [
-            {
-               connectionName: "lake",
-               kind: "table",
-               handle: "t",
-               origin: "inferred",
-               columns: columns.map(({ name }) => ({ name, type: "string" })),
-            },
-         ],
-         upstreamSchemas,
-      });
-      expect(contract.inputs[0].columns.map((c) => c.nativeType)).toEqual([
-         undefined,
-         undefined,
-         "DOUBLE",
-      ]);
-      expect(tablesLackingNativeTypes(contract)).toEqual([]);
+      expect(
+         columns.map(
+            ({ name, nativeType }) =>
+               contractColumnOf({ name, type: "string" }, nativeType)
+                  ?.nativeType,
+         ),
+      ).toEqual([undefined, undefined, "DOUBLE"]);
    });
 
    it("that are missing are named with no storage location or credential", () => {

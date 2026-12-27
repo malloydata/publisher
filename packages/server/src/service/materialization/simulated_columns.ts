@@ -21,6 +21,7 @@
  * Pure.
  */
 
+import { SERVER_VERSION } from "../../version";
 import { fieldNameOf } from "../model/ir/fields";
 import { getDialect } from "@malloydata/malloy";
 import {
@@ -323,4 +324,81 @@ export function predictedObservedColumns(args: {
       })),
       collations: args.collations,
    };
+}
+
+/**
+ * What a manifest entry says of the columns of a table built from `fields`, of which
+ * nothing was read: no column compares strings as its source does until a build says
+ * so.
+ */
+export function predictedTable({
+   dialect,
+   fields,
+}: {
+   dialect: string;
+   fields: readonly unknown[];
+}): {
+   entry: {
+      contract: ColumnContract;
+      nativeSchema: { name: string; type: string }[];
+   };
+   observed: ObservedColumns;
+} {
+   const columns = predictStoredColumns({
+      dialect,
+      fields,
+      // Each field's own type.
+      declared: new Map(),
+      natives: { described: numbersAsIntegers(fields, dialect) },
+   });
+   const names = new Set(columns.map(({ name }) => name));
+   const strings = columns.filter(({ isString }) => isString);
+   const collations = predictedCollations({ columns });
+   return {
+      entry: {
+         contract: simulatedContract({
+            sourceDialect: dialect,
+            columns,
+            collations,
+            collationsUnread: new Set(strings.map(({ name }) => name)),
+            typesGuessed: names,
+            producer: SERVER_VERSION,
+         }),
+         nativeSchema: columns.map(({ name, nativeType }) => ({
+            name,
+            type: nativeType,
+         })),
+      },
+      observed: predictedObservedColumns({
+         sourceDialect: dialect,
+         columns,
+         collations,
+      }),
+   };
+}
+
+/**
+ * The dialect's big integer for each number in `fields`: a warehouse that computes
+ * one may answer any numeric type, and an integer is the one that the served copy
+ * reads through a cast, so the guess foresees that cast.
+ */
+function numbersAsIntegers(
+   fields: readonly unknown[],
+   dialect: string,
+): ReadonlyMap<string, string> {
+   let type: string;
+   try {
+      type = getDialect(dialect).malloyTypeToSQLType({
+         type: "number",
+         numberType: "bigint",
+      });
+   } catch {
+      return new Map();
+   }
+   return new Map(
+      (fields as readonly OutputField[]).flatMap((field) => {
+         const name = field.type === "number" ? fieldName(field) : undefined;
+         return name ? [[name, type] as const] : [];
+      }),
+   );
 }

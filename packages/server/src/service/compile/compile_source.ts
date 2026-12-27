@@ -15,6 +15,7 @@ import {
 import {
    assertRefinementWhere,
    assertTimezoneReads,
+   shownSQL,
    type ExtractQueryTarget,
 } from "../extracts/extract_query_checks";
 import { refusalForCaller } from "../governance/discovery_lock";
@@ -140,7 +141,7 @@ import {
    undescribableParameterDefaults,
 } from "../model/model_info";
 import { overlayKey } from "../core/overlay_key";
-import { withModel } from "../package/load_package";
+import { withModels } from "../package/load_package";
 import { withPackageSandboxUse } from "../duckdb/package_sandbox_use";
 import {
    overlayByUrl,
@@ -188,7 +189,7 @@ const getCompileRefusalsCounter = lazyCounter(
  *   model. An optional source replaces the target file's content, so
  *   importers compile against the edit ("what breaks if I save this?").
  */
-export const COMPILE_SCOPES = ["append", "file", "package"] as const;
+const COMPILE_SCOPES = ["append", "file", "package"] as const;
 export type CompileScope = (typeof COMPILE_SCOPES)[number];
 
 /** A compiler diagnostic tagged with the package-relative model it belongs
@@ -288,6 +289,12 @@ interface CompileRequest {
    overlay?: readonly OverlayFile[];
 }
 
+/** The model that decides a compile's gates, and whether it is the file's own. */
+interface PackageGateModel {
+   model: Model | undefined;
+   exact: boolean;
+}
+
 /**
  * Everything the three scopes share, opened once under the package lock: the
  * paths, the virtual file and its text, the package, the authorize gate model
@@ -304,6 +311,8 @@ interface CompileContext extends CompileRequest {
    /** Where the caller's own text sits in the compiled file ("append" only). */
    callerRegion: CallerRegion | undefined;
    pkg: Package;
+   /** The package's own model of the file; undefined when it has none. */
+   served: Model | undefined;
    gateModel: Model | undefined;
    hasExactGateModel: boolean;
    boundManifestEntries: ReturnType<
@@ -382,7 +391,22 @@ async function compileSourceWork(
          throw await refusalForCaller(error, givens);
       });
    const compileWith = async (versioned: Package | undefined) => {
-      const ctx = await openCompileContext(host, request, versioned);
+      // Locked variant: an unversioned compile already holds the package mutex.
+      const pkg = versioned ?? (await host.loadPackageLocked(packageName));
+      const gatePath = pkg.gateModelPath(modelName);
+      // The whole compile reads this one model, so it runs inside. The text may
+      // declare what the saved model does not, and its checks then ask for the
+      // models of the files that it imports.
+      return withModels(pkg, [gatePath], ([model]) =>
+         compileOver(versioned, pkg, { model, exact: gatePath === modelName }),
+      );
+   };
+   const compileOver = async (
+      versioned: Package | undefined,
+      pkg: Package,
+      gate: PackageGateModel,
+   ) => {
+      const ctx = await openCompileContext(host, request, versioned, pkg, gate);
       // The diagnostics, and a refusal, name the package's files
       // package-relative, never where this server keeps them.
       const result = await withSurface(ctx.surfaceRule, () =>
@@ -591,7 +615,10 @@ async function openCompileContext(
    request: CompileRequest,
    /** The published version compiled in; undefined for the unversioned slot. */
    versioned: Package | undefined,
+   pkg: Package,
+   gate: PackageGateModel,
 ): Promise<CompileContext> {
+   const served = gate.exact ? gate.model : undefined;
    const { packageName, modelName, givens, scope, overlay } = request;
    // At scope "file" the model's text may be the overlay's.
    const source =
@@ -617,11 +644,7 @@ async function openCompileContext(
 
    // Every package file compiles as the package compiles it: an extract
    // target answered from its copy, never live (extracts/extract_binding.ts).
-   const binder = extractBinderOf(
-      (
-         versioned ?? (await host.loadPackageLocked(packageName))
-      ).getMalloyConfig(),
-   );
+   const binder = extractBinderOf(pkg.getMalloyConfig());
    const asCompiled = async (url: URL, text: string): Promise<string> => {
       if (!binder || url.protocol !== "file:") return text;
       // As spelled, or through the package's realpath, which the reader
@@ -666,11 +689,9 @@ async function openCompileContext(
       },
    };
 
-   // Locked variant: an unversioned compile already holds the package mutex.
-   const pkg = versioned ?? (await host.loadPackageLocked(packageName));
-
    const { gateModel, hasExactGateModel } = await resolveGateModel(
       pkg,
+      gate,
       { ...request, source },
       modelPath,
       packagePath,
@@ -735,9 +756,7 @@ async function openCompileContext(
       .materialization()
       .binding.getFreshCompilerManifest();
    const versionModel =
-      scope === "append"
-         ? versioned?.getModel(modelName)?.getModelDef()
-         : undefined;
+      scope === "append" ? versioned && served?.getModelDef() : undefined;
    const runtime = new Runtime({
       urlReader: interceptingReader,
       ...(versionModel
@@ -781,6 +800,7 @@ async function openCompileContext(
       fullSource,
       callerRegion,
       pkg,
+      served,
       gateModel,
       hasExactGateModel,
       extractQueryTargets: binder?.queryTargets() ?? [],
@@ -879,6 +899,7 @@ async function appendToSavedModel(
  */
 async function resolveGateModel(
    pkg: Package,
+   gate: PackageGateModel,
    { packageName, modelName, source }: CompileRequest,
    modelPath: string,
    packagePath: string,
@@ -914,7 +935,7 @@ async function resolveGateModel(
    // BEFORE compiling against the package's cached Model, as on the query
    // path. A new model path has no cached Model; the compiled backstop then
    // evaluates gates carried by the runnable's own ModelDef.
-   const { model, exact } = pkg.getCompileAuthorizationModel(modelName);
+   const { model, exact } = gate;
    // A file on disk but not in the cached package (added since the last
    // reload) is compiled once as an ephemeral gate model, so its givens and
    // authorize annotations come from the right namespace.
@@ -1506,8 +1527,7 @@ function viewCallAsServed(
    if (text === undefined) return undefined;
    // At "append" the caller's text is an ad-hoc query on the served
    // model, so the served model decides, exactly as the query route does.
-   const appendedTo =
-      ctx.scope === "append" ? ctx.pkg.getModel(ctx.modelName) : undefined;
+   const appendedTo = ctx.scope === "append" ? ctx.served : undefined;
    const served = appendedTo?.getModelDef() ? appendedTo : undefined;
    const rerooted = served
       ? served.rerootExtractViewCall({ query: text })
@@ -1612,25 +1632,24 @@ async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
    const text =
       ctx.scope === "append" ? ctx.source : lastRunStatementText(ctx.source);
    if (text === undefined) return;
-   await withModel(ctx.pkg, ctx.modelName, async (served) => {
-      if (!served?.getModelDef()) return;
-      const rerooted = served.rerootExtractViewCall({ query: text });
-      const run =
-         rerooted?.request.query !== undefined
-            ? lastRunStatementText(rerooted.request.query)
-            : undefined;
-      const query = run === undefined ? undefined : served.loadServedQuery(run);
-      if (!rerooted || !query) return;
-      try {
-         await query.getPreparedQuery();
-      } catch (error) {
-         if (error instanceof MalloyError) {
-            throw refinementRefused(rerooted.target, error);
-         }
-         throw error;
+   const { served } = ctx;
+   if (!served?.getModelDef()) return;
+   const rerooted = served.rerootExtractViewCall({ query: text });
+   const run =
+      rerooted?.request.query !== undefined
+         ? lastRunStatementText(rerooted.request.query)
+         : undefined;
+   const query = run === undefined ? undefined : served.loadServedQuery(run);
+   if (!rerooted || !query) return;
+   try {
+      await query.getPreparedQuery();
+   } catch (error) {
+      if (error instanceof MalloyError) {
+         throw refinementRefused(rerooted.target, error);
       }
-      await assertExtractReads(ctx, query);
-   });
+      throw error;
+   }
+   await assertExtractReads(ctx, query);
 }
 
 /**
@@ -1656,7 +1675,8 @@ function finalQueryIsCallers(
 /**
  * The SQL serving runs for append-scope text a stored table answers, routed
  * by the served model as the query route routes it (`Model.routedSql`), or
- * undefined when it answers live, so the compile's own SQL stands. The
+ * undefined when it answers live, so the compile's own SQL stands. An answer
+ * whose SQL cannot be shown has no `sql`, and live is not shown for it. The
  * compile's runtime substitutes only what Malloy's build manifest names,
  * never a table the served copy reads. Only at "append", where the caller's
  * text is an ad-hoc query on the served model; a whole file is not the
@@ -1666,26 +1686,24 @@ function finalQueryIsCallers(
 async function servedSql(
    ctx: CompileContext,
    rerootedViewCall: boolean,
-): Promise<string | undefined> {
+): Promise<{ sql: string | undefined } | undefined> {
    if (ctx.scope !== "append" || rerootedViewCall) return undefined;
    if (ctx.source === undefined || !plansAnyTable(ctx.pkg)) return undefined;
-   const { source } = ctx;
-   return withModel(ctx.pkg, ctx.modelName, async (served) => {
-      if (!served?.getModelDef()) return undefined;
-      try {
-         return await served.routedSql(source, ctx.givens);
-      } catch (error) {
-         // A bad given is the caller's error, as in the compile's own SQL.
-         if (isRuntimeGivenError(error)) throw error;
-         // Only a preview: one the served model cannot route keeps the
-         // compile's own SQL rather than failing a compile that succeeded.
-         logger.debug("compile.served_sql.fell_back_to_live", {
-            modelPath: ctx.modelName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-         return undefined;
-      }
-   });
+   const { source, served } = ctx;
+   if (!served?.getModelDef()) return undefined;
+   try {
+      return await served.routedSql(source, ctx.givens);
+   } catch (error) {
+      // A bad given is the caller's error, as in the compile's own SQL.
+      if (isRuntimeGivenError(error)) throw error;
+      // Only a preview: one the served model cannot route keeps the
+      // compile's own SQL rather than failing a compile that succeeded.
+      logger.debug("compile.served_sql.fell_back_to_live", {
+         modelPath: ctx.modelName,
+         error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+   }
 }
 
 async function compileVirtualFile(
@@ -1814,7 +1832,9 @@ async function compileVirtualFile(
          try {
             if (governed) {
                // Compiled first, so a bad given is refused as before.
-               const live = await compiledSQL(governed, { givens });
+               const live = await compiledSQL(governed, { givens }, (of) =>
+                  shownSQL(of, ctx.extractQueryTargets),
+               );
                const served = await servedSql(ctx, rerooted !== undefined);
                const refusal =
                   served === undefined && gateModel && queryMaterializer
@@ -1824,14 +1844,14 @@ async function compileVirtualFile(
                        )
                      : undefined;
                // Set only now: when the permit cannot be asked, no SQL is shown.
-               sql = refusal ? undefined : (served ?? live);
+               sql = refusal ? undefined : (served ?? { sql: live }).sql;
                if (refusal) {
                   // In a whole file the source may be the edit's alone, of
                   // which the served package has nothing to say.
                   const why =
                      scope === "append"
                         ? refusal.message
-                        : "what the query reads is refused, or has not been checked yet.";
+                        : "what the query reads is refused, is new in this text, or has not been checked yet.";
                   sqlWithheld.push({
                      severity: "warn",
                      code: COMPILE_SQL_WITHHELD_CODE,
@@ -1862,6 +1882,14 @@ async function compileVirtualFile(
                throw error;
             }
             // Otherwise there may be no runnable query: omit `sql`.
+         }
+         if (sql === undefined && sqlWithheld.length === 0) {
+            sqlWithheld.push({
+               severity: "warn",
+               code: COMPILE_SQL_WITHHELD_CODE,
+               message:
+                  "sql is withheld: the SQL that this query runs could not be made, or cannot be shown.",
+            } as LogMessage);
          }
       }
 

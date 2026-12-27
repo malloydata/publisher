@@ -34,6 +34,7 @@ import { parsePackageName } from "../../core/identity";
 import { Environment } from "../../environment/environment";
 import { unrecordedAudit } from "../../governance/access_record";
 import { runStoreBindingResolverFor } from "./run_history";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 const WAREHOUSE = {
    name: "warehouse",
@@ -230,11 +231,12 @@ describe("a source that extends or joins one declared refuse", () => {
       const out: Record<string, string> = {};
       for (const [shape, [file, query]] of Object.entries(shapes)) {
          try {
-            const served = await (await pkg())
-               .getModel(`${file}.malloy`)!
-               .runQuery(unrecordedAudit(), {
-                  query: query.includes("run:") ? query : `run: ${query}`,
-               });
+            const served = await (await heldModel(
+               await pkg(),
+               `${file}.malloy`,
+            ))!.runQuery(unrecordedAudit(), {
+               query: query.includes("run:") ? query : `run: ${query}`,
+            });
             out[shape] = served.servedFrom ?? "live";
          } catch (error) {
             if (!(error instanceof SourceRefusedError)) throw error;

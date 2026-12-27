@@ -428,10 +428,25 @@ function withNestedNative(
 export function persistStoredColumnsOf(
    def: unknown,
 ): StoredColumn[] | undefined {
+   const outputs = storedFieldsOf(def);
+   const { dialect } = (def ?? {}) as { dialect?: unknown };
+   return (
+      outputs &&
+      storedColumnsOfOutput(outputs, {
+         nested: capabilitiesOf(dialect).nestedColumns,
+         bigint: true,
+         timestamptz: true,
+      })
+   );
+}
+
+/** The fields of {@link persistStoredColumnsOf}, those with no stored spelling too. */
+export function storedFieldsOf(
+   def: unknown,
+): Record<string, unknown>[] | undefined {
    const d = def as
       | {
            fields?: unknown[];
-           dialect?: unknown;
            query?: { pipeline?: { outputStruct?: { fields?: unknown[] } }[] };
         }
       | undefined;
@@ -441,7 +456,7 @@ export function persistStoredColumnsOf(
    const output = d?.query?.pipeline?.at(-1)?.outputStruct?.fields;
    const fields = Array.isArray(output) ? output : d?.fields;
    if (!Array.isArray(fields)) return undefined;
-   const outputs = fields
+   return fields
       .filter((f) => {
          const x = f as Record<string, unknown>;
          return (
@@ -456,11 +471,6 @@ export function persistStoredColumnsOf(
          const { as: _as, ...rest } = f as Record<string, unknown>;
          return rest;
       });
-   return storedColumnsOfOutput(outputs, {
-      nested: capabilitiesOf(d?.dialect).nestedColumns,
-      bigint: true,
-      timestamptz: true,
-   });
 }
 
 /** A bound database table the bind could not read, and why. */

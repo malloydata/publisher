@@ -32,7 +32,6 @@ import {
 } from "./service/connections/connection";
 import { setupIdentity } from "./service/duckdb/duckdb_lockdown";
 import { computeSqlFingerprint } from "./service/entities/dim_index_entity_id";
-import { manifestBindKey } from "./service/environment/environment";
 import { extractTextDigest } from "./service/extracts/extract_scan";
 import { generatedTableName } from "./service/extracts/storage_rewrite";
 import { sameContractInputs } from "./service/inputs/contract";
@@ -183,18 +182,6 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
       "postgres attach secret name",
       () => pgAttachSecretName("my-db.x"),
       "pg_attach_my_db_x_fee07130a856",
-   ],
-   [
-      "manifest bind key",
-      () =>
-         manifestBindKey(
-            "gs://b/m.json",
-            "1.0.0",
-            { z: { t: "a" }, a: 1 },
-            { e: { table: "x", dataAsOf: "2026" } },
-            { d: { kind: "gcs" } },
-         ),
-      '{"entries":"d5946728747a516895ffcf5e3bc3b0f07a1834c5b6eeec87bc7594c2039ac477","manifestLocation":"gs://b/m.json","versionId":"1.0.0"}',
    ],
    [
       "attachment digest",

@@ -57,8 +57,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_count_semantics",
-            "detail": "`lines` joins `lines_in` with arguments (`s`), and the rollup of `lines_in` was built over it as declared, at its default arguments, so its rows are not the rows the join reads; the join answers live. Remove the arguments to read the join from its rollup",
             "grain": [
               "order_id"
             ],
@@ -66,7 +64,7 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "through_join",
-            "reason": "COUNT_SEMANTICS",
+            "reason": "MISSING_FIELD",
             "sourceName": "lines_in",
             "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
             "viewCount": 0
@@ -135,8 +133,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_count_semantics",
-            "detail": "the query source's primary key `id` was not checked unique and never NULL when the rollup of `lines` was built, so a row of it could be read once per row that shares it",
             "grain": [
               "order_id"
             ],
@@ -144,7 +140,7 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "through_join",
-            "reason": "COUNT_SEMANTICS",
+            "reason": "MISSING_FIELD",
             "sourceName": "lines_in",
             "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
             "viewCount": 0
@@ -207,8 +203,8 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
-            "detail": "the query's source invokes `lines_in` with arguments (`s`), and its rollup was built over `lines_in` as declared, at its default arguments, so its rows are not the rows the query reads; the query answers live. Query the source without the arguments to read its rollup",
+            "declineCode": "rollup_missing_field",
+            "detail": "a rollup answers the queries on the source that declares it, not those on a source that extends it",
             "grain": [
               "order_id"
             ],
@@ -216,7 +212,7 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "extension",
-            "reason": "GRAIN_TOO_COARSE",
+            "reason": "MISSING_FIELD",
             "sourceName": "lines_in",
             "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
             "viewCount": 0
@@ -292,8 +288,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_count_semantics",
-            "detail": "`lines` compares `lines.order_id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and a row of its rollup, grouped in its key's own type, can meet source rows the join does not; the join answers live. Join on fields of exactly one type, such as a dimension that casts one side to the other's type, to read the join from its rollup",
             "grain": [
               "order_id"
             ],
@@ -301,7 +295,7 @@
             "origin": "rollup",
             "outcome": "skipped",
             "queryKind": "through_join",
-            "reason": "COUNT_SEMANTICS",
+            "reason": "MISSING_FIELD",
             "sourceName": "lines",
             "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc",
             "viewCount": 0

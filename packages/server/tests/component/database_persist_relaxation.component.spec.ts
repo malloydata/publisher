@@ -39,6 +39,7 @@ import { Environment } from "../../src/service/environment/environment";
 import type { Package } from "../../src/service/package/package";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { parsePackageName } from "../../src/service/core/identity";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 let rootDir: string;
 let envPath: string;
@@ -104,7 +105,7 @@ async function run(
    query: string,
    givens: Record<string, unknown> = {},
 ) {
-   const model = pkg.getModel("model.malloy");
+   const model = await heldModel(pkg, "model.malloy");
    if (!model) throw new Error("model.malloy did not load");
    const { compactResult } = await model.runQuery(unrecordedAudit(), {
       query,
@@ -149,13 +150,11 @@ async function buildAndBindDatabase(
    // As every server bind commits: the served copy compiled over the new
    // table, and what read admission looks up (each source's string
    // capability) read with it.
-   await pkg.materialization().bindCompiled({
-      database: {
-         [source.sourceEntityId]: {
-            tableName: physicalTableName,
-            connectionName: "duckdb",
-            contract: contractFor(),
-         },
+   await bindTables(pkg, {
+      [source.sourceEntityId]: {
+         tableName: physicalTableName,
+         connectionName: "duckdb",
+         contract: contractFor(),
       },
    });
 }

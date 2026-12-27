@@ -3,13 +3,11 @@
 
 /**
  * A manifest bind that loads a copy in place of the one served
- * (docs/inputs.md, §2): the swap reports the new copy served once; a delete
- * that overtakes the load keeps the copy out of the cache; a memory unload
- * that overtakes it does not stop it serving; a bind that adopts a
- * location never binds a copy a memory unload released; and a bind whose
- * load runs out of time answers 504 with the copy before it serving.
+ * (docs/inputs.md, §2): the swap reports the new copy served once, and a
+ * bind whose load runs out of time answers 504 with the copy before it
+ * serving.
  */
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
@@ -28,6 +26,7 @@ import {
 import { packageLoadSignal } from "../sessions/package_load_deadline";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
@@ -37,10 +36,6 @@ const V = "1.0.0";
 interface Loaded {
    id: number;
    manifest: string | null;
-   /** The contract location it compiled against. */
-   location: string | undefined;
-   /** Its contract's inputs, as a token. */
-   contract: string;
    released: boolean;
 }
 
@@ -48,10 +43,7 @@ let root: string;
 let db: DuckDBConnection;
 let repo: ResourceRepository;
 let store: VersionStore;
-/** The location the host recorded; the next load compiles against it. */
-let recorded: string | undefined;
-/** The contract (inputs token) each location holds. */
-let contractAt: Map<string, string>;
+let envPath: string;
 let loads: number;
 /** Every copy loaded, in order. */
 let copies: Loaded[];
@@ -59,8 +51,6 @@ let servedReports: Loaded[];
 /** Resolves on the next served report. */
 let nextServed: Promise<void>;
 let onServed: () => void;
-/** The next load fails, after `duringNextLoad` has run. */
-let failNextLoad: boolean;
 function armServed(): void {
    nextServed = new Promise((resolve) => {
       onServed = resolve;
@@ -68,63 +58,30 @@ function armServed(): void {
 }
 /** Runs inside the next load, before it returns. */
 let duringNextLoad: (() => Promise<void>) | undefined;
-/** The next manifest bind throws this. */
-let failNextBind: Error | undefined;
-/** Every copy the service said will never serve. */
-let discarded: Loaded[];
 /** What the host says a refused load stored and keeps. */
 let retainedOnRefusal: string | undefined;
 
 function host(): VersionHost<Loaded> {
    return {
-      loadVersion: async (_packageName, _versionPath, version) => {
-         const copy: Loaded = {
-            id: ++loads,
-            manifest: version.manifestPath,
-            location: recorded,
-            contract:
-               (recorded && contractAt.get(recorded)) ?? "captured-inputs",
-            released: false,
-         };
-         copies.push(copy);
-         const during = duringNextLoad;
-         duringNextLoad = undefined;
-         const fail = failNextLoad;
-         failNextLoad = false;
-         await during?.();
-         if (fail) throw new Error("the load failed");
-         return copy;
-      },
+      ...preparedByLoad<Loaded>(
+         () => envPath,
+         async (_packageName, _versionPath, version) => {
+            const copy: Loaded = {
+               id: ++loads,
+               manifest: version.manifestPath,
+               released: false,
+            };
+            copies.push(copy);
+            const during = duringNextLoad;
+            duringNextLoad = undefined;
+            await during?.();
+            return copy;
+         },
+      ),
       releaseVersion: (_packageName, _versionId, loaded) => {
          loaded.released = true;
       },
       retainedOnRefusal: () => retainedOnRefusal,
-      discardUnservedCopy: (_packageName, _versionId, loaded) => {
-         discarded.push(loaded);
-      },
-      bindVersionManifest: async (loaded, manifestPath) => {
-         if (loaded.released) throw new Error("bound a released copy");
-         const fail = failNextBind;
-         failNextBind = undefined;
-         if (fail) throw fail;
-         loaded.manifest = manifestPath;
-      },
-      boundManifestOf: (loaded) => loaded.manifest,
-      loadedContractLocationOf: (loaded) => loaded.location,
-      recordContractLocation: async (_packageName, _version, location) => {
-         const before = recorded;
-         recorded = location;
-         return {
-            restore: async () => {
-               recorded = before;
-            },
-            sameContract: (loaded) =>
-               loaded.contract === contractAt.get(location),
-         };
-      },
-      adoptContractLocation: (loaded, location) => {
-         loaded.location = location;
-      },
       onVersionLoaded: (_packageName, loaded) => {
          servedReports.push(loaded);
          onServed();
@@ -170,24 +127,15 @@ async function settled(): Promise<void> {
 }
 
 beforeEach(async () => {
-   let envPath: string;
    ({ root, envPath, db, repo } = await openTempStorage("bind-in-place-", {
       id: ENV_ID,
       name: "env",
    }));
    store = new VersionStore(envPath);
-   recorded = undefined;
-   contractAt = new Map([
-      ["gs://host/same.json", "captured-inputs"],
-      ["gs://host/other.json", "other-inputs"],
-   ]);
    loads = 0;
    copies = [];
    servedReports = [];
    duringNextLoad = undefined;
-   failNextLoad = false;
-   failNextBind = undefined;
-   discarded = [];
    retainedOnRefusal = undefined;
    armServed();
 });
@@ -203,7 +151,9 @@ describe("a bind that loads a copy in place of the one served", () => {
       await nextServed;
       servedReports = [];
       armServed();
-      const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");
+      const bound = await svc.setManifest(PKG, V, null, {
+         location: "gs://host/other.json",
+      });
       await nextServed;
       // A second report, if one came, would have arrived by now.
       await settled();
@@ -211,85 +161,9 @@ describe("a bind that loads a copy in place of the one served", () => {
       expect(first.released).toBe(true);
       expect(servedReports).toEqual([bound]);
    });
-
-   it("keeps a copy a package delete overtook out of the cache", async () => {
-      const { svc, first } = await published();
-      duringNextLoad = async () => {
-         // What a package DELETE does, without the version's lock.
-         svc.forgetPackage(PKG);
-         await repo.deleteVersion(ENV_ID, PKG, V);
-      };
-      await expect(
-         svc.setManifest(PKG, V, null, "gs://host/other.json"),
-      ).rejects.toThrow(/not found|does not exist|no version/i);
-      expect(first.released).toBe(true);
-      expect(svc.cache.peek(PKG, V)).toBeUndefined();
-      // The copy the bind loaded was released, not left open.
-      expect(copies).toHaveLength(2);
-      expect(copies[1].released).toBe(true);
-   });
-
-   it("serves the copy when a memory unload overtook its load", async () => {
-      const { svc, first } = await published();
-      duringNextLoad = async () => {
-         svc.cache.evict(PKG, V);
-      };
-      const bound = await svc.setManifest(PKG, V, null, "gs://host/other.json");
-      expect(first.released).toBe(true);
-      expect(svc.cache.peek(PKG, V)).toBe(bound);
-      expect(bound.released).toBe(false);
-   });
-   it("drops a copy a read loaded against the proposed contract when the bind's own load fails", async () => {
-      const { svc } = await published();
-      duringNextLoad = async () => {
-         // A memory unload, then a read that loads the version against the
-         // location this bind recorded.
-         svc.cache.evict(PKG, V);
-         const read = await svc.cache.get(PKG, V);
-         expect(read.location).toBe("gs://host/other.json");
-      };
-      failNextLoad = true;
-      await expect(
-         svc.setManifest(PKG, V, null, "gs://host/other.json"),
-      ).rejects.toThrow(/the load failed/);
-      expect(recorded).toBeUndefined();
-      const now = svc.cache.peek(PKG, V);
-      expect(now === undefined || now.location === undefined).toBe(true);
-   });
 });
 
-describe("a bind that adopts the location", () => {
-   it("never binds a copy a memory unload released, binding the copy cached now", async () => {
-      const { svc, first } = await published();
-      const write = repo.setVersionManifestPath.bind(repo);
-      const unload = spyOn(repo, "setVersionManifestPath").mockImplementation(
-         async (...args) => {
-            const row = await write(...args);
-            // A memory unload, then a read that loads the version again.
-            svc.cache.evict(PKG, V);
-            await svc.cache.get(PKG, V);
-            return row;
-         },
-      );
-      try {
-         const bound = await svc.setManifest(
-            PKG,
-            V,
-            "gs://m/1.json",
-            "gs://host/same.json",
-         );
-         expect(first.released).toBe(true);
-         expect(bound).not.toBe(first);
-         expect(svc.cache.peek(PKG, V)).toBe(bound);
-         expect(bound.manifest).toBe("gs://m/1.json");
-         expect(bound.location).toBe("gs://host/same.json");
-      } finally {
-         unload.mockRestore();
-      }
-   });
-});
-
-describe("a bind or a re-check whose load runs out of time", () => {
+describe("a bind whose load runs out of time", () => {
    /** A load that takes `ms`, stopping early when its package load is cancelled. */
    const slowLoad = (ms: number) => async () => {
       const signal = packageLoadSignal();
@@ -320,12 +194,10 @@ describe("a bind or a re-check whose load runs out of time", () => {
          code: 504,
          reason: "PACKAGE_LOAD_TIMEOUT",
       });
-      // The copy loaded before serves on, and the version's row and contract
-      // location are what they were.
+      // The copy loaded before serves on, and the version's row is what it was.
       expect(svc.cache.peek(PKG, V)).toBe(first);
       expect(first.released).toBe(false);
       expect(first.manifest).toBeNull();
-      expect(recorded).toBeUndefined();
       expect((await svc.getVersion(PKG, V)).manifestPath).toBeNull();
    }
 
@@ -335,7 +207,9 @@ describe("a bind or a re-check whose load runs out of time", () => {
       await expectTimedOutBind(
          svc,
          first,
-         svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
+         svc.setManifest(PKG, V, "gs://m/1.json", {
+            location: "gs://host/other.json",
+         }),
       );
       expect(copies).toHaveLength(2);
    });
@@ -364,58 +238,28 @@ describe("a bind or a re-check whose load runs out of time", () => {
       await expectTimedOutBind(
          svc,
          first,
-         svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
+         svc.setManifest(PKG, V, "gs://m/1.json", {
+            location: "gs://host/other.json",
+         }),
       );
       expect(copies).toHaveLength(2);
       expect(copies[1].released).toBe(true);
-      // No longer the version's pending copy: a binding record pushed next
-      // is checked against the copy served.
-      expect(discarded).toContain(copies[1]);
    });
 
-   it("a re-check's load beside the copy served: stopped at its deadline, the copy served serves on", async () => {
+   it("answers 504 when the bind of the manifest ran out of time", async () => {
       const { svc, first } = await published();
-      duringNextLoad = slowLoad(2_000);
-      const failure = await svc
-         .reloadBeside(PKG, V, () => {
-            throw new Error("retired the copy served");
-         })
-         .catch((error: unknown) => error);
-      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
-      expect(svc.cache.peek(PKG, V)).toBe(first);
-      expect(first.released).toBe(false);
-      expect(copies).toHaveLength(2);
-   });
-
-   it("a re-check's load beside the copy served: a copy returned past its deadline is released", async () => {
-      const { svc, first } = await published();
-      // A load that does not stop when cancelled, returning late.
-      duringNextLoad = () => new Promise((r) => setTimeout(r, 300));
-      const failure = await svc
-         .reloadBeside(PKG, V, () => {
-            throw new Error("retired the copy served");
-         })
-         .catch((error: unknown) => error);
-      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
-      expect(svc.cache.peek(PKG, V)).toBe(first);
-      expect(first.released).toBe(false);
-      expect(copies).toHaveLength(2);
-      expect(copies[1].released).toBe(true);
-      expect(discarded).toContain(copies[1]);
-   });
-
-   it("answers 504 when the manifest's recompile of the copy served ran out of time", async () => {
-      const { svc, first } = await published();
-      failNextBind = new ManifestBindFailedError(
-         "gs://m/1.json",
-         new PackageLoadTimeoutError(
-            PKG,
-            "compiling",
-            "packageLoad.timeoutMs",
-            100,
-         ),
-         false,
-      );
+      duringNextLoad = async () => {
+         throw new ManifestBindFailedError(
+            "gs://m/1.json",
+            new PackageLoadTimeoutError(
+               PKG,
+               "compiling",
+               "packageLoad.timeoutMs",
+               100,
+            ),
+            false,
+         );
+      };
       await expectTimedOutBind(
          svc,
          first,

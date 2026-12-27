@@ -7,6 +7,7 @@
  * tests/component/unwatched_columns.component.spec.ts.
  */
 
+import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -46,9 +47,9 @@ async function compile(text: string): Promise<ModelDef> {
 
 /** The watched columns of `t` and `u` over `texts`, each a model of its own. */
 async function watched(...texts: string[]) {
-   const found = await watchedColumns(
+   const found = watchedColumns(
       [T, U],
-      await Promise.all(texts.map((text) => compile(text))),
+      await modelColumns(await Promise.all(texts.map((text) => compile(text)))),
    );
    const of = (table: { path: string }) => [
       ...found.get(inputKey("wh", table.path))!,
@@ -150,9 +151,9 @@ describe("the columns a change may not touch", () => {
             path: "right_t",
             columns: ["k", "gone"],
          };
-         const found = await watchedColumns(
+         const found = watchedColumns(
             [u],
-            [(await model.getModel())._modelDef],
+            await modelColumns([(await model.getModel())._modelDef]),
          );
          expect([...found.get(inputKey("wh", "right_t"))!]).toEqual(["k"]);
 
@@ -167,6 +168,51 @@ describe("the columns a change may not touch", () => {
       } finally {
          await db.close();
       }
+   });
+
+   it("has every column of a table that a query joins to a source it names, which has the expression", async () => {
+      const raw = `##! experimental.sql_functions
+         source: r is wh.table('t') extend { dimension: d is sql_number("1") }
+         ${OTHER}
+         query: q is r -> {
+            extend: { join_one: o on o.a = a }
+            group_by: o.a
+         }`;
+      expect((await compile(raw)).contents.q).toMatchObject({ structRef: "r" });
+      expect((await watched(raw)).u).toEqual(["a", "b"]);
+   });
+
+   it("has every column where an expression is nested too deep to search for raw SQL", async () => {
+      const sum = (terms: number) =>
+         `source: s is wh.table('t') extend {
+            except: c
+            dimension: d is ${Array(terms).fill("a").join(" + ")}
+         }`;
+      expect((await watched(sum(10), OTHER)).t).toEqual(["a", "b"]);
+      expect((await watched(sum(200), OTHER)).t).toEqual(["a", "b", "c"]);
+   });
+
+   it("reads a source as often for 400 queries over it as for one", async () => {
+      const readsWith = async (queries: number) => {
+         const text = `##! experimental.sql_functions
+            source: r is wh.table('t') extend {
+               accept: a
+               dimension: d is sql_number("1")
+            }
+            ${Array.from({ length: queries }, (_, i) => `query: q${i} is r -> { group_by: d${i} is a + ${i} }`).join("\n")}`;
+         const model = await compile(text);
+         let reads = 0;
+         model.contents.r = new Proxy(model.contents.r, {
+            ownKeys(target) {
+               reads++;
+               return Reflect.ownKeys(target);
+            },
+         });
+         const found = watchedColumns([T], await modelColumns([model]));
+         expect([...found.get(inputKey("wh", "t"))!]).toEqual(T.columns);
+         return reads;
+      };
+      expect(await readsWith(400)).toBe(await readsWith(1));
    });
 
    it("has every column of a table no model holds", async () => {

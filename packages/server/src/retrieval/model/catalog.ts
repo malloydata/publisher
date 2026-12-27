@@ -55,6 +55,7 @@ import {
    isUnconditionalDenyAuthorize,
 } from "../../service/governance/access_gates";
 import { sha256Hex } from "../../service/address/digest";
+import { withModelsAlone } from "../../service/package/load_package";
 
 type NodeKind = Entity["kind"];
 
@@ -1277,33 +1278,52 @@ export function buildCatalog(input: CatalogInput): Catalog {
    };
 }
 
+/** What the catalog reads of a model: a spec's stand-in has only what it needs. */
+interface ReadModel {
+   getModelDef?: () => ModelDef | undefined;
+   getSourceInfos?: () => unknown[] | undefined;
+   getSources?: (includeHidden?: boolean) =>
+      | Array<{
+           name?: string;
+           authorize?: string[];
+           accessFilter?: string[];
+        }>
+      | undefined;
+}
+
 /**
- * The catalog input for a served package: the entity index's entities and
- * topology plus each model's compiled IR and SourceInfo. Read defensively,
- * because a spec's package stand-in implements only the accessors it needs.
+ * What `run` makes of the catalog input for a served package: the entity
+ * index's entities and topology plus each model's compiled IR and SourceInfo.
+ * The models are read only inside `run`; the entities may be of an earlier load
+ * of the same text.
  */
-export async function catalogInputOf(
+export async function withCatalogInput<R>(
    pkgIndex: PackageIndex,
-): Promise<CatalogInput> {
-   const pkg = pkgIndex.pkg as unknown as {
-      listModels: () => Promise<Array<{ path?: string }>>;
-      getPackagePath?: () => string;
-      getModel: (path: string) =>
-         | {
-              getModelDef?: () => ModelDef | undefined;
-              getSourceInfos?: () => unknown[] | undefined;
-              getSources?: (includeHidden?: boolean) =>
-                 | Array<{
-                      name?: string;
-                      authorize?: string[];
-                      accessFilter?: string[];
-                   }>
-                 | undefined;
-           }
-         | undefined;
-   };
-   const packagePath = pkg.getPackagePath?.();
-   const listed = await pkg.listModels();
+   run: (input: CatalogInput) => R,
+): Promise<R> {
+   const { pkg } = pkgIndex;
+   const paths = (await pkg.listModels())
+      .flatMap((m) => (m.path ? [m.path] : []))
+      .sort(comparePaths);
+   return withModelsAlone(pkg, paths, (models) =>
+      run(
+         catalogInputOf(
+            pkgIndex,
+            paths.flatMap((modelPath, i) => {
+               const model: ReadModel | undefined = models[i];
+               return model ? [{ modelPath, model }] : [];
+            }),
+            pkg.getPackagePath?.(),
+         ),
+      ),
+   );
+}
+
+function catalogInputOf(
+   pkgIndex: PackageIndex,
+   read: readonly { modelPath: string; model: ReadModel }[],
+   packagePath: string | undefined,
+): CatalogInput {
    const models: CatalogModel[] = [];
    // Every deny-all source, exported or not. `pkgIndex.droppedSources` lists
    // only the exported ones, because discovery reads it; a source the file
@@ -1312,20 +1332,15 @@ export async function catalogInputOf(
    // declares its own gate is judged by that gate, one that declares none by
    // its base's.
    const denyAllSources = new Set<string>();
-   for (const m of [...listed].sort((a, b) =>
-      comparePaths(a.path ?? "", b.path ?? ""),
-   )) {
-      if (!m.path) continue;
-      const model = pkg.getModel(m.path);
-      if (!model) continue;
+   for (const { modelPath, model } of read) {
       models.push({
-         modelPath: m.path,
+         modelPath,
          modelDef: model.getModelDef?.(),
          sourceInfos: model.getSourceInfos?.() ?? [],
       });
       for (const source of model.getSources?.(true) ?? []) {
          if (source.name && isUnconditionalDenyAuthorize(source)) {
-            denyAllSources.add(sourceContextKey(m.path, source.name));
+            denyAllSources.add(sourceContextKey(modelPath, source.name));
          }
       }
    }
