@@ -3233,6 +3233,16 @@ export class Package implements LoadGatedPackage {
       return this.inputVerdicts;
    }
 
+   /** See {@link MaterializationPackage.readsConnection}. */
+   public async readsConnection(name: string): Promise<boolean> {
+      const contract = this.getInputContract();
+      if (contract?.inputs.some((input) => input.connectionName === name)) {
+         return true;
+      }
+      const binder = extractBinderOf(this.malloyConfig);
+      return (await binder?.bindsConnection(name).catch(() => false)) ?? false;
+   }
+
    /** The connections that the version's inputs are on. */
    public readConnections(): string[] {
       return this.permits?.connectionNames() ?? [];
