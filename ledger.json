@@ -351,7 +351,10 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "#3241 and #3317 are closed with a link to the release",
+        "open: the rollout checks downstream"
+      ]
     },
     {
       "id": "sync-release-branch",
@@ -366,7 +369,9 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "waits for work that has to be in release/0.31 first; one sync then brings 0.30.1 and 0.30.2, and the ledger of 0.30.2 has the same step"
+      ]
     }
   ],
   "routedOut": [],
