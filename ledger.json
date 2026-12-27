@@ -63,12 +63,16 @@
       ],
       "inputs": {},
       "doneCheck": "Linux CI, macOS, Windows, the security scans and the release gates pass on the branch's tip",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
+      "outputs": {
+        "head": "243163d6a13e91ea5cef648187899fe0515f3e04"
+      },
       "evidence": [
-        "Cross Platform run 52108870571 was cancelled on purpose on 2026-12-27; it is no failure of 0.30.2. The push that cut the branch started it, on cc769f0c06, the commit 0.30.1 was released from, which passed every gate. It held back run 52111635093, the full run on 243163d6a1"
+        "Cross Platform run 52108870571 was cancelled on purpose on 2026-12-27; it is no failure of 0.30.2. The push that cut the branch started it, on cc769f0c06, the commit 0.30.1 was released from, which passed every gate. It held back run 52111635093, the full run on 243163d6a1",
+        "full Windows and macOS run 52111635093 passed on 243163d6a1 on attempt 4: one Mac job had reached its time limit and one had failed on a fault of the test itself (repaired by #3322 on release/0.31), then two attempts found no machine",
+        "release gates 52111668733 passed on attempt 3; Linux build 52111635042, connection tests 52111635043 (one rerun, image download refused), security and image scans passed"
       ]
     },
     {
@@ -78,11 +82,17 @@
       ],
       "inputs": {},
       "doneCheck": "landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3334,
+        "head": "243163d6a13e91ea5cef648187899fe0515f3e04",
+        "mergeCommit": "244ab5cb51b291153914e9d2aa8078b056a19b50"
+      },
+      "evidence": [
+        "maintainer review comment on #3334 at 243163d6a1; landed by merge-when-green.mjs as a merge commit"
+      ]
     },
     {
       "id": "gates-on-main",
