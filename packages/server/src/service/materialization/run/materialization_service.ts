@@ -14,6 +14,7 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import { MalloyError } from "@malloydata/malloy";
 import { FENCE_KEY, runFence, withRunFence } from "../domain/fence";
 import {
    extractTargetOf,
@@ -38,12 +39,14 @@ import {
    BadRequestError,
    BuildInstructionsInvalidError,
    BuildPlanUnavailableError,
+   ConnectionFailedError,
    ConnectionNotFoundError,
    databaseAccessFailure,
    InvalidArgumentError,
    InvalidStateTransitionError,
    MaterializationConflictError,
    MaterializationNotFoundError,
+   ModelCompilationError,
    PackageVersionError,
    UnconfiguredConnectionError,
    FenceStaleError,
@@ -742,6 +745,47 @@ export function rebuiltAddresses(
  * database that ignores the abort runs to its end first.
  */
 const PACKAGE_RUNS_SETTLE_MS = 30_000;
+
+/**
+ * `error`, of a plan of `pkg` that did not compile, as the run fails with it: a
+ * failure to retry where a connection the package reads cannot reach its
+ * database now. The compile's error does not say that a lookup failed, and reads
+ * as a mistake in the model, so it is replaced; a real mistake is told by the
+ * next run. Any other error, and a stopped run's, is returned at once.
+ */
+export async function planFailureOf(
+   error: unknown,
+   pkg: Pick<
+      MaterializationPackage,
+      "getPackageName" | "getMalloyConnection" | "readsConnection"
+   >,
+   configured: Iterable<string> = [],
+   signal?: AbortSignal,
+): Promise<unknown> {
+   if (
+      !(error instanceof MalloyError || error instanceof ModelCompilationError)
+   ) {
+      return error;
+   }
+   for (const name of configured) {
+      if (signal?.aborted) return error;
+      if (!(await pkg.readsConnection?.(name))) continue;
+      const failure = await pkg.getMalloyConnection(name).then(
+         () => undefined,
+         (failed: unknown) => databaseAccessFailure(failed),
+      );
+      if (!(failure instanceof ConnectionFailedError)) continue;
+      logger.warn("A run's plan did not compile while a connection is away", {
+         packageName: pkg.getPackageName(),
+         connection: name,
+         code: errorCodeOf(error),
+      });
+      return new ConnectionFailedError(
+         `connection '${name}' could not reach its database, so nothing was built. Build again once the database answers`,
+      );
+   }
+   return error;
+}
 
 /**
  * Orchestrates single-call materialization builds: the facade the controller,
@@ -2163,7 +2207,14 @@ export class MaterializationService {
       const compilePlan = () =>
          withCompileReason("build_plan", () =>
             compileRunPlan(pkg, signal, packageName),
-         );
+         ).catch(async (error: unknown) => {
+            throw await planFailureOf(
+               error,
+               pkg,
+               connectionsAtStart?.names,
+               signal,
+            );
+         });
       const { runPlan: compiled, packagePlan } =
          versionId !== undefined
             ? await compilePlan()

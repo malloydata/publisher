@@ -5,7 +5,6 @@ import {
    DEFAULT_MAX_CONCURRENT_QUERIES,
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
-   DEFAULT_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
@@ -116,7 +115,7 @@ export const query = [
       default: 0,
       description:
          "Process RSS ceiling for the memory governor, in bytes; 0 turns the governor off.",
-      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. While it refuses, it also gives memory back: when it activates and at most every 30 s after, it stops the package-load workers that have no job (the next load starts one again), flushes DuckDB's allocator (on Linux, memory every instance freed goes back to the system; on macOS and Windows DuckDB uses the system allocator and the flush does nothing) and lowers then restores the `memory_limit` of up to eight DuckDB instances a pass with no statement in flight, whose configuration is not locked and that carry no DuckLake or MotherDuck catalog, resuming after the last one on the next pass. Each release is logged, and each but the stopped workers is counted in `publisher_memory_releases_total{action}`. When set, it is also the memory ceiling `duckdb.memoryLimit` is derived from. Unset or `0` disables.",
+      notes: "Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION \u00d7 PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION \u00d7`. While it refuses, it also gives memory back: when it activates and at most every 30 s after, it drops from memory the compiled models that nothing uses (the next query reads its model from disk), stops the package-load workers that have no job (the next load starts one again), flushes DuckDB's allocator (on Linux, memory every instance freed goes back to the system; on macOS and Windows DuckDB uses the system allocator and the flush does nothing) and lowers then restores the `memory_limit` of up to eight DuckDB instances a pass with no statement in flight, whose configuration is not locked and that carry no DuckLake or MotherDuck catalog, resuming after the last one on the next pass. Each release is logged, and each but the stopped workers is counted in `publisher_memory_releases_total{action}`. When set, it is also the memory ceiling `duckdb.memoryLimit` is derived from. Unset or `0` disables.",
       defaultText: "`0` (the governor is off)",
       aliases: { env: ["PUBLISHER_MAX_MEMORY_BYTES"] },
    }),
@@ -220,9 +219,9 @@ export const query = [
    setting({
       key: "packageLoad.modelCacheMaxBytes",
       type: integer({ min: 0 }),
-      default: DEFAULT_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES,
-      description: "Memory for compiled models, in bytes.",
-      notes: 'How much memory the server keeps compiled models in, estimated from the size of their files on disk. Over it, the model used longest ago leaves memory, and the next query that needs it reads it from disk again, with no compile. A model that a query is using never leaves, so memory passes this while the models in use do not fit. Package versions with the same files share one model. What the server works out about a model and keeps beside it, such as the texts of its files, is not counted. `0` keeps nothing between queries. Compare `publisher_model_cache_bytes` with `publisher_model_cache_max_bytes`, and look at `publisher_model_cache_reads_total{from="disk"}`, to see whether it fits.',
-      defaultText: "`536870912` (512 MiB)",
+      description:
+         "Memory for compiled models, in bytes; unset, a quarter of the server's memory, at most 1 GiB.",
+      notes: 'How much memory the server keeps compiled models in, estimated from the size of their files on disk. **Unset derives it:** a quarter of the memory ceiling that `duckdb.memoryLimit` is derived from, and at most 1 GiB, so 512 MiB with 2 GiB of memory and 1 GiB from 4 GiB on. Over it, the model used longest ago leaves memory, and the next query that needs it reads it from disk again, with no compile. A model that a query is using never leaves, so memory passes this while the models in use do not fit. Package versions with the same files share one model. What the server works out about a model and keeps beside it, such as the texts of its files, is not counted. `0` keeps nothing between queries. Compare `publisher_model_cache_bytes` with `publisher_model_cache_max_bytes`, and look at `publisher_model_cache_reads_total{from="disk"}`, to see whether it fits.',
+      defaultText: "derived: a quarter of the memory ceiling, at most 1 GiB",
    }),
 ];

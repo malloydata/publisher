@@ -84,8 +84,8 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
   loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
-  drops. While it holds, the governor gives memory back (it flushes DuckDB's allocator and squeezes
-  idle unlocked DuckDB instances), so it can clear on its own. Only reported when the memory governor is enabled (see
+  drops. While it holds, the governor gives memory back (it drops from memory the compiled models that nothing
+  uses, flushes DuckDB's allocator and squeezes idle unlocked DuckDB instances), so it can clear on its own. Only reported when the memory governor is enabled (see
   [configuration.md](configuration.md#operational-tuning-oom-guards)). A governor that cannot get
   out of it on its own fails readiness, then exits: see
   [a memory governor stuck on native memory](#a-memory-governor-stuck-on-native-memory).
@@ -97,8 +97,8 @@ The memory governor, on whenever `memory.maxBytes` is set (`PUBLISHER_MEMORY_MAX
 crosses its high-water mark, and admits them again below the low-water mark (with
 `memory.backpressureEnabled` off it only samples and reports, refuses nothing, and is never stuck).
 Refusing work releases
-nothing. When the memory above the mark is the JS heap, the collector reclaims it once nothing new
-arrives. When it is native memory, DuckDB's buffers and the pages its allocator keeps, nothing
+nothing. When the memory above the mark is the JS heap, the governor drops the compiled models that
+nothing uses, and the collector reclaims them with the rest once nothing new arrives. When it is native memory, DuckDB's buffers and the pages its allocator keeps, nothing
 running means nothing frees it, and the pod would answer `503` for good.
 
 The governor counts itself stuck when all of these hold for `memory.stuckReadinessAfterMs`

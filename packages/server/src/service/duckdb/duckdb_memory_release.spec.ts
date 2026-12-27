@@ -11,6 +11,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { logger } from "../../logger";
 import { instanceIdOf, installDuckDBHardClose } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import {
@@ -180,6 +181,8 @@ describe("a pass's bounded squeeze", () => {
          target({ id: 1000 + i }),
       );
       const outcome = await releaseDuckDBMemory({
+         dropIdleModels: () => ({ values: 0, bytes: 0 }),
+         collectGarbage: () => {},
          stopIdleLoadWorkers: async () => 0,
          flush: async () => {},
          squeezeTargets: () => targets,
@@ -192,6 +195,8 @@ describe("releaseDuckDBMemory", () => {
    function deps(overrides: Partial<MemoryReleaseDeps> = {}) {
       let flushes = 0;
       const d: MemoryReleaseDeps = {
+         dropIdleModels: () => ({ values: 0, bytes: 0 }),
+         collectGarbage: () => {},
          stopIdleLoadWorkers: async () => 0,
          flush: async () => {
             flushes++;
@@ -223,6 +228,50 @@ describe("releaseDuckDBMemory", () => {
       const outcome = await releaseDuckDBMemory(h.d);
       expect(steps).toEqual(["workers stopped", "flushed"]);
       expect(outcome.stoppedLoadWorkers).toBe(3);
+   });
+
+   it("drops the idle compiled models and collects them before anything else, on every pass", async () => {
+      const steps: string[] = [];
+      const h = deps({
+         dropIdleModels: () => {
+            steps.push("models dropped");
+            return { values: 2, bytes: 700 };
+         },
+         collectGarbage: () => void steps.push("collected"),
+         stopIdleLoadWorkers: async () => {
+            steps.push("workers stopped");
+            return 0;
+         },
+      });
+      const outcome = await releaseDuckDBMemory(h.d);
+      await releaseDuckDBMemory(h.d);
+      expect(outcome.droppedModels).toEqual({ values: 2, bytes: 700 });
+      expect(steps).toEqual([
+         "models dropped",
+         "collected",
+         "workers stopped",
+         "models dropped",
+         "collected",
+         "workers stopped",
+      ]);
+   });
+
+   it("logs how long the collection stopped the thread", async () => {
+      let clock = 0;
+      const now = spyOn(performance, "now").mockImplementation(() => clock);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         await releaseDuckDBMemory(
+            deps({ collectGarbage: () => void (clock += 42) }).d,
+         );
+         expect(info).toHaveBeenCalledWith(
+            "Released memory under pressure",
+            expect.objectContaining({ collectionMs: 42 }),
+         );
+      } finally {
+         info.mockRestore();
+         now.mockRestore();
+      }
    });
 
    it("goes on past load workers it could not stop", async () => {

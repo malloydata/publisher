@@ -347,7 +347,7 @@ read from disk at its next use: nothing compiles, and the answers are the same. 
 machine with four cores, a use that reads every file of a version from disk takes about 15, 87 and 424 ms (small, medium,
 large). In a test with six large versions used in turn, the cache held 377 MiB at a limit of 377 MiB. The limit is for the
 cache, not for the whole process, which peaked at 1.4 GiB there. If many reads come from disk under a steady load, raise the
-limit. The default is not settled; the load test decides it.
+limit. Unset, it is a quarter of the server's memory, at most 1 GiB.
 
 Equal files are one entry, for all versions that use them. Each entry holds its own copy of what it imports.
 

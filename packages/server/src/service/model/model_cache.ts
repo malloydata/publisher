@@ -11,15 +11,15 @@
  * the cache is over its limit while those in use do not fit.
  *
  * Nothing here runs on a timer: what may leave does so when a read or a use
- * ends.
+ * ends, or when the server is short of memory ({@link ModelCache.dropIdle}).
  */
 
+import { getModelCacheMaxBytes } from "../../config";
 import { logger } from "../../logger";
 import {
    observeModelCache,
    recordModelCacheRead,
 } from "../../model_cache_metrics";
-import { settings } from "../../settings";
 
 /** Something the cache keeps: its key, and how to read it when it is not there. */
 export interface Kept<T> {
@@ -107,6 +107,21 @@ export class ModelCache {
       };
    }
 
+   /**
+    * Drops every value that nothing uses, though they fit, and answers how many
+    * and the bytes they took. The next use of one reads it again.
+    */
+   dropIdle(): { values: number; bytes: number } {
+      const before = this.size;
+      for (const [key, entry] of this.entries) {
+         if (entry.uses === 0) this.drop(key, entry);
+      }
+      return {
+         values: before.values - this.entries.size,
+         bytes: before.bytes - this.bytes,
+      };
+   }
+
    private enter<T>({ key, read }: Kept<T>): Entry {
       let entry = this.entries.get(key);
       recordModelCacheRead(entry ? "memory" : "disk");
@@ -161,11 +176,15 @@ export class ModelCache {
       for (const [key, entry] of this.entries) {
          if (this.bytes <= this.options.maxBytes) return;
          if (entry.uses > 0) continue;
-         this.entries.delete(key);
-         this.bytes -= entry.bytes;
+         this.drop(key, entry);
          this.left.delete(key);
          this.left.set(key, Date.now());
       }
+   }
+
+   private drop(key: string, entry: Entry): void {
+      this.entries.delete(key);
+      this.bytes -= entry.bytes;
    }
 
    /** Warns, now and then, when values that are still needed keep leaving. */
@@ -198,7 +217,7 @@ export class ModelCache {
 /** The server's one cache, under its setting, with its size in the metrics. */
 export function serverModelCache(): ModelCache {
    const cache = new ModelCache({
-      maxBytes: settings.get("packageLoad.modelCacheMaxBytes"),
+      maxBytes: getModelCacheMaxBytes(),
    });
    observeModelCache(() => cache.size);
    return cache;

@@ -112,6 +112,11 @@ export interface StoredEntriesOnly {
 /** The package surface a run reads: its plan, its metadata, its connections. */
 export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
+   /**
+    * Whether the package's contract reads connection `name`, or an extract of
+    * its is stored there. Absent: not known.
+    */
+   readsConnection?(name: string): Promise<boolean>;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
    /** The build manifest the package names that this server may read (Package.getReadableManifestLocation), if any. */

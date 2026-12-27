@@ -7096,7 +7096,8 @@ components:
               holds is not known, so it is never reported as unbuilt. Readers
               fail 503, to retry. A target that served a generation here before
               stays `bound` to it while the catalog cannot be read, with
-              `problem` saying so.
+              `problem` saying so; from 0.31.0 its readers fail 503 too while
+              the managed database cannot be reached.
 
             An open set: read a value you do not know as "not serving".
         tableName:

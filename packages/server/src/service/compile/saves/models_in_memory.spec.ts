@@ -6,7 +6,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { sha256Hex } from "../../address/digest";
+import { releaseDuckDBMemory } from "../../duckdb/duckdb_memory_release";
 import { ModelCache } from "../../model/model_cache";
+import {
+   PackageMemoryGovernor,
+   RELEASE_INTERVAL_MS,
+} from "../../package/package_memory_governor";
 import { ModelsInMemory, type SavedFile } from "./models_in_memory";
 import { SaveStore } from "./save_store";
 
@@ -52,6 +57,73 @@ describe("the saved models in memory", () => {
       // Missing, still missing at its turn to be made, and then read.
       expect(get).toHaveBeenCalledTimes(3);
       expect(lost).toEqual([]);
+   });
+
+   it("does not keep a server short of memory refusing, and reads a dropped model from its save", async () => {
+      await Promise.all([textOf(KEY), textOf(OTHER)]);
+      const full = cache.size.bytes;
+      const starts = Promise.withResolvers<void>();
+      const ends = Promise.withResolvers<void>();
+      const reading = models.use([file(OTHER)], async ([model]) => {
+         starts.resolve();
+         await ends.promise;
+         return model!.saved.text;
+      });
+      await starts.promise;
+      expect(made).toEqual([KEY, OTHER]);
+
+      // A server whose memory is the models': idle ones alone put it over its mark.
+      let clock = 0;
+      const governor = new PackageMemoryGovernor(
+         {
+            maxMemoryBytes: full,
+            highWaterFraction: 0.9,
+            lowWaterFraction: 0.75,
+            checkIntervalMs: 5_000,
+            backpressureEnabled: true,
+            stuckReadinessAfterMs: 1,
+            stuckExitAfterMs: 0,
+         },
+         () => cache.size.bytes,
+         { heapUsedSampler: () => cache.size.bytes, now: () => clock },
+      );
+      const refusesAfterAPass = async (
+         dropIdleModels: () => { values: number; bytes: number },
+      ) => {
+         governor.setReleaser(
+            async () =>
+               void (await releaseDuckDBMemory({
+                  dropIdleModels,
+                  collectGarbage: () => {},
+                  stopIdleLoadWorkers: async () => 0,
+                  flush: async () => {},
+                  squeezeTargets: () => [],
+               })),
+            () => clock,
+         );
+         for (let pass = 0; pass < 3; pass++) {
+            clock += RELEASE_INTERVAL_MS;
+            governor.tick();
+            await governor.whenReleased();
+         }
+         governor.tick();
+         return governor.isBackpressured();
+      };
+      // With the models left alone nothing else gives the memory back.
+      expect(await refusesAfterAPass(() => ({ values: 0, bytes: 0 }))).toBe(
+         true,
+      );
+      expect(await refusesAfterAPass(() => cache.dropIdle())).toBe(false);
+      governor.stop();
+
+      expect(cache.size.values).toBe(1);
+      ends.resolve();
+      expect(await reading).toBe(OTHER);
+      const get = spyOn(store, "get");
+      expect(await textOf(KEY)).toBe(KEY);
+      expect(get).toHaveBeenCalledTimes(1);
+      // Made once each, at the start: never again while serving.
+      expect(made).toEqual([KEY, OTHER]);
    });
 
    it("counts the memory of a model as twice its save's text", async () => {
