@@ -265,11 +265,19 @@
       ],
       "inputs": {},
       "doneCheck": "landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3326,
+        "head": "21dc733078115ecc8ce86c88d1e602cddcf2885e",
+        "mergeCommit": "cc769f0c068ff2aba8a38ffd62d51946822882f0"
+      },
+      "evidence": [
+        "#3326 landed on main as the merge commit cc769f0c06, by an administrator's merge with the maintainer's yes, because the merge tool did not see the branch's gate run",
+        "independent review marker at 21dc733078 on #3326; parents 149b227d07 (main with #3328) and 21dc733078",
+        "review gaps in the landing report: #3319 was reviewed after its merge at 726dccb1c9 with no blocker; #3328 came to main after the landing PR was reviewed, and an independent agent reviewed it after its merge, at 82768f0b0d42f3d24b717147bc253f6433981453, with no blocker"
+      ]
     },
     {
       "id": "gates-on-main",
@@ -278,11 +286,18 @@
       ],
       "inputs": {},
       "doneCheck": "the three release gate marks pass on the landing commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "cc769f0c068ff2aba8a38ffd62d51946822882f0",
+        "gatesRun": 52101152177
+      },
+      "evidence": [
+        "marks on the commit, 2026-12-27T12:04Z: publisher/upgrade success (from 0.30.0, downgrade passed), publisher/main-thread success, publisher/cross-platform success, Macs unavailable: server (3/3)",
+        "macOS server (3/3) with the client packages never got a machine in the first attempt; it passed on the branch at 21dc733078, before #3328 came to main",
+        "main's own CI on the commit is green: build, connection tests, security scan, image scan"
+      ]
     },
     {
       "id": "announce",
@@ -293,11 +308,15 @@
         "issue": 2227
       },
       "doneCheck": "comment on #2227 names the commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "comment": "https://github.com/malloydata/publisher/issues/2227#issuecomment-8119879847"
+      },
+      "evidence": [
+        "posted 2026-12-27T12:05Z, names the commit"
+      ]
     },
     {
       "id": "release",
