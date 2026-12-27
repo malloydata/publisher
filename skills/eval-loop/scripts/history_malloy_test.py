@@ -2819,6 +2819,8 @@ class ReadersOfStoredRows(Served):
             with mock.patch.object(record_io, "read_rows", spy):
                 if not rows:
                     self.fetching(r, name)
+                # The set stands for the one a pull with --workflow writes: R refuses another than the run's own.
+                (r.set / "waiting.json").write_text(json.dumps({"workflow": wf}))
                 r.R("begin", "--resume", wf, *(["--rows", str(rows)] if rows else []), "--target", record_test.TARGET)
             st = r.state()
             if not rows:

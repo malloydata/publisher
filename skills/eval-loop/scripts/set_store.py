@@ -88,28 +88,45 @@ GOLDEN_STATUSES = golden_rules.STATUSES
 REVIEW_DECISIONS = ("accept", "reject")
 # The cases a run does not measure, without their goldens: `<set>/NOT_SELECTED`.
 NOT_SELECTED = "not_selected.jsonl"
-# A set pulled over an approved one (pull_set.py --base): what runs stored since and nobody approved, by id, and
-# the stored revisions that pull read.
+# What a pull says of the set it wrote (pull_set.py), when there is something to say: the approved set it was pulled
+# over (`base`), what waits for a person, the run it is for and what changed since that run measured, or what
+# --take-waiting put in it. In the approved set itself, only the proposals settled there (`settled`, by hash).
 WAITING = "waiting.json"
 
 
-def pulled_over(set_dir: pathlib.Path) -> dict | None:
-    """The WAITING file of a set pulled over an approved one; None for a set with no approved home."""
+def pull_note(set_dir: pathlib.Path) -> dict:
     f = pathlib.Path(set_dir) / WAITING
-    return json.loads(f.read_text()) if f.is_file() else None
+    return json.loads(f.read_text()) if f.is_file() else {}
 
 
-def waiting_words(set_dir: pathlib.Path) -> str:
-    """How many proposals wait, which, and how a person takes them in; "" for none."""
-    got = pulled_over(set_dir) or {}
-    if not got.get("waiting"):
-        return ""
-    said = "; ".join(f"{w['qid']} ({', '.join(w['changed'])}; run {w['run'] or 'unknown'})" for w in got["waiting"])
-    return (f"{len(got['waiting'])} proposal(s) wait for a person and are not scored: {said}. {TAKE_IN}")
+def note_lines(set_dir: pathlib.Path) -> list[str]:
+    """The note in words, by question id and never by value."""
+    n, out = pull_note(set_dir), []
+    if n.get("waiting"):
+        out.append(f"{len(n['waiting'])} proposal(s) wait for a person and are not scored: "
+                   + "; ".join(f"{w['qid']} ({', '.join(w['changed'])}; run {w['run'] or 'unknown'})" for w in n["waiting"])
+                   + f". {TAKE_IN}")
+    if n.get("since"):
+        out.append("this run keeps the questions and goldens it measured. Not used, because the approved set changed "
+                   "since: " + ", ".join(f"{x['qid']} ({x['changed']})" for x in n["since"]))
+    if n.get("rejected"):
+        out.append(f"a person rejected this run's repair of {', '.join(n['rejected'])}, so the golden before it is used")
+    if n.get("taken"):
+        out.append(f"this copy holds {len(n['taken'])} proposal(s) nobody approved yet "
+                   f"({', '.join(x['qid'] for x in n['taken'])}), so no run measures it")
+    return out
 
 
 TAKE_IN = ("To take them in: on a laptop, pull with --take-waiting and both --base and --out on the approved set in its "
-           "repository, read the diff, and open a pull request. To turn one down: R review --reject or --retire on that pull")
+           "repository, read the diff, and open a pull request. To turn one down: R review --reject or --retire on a "
+           "copy pulled with --take-waiting")
+
+
+def repair_note(row: dict) -> dict:
+    """The note R repair leaves on the case or golden row it stores: why, and which run (`workflowRun`). It is part
+    of the content, so it stays when another run stores the row again under its own id."""
+    note = (loads(row.get("golden_json") or row.get("extra_json")) or {}).get("repair")
+    return note if isinstance(note, dict) else {}
 
 
 def dumps(v: Any) -> str:

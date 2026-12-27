@@ -348,7 +348,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # the golden agent's routes on an edit, each agent call of `eval.py
     # optimize`), one row a payment, written when it is charged. Of what a run
     # folder holds, named in `run_id`, what was paid since the last row, written
-    # by the next command of R (store_folder_spend). A resume
+    # as the command that paid it ends (store_folder_spend). A resume
     # adds them up again, so the run's spend and its budget do not undercount.
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
@@ -1358,8 +1358,8 @@ def stored_source(table: str) -> str:
 # The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one, in this
 # order (a table of RESUME_NAMED comes after the tables that name its rows). A test resumes and decides from what it
 # fetched alone, and fails when a table that is not here is read.
-RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
-                 "log_sample", "option", "candidate_target", "model_edit", "comparison", "comparison_item", "scorecard", "verdict",
+RESUME_TABLES = ("workflow", "workflow_event", "measurement", "set_member", "check", "candidate", "decision", "golden",
+                 "review", "log_sample", "option", "candidate_target", "model_edit", "comparison", "comparison_item", "scorecard", "verdict",
                  "workload", "workload_item", "subject", "finding", "finding_item", "call_field")
 # The rows of those tables that a run id alone does not find. A value of boxes/values.py is keyed by its content and
 # stored once: a later run, or a box or the model reader outside any run, that writes the same value replaces its row
@@ -1368,6 +1368,9 @@ RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidat
 # Every other table's key holds the run's id, or a name made from it, so only that run writes its rows; a golden's
 # holds its revision, and a later run stores a new one.
 RESUME_NAMED = {
+    "set_member": (("set_sha", (("measurement", "set_sha"),)),),
+    # Another run stores a person's review of what this one repaired.
+    "review": (("qid", (("golden", "qid"),)),),
     "comparison": (("comparison_id", (("decision", "comparison_id"), ("check", "comparison_id"))),),
     "comparison_item": (("comparison_id", (("comparison", "comparison_id"),)),),
     "scorecard": (("measurement_id", (("measurement", "measurement_id"),)),

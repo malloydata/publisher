@@ -324,6 +324,12 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertIn("tries no more", self.refused("candidate", "--targets", "q1", "--title", "t"))
         self.assertEqual(self.R("end")[0], 0, self.err)
 
+    def test_an_end_with_a_candidate_open_does_not_ask_for_definitions(self):
+        """R end named R definitions, which refuses while a candidate is open."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertEqual(self.R("end")[0], 0, self.err)
+
     def test_a_run_may_end_without_its_definitions_and_then_proposes_none(self):
         """R definitions after R end refused with "no step is open", and its Fix was to begin another run."""
         self.baseline()

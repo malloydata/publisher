@@ -9899,7 +9899,9 @@ class FirstPinSurvivesResumeTest(Base):
 
     def repair(self, n: int = 1) -> str:
         cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines() if x.strip()]
-        cases[n]["golden"] = {**cases[n]["golden"], "rubric": "a repaired rubric"}
+        note = {"workflowRun": self.state()["workflow"], "reason": "wrong", "changed": "rubric"}
+        cases[n]["golden"] = {**cases[n]["golden"], "rubric": "a repaired rubric", "repair": note,
+                              "status": "repaired"}
         (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
         return cases[n]["qid"]
 
@@ -9908,20 +9910,6 @@ class FirstPinSurvivesResumeTest(Base):
         (self.out / "state.json").unlink()
         self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         return wf
-
-    def over_the_approved_set(self, q: str, revision: int) -> str:
-        """What a resume, then R show, say on a set pulled with --base whose golden of `q` is at `revision`."""
-        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
-        next(c for c in cases if c["qid"] == q)["goldenRevision"] = revision
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
-        (self.set / "waiting.json").write_text(json.dumps({"base": "b", "waiting": [], "read": {}}))
-        record_io.write(self.out, "golden", "repaired", [{"target": TARGET, "qid": q, "revision": 2, "status": "repaired",
-                                                          "workflow_run_id": self.state()["workflow"]}])
-        try:
-            self.resume()
-        except SystemExit as exc:
-            return str(exc)
-        return self.R("show")[1]
 
     def test_a_golden_repaired_before_a_resume_is_still_caught_and_set_aside(self):
         """Begin with golden A, repair to B, resume: the first pin is still A."""
@@ -9936,10 +9924,30 @@ class FirstPinSurvivesResumeTest(Base):
         # The keep rule is handed the same first pin.
         a = argparse.Namespace(out=self.out, set_dir=self.set)
         self.assertEqual(json.loads(record.first_pin(a, record.State.load(self.out)).read_text()), first)
-        # A set pulled over the approved one without the run's own repair is refused: the run would change goldens.
-        self.assertIn("each is a proposal, used in this run alone", self.over_the_approved_set(q, 9))
+        # A set pulled over the approved one: the run's repair is said. Without the repair it is refused, because the
+        # run would change goldens, and so is any other set than the one it measured, with the pull that gives it.
         wf = self.state()["workflow"]
-        self.assertIn(f"--workflow {wf}", self.over_the_approved_set(q, 0))
+        (self.set / "waiting.json").write_text(json.dumps({"base": "/approved", "waiting": []}))
+        record_io.write(self.out, "golden", "repaired", [{"target": TARGET, "qid": q, "revision": 2,
+                                                          "status": "repaired", "workflow_run_id": wf}])
+        self.assertIn(f"({q}): each is a proposal, used in this run alone", self.R("show")[1])
+        cases = (self.set / "cases.jsonl").read_text()
+        for changed, edit in ((q, lambda c: c.pop("repair")), ("q3", lambda c: c.update(rubric="edited in the repository"))):
+            cs = [json.loads(x) for x in cases.splitlines()]
+            edit(next(c for c in cs if c["qid"] == changed)["golden"])
+            (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+            self.assertRegex(self.not_resumed(wf), f"measured: {changed} differ(.|\\n)*--base /approved .*"
+                                                   f"--workflow {wf}, then the same command")
+        # Its own repair, once a person rejected it in another run, is not one it goes on with.
+        (self.set / "cases.jsonl").write_text(cases)
+        record_io.write(self.out, "review", "another_rv1", [{"target": TARGET, "qid": q, "revision": 1, "decision": "reject",
+                                                             "workflow_run_id": "another", "at": record.now()}])
+        self.assertIn(f"measured: {q} differ", self.not_resumed(wf))
+
+    def not_resumed(self, wf: str) -> str:
+        """R's refusal of a resume of `wf` whose state was lost."""
+        (self.out / "state.json").unlink(missing_ok=True)
+        return self.refused("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
 
     def test_a_signoff_setting_changed_before_a_resume_is_refused(self):
         setting = {"by": "person", "turnedOnBy": ""}
@@ -12507,6 +12515,9 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         t0, ticks = datetime.datetime(2026, 12, 10, 4, 0, tzinfo=datetime.timezone.utc), itertools.count()
         record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
         self.file = self.repo / "model" / "m.malloy"
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({**c, "question": f"What is {c['qid']}?"}) + "\n" for c in cases))
         self.fake.real_accept = True
         self.fake.attempt = {"cost_usd": 0.2, "cost_estimated_usd": 0.01}
         self.fake.score, self.fake.flip_usd = {"judge_cost_usd": 0.1}, 0.3
@@ -12540,21 +12551,29 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
             self.fake.verdicts[f"q-{self.wf}-{lab}"] = {**self.fake.default, **(misses or {})}
             self.fake.run_meta[f"q-{self.wf}-{lab}"] = {"modelSha": sha}
 
-    def another_machine(self) -> None:
-        """Another machine: no run folder, an empty out folder, the set pulled in another order, and the rows
-        R begin --resume fetches."""
+    def another_machine(self, approved: pathlib.Path | None = None) -> None:
+        """Another machine: no run folder, an empty out folder, the set pulled in another order (or, with `approved`,
+        over that folder as it is now), and the rows R begin --resume fetches."""
         shutil.rmtree(self.work / "runs")
         cases = self.set / "cases.jsonl"
         lines = cases.read_text().splitlines(keepends=True)
         self.assertGreater(len(lines), 1)
         cases.write_text("".join(reversed(lines)))
         old, self.out, self.fetched = self.out, self.tmp / "resumed", self.tmp / "resumed-rows"
-        (self.set / "eval.toml").write_text('[truth]\npublisher = "http://box"\nenvironment = "e"\n')
 
         import pull_set
         from pull_set_test import FakeModel
         # The stored rows, read as a resume reads them: by the queries pull_set.py --answers sends.
-        model = FakeModel({record_schema.resume_source(t): record_io.stored_rows_of(old, t) for t in record.RESUME_TABLES})
+        model = FakeModel({**{t: record_io.stored_rows_of(old, t) for t in pull_set.SOURCES}, **{
+            record_schema.resume_source(t): record_io.stored_rows_of(old, t) for t in record.RESUME_TABLES}})
+        if approved:
+            shutil.rmtree(self.set)
+            with mock.patch.object(pull_set, "rest_runner", return_value=model), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(pull_set.main(["--target", TARGET, "--out", str(self.set), "--base", str(approved),
+                                                "--workflow", self.wf, "--publisher", "u", "--environment", "e",
+                                                "--local", str(self.out)]), 0)
+        (self.set / "eval.toml").write_text('[truth]\npublisher = "http://box"\nenvironment = "e"\n')
 
         def pull(words):
             self.assertEqual(words[words.index("--rows-out") + 1], str(self.fetched.resolve()))
@@ -12659,13 +12678,56 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
         # What this machine pays is added, and a third machine reads the sum.
         self.assertEqual(self.R("decide")[0], 0, self.err)
         after = record.spent_usd(a, record.State.load(self.out))
-        self.assertGreater(after, before + 1)
-        self.R("flush")
+        self.assertGreater(after, before + 1)  # and R decide stored its own cost as it ended
         for f in stored.glob("*.csv"):
             shutil.copy(f, self.out)
         shutil.rmtree(self.work / "runs")
         self.R("begin", "--resume", self.wf, "--rows", str(self.out), "--target", TARGET)
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)), after, places=2)
+
+    def test_a_run_reaches_a_decision_whatever_a_pull_request_changed_since(self):
+        """A golden edited, a question removed and one added in the repository while the run was measuring: with its
+        state lost, R decide refused ("a golden changed since it was judged") and an unattended run had no way on.
+        Another run stored the same questions since, so no row of the set names this run."""
+        approved = self.tmp / "approved"
+        shutil.copytree(self.set, approved)
+        (approved / "set.json").write_text(json.dumps({"name": TARGET}))
+        self.to_the_answer_check()
+        self.R("flush")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        before = record.spent_usd(a, record.State.load(self.out))
+        for t in ("set_member", "case", "golden"):
+            for f in self.out.glob(f"{record_schema.PREFIX}{t}__*.csv"):
+                rows = [{**r, "workflow_run_id": "another_run"} for r in csv.DictReader(io.StringIO(f.read_text()))]
+                record_io.write_csv(f, record_schema.table_columns(t), rows)
+        cs = [json.loads(x) for x in (approved / "cases.jsonl").read_text().splitlines()]
+        next(c for c in cs if c["qid"] == "q2")["golden"]["rubric"] = "what a pull request says now"
+        cs = [c for c in cs if c["qid"] != "q3"] + [{**cs[0], "qid": "q-added", "question": "a new one?"}]
+        (approved / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+        self.another_machine(approved)
+        a.out = self.out
+        self.assertGreaterEqual(record.spent_usd(a, record.State.load(self.out)), before)
+        self.assertIn("q-added (added), q2 (golden changed), q3 (removed)", self.R("show")[1])
+        self.assertEqual(self.R("decide")[0], 0, self.err)
+        self.assertEqual(self.state()["candidates"]["2"]["last"], "kept", self.err)
+        self.assertEqual(self.R("end")[0], 0, self.err)
+        self.assertGreater(record.spent_usd(a, record.State.load(self.out)), before)
+
+    def test_spend_never_falls_when_a_label_was_paid_for_on_two_machines(self):
+        """The first machine paid for part of 2b, the second measured it again and was lost: the resume counted the
+        folder left on the first machine and dropped the rest."""
+        self.to_the_answer_check()
+        self.R("flush")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        before = record.spent_usd(a, record.State.load(self.out))
+        st = record.State.load(self.out)
+        record_io.write(self.out, "spend", "other_machine", [{
+            "workflow_run_id": self.wf, "target": TARGET, "n": st.take("spend_n"), "what": "answers",
+            "run_id": f"q-{self.wf}-2b", "usd": 2.0, "estimated_usd": 0.0, "at": record.now()}])
+        for _ in range(2):
+            (self.out / "state.json").unlink()
+            self.R("begin", "--resume", self.wf, "--rows", str(self.out), "--target", TARGET)
+            self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)), before + 2, places=2)
 
     def test_a_resumed_run_with_no_stored_cost_says_its_spend_is_not_whole(self):
         for f in self.out.glob(f"{record_schema.PREFIX}workflow_event__*sp*.csv"):

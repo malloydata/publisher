@@ -39,23 +39,22 @@ is in the local CSVs and not yet in the model. Local rows are read last and
 win a tie.
 
 `--base` names the approved set: a folder in a repository, where a change to a golden is a pull request a
-person merges. Its questions and goldens are the ones scored. A question or golden a run stored since, a
-review included, is a proposal: it is named in `waiting` (its id, what changed, which run; never a value), kept
-in `<out>/waiting.json` for R's report, and not scored. A proposal a review rejected no longer waits.
-`--take-waiting` writes the set with the proposals in it instead, for that pull request. A run that goes on (the
-one open in `--local`, or `--workflow <W>` on a new machine) keeps the goldens it began with and
-its own repairs. Without `--base` storage is the only home of the set: the newest stored rows are scored, and
-nobody approved them in a pull request.
+person merges. Its questions and goldens are the ones scored, with its set.json, slices.json, routes and the rows
+files its goldens name (`path`; a held-out question's go to the sealed folder, and one in neither folder is
+counted in `rows_files_missing`). What a run stored since is a proposal (`proposals`): named in `waiting` (its id,
+what changed, which run; never a value), kept in `<out>/waiting.json` for R's report, and not scored.
+`--take-waiting` puts the newest proposal of each question in the set instead, for that pull request; an older one
+of the same question is named in `passed_over`, and is settled with it. `edited_in_base` names a question or golden
+storage has never held, `split_not_moved` a split the folder may not move, `not_in_base` a stored question the
+folder does not hold and no run proposes. The history package version its eval.toml pins ([truth] version) is read
+when `--out` pins none; `version_from` in the output says which one was used.
 
-A row of the folder that storage has never
-held is an edit a person made there, so it is the newest and is named in the
-output (`edited_in_base`). Its
-slices.json, its routes and the rows files its goldens name (`path`) come too, a held-out question's to the
-sealed folder; a golden whose rows file is in neither folder is counted in `rows_files_missing`. Its set.json is used when none is stored.
-What the folder has differently and the pull does not apply (a question or a
-golden it lacks, a split, set.json) is named in `not_applied_from_base`, with
-what to do instead. The history package version its eval.toml pins ([truth] version) is read when `--out` pins
-none; `version_from` in the output says which one was used.
+A run that goes on (`--workflow <W>` on a new machine, or with `--base` the one open in `--local`) keeps the questions and
+goldens of the set it measured last, read from its `set_member` rows by hash, and its own repairs. What the
+approved set changed since is named and not used. A run that measured nothing starts from the approved set.
+
+Without `--base` storage is the only home of the set: the newest stored rows are scored, and nobody approved them
+in a pull request.
 
 The stored routes come too (`routes.jsonl`, a held-out question's in the sealed
 folder), when they were checked against the golden the set now holds: for each
@@ -80,7 +79,7 @@ import pathlib
 import re
 import shutil
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
@@ -93,7 +92,8 @@ import ledger  # noqa: E402
 import set_store  # noqa: E402
 import record_io  # noqa: E402
 import record_schema  # noqa: E402
-from boxes.collect_rules import may_move  # noqa: E402
+import run_state  # noqa: E402
+from boxes.collect_rules import from_logs, may_move  # noqa: E402
 from check_contamination import HISTORY_PACKAGE  # noqa: E402
 from record_io import slug  # noqa: E402
 from record_schema import HISTORY_INDEX, PREFIX, columns  # noqa: E402
@@ -161,113 +161,184 @@ def from_model(run: Callable[[str], list[dict]], target: str) -> dict[str, list[
 
 
 def on_base(base: pathlib.Path, target: str, stored: dict[str, list[dict]]
-            , workflow: str = "") -> tuple[dict[str, list[dict]], dict[str, list[dict]], dict[tuple[str, str], dict],
-                                         list[str], list[str]]:
-    """A set folder and the stored rows, read together: (the stored rows with the folder's own under them, the
-    folder's rows alone, the newest row the run `workflow` stored of each question where the folder says another
-    thing: what it began with, or its own repair; the questions edited in the folder, a line for each difference in
-    the folder that the first does not apply). A folder's row that storage holds has its number and stamp.
-    A case or golden of the folder that storage holds at any revision adds nothing. One it has never held is
-    an edit made in the folder, so it is numbered above every stored one. A pulled folder holds a reviewed golden's
-    status (`verified`) where storage keeps `needs_review`, so a row whose stamp names a stored row is also
-    compared with what that row reads back as (set_store.reads_back)."""
-    rows = set_store.rows_from_set(base, target, "", "")
-    out, edited = {t: list(rs) for t, rs in stored.items()}, set()
-    mine = {t: [r for r in stored.get(t) or [] if str(r.get("target") or "") == target]
-            for t in ("case", "golden", "review", "set_meta")}
+            ) -> tuple[dict[str, list[dict]], list[str], list[str]]:
+    """The approved set, a folder, as rows: (one case and one golden a question, the questions edited in the
+    folder, those whose split the folder may not move). A row storage holds has its number and stamp. One it has
+    never held is an edit made in the folder, so it is numbered above every stored one. A pulled folder holds a
+    reviewed golden's status (`verified`) where storage keeps `needs_review`, so a row whose stamp names a stored
+    row is also compared with what that row reads back as (set_store.reads_back)."""
+    rows, edited, not_moved = set_store.rows_from_set(base, target, "", ""), set(), []
+    mine = of_target(stored, target)
     splits = set_store.first_split(mine["case"])
     stamps = {c["qid"]: {"case": c.get("caseSha"), "golden": c.get("goldenSha")} for c in set_store.read_cases(base)}
-    not_moved = []
-    kept: dict[tuple[str, str], dict] = {}
-    approved: dict[str, list[dict]] = {**stored, "review": [], "case": [], "golden": []}
     for t in ("case", "golden"):
         have: dict[str, list[dict]] = {}
-        for s in mine[t]:
+        for s in sorted(mine[t], key=set_store.revision, reverse=True):
             have.setdefault(str(s.get("qid")), []).append(s)
-        for r in rows[t]:
+        for i, r in enumerate(rows[t]):
             q, held, stamp = r["qid"], have.get(r["qid"], []), stamps[r["qid"]][t]
-            held = sorted(held, key=set_store.revision, reverse=True)
             split = splits.get((target, q))
-            was = next((s for s in held if set_store.same_row(r, s)), None)
-            if not was and t == "case" and split and r.get("split") and not may_move(split, r["split"]):
+            if t == "case" and split and r.get("split") and not may_move(split, r["split"]):
                 not_moved.append(q)
                 r = {**r, "split": split}
-            was = was or next((s for s in held if set_store.same_row(r, s) or stamp and stamp == s.get("content_sha")
-                               and any(set_store.same_row(r, x) for x in set_store.reads_back(t, s, mine["review"],
-                                                                                              split))), None)
-            own = next((s for s in held if workflow and s.get("workflow_run_id") == workflow), None)
-            if own and not (was and set_store.same_row(own, was)):
-                kept[t, q] = own
+            was = next((s for s in held if set_store.same_row(r, s) or stamp and stamp == s.get("content_sha")
+                        and any(set_store.same_row(r, x) for x in set_store.reads_back(t, s, mine["review"], split))),
+                       None)
             if was:
                 r = {**r, **{k: was[k] for k in ("revision", "content_sha") if was.get(k)}}
             elif held:
                 edited.add(q)
-                r = {**r, "revision": max(set_store.revision(r), 1 + max(map(set_store.revision, held)))}
-            if not was:
-                out.setdefault(t, []).append(r)
-            approved[t].append(r)
-    if not mine["set_meta"]:
-        out["set_meta"] = rows["set_meta"]
-    approved["set_meta"] = rows["set_meta"] or out["set_meta"]
-    return out, approved, kept, sorted(edited), not_applied(base, rows, mine, not_moved)
+                r = {**r, "revision": max(set_store.revision(r), 1 + set_store.revision(held[0]))}
+            rows[t][i] = r
+    return rows, sorted(edited), not_moved
 
 
-def waiting(target: str, taken: dict[str, list[dict]], approved: dict[str, list[dict]]) -> tuple[list[dict], dict, dict]:
-    """What waits for a pull request: ([{qid, changed, run}] for each question whose newest stored rows (`taken`)
-    say another thing than the approved ones, the new questions among them as cases with no golden, {qid: the
-    revisions of its stored case and golden this read}). `changed` names fields, never a value. A proposal a
-    person rejected or retired waits no more."""
-    def read(rows: dict[str, list[dict]]) -> dict[str, tuple[dict, dict, dict]]:
-        mine = {t: [r for r in rows.get(t) or [] if str(r.get("target") or "") == target]
-                for t in ("case", "golden", "review")}
-        splits, goldens = set_store.first_split(mine["case"]), set_store.latest(mine["golden"])
-        return {k[1]: (set_store.to_case(c, goldens.get(k), mine["review"], splits.get(k)), c, goldens.get(k) or {})
-                for k, c in set_store.latest(mine["case"]).items()}
-    new, old = read(taken), read(approved)
-    out, asked, seen = [], {}, {}
-    for q, (case, c, g) in sorted(new.items()):
-        seen[q] = {"case": set_store.revision(c), "golden": set_store.revision(g) if g else 0}
-        rejected = (case.get("golden") or {}).get("status") == "invalid"
-        if q not in old:
-            if (c.get("state") or "selected") == "selected" and not rejected:
-                asked[q] = {k: v for k, v in case.items() if k not in ("golden", "goldenRevision", "goldenSha")}
-                out.append({"qid": q, "changed": ["a question the set lacks"], "run": c.get("workflow_run_id") or ""})
-            continue
-        was, _, g0 = old[q]
-        fields = [k for k in sorted({*case, *was} - {"golden", "caseRevision", "goldenRevision", "caseSha", "goldenSha",
-                                                     "questionSha"}) if case.get(k) != was.get(k)]
-        a, b = case.get("golden") or {}, was.get("golden") or {}
-        golden = [] if rejected else [f"golden {k}" for k in sorted({*a, *b}) if a.get(k) != b.get(k)]
-        if not golden and not rejected and (set_store.record_of(g) if g else None) != (set_store.record_of(g0) if g0
-                                                                                       else None):
-            golden = ["golden derivation"]
-        if fields or golden:
-            out.append({"qid": q, "changed": fields + golden, "run": (g if golden else c).get("workflow_run_id") or ""})
-    return out, asked, seen
+def of_target(rows: dict[str, list[dict]], target: str) -> dict[str, list[dict]]:
+    return {t: [r for r in rows.get(t) or [] if str(r.get("target") or "") == target]
+            for t in ("case", "golden", "review")}
 
 
-def not_applied(base: pathlib.Path, rows: dict[str, list[dict]], mine: dict[str, list[dict]],
-                not_moved: list[str]) -> list[str]:
-    """What the folder has that the pulled set does not, one line a kind, with what to do instead. Question ids
-    only: no golden's content. A question the folder lacks may have been deleted there or stored since the
-    folder was written; the rows do not say which, so the line says both."""
-    in_base = {r["qid"] for r in rows["case"]}
-    known = in_base | {c.get("qid") for c in set_store.read_jsonl(base / set_store.NOT_SELECTED)}
-    measured = {q for (_, q), c in set_store.latest(mine["case"]).items() if (c.get("state") or "selected") == "selected"}
-    no_golden = {str(g.get("qid")) for g in mine["golden"]} & measured & in_base - {r["qid"] for r in rows["golden"]}
-    out = [f"{', '.join(sorted(qids))}: {what}" for qids, what in (
-        (measured - known, "in storage and not in the folder, so kept. If it was deleted there to stop measuring it: "
-                           "R review --retire <qid>"),
-        (no_golden, "storage has a golden and the folder has none, so the stored one is kept. To stop scoring it: "
-                    "R review --reject <qid> when it waits for a review, else R review --retire <qid>"),
-        (not_moved, "the folder has another split than storage, and the stored split is kept: a question moves only "
-                    "from holdout or test to dev. To grow a held-out split, add new questions (workflows/sample-logs.md)"),
-    ) if qids]
-    meta = next(iter(set_store.latest(mine["set_meta"], ("target",)).values()), None)
-    if meta and rows["set_meta"] and set_store.loads(meta["set_json"]) != set_store.loads(rows["set_meta"][0]["set_json"]):
-        out.append("set.json: the folder's differs from the stored one, and the stored one is used. To change it: "
-                   "edit set.json in the pulled set, then R set-rows --from <the pulled set>")
+def mark(row: dict) -> str:
+    """What tells one proposal from another, whatever is written on its row since: the hash of the note R repair
+    left on it. A row with none (a question from the logs, one a person retired) is told by its content."""
+    note = set_store.repair_note(row)
+    return record_io.content_sha(note) if note else str(row.get("content_sha") or record_io.content_sha(row))
+
+
+def whose(row: dict) -> tuple:
+    """The repair a row is of: its run and its reason, the same on the golden and the case it changed."""
+    note = set_store.repair_note(row)
+    return note.get("workflowRun"), note.get("reason")
+
+
+def turned_down(mine: dict[str, list[dict]]) -> set[tuple[str, tuple]]:
+    """The repairs a person rejected: a review names the golden, and what the repair changed on the case goes too."""
+    return {(g["qid"], whose(g)) for g in mine["golden"]
+            if set_store.repair_note(g) and set_store.effective_status(g, mine["review"]) == "invalid"}
+
+
+def proposals(target: str, stored: dict[str, list[dict]], approved: dict[str, list[dict]],
+              settled: Iterable[str]) -> list[dict]:
+    """What runs stored and nobody approved, the newest last: one {"qid", "changed", "run", "rows": {table: row},
+    "marks"} for each run and question. A repair is known by the note R repair leaves on it, so a copy of an older
+    approved golden is none, and one the folder holds, or `settled` names (it was taken in before), is none
+    either, whatever a pull request changed on it since. A question the folder lacks is one when it came from the
+    logs; any other was deleted there. A question retired by a person's review is one too. A golden a person
+    rejected is left out, and the run's one before it stands. `changed` names fields, never a value."""
+    mine, settled = of_target(stored, target), set(settled)
+    base = {t: {r["qid"]: r for r in approved[t]} for t in ("case", "golden")}
+    old = {q: set_store.to_case(c, base["golden"].get(q), [], None) for q, c in base["case"].items()}
+    settled |= {mark(r) for t in base for r in base[t].values()}
+    newest = {k[1]: r for k, r in set_store.latest(mine["case"]).items()}
+    no = turned_down(mine)
+    live = {t: [r for r in mine[t] if (r["qid"], whose(r)) not in no
+                and (t == "case" or set_store.effective_status(r, mine["review"]) != "invalid")] for t in ("case", "golden")}
+    found: dict[tuple[str, str], dict[str, dict]] = {}
+    marks: dict[tuple[str, str], list[str]] = {}
+    for t, rows in live.items():
+        for r in sorted(rows, key=set_store.revision):
+            q, note = r["qid"], set_store.repair_note(r)
+            retired = t == "case" and r is newest[q] and r.get("state") == "retired"
+            if q in old and (note or retired) and mark(r) not in settled:
+                k = q, note.get("workflowRun") or r.get("workflow_run_id") or ""
+                found.setdefault(k, {})[t] = r
+                marks.setdefault(k, []).append(mark(r))
+    had, left = {g["qid"] for g in mine["golden"]}, {k[1]: g for k, g in set_store.latest(live["golden"]).items()}
+    for q, c in newest.items():
+        if q not in old and from_logs(set_store.to_case(c, None, [], None)) and mark(c) not in settled \
+                and (c.get("state") or "selected") == "selected" and (q in left or q not in had):
+            k = q, c.get("workflow_run_id") or ""
+            found[k], marks[k] = {"case": c, **({"golden": left[q]} if q in left else {})}, [mark(c)]
+    out = []
+    for (q, run), rows in found.items():
+        changed = ["a question the set lacks"]
+        if q in old:
+            now = set_store.to_case(rows.get("case") or base["case"][q], rows.get("golden") or base["golden"].get(q),
+                                    mine["review"] if "golden" in rows else [], None)
+            a, b = now.get("golden") or {}, old[q].get("golden") or {}
+            skip = {"golden", "repair", "caseRevision", "goldenRevision", "caseSha", "goldenSha", "questionSha"}
+            changed = [k for k in sorted({*now, *old[q]} - skip) if now.get(k) != old[q].get(k)] + [
+                f"golden {k}" for k in sorted({*a, *b} - {"repair"}) if a.get(k) != b.get(k)] or ["golden derivation"]
+        out.append({"qid": q, "changed": changed, "run": run, "rows": rows, "marks": marks[q, run]})
+    return sorted(out, key=lambda p: (p["qid"], max(map(set_store.revision, p["rows"].values()))))
+
+
+def taken_in(approved: dict[str, list[dict]], waits: list[dict], reviews: list[dict]) -> dict[str, list[dict]]:
+    """The approved rows with the newest proposal of each question in place of its own, and the reviews of those
+    goldens. Every other approved row stays as it is, whatever a review in storage says of it."""
+    newest = {p["qid"]: p["rows"] for p in waits}
+    out = {t: [r for r in approved[t] if t not in newest.get(r["qid"], {})]
+           + [rows[t] for rows in newest.values() if t in rows] for t in ("case", "golden")}
+    return {**approved, **out, "review": [r for r in reviews if "golden" in newest.get(r.get("qid"), {})]}
+
+
+def measured_sets(run: Callable | None, target: str, workflow: str, dirs: list[pathlib.Path]) -> list[tuple[str, list[dict]]]:
+    """The sets a workflow run measured, the newest first: (when it first did, its `set_member` rows). The run's measurements
+    name each set by its hash: a member row carries the id of whichever run stored that set last."""
+    got = from_csv(dirs, ("measurement", "set_member"))
+    ms = [r for r in got["measurement"] if r.get("target") == target and r.get("workflow_run_id") == workflow]
+    if run:
+        ms += paged(run, record_schema.stored_source("measurement"),
+                    f"target = {literal(target)} and workflow_run_id = {literal(workflow)}", "key")
+    when: dict[str, list[str]] = {}
+    for r in ms:
+        if r.get("set_sha"):
+            when.setdefault(r["set_sha"], []).append(moment(r.get("started_at")))
+    out = []
+    for sha, at in sorted(when.items(), key=lambda x: max(x[1]), reverse=True):
+        rows = [r for r in got["set_member"] if r.get("target") == target and r.get("set_sha") == sha]
+        if run:
+            rows += paged(run, record_schema.stored_source("set_member"),
+                          f"target = {literal(target)} and set_sha = {literal(sha)}", "qid")
+        if rows:
+            out.append((min(at), list({r["qid"]: r for r in rows}.values())))
     return out
+
+
+def run_rows(target: str, stored: dict[str, list[dict]], sets: list[tuple[str, list[dict]]],
+             workflow: str) -> tuple[dict[str, list[dict]], list[str]]:
+    """The set a run goes on with: (rows, the questions whose repair by this run a person rejected). Each question
+    of the set it measured last, with the case and the golden that set names by hash, and the run's own repairs
+    since. A repair a person rejected gives way to the golden the run had before it. A review made since the run
+    first measured says nothing else here: its set was pulled before that."""
+    mine = of_target(stored, target)
+    by = {(t, r["qid"], r.get("content_sha")): r for t in ("case", "golden") for r in mine[t]}
+    own = lambda r: set_store.repair_note(r).get("workflowRun") == workflow  # noqa: E731
+    no = turned_down(mine)
+    refused = lambda r: own(r) and (r["qid"], whose(r)) in no  # noqa: E731
+    repairs = {t: {r["qid"]: r for r in sorted(mine[t], key=set_store.revision) if own(r) and not refused(r)}
+               for t in ("case", "golden")}
+    out: dict[str, list[dict]] = {"case": [], "golden": [], "review": [
+        r for r in mine["review"] if moment(r.get("at")) <= min(at for at, _ in sets)]}
+    missing = []
+    for m in sets[0][1]:
+        for t in ("case", "golden"):
+            named = [x[f"{t}_sha"] for _, ms in sets for x in ms if x["qid"] == m["qid"] and x.get(f"{t}_sha")]
+            r = repairs[t].get(m["qid"]) or next((r for sha in named if (r := by.get((t, m["qid"], sha)))
+                                                  and not refused(r)), None)
+            if r:
+                out[t].append({**r, "split": m["split"]} if t == "case" and not own(r) else r)
+            elif m.get(f"{t}_sha") and (t, m["qid"], m[f"{t}_sha"]) not in by:
+                missing.append(f"{t} {m['qid']}")
+    if missing:
+        raise SystemExit(f"Workflow run {workflow} measured {len(missing)} row(s) storage does not hold: "
+                         f"{', '.join(missing)}. Fix: load the rows the run's first machine wrote (R flush there), "
+                         f"then pull again; where they are gone, begin a new run.")
+    return out, sorted({r["qid"] for r in mine["golden"] if refused(r)})
+
+
+def since_begun(kept: dict[str, list[dict]], approved: dict[str, list[dict]], workflow: str) -> list[dict]:
+    """What the approved set says now that a run going on does not use: [{"qid", "changed"}]."""
+    a, b = ({(t, r["qid"]): r for t in ("case", "golden") for r in rows[t]} for rows in (kept, approved))
+    same = lambda x, y: x and y and (  # noqa: E731
+        x["content_sha"] == y["content_sha"] if x.get("content_sha") and y.get("content_sha") else set_store.same_row(x, y))
+    out: dict[str, str] = {}
+    for (t, q) in sorted({*a, *b}):
+        x, y = a.get((t, q)), b.get((t, q))
+        if same(x, y) or x and set_store.repair_note(x).get("workflowRun") == workflow:
+            continue
+        out.setdefault(q, "removed" if ("case", q) not in b else "added" if ("case", q) not in a else f"{t} changed")
+    return [{"qid": q, "changed": w} for q, w in sorted(out.items())]
 
 
 def moment(text: Any) -> str:
@@ -542,7 +613,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--take-waiting", action="store_true",
                     help="with --base: put what runs stored since in the set, for a pull request that approves it")
     ap.add_argument("--workflow", default="", metavar="W",
-                    help="with --base: the workflow run this set is for, when it goes on (R begin --resume W)")
+                    help="the workflow run this set is for, when it goes on (R begin --resume W): the set it "
+                         "measured last, with its own repairs, whatever changed since")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
                     help="offline: a folder of record.py's CSVs, or a local store (repeatable)")
     ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
@@ -554,8 +626,10 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     if bool(a.publisher) == bool(a.csv):
         ap.error("name one place to read from: --publisher URL --environment E, or --csv DIR")
-    if (a.take_waiting or a.workflow) and not a.base:
-        ap.error("--take-waiting and --workflow need --base: without it the newest stored rows are the set")
+    if a.take_waiting and not a.base:
+        ap.error("--take-waiting needs --base: without it the newest stored rows are the set")
+    if a.take_waiting and a.workflow:
+        ap.error("--take-waiting is for a pull request, and --workflow for a run that goes on: name one")
     if a.base and a.out.resolve() == a.base.resolve() and not a.take_waiting:
         ap.error("--out is the approved set (--base): a pull writes a copy, unless --take-waiting puts the proposals in it")
     if a.publisher and not a.environment:
@@ -576,39 +650,61 @@ def main(argv: list[str]) -> int:
     every = {**SOURCES, **ROUTE_SOURCES}
     stored = from_model(run, a.target) if run else from_csv(a.csv, every)
     local = from_csv([a.local], every) if a.local and a.local.is_dir() else {}
-    rows, edited, left = merge(stored, local), [], []
-    waits, asked = [], {}
-    (a.out / set_store.WAITING).unlink(missing_ok=True)
+    rows, note = merge(stored, local), {}
+    asked: list[dict] = []
+    said: dict[str, Any] = {}
+    here = run_state.read(a.local) if a.local and a.base else {}
+    # The run a set is for: the one named, or, over an approved set, the one open in --local.
+    on = a.workflow or (here.get("workflow") if here.get("step") else "") or ""
+    kept = None
+    if on and not a.take_waiting and (sets := measured_sets(run, a.target, on, [*a.csv, *([a.local] if local else [])])):
+        kept, rejected = run_rows(a.target, rows, sets, on)
+        note = {"workflow": on, "rejected": rejected}
+    scored = kept
     if a.base:
-        import run_state
-        here = run_state.read(a.local) if a.local else {}
-        on = a.workflow or (here.get("workflow") if here.get("step") else "") or ""
-        rows, approved, kept, edited, left = on_base(a.base, a.target, rows, on)
-        waits, asked, seen = waiting(a.target, rows, approved)
-        # The run's own repairs are scored in it, and R says they are proposals; its new questions are not scored.
-        waits = [w for w in waits if a.take_waiting or not on or w["run"] != on or w["qid"] in asked]
-        for t in ("case", "golden"):
-            approved[t] = [kept.get((t, r["qid"]), r) for r in approved[t]]
-        if not a.take_waiting:
-            rows, left = {**approved, **{t: rows[t] for t in ROUTE_SOURCES if t in rows}}, [
-                x for x in left if "the folder has another split" in x]
+        settled = set_store.pull_note(a.base).get("settled") or []
+        approved, edited, not_moved = on_base(a.base, a.target, rows)
+        waits = proposals(a.target, rows, approved, settled)
+        shown = [{k: p[k] for k in ("qid", "changed", "run")} for p in waits]
+        held = {r["qid"] for r in approved["case"]}
+        if a.take_waiting:
+            last = {p["qid"]: i for i, p in enumerate(waits)}
+            said = {"taken": [x for i, x in enumerate(shown) if last[x["qid"]] == i],
+                    "passed_over": [x for i, x in enumerate(shown) if last[x["qid"]] != i]}
+            scored = taken_in(approved, waits, of_target(rows, a.target)["review"])
+            note = {"settled": sorted({*settled, *(m for p in waits for m in p["marks"])})}
+            if a.out.resolve() != a.base.resolve():
+                note = {"base": str(a.base.resolve()), "taken": said["taken"], **note}
+        else:
+            # The run's own repairs are scored in it, and R says they are proposals; its new questions are not scored.
+            waiting = [x for x in shown if not on or x["run"] != on or x["qid"] not in held]
+            said = {"waiting": waiting}
+            scored = kept or {**approved, "review": []}
+            note = {**note, "base": str(a.base.resolve()), "waiting": waiting,
+                    "since": since_begun(kept, approved, on) if kept else []}
+        scored["set_meta"] = approved["set_meta"] or rows["set_meta"]
+        said["edited_in_base"], said["split_not_moved"] = edited, not_moved
+        said["not_in_base"] = sorted({r["qid"] for r in rows["case"]} - held - {p["qid"] for p in waits})
         # Before write_set, which makes slices.json only for a set that has none.
         if (a.base / "slices.json").is_file() and not (a.out / "slices.json").exists():
             a.out.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(a.base / "slices.json", a.out / "slices.json")
+    if scored:
+        # Every stored question the set does not hold goes with those a run does not measure, without its golden:
+        # sampling the logs then does not add it again.
+        asked = [c for k, c in set_store.latest(of_target(rows, a.target)["case"]).items()
+                 if k[1] not in {r["qid"] for r in scored["case"]}]
+        rows = {**rows, **scored}
     counts = set_store.write_set(a.target, rows, a.out)
-    if a.base:
-        said = [] if a.take_waiting else waits
-        if a.out.resolve() != a.base.resolve():
-            (a.out / set_store.WAITING).write_text(json.dumps({"base": str(a.base), "waiting": said, "read": seen},
-                                                              indent=1) + "\n")
-        counts["taken" if a.take_waiting else "waiting"] = waits
-        if said:
-            # With the questions a run does not measure, so sampling the logs does not add them again.
-            with (a.out / set_store.NOT_SELECTED).open("a") as f:
-                f.writelines(json.dumps(c, ensure_ascii=False) + "\n" for c in asked.values())
-            print(f"# {set_store.waiting_words(a.out)}", file=sys.stderr)
-    else:
+    with (a.out / set_store.NOT_SELECTED).open("a") as f:
+        f.writelines(json.dumps(set_store.to_case(c, None, [], None), ensure_ascii=False) + "\n" for c in asked)
+    (a.out / set_store.WAITING).unlink(missing_ok=True)
+    if note:
+        (a.out / set_store.WAITING).write_text(json.dumps(note, indent=1) + "\n")
+    counts.update(said)
+    for line in set_store.note_lines(a.out):
+        print(f"# {line}", file=sys.stderr)
+    if not a.base:
         print("# no --base: storage is the only home of this set, so the newest stored goldens are scored and "
               "nobody approved them in a pull request", file=sys.stderr)
     counts.update(carry_rows_files(a.base, a.out))
@@ -616,8 +712,6 @@ def main(argv: list[str]) -> int:
         print("# storage holds no rows file, so a golden that names one has none here until it is put at its `path` "
               "(--base <a folder that has it> brings it)", file=sys.stderr)
     counts["routes"] = write_routes(a.target, rows, a.out, a.base)
-    if a.base:
-        counts["edited_in_base"], counts["not_applied_from_base"] = edited, left
     counts["local_rows"] = sum(len(v) for v in local.values())
     if a.publisher:
         counts["version"], counts["version_from"] = version or "latest", pinned_by

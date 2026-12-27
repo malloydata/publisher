@@ -348,8 +348,9 @@ replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
 The run's budget (`R begin --budget-usd`) and what it paid (`workflow_event` rows of kind `spend`) come
 back too: its answers, judging, diagnosis, flip classifier and model reading, and every other agent call.
-R writes what a run folder holds the cost of at its next command, `R flush` included. A run measured with no
-such row is named by `R show` as not in the total.
+R writes what a run folder holds the cost of as each command ends; what a script beside R paid (a diagnosis) is
+stored by the next command, `R flush` included. The total never falls on a resume: a run measured on two machines
+was paid for twice. A run measured with no such row is named by `R show` as not in the total.
 Its objective comes back from the same row (`workflow.objective`); a row with none is `answer_quality`.
 
 What the run pinned when it began comes back from its rows too: each golden's
@@ -368,18 +369,18 @@ question is stored, until the next measurement.
 
 The stored `routes` and `route` rows come with it, as the set's routes files,
 so the golden agent is not paid for them again. When the approved set is a
-folder in a repository, `--base <folder>` scores that folder's goldens, and what
-storage has beyond it waits (`set-states.md`, "Where the approved goldens are").
-A resumed run is pulled with `--workflow <W>` too: it keeps the goldens it
-began with and its own repairs. The
-folder's `slices.json` and the routes of its current goldens come too.
-`--take-waiting` puts the stored rows on top. A question or golden edited in the
-folder since, which storage has never held, still counts as the newest
-(`edited_in_base`). Some differences are not applied then, and
-`not_applied_from_base` names each with what to do instead: a question or a golden the folder lacks (deleted there, or
-stored since), a split other than the stored one, and a `set.json` other than
-the stored one. The one split change that is applied is from holdout or test
-to dev.
+folder in a repository, `--base <folder>` scores that folder's set, and what
+runs stored since waits (`set-states.md`, "Where the approved goldens are"). The
+folder's `slices.json` and the routes of its current goldens come too. The pull
+names what it did not take from either side: `edited_in_base` (a question or
+golden storage has never held; the folder's is scored), `split_not_moved` (only
+holdout or test to dev is applied) and `not_in_base` (a stored question the
+folder does not hold and no run proposes).
+
+A resumed run is pulled with `--workflow <W>` too. It gets the set it measured
+last, found through its `measurement` rows and read by hash from the
+`set_member` rows, with its own repairs. A repair a person rejected gives way to
+the golden before it. A run that measured nothing gets the approved set.
 
 ## Who sees a golden
 
