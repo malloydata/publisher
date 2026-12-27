@@ -208,10 +208,11 @@ first. It and its imports compile again in each round that finds a new SQL text.
 model is not served: the version reports `loaded: false` with the reason.
 
 **A guard keeps it so.** A lint rule allows two places to build a Malloy runtime: the maker, and the query compiler, which
-compiles a caller's own query text over saved models and can read no database. In 0.31.0 the rule also names one call that
-serves nothing: the compile of a build run's plan on the main thread. 0.32.0 is to delete that call and its place in the rule. A test makes Malloy's translator throw for any text but a caller's query, then starts, lists, queries
-and binds the test packages, all but one that does not compile. It lets through only what its preload `no_translation.ts`
-names. As the server starts, that is one made-up query that warms the translator, and the texts of notebooks and reports,
+compiles a caller's own query text over saved models and can read no database. In 0.31.0 the rule also names two that serve
+nothing: the compile of a build run's plan on the main thread, which 0.32.0 is to delete, and the job that loads a whole
+package, which 0.31.1 is to delete ([part 11](#11-how-it-is-built)). A test makes Malloy's translator throw for any text but
+a caller's query, then starts, lists, queries and binds the test packages, all but one that does not compile. It lets
+through only what its preload `no_translation.ts` names. As the server starts, that is one made-up query that warms the translator, and the texts of notebooks and reports,
 which are parsed and not compiled. While it serves, it is queries over a saved model and never a model file: whether a
 row-level gate's condition compiles, whether a notebook's cell may run, and the values of an indexed field.
 
@@ -459,8 +460,11 @@ digest of the bound manifest changes only after the binding row is written.
 
 ## 11. How it is built
 
-**It is built new,** not grown out of the 0.30.0 load path. What is kept from that path is named, with the reason, and the
-release is meant to end with less code than it began with.
+**It is built new,** not grown out of the 0.30.0 load path. What is kept from that path is named, with the reason.
+
+**0.31.0 ends with more code than 0.30.0.** The job that loads a whole package stays, about 5,500 code lines. It serves no
+model. `compile_model` at `file` and `package` scope and `--check` still use it for their checks. They move to the maker in
+0.31.1, which then deletes the job. That a release holds no more code than 0.30.0 is a condition of 0.31.1.
 
 **Hashes have one place.** Every key is made in `packages/server/src/service/address/` from the primitives of
 [hashing](hashing.md). A new kind of key is added there, with its tag, its parts, a line on that page, and a test that changes
@@ -474,10 +478,10 @@ each part. The store, the maker and the cache call no hash function themselves, 
 4. the maker, with the guard, and the facts of stored tables;
 5. the cache, the records and steps 1 to 3 of a query;
 6. stored tables: forms, rollups, the binding row, the new code;
-7. the switch of start, publish, bind, query and watch mode to the new path, together with the removal of the old one;
+7. the switch of start, publish, bind, query and watch mode to the new path, together with the removal of what then has no caller;
 8. the load test on the result, and the cache's default.
 
-No release ships two paths.
+No release serves models by two paths.
 
 **Not in 0.31.0:** a build run that compiles nothing on the main thread ([part 8](#the-build-plan)), sharing the common
 parts of two saves, a saved build plan, a formula for the number of workers, a second form for a file, and saved models for combinations of rollups.
