@@ -2103,6 +2103,26 @@ class OptionMatchTest(ModelRepoBase):
             self.assertIn("could not be read", stored("cut_c1", "+#(materialize)", size=9999))
             self.assertIn("could not be read", stored("other_c1"))
 
+    def test_in_a_package_with_an_access_gate_a_person_writes_every_change_but_a_table(self):
+        gated = "#(access_filter) org = $ORG\nsource: s is t\n"
+        ok, more = "#(materialize)\n" + gated, "SOURCE: more is s extend {}\n"
+        self.edit(gated)
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure"), self.R("measure")
+        self.option()
+        said, opens = "a person must write this", ("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
+        self.edit(ok + more)     # made before R candidate, so the candidate's own base has it too
+        self.assertIn(said, self.refused(*opens))
+        self.edit(ok)
+        self.R(*opens)
+        confirm = ("measure", "--confirm", f"{self.state()['workflow']}_c1")
+        self.edit(ok + more)
+        self.assertIn(said, self.refused("predict", "--metric", "p95_ms", "--before", "9", "--after", "1", "--basis",
+                                         "predicted", "--dry-run", "serves"))
+        self.assertIn(said, self.refused(*confirm))
+        self.edit(ok)
+        self.R(*confirm)
+
     def test_an_edit_made_before_the_candidate_opened_is_seen(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure"), self.R("measure")

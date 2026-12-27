@@ -1052,6 +1052,24 @@ class Main(unittest.TestCase):
                          f"and fails the load (`persist-retired`). Fix: `#(materialize)` in its place. (an annotation "
                          f"is added when [model] repo does not hold it)")
 
+    def test_a_candidate_that_adds_a_source_to_a_gated_package_is_a_person_s_to_write(self):
+        model, cand = self.root / "model", self.root / "cand"
+        model.mkdir()
+        cand.mkdir()
+        gated = "#(access_filter) org = $ORG\nsource: orders is t\n"
+        (model / "m.malloy").write_text(gated)
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
+                                            .replace('environment = "e"\n',
+                                                     f'environment = "e"\nrepo = "{model}"\n'))
+        ask = ["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)]
+        with unittest.mock.patch.object(sim, "local_server", return_value=False):
+            for text, said in ((gated + "source: more is orders extend {}\n", "a person must write this"),
+                               ("#(materialize)\n" + gated, "only a server on this machine can read")):
+                (cand / "m.malloy").write_text(text)
+                with self.assertRaises(SystemExit) as e:
+                    sim.main(ask)
+                self.assertIn(said, str(e.exception))
+
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
         sims = self.root / "w" / "simulations"
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):

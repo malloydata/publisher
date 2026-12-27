@@ -124,9 +124,12 @@ same as scheduled. When the rows name a `session`, a line is marked
 `likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
 one `--test-caller` names, or the same `question` (or query, with none given)
 came in 5 sessions or more (`--repeated-sessions`) in one of three ways: all
-from one caller in a log that names others; from one caller at near-even times, a
+from one caller in a log that names others, with a `question`; from one caller at near-even times, a
 few late or missing runs aside (a monitor); or from one caller with the same
-other questions each time, as often as they come (a test suite). A question asked
+other questions each time, as often as they come (a test suite: a dozen questions
+or more that keep pace with one another, in sessions of their own). A suite is
+looked for only on rows that hold a `question`: the queries of a page come
+together too. Name a smaller suite with `--test-question`. A question asked
 about once a day may be a person's habit, so its caller and its times mark it only
 when it comes within a minute of the same time. This is a guess: the summary names
 the questions, with the logged figures with and without them, and the owner
@@ -155,8 +158,12 @@ them.
   and key on every given. A reused answer writes no access record.
 - A query that reads `now` or a relative date is flagged (`relative_date`).
 
-A rewritten line may carry `when_empty`, the query its caller runs when this one
-returns no rows: the replay then runs both and adds their times (`fell_back`).
+A rewritten line may carry `"when_empty": "<the old query>"`, the query its caller
+runs when this one returns no rows, for a key newer than the table's last build.
+The replay then runs both and adds their times (`fell_back`). Two cases it does
+not catch: an aggregate with no `group_by` returns one row of nulls or zeros, so
+group by the key too; and a given that holds several values, only some of them
+new, still returns rows, without the new ones.
 
 A query that finds no data here has no time: the replay lists it under the
 times, leaves it out of all of them, and says the likely cause, most often a
@@ -391,8 +398,9 @@ share, by counting it distinct or by grouping by it first and then summarizing
 (`shared_keys` in options.json, and `beyond_fastest` when one covers more of
 the slow runs than `fastest` speeds up); and each source slow queries read where
 an access gate blocks every table (`blocked_sources`: the gate's fields and the
-source's share of the slow runs). An agent writes the source
-(`../workflows/improve-latency.md`, "A new source for a shared key"), then its
+source's share of the slow runs). An agent writes the source for a shared key
+(`../workflows/improve-latency.md`, "A new source for a shared key"), and only
+suggests one in a package with an access gate. It then writes its
 tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the
 tables it is built on), and `build_ms` and `build_bytes` (one build's cost).

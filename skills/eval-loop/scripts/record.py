@@ -7424,7 +7424,7 @@ def latency_steps(a, st: State) -> list[str]:
         return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
                 f"and what would change it, then R end --reason nothing_to_do",
                 f"when the report names keys the slow queries share, or a source whose access gate blocks every table: "
-                f"propose a new source first ({IL}, \"A new source for a shared key\")"]
+                f"read {IL}, \"A new source for a shared key\" or \"When an access gate blocks the tables\", first"]
     if not has_fastest(a, st):
         return [f'choose the lead option ({IL}, step 3.2): R candidate --option <name> --title "<what the edit does>" '
                 f'--what "<why this option>"; no option is named fastest, so set objective = "latency" in '
@@ -9086,6 +9086,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     label = replay_label(a, st, role, cid, workload, extra)
     base = None
     if role == "confirm":
+        if mine:
+            gated_model_check(a, st)
         if mine and mine.get("option"):
             # The finished edit: its declared tables are the option's.
             option_checks(a, st, mine["option"], mine.get("base_tree") or mine.get("base_commit"), finished=True)
@@ -10809,6 +10811,7 @@ def cmd_candidate(a) -> int:
                           + (f" ({st.get('simulation_id')}: {', '.join(known[:12])})" if known else
                              ": none is stored yet") + ".",
                           "R options --simulation <its folder>, then name one of its options in --option")
+        gated_model_check(a, st)
         repo = model_repo(a)
         option_checks(a, st, a.option, getattr(a, "base_tree", None) or (repo_point(repo)["commit"] if repo else None),
                       finished=False)
@@ -11723,6 +11726,21 @@ def option_checks(a, st: State, option: str, base: str | None, finished: bool) -
                       f"annotation's (`materialized` for a source, `answer` for a view or query, `extract`), then "
                       f"R exec -- EVAL simulate --set {a.set_dir} --from <base replay> --tables <file> and "
                       f"R options --simulation <its folder>")
+
+
+def gated_model_check(a, st: State) -> None:
+    """In a package with an access gate, a latency edit adds table annotations only (access_gates.refusal). It is read
+    against the model this run keeps, so an edit made before R candidate is seen too."""
+    import access_gates
+    repo, tree = model_repo(a), kept_tree(st)[0]
+    if not repo:
+        return
+    if tree:
+        model_text.revive(pathlib.Path(a.out), repo, tree)
+    why = access_gates.refusal(read_at(repo, tree, access_gates.model_files) if tree else None,
+                               access_gates.model_files(pathlib.Path(repo)))
+    if why:
+        raise Refused(*why.split(" Fix: ", 1))
 
 
 def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
@@ -13545,6 +13563,7 @@ def cmd_predict(a) -> int:
     oc = st.open_candidate()
     if not oc or oc[1].get("kind") != "latency":
         raise Refused("no open latency candidate.", "R candidate --option ... first")
+    gated_model_check(a, st)
     if a.dry_run == "serves" and oc[1].get("option"):
         # The edit is finished: a table the option did not cost is said now, not after the build.
         option_checks(a, st, oc[1]["option"], oc[1].get("base_tree") or oc[1].get("base_commit"), finished=True)

@@ -1,69 +1,90 @@
 #!/usr/bin/env python3
-"""gate_shape: what is said of a source an access gate allows no table over, and which new sources over its table are
-refused. The table itself, built by a real Publisher, is loop_end_to_end_test.GatedSource."""
+"""access_gates: what is said of a source an access gate allows no table over, and which latency edits a person must
+write."""
+import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import gate_shape  # noqa: E402
-import simulate as sim  # noqa: E402
+import simulate as sim  # noqa: E402  (finds config)
+import access_gates  # noqa: E402
 from shared_keys_test import row  # noqa: E402
 
-BASE = """given: AREAS :: string[]
+BASE = """import "sites.malloy"
+#(secure)
+given: AREAS :: string[]
 #(access_filter) area in $AREAS
-source: visits is db.table('p.visits') extend { measure: total is n.sum() }
+source: visits is db.table('p.visits') extend { where: ok measure: total is n.sum() }
 source: visits_here is visits extend { dimension: big is n > 10 }
 source: sites is db.table('p.sites') extend { primary_key: site }
 source: by_site is sites extend { join_many: visits on site = visits.site }
-"""
-GATE = "#(access_filter) area in $AREAS\n"
-GOOD = GATE + """source: visits_by_area is db.table('p.visits') -> {
-  group_by: area, day is seen.day
-  aggregate: n is n.sum()
-} extend { measure: total is n.sum() }
+query: q is visits -> { group_by: area }
+export { visits_here }
 """
 
 
-class GateShape(unittest.TestCase):
-    def sources(self, text):
-        with tempfile.TemporaryDirectory() as d:
-            (pathlib.Path(d) / "m.malloy").write_text(text)
-            return sim.declared_sources(pathlib.Path(d)), sim.gate_refusals(pathlib.Path(d))
+class AccessGates(unittest.TestCase):
+    @staticmethod
+    def why(after, before=BASE, **files):
+        files = {k.replace("_", "."): v for k, v in files.items()}
+        return access_gates.refusal(before and {"m.malloy": before, "sites.malloy": "source: s is t\n",
+                                                "publisher.json": "{}"},
+                                    {"m.malloy": after, "sites.malloy": "source: s is t\n", "publisher.json": "{}", **files})
 
-    def problems(self, new):
-        got = gate_shape.check(self.sources(BASE + new)[0], {n for _, n in self.sources(BASE)[0]})
-        return got["new"], got["problems"]
-
-    def test_the_allowed_shape_passes(self):
-        self.assertEqual(self.problems(GOOD), (["visits_by_area"], []))
-
-    def test_each_planted_shape_is_refused_for_its_own_reason(self):
-        for name, was, now, said in (
-                ("the gate's field is not grouped by", "group_by: area, day", "group_by: day",
-                 "the gate reads area, which the copied part does not group by"),
-                ("a limit in the copied part", "n is n.sum()\n", "n is n.sum()\n  limit: 1000\n",
-                 "the copied part has `limit:`"),
-                ("a total over every caller", "n is n.sum()\n", "n is n.sum(), share is n.sum() / all(n.sum())\n",
-                 "the copied part has `all(`"),
-                ("a window", "n is n.sum()\n", "n is n.sum()\n  calculate: r is rank()\n", "the copied part has `calculate:`"),
-                ("a given in the copied part", "  aggregate:", "  where: area in $AREAS\n  aggregate:",
-                 "the copied part reads a given"),
-                ("a gate with other text", GATE, "#(access_filter) area in $AREAS or area is null\n",
-                 "and visits, over the same table, has #(access_filter) area in $AREAS"),
-                ("no gate", GATE, "", "it declares no gate"),
-                ("a source without a gate gains a name", GATE + "source: visits_by_area is db.table('p.visits') ->",
-                 "source: raw is db.table('p.visits')\n" + GATE + "source: visits_by_area is raw ->", "it reads raw")):
+    def test_every_change_to_the_code_of_a_gated_package_is_a_person_s(self):
+        new = "source: fast is db.table('p.visits') -> { group_by: area aggregate: n is n.sum() }\n"
+        for name, after in {
+                "a new source": BASE + new,
+                "a new source with the same gate": BASE + "#(access_filter) area in $AREAS\n" + new,
+                "in capitals": BASE + new.replace("source:", "SOURCE:"),
+                "a second source under one keyword": BASE.replace("query: q", "  more is visits\nquery: q"),
+                "in backticks": BASE + new.replace("fast", "`fast`"),
+                "a new query": BASE + "query: r is visits -> { group_by: area }\n",
+                "a query with no name": BASE + "RUN: visits -> { group_by: area }\n",
+                "a new field": BASE.replace("dimension: big", "dimension: b2 is n dimension: big"),
+                "a given with another type": BASE.replace("string[]", "string"),
+                "a given with a default": BASE.replace("string[]", "string[] is ['EAST']"),
+                "a given no longer secure": BASE.replace("#(secure)\n", ""),
+                "a new import": 'import "other.malloy"\n' + BASE,
+                "a new import in capitals": 'IMPORT "other.malloy"\n' + BASE,
+                "an import taken out": BASE.replace('import "sites.malloy"\n', ""),
+                "another export": BASE.replace("{ visits_here }", "{ visits_here, visits }"),
+                "a gate changed": BASE.replace("area in $AREAS", "site in $AREAS"),
+                "a gate taken off": BASE.replace("#(access_filter) area in $AREAS\n", ""),
+                "a gate added": BASE.replace("source: sites", "#(authorize) true\nsource: sites"),
+                "a gate added inside": BASE.replace("extend { primary_key", "extend {\n#(ACCESS_FILTER) true\nprimary_key"),
+                "a gate as a block": BASE.replace("source: sites", "#|(authorize)\n true\n|#\nsource: sites"),
+                "a gate in square brackets": BASE.replace("source: sites", "#[authorize] true\nsource: sites"),
+                "a where taken out": BASE.replace("where: ok ", ""),
+                "a gate moved": BASE.replace("#(access_filter) area in $AREAS\n", "").replace(
+                    "source: sites", "#(access_filter) area in $AREAS\nsource: sites")}.items():
             with self.subTest(name):
-                self.assertEqual(GOOD.count(was), 1)
-                found = self.problems(GOOD.replace(was, now))[1]
-                self.assertTrue([p for p in found if p.startswith("visits_by_area") and said in p], found)
+                self.assertNotEqual(after, BASE)
+                self.assertIn("a person must write this", self.why(after) or "")
+        self.assertIn("in new.malloy.", self.why(BASE, new_malloy=new))
+        self.assertIn("in n.malloynb.", self.why(BASE, n_malloynb=">>>malloy\n" + new))
+        self.assertIn("in publisher.json.", self.why(BASE, publisher_json='{"explores": ["m.malloy"]}'))
+        self.assertIn("the model before the edit could not be read", self.why(BASE, before=None))
 
-    def test_an_edit_that_adds_no_source_over_a_gated_table_has_nothing_to_check(self):
-        self.assertEqual(self.problems("source: more is visits extend { measure: x is count() }\n"
-                                       "source: site_count is db.table('p.sites') -> { aggregate: c is count() }\n"), ([], []))
+    def test_a_table_on_what_the_model_has_is_allowed_and_so_is_any_edit_with_no_gate(self):
+        self.assertIsNone(self.why(BASE.replace("source: visits is", '#(materialize) freshness.window="24h"\nsource: visits is')
+                                   .replace("measure: total", '\n  #(rollup) grain=["area"]\n  measure: total')))
+        self.assertIsNone(self.why("source: s is t\nquery: q is s -> { group_by: a }\n", before="source: s is t\n"))
+
+    def test_the_model_before_an_edit_made_in_place_is_the_last_commit_s(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "m.malloy").write_text(BASE)
+            self.assertIsNone(access_gates.last_commit(d))
+            (d / "publisher.json").write_text(json.dumps({"name": "p", "version": "1.0.0", "materialization": {}}))
+            for w in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "m"]):
+                subprocess.run(["git", "-C", str(d), *w], check=True, capture_output=True)
+            (d / "m.malloy").write_text(BASE + "// edited\n")
+            self.assertEqual(access_gates.last_commit(d), {"m.malloy": BASE, "publisher.json": '{"name": "p"}'})
 
     def test_an_inherited_filter_is_reported_with_its_field_share_and_section(self):
         shape = lambda s: {"sourceName": s, "groupedBy": [], "measures": [], "filteredBy": []}  # noqa: E731
@@ -71,25 +92,21 @@ class GateShape(unittest.TestCase):
                 row("other", "q", count=3) | {"shape": shape("sites")},
                 row("joined", "q", count=1) | {"shape": shape("by_site")},
                 row("fast", "q", ms=5.0, count=90) | {"shape": shape("visits_here")}]
-        refused = self.sources(BASE)[1]
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "m.malloy").write_text(BASE)
+            refused = sim.gate_refusals(pathlib.Path(d))
         # A gate a source joins stops a warehouse table over it, not an extract, so `either` leaves by_site a way.
-        self.assertEqual([b["source"] for b in gate_shape.blocked(rows, refused, ["stored", "extract"], 1000.0)],
+        self.assertEqual([b["source"] for b in access_gates.blocked(rows, refused, ["stored", "extract"], 1000.0)],
                          ["visits_here"])
-        found = gate_shape.blocked(rows, refused, ["stored"], 1000.0)
+        found = access_gates.blocked(rows, refused, ["stored"], 1000.0)
         self.assertEqual([(b["source"], b["fields"], b["inherited"], b["slow_share"]) for b in found],
                          [("visits_here", ["area"], True, .6), ("by_site", ["area"], False, .1)])
-        said = gate_shape.beyond_fastest(found, .3)
+        said = access_gates.beyond_fastest(found, .3)
         self.assertIn("fastest speeds up 30% of the slow runs, and 60% of them read visits_here", said)
         self.assertIn("(it reads area)", said)
-        self.assertIn('"A new source for a shared key"', said)
-        self.assertIsNone(gate_shape.beyond_fastest(found, .6))
-        self.assertIsNone(gate_shape.beyond_fastest(found[1:], 0), "a joined gate cannot be declared on a new source")
-
-    def test_a_rewritten_query_on_the_new_source_must_say_what_runs_when_it_has_no_row(self):
-        new = "run: visits_by_area -> { group_by: area }"
-        self.assertEqual(gate_shape.no_fallback(["visits_by_area"], [
-            {"qid": "bare", "query": new}, {"qid": "whole", "query": new, "when_empty": "run: visits_here -> x"},
-            {"qid": "old", "query": "run: visits -> x"}]), ["bare"])
+        self.assertIn('"When an access gate blocks the tables"', said)
+        self.assertIsNone(access_gates.beyond_fastest(found, .6))
+        self.assertIsNone(access_gates.beyond_fastest(found[1:], 0), "a joined gate cannot be declared on a new source")
 
 
 if __name__ == "__main__":

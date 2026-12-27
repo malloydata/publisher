@@ -35,8 +35,9 @@ simulated time as a table's.
    <set> --gates`. It reads the model's text and names each source no table can be built over because of
    an access gate, such as a row filter the source inherits. That holds for
    the model as it is written now, not for good, and it prints the shape that
-   is allowed. Do not change an existing source for it: "When an access gate
-   blocks the tables" (below) proposes a new one.
+   is allowed. Do not write that shape yourself: "When an access gate blocks
+   the tables" (below) says what to suggest. In a package with an access gate
+   your edit adds table annotations and nothing else (step 3.4).
    Then replay the unchanged model twice as in `measure-latency` (`R measure`,
    `R measure`): the second is the base, and each query's noise counts
    every such replay (`../reference/latency-concepts.md`, "The band, the
@@ -80,9 +81,10 @@ simulated time as a table's.
       less. When `fastest` is the model as it is, say why for each table
       (the report does), name what would change it, and end: `R end
       --reason nothing_to_do`. That is a normal end, not a stop that needs a
-      person. When the report also names keys the slow queries share, or a
-      source whose access gate blocks every table, do "A new source for a
-      shared key" below before you end. The report, `R options` and `R end`
+      person. When the report also names keys the slow queries share, do "A
+      new source for a shared key" below before you end; when it names a
+      source whose access gate blocks every table, do "When an access gate
+      blocks the tables". The report, `R options` and `R end`
       say when one covers more of the slow runs than `fastest` speeds up: then
       do both, or say in the reply that it is open. When the workload's summary
       shows repeated answers or likely automated runs (`measure-latency.md`),
@@ -96,6 +98,11 @@ simulated time as a table's.
       is replayed beside this candidate (`R` says so when it was not).
    4. **Edit** (an agent writes it), in an editable copy: annotations only,
       by the `malloy-materialization` skill's authoring rule.
+      - **In a package where any file has an access gate**, the dry run, `R
+        candidate`, `R predict` and `R measure --confirm` refuse every other
+        change to the model: a source, query, field, given, import, export or
+        gate. The import below, a lookup's measures and a rewritten caller's
+        named query are then a person's to write: suggest them in the reply.
       - A stored copy is `#(materialize)` on the source as written. An
         extract is `#(extract) into="<managed connection>.<name>"` on a
         source written as a query (that skill's `reference/serving.md`;
@@ -264,7 +271,7 @@ measure:
   is not built, and runs live.
 - A gated source must declare the gate itself, with the gate's field in the
   grain. One that inherits its gate runs live: it needs a new source over the
-  table, with its own gate.
+  table, with its own gate, which a person writes.
 - An extension that adds a `where:` is not answered by its base's rollup.
   Write the measures on the extension itself.
 - `count()` is stricter than `count(x)`: two rows holding the same value pass
@@ -319,9 +326,9 @@ person approves it.
 3. **Write the source in the copy, with no annotation yet**: `source: <new
    source> is <base> -> { group_by: <the key, and fields with one value per
    key> aggregate: ... } extend { ... }`. Leave every existing source as it is,
-   so a query you do not rewrite is unchanged. When the base has an access
-   gate, run `simulate --gates` again. Compile it (`compile_model`, scope
-   `package`).
+   so a query you do not rewrite is unchanged. Compile it (`compile_model`,
+   scope `package`). In a package with an access gate, write nothing: suggest
+   the source in the reply, with the checklist below.
 4. **Rewrite the queries** in a copy of the workload, as in "Rewriting callers"
    step 2: change only `query`, and keep qid and count.
 5. **Check the rows, before the annotation.** An `#(extract)` with no built
@@ -343,57 +350,41 @@ numbers.
 
 **When an access gate blocks the tables.** `simulate` names each source slow
 queries read that no table may be built over: the fields its gate reads and its
-share of the slow runs. When the source inherits the gate, a new source can
-declare the gate itself. A gate that comes through a join has no such way out.
-Follow the six steps above, with these differences. The shape:
+share of the slow runs. **Only suggest a new source.** A person writes and merges
+it, and a later run may measure it: a mistake there shows a caller rows that are
+not theirs. A gate that comes through a join has no such way out.
 
-```malloy
-#(materialize) freshness.window="24h"
-#(access_filter) area in $AREAS
-source: visits_by_area is warehouse.table('p.visits') -> {
-  group_by: area, day
-  aggregate: n is n.sum()
-} extend {
-  measure: total is n.sum()
-}
-```
+Say in the reply which source, its share, the gate's fields, the slow queries
+that would move, and this checklist. **No script checks any of it.**
 
-- **The gate** is the base's, word for word, on the new source and outside the
-  copied `-> { ... }` part. Every field it reads is in that part's `group_by`.
-- **The copied part** has no `all()`, window or `limit`, and reads no given:
-  each works over every caller's rows, and the table is built for no caller.
-- **The table is read inline.** Naming the ungated table as a source would let
-  anyone query it.
-- **Totals are added up again** outside the copied part (`n.sum()` above). A
-  distinct count or an average cannot be.
+- The new source has the same gate as the one it replaces, word for word,
+  written above `source:`.
+- Every field the gate reads is a bare name in the copied part's `group_by`,
+  not renamed or worked out, there or after.
+- Every `where:` of the old source, and of each source under it, is copied.
+- No field the old source hides is given out (`except:`, `private`, `internal`,
+  or not in its `accept:`). To hide the gate's field, add `include { internal:
+  <field> }` to the new source: the gate still reads it, and a caller
+  can still ask for it by name.
+- The `given:` is still the imported one, and still `#(secure)`.
+- The ungated table is read inline. No source or export gives it a name that
+  anyone can query.
+- `freshness.max` is set beside `freshness.window`. A row that changes owner is
+  still shown to the old one until then, or for twice the window when it is not
+  set. Never `refresh="incremental"` here: the row would stay with the old one.
+- The caller runs the old query when the new one returns no rows, for a key
+  newer than the table (`when_empty`, `../reference/query-performance.md`).
+- A given that holds several values, only some of them new, gets rows without
+  the new ones. Such a query stays on the old source, unless its caller can ask
+  for one value at a time.
+- Whoever can read the stored table itself can read every caller's rows.
 
-`simulate --candidate` checks the first three from the text and refuses the
-edit with the fix for each. It cannot check that the numbers are right: the rows
-check (step 5) does.
-
-**A key newer than the last build** has no row in the table, and the caller would
-read that as "no data". So the rewritten caller runs the old query when the new
-source returns no rows. Write it on each rewritten line, as `"when_empty": "<the
-old query>"`: the replay then runs both and counts both times, and `simulate
---candidate` refuses a rewritten line without it. When the caller cannot do
-this, `R reject --reason other`. Two cases it does not catch:
-
-- An aggregate with no `group_by` returns one row of nulls or zeros, not no
-  rows. Group by the gate's field too, or do not rewrite that query.
-- **A given that holds several values, only some of them new, still returns
-  rows**, without the new ones. Do not rewrite such a query unless its caller
-  can ask for one value at a time. The proposal always says this limit.
-
-**The confirm must ask for a key the table lacks**, and when the workload has a
-line whose given holds several values, one with a new value among them. Put
-these lines in the workload before the base replay. On local DuckDB files, take
-the new key's rows out, build, put them back, then confirm. A wrong answer there
-drops the candidate. In a warehouse you do not write to, the replay prints `NOT
-TESTED: a key the stored table lacks`: say so in the proposal.
-
-**The proposal also says** that the table holds every caller's rows, so whoever
-can read the table itself can read them all; and that a row that changes owner is
-still shown to the old one, and not to the new one, until the next build.
+**After a person has merged it**, measure it: replay the old queries, then the
+rewritten ones with `R exec -- EVAL query-replay --set <set> --queries
+<rewritten file> --label <label> --cold --baseline <base replay> --rewritten
+<qid,qid>`, each line with its `when_empty`. Ask for a key the table lacks too:
+on local DuckDB files, take the new key's rows out, build, and put them back.
+Otherwise the replay prints `NOT TESTED: a key the stored table lacks`: say so.
 
 **Offer in the reply:** publish the candidate as a test package on a
 non-production host (`<target>_test`), let the host build, then confirm with

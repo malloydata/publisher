@@ -423,8 +423,9 @@ class ImproveLatency(EndToEnd):
 
 
 class GatedSource(EndToEnd):
-    """workflows/improve-latency.md, "When an access gate blocks the tables", over a table Publisher really builds. The
-    slow source inherits its row filter. The new one declares it, and its table was built before NORTH had a row."""
+    """workflows/improve-latency.md, "When an access gate blocks the tables". The run names the gate and is refused a
+    source of its own. A person then merges one, and a replay measures it, over a table Publisher really builds before
+    NORTH had a row."""
     QUESTIONS = ("storefront-tour-top-category",)
     MODEL_SERVER = ("--watch-env", "examples")
     MODEL = """
@@ -434,7 +435,7 @@ source: visits is duckdb.table('data/visits.csv') extend { measure: total is n.s
 source: visits_here is visits extend {}
 """
     EDIT = """
-#(materialize) freshness.window="24h"
+#(materialize) freshness.window="24h" freshness.max="24h"
 #(access_filter) area in $AREAS
 source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area aggregate: n is n.sum() } extend {
   measure: total is n.sum()
@@ -455,6 +456,8 @@ source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area ag
         data, model = loop.model / "data" / "visits.csv", loop.model / "storefront.malloy"
         data.write_text(cls.ROWS + "NORTH,a,8\n")
         model.write_text("##! experimental.givens\n" + model.read_text() + cls.MODEL)
+        git = ["git", "-C", str(loop.model), "-c", "user.name=test", "-c", "user.email=test@example.com"]
+        subprocess.run([*git, "commit", "-qam", "gated visits"], check=True)
         cls.workload(loop, "workload.jsonl", query=cls.OLD)
         with (loop.set / "eval.toml").open("a") as f:
             f.write('\n[performance]\nserving = "warehouse"\nslow_query_ms = 0.01\n')
@@ -464,59 +467,43 @@ source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area ag
         base = ImproveLatency.base(loop)
         cls.simulated = loop.exec("simulate", "--from", base, "--count-rows")
         cls.said = loop.R("options", "--simulation", loop.work / "simulations" / f"sim-{base.name}")
-        tables = loop.home / "tables.json"
-        tables.write_text(json.dumps([{"kind": "materialized", "source": "visits_by_area", "rows": 2,
-                                       "answers": ["east", "north"]}]))
-        loop.exec("simulate", "--from", base, "--tables", tables, "--label", "by-hand")
-        loop.R("options", "--simulation", loop.work / "simulations" / "by-hand")
-        (option,) = {o["option"] for o in json.loads((loop.work / "simulations" / "by-hand" / "options.json").read_text())[
-            "options"] if o.get("tables")} - {"fastest"} or {"fastest"}
-        loop.R("candidate", "--option", option, "--title", "a source by area", "--targets", "east,north")
+        cls.ended = loop.R("end", "--reason", "nothing_to_do")
         as_it_was = loop.content()
         model.write_text(model.read_text() + cls.EDIT)
         loop.until(lambda sha: sha not in (None, as_it_was))
-        bare = cls.workload(loop, "bare.jsonl", query=cls.NEW)
-        whole = cls.workload(loop, "whole.jsonl", query=cls.NEW, when_empty=cls.OLD)
-        dry = ("--from", base, "--candidate", loop.model, "--count-rows", "--rewritten-workload")
         try:
-            loop.exec("simulate", *dry, bare)
+            loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model, "--count-rows")
         except AssertionError as exc:
-            cls.no_fallback = str(exc)
-        cls.dry_run = loop.exec("simulate", *dry, whole)
-        loop.R("predict", "--metric", "p95_ms", "--before", 2, "--after", 1, "--basis", "predicted", "--dry-run", "serves")
+            cls.refused = str(exc)
+        # A person merges the same source: the run after that measures it.
+        subprocess.run([*git, "commit", "-qam", "a source by area"], check=True)
+        cls.dry_run = loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model, "--count-rows")
         data.write_text(cls.ROWS)
         port = tomllib.loads((loop.set / "eval.toml").read_text())["model"]["port"]
         cls.built = publish.build(f"http://localhost:{port}", "examples", "storefront", None)
         data.write_text(cls.ROWS + "NORTH,a,8\n")
-        confirm = lambda file, exits: loop.R("measure", "--confirm", "1", "--workload", file, "--rewritten",  # noqa: E731
-                                             "east,north", exits=exits)
-        cls.whole = confirm(whole, 0)
-        cls.whole_run = ImproveLatency.base(loop)
-        cls.confirmed = confirm(bare, 1)
+        whole = cls.workload(loop, "whole.jsonl", query=cls.NEW, when_empty=cls.OLD)
+        cls.merged = loop.EVAL("query-replay", "--set", loop.set, "--queries", whole, "--label", "merged", "--baseline",
+                               base, "--rewritten", "east,north", "--cold")
+        cls.merged_run = loop.work / "runs" / "merged"
         loop.R("push")
 
     def test_the_options_name_the_gate_s_field_and_the_section(self):
         self.assertIn("visits_here: 2 slow queries (", self.simulated)
         self.assertIn("100% of the slow runs; the gate reads area; it inherits the row filter of visits", self.simulated)
         self.assertIn("an access gate (it reads area) blocks every table", self.said)
-        self.assertIn("a source whose access gate blocks every table: propose a new source first", self.said)
+        self.assertIn('which a person writes (improve-latency.md, "When an access gate blocks the tables")', self.said)
+        self.assertIn("blocks every table", self.ended)
 
-    def test_the_dry_run_asks_what_the_caller_runs_when_the_table_has_no_row(self):
-        self.assertIn('Fix: add "when_empty"', self.no_fallback)
+    def test_the_run_is_refused_a_source_of_its_own_and_not_one_a_person_merged(self):
+        self.assertIn("a person must write this: the package has an access gate", self.refused)
         self.assertIn("dry run: its tables would serve", self.dry_run)
 
-    def test_a_key_the_table_lacks_drops_the_candidate_that_answers_it_with_no_data(self):
-        (c,) = self.rows("run: candidates -> { group_by: status, outcome_reason }")
-        self.assertEqual((c["status"], c["outcome_reason"]), ("dropped", "rows_changed"), self.confirmed[-3000:])
-
-    def test_with_the_old_query_behind_it_every_caller_gets_the_same_rows(self):
-        self.assertIn("the new text returned the old text's rows for 2 of 2: east, north", self.whole)
-        self.assertIn("1 of 2 queries with a when_empty returned no rows, so their old text ran too: north", self.whole)
-        self.assertNotIn("is tried, not kept: a call returned other rows", self.whole)
-        self.assertIn("undecided", self.whole)
-        run = self.whole_run
-        got = {r["qid"]: r for r in map(json.loads, (run / "results.jsonl").read_text().splitlines())}
-        self.assertEqual(json.loads((run / "rows" / "north.json").read_text()), [{"area": "NORTH", "total": 8}])
+    def test_a_merged_source_is_measured_with_the_old_query_behind_it(self):
+        self.assertIn("the new text returned the old text's rows for 2 of 2: east, north", self.merged)
+        self.assertIn("1 of 2 queries with a when_empty returned no rows, so their old text ran too: north", self.merged)
+        got = {r["qid"]: r for r in map(json.loads, (self.merged_run / "results.jsonl").read_text().splitlines())}
+        self.assertEqual(json.loads((self.merged_run / "rows" / "north.json").read_text()), [{"area": "NORTH", "total": 8}])
         self.assertEqual((got["east"]["served_by"]["kind"], got["north"]["served_by"]["kind"]), ("materialized", "live"))
 
 
