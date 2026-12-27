@@ -3828,9 +3828,9 @@ def report(sim: dict[str, Any]) -> str:
         elif any(x.get("tables") for x in sim["options"]):
             helps = propose_rules.option_help(sim["options"])
             over = next((x["why_not"] for x in sim["options"] if is_option(x, "baseline") and x.get("why_not")), None)
-            lines += ["", ("the simulation picked no fastest set of tables, though one is "
+            lines += ["", ("the simulation picked no fastest set of tables, but it scored some that may help ("
                            + propose_rules.option_help_words({**helps, "unknown": []})
-                           + ". It picks a table only when the table earns its place (min_table_saved_ms_per_day, "
+                           + "). It picks a table only when the table earns its place (min_table_saved_ms_per_day, "
                              "min_table_gain), has a forecast, and changes no model (allow_model_changes)."
                            if helps["faster"] else
                            f"the simulation picked no fastest set of tables, and the model as it is breaks a limit: "

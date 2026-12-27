@@ -3091,8 +3091,8 @@ class MinimumGain(unittest.TestCase):
         obj = {**SLOWOBJ, "latency_band": 0.1, "stored_scan_rows_per_second": 64e6}
         said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
         self.assertNotIn("fastest is the model as it is", said)
-        self.assertIn("the simulation picked no fastest set of tables, though one is forecast to make a query faster "
-                      "within the limits: materialized-s-all. It picks a table only when", said)
+        self.assertIn("the simulation picked no fastest set of tables, but it scored some that may help (forecast "
+                      "to make a query faster within the limits: materialized-s-all). It picks a table only when", said)
         # With no gain past the noise band, it is the model as it is.
         rows = [row("slow", ["x"], ["total"], 2600, 3, source="s")]
         said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)

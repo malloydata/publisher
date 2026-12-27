@@ -2510,6 +2510,49 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.assertIn("# Next: a table written by hand may help (answers a query, how fast is not known: per_day): "
                       "R candidate --option per_day --simulation ", said)
 
+    def test_a_source_written_by_hand_behind_a_gate_is_suggested_and_never_opened(self):
+        """The hint and the refusal are one check: R predict refuses the edit that writes this source."""
+        gated = "#(access_filter) org = $ORG\nsource: s is t\n"
+        self.edit(gated)
+        wf, _ = self.to_options()
+        base = "baseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        self.options_stored(f"sim-l-{wf}-2", base, "latency")
+        said = self.options_stored(f"sim-l-{wf}-2-hand-tables", "baseline,none,,0,0,yes\nper_day,materialized,p,1,1,yes\n")
+        self.assertNotIn("R candidate", said)
+        self.assertIn("Suggest per_day in the reply: a person writes it", said)
+        self.assertIn("# Next: a source written by hand may help (forecast to make a query faster within the limits: "
+                      "per_day): suggest it in the reply, a person writes it (improve-latency.md, \"When an access gate "
+                      "blocks the tables\"). Then, with nothing else left to try, R end --reason nothing_to_do", said)
+        self.assertIn("suggest it in the reply",
+                      self.refused("candidate", "--option", "per_day", "--title", "t", "--targets", "w0"))
+        # A table on a source the model has is an annotation, which R takes.
+        said = self.options_stored(f"sim-l-{wf}-2x-hand-tables", "baseline,none,,0,0,yes\nwhole,materialized,s,1,1,yes\n")
+        self.assertIn("# Next: a table written by hand may help (forecast to make a query faster within the limits: "
+                      "whole): R candidate --option whole --simulation ", said)
+        self.assertIn("a source written by hand may help", said)
+        # The edit itself, refused by the same check.
+        self.R("candidate", "--option", "whole", "--simulation", str(self.work / "simulations" / f"sim-l-{wf}-2x-hand-tables"),
+               "--title", "t", "--targets", "w0")
+        self.edit(gated + "source: p is s -> { group_by: day }\n")
+        self.assertIn("a person must write this", self.refused("predict", "--metric", "p95_ms", "--before", "9", "--after",
+                                                               "1", "--basis", "predicted", "--dry-run", "serves"))
+
+    def test_next_leaves_out_a_dropped_option_and_reads_a_table_simulated_twice_once(self):
+        wf, _ = self.to_options()
+        base = "baseline,none,,0,0,yes\nfastest,none,,0,0,no\n"
+        self.options_stored(f"sim-l-{wf}-2", base + "small,rollup,s,1,1,yes\nother,rollup,s,1,1,yes\n", "latency")
+        hand = f"sim-l-{wf}-2-hand-tables"
+        self.options_stored(hand, "baseline,none,,0,0,yes\nper_day,materialized,p,1,,yes\n")
+        shutil.rmtree(self.work / "simulations" / hand)
+        said = self.options_stored(hand, "baseline,none,,0,0,yes\nper_day,materialized,p,1,1,yes\n")
+        self.assertIn("may help (forecast to make a query faster within the limits: per_day): R candidate", said)
+        state = self.state()
+        state["candidates"] = {"1": {"id": f"{wf}_c1", "kind": "latency", "option": "small", "last": "dropped"}}
+        (self.out / "state.json").write_text(json.dumps(state))
+        steps = json.loads(self.R("show", "--json")[1])["waiting_for"]
+        self.assertTrue(any("within the limits: other)" in s for s in steps), steps)
+        self.assertFalse(any("small" in s for s in steps), steps)
+
     def test_a_dropped_candidate_puts_the_model_back_and_replays_the_base_first(self):
         wf, _ = self.to_options()
         self.R("options", "--simulation", str(self.simulation(f"sim-l-{wf}-2")))

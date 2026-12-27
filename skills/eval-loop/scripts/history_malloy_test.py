@@ -1268,8 +1268,12 @@ def blocked_run(d: pathlib.Path) -> None:
     w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
                      "source": src, "covered": n, "faster_queries": n, "p50_before_ms": 709.0, "p50_after_ms": after,
                      "p95_before_ms": 709.0, "p95_after_ms": after, "simulated_at": "2026-12-14T00:30:00+00:00"}
-                    for o, kind, src, n, after in (("baseline", "", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
+                    for o, kind, src, n, after in (("baseline", "none", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
                                                    ("small", "rollup", "flights", 1, 90.0))])
+    # One whose table answers a query in a time nobody knows, and a search that picked no table: not a set of tables.
+    w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
+                     "source": "flights", "covered": n, "faster_queries": "", "p50_before_ms": 709.0, "p95_before_ms": 709.0,
+                     "simulated_at": "2026-12-14T00:30:00+00:00"} for o, kind, n in (("whole", "materialized", 1), ("cheapest", "none", 0))])
 
 
 def silent_run(d: pathlib.Path, wf: str = SILENT_WF, ended: tuple = ()) -> None:
@@ -1324,6 +1328,7 @@ class BlockedRun(Served):
         run, kind = self.kind("blocked", BLOCKED_WF)
         self.assertEqual(kind, ("blocked", "crashed", CRASH))
         self.assertEqual((run["steps_running"], run["steps_stopped"]), (0, 1))
+        self.assertEqual((run["options_scored"], run["options_faster"], run["options_unknown"]), (3, 2, 1))
         needs = self.needs("blocked")
         self.assertEqual(needs["blocked"], (1, CRASH, 0))
         self.assertEqual(needs["stopped"][0], 0)
@@ -1340,7 +1345,7 @@ class BlockedRun(Served):
     def test_the_options_of_a_run_that_opened_no_change_are_listed(self):
         got = self.run_view("blocked", "options", "by_option", target="t")
         self.assertEqual(sorted((o["option"], o["chosen"]) for o in got),
-                         [("baseline", False), ("fastest", False), ("small", False)])
+                         [("baseline", False), ("cheapest", False), ("fastest", False), ("small", False), ("whole", False)])
 
 
 class SearchFamily(Served):
