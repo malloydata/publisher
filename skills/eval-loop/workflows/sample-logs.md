@@ -89,8 +89,10 @@ last sample, each with a golden a separate agent derives.
    logs_unreadable`. No new question: `R end --status skipped --reason
    no_questions`. Then go on to `measure-quality` in this workflow run.
 
-The new cases reach storage as rows, and the next `pull_set.py` brings them
-into every later run's set. A golden that needs review shows in the history
+The new cases reach storage as rows. With an approved set in a repository
+(`pull_set.py --base`) they wait there, not scored, until a person takes them in
+by a pull request (`../reference/set-states.md`): say how many wait. With none, the
+next `pull_set.py` brings them into every later run's set. A golden that needs review shows in the history
 app under "Right answer needs review", without its value; a person decides
 with `review-set.md`.
 

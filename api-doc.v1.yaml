@@ -7180,6 +7180,7 @@ components:
         - extract-collation-unsupported
         - extract-precision-lost
         - extract-caller-dependent
+        - extract-invalid
         - extract-origin-unreachable
         - extract-origin-incompatible
         - extract-origin-unsupported
@@ -7199,7 +7200,11 @@ components:
         `extract-key-not-output`, `extract-table-unqualified`,
         `extract-file-outside-package`,
         `extract-connection-identity-incomplete`,
-        `extract-origin-unsupported`) fails the package's load. A finding of
+        `extract-origin-unsupported`) fails the package's load. One made by
+        comparing the extract with its live query (`extract-invalid` or
+        `extract-caller-dependent`) refuses that extract alone, whatever is
+        bound (elsewhere `extract-invalid` is a declaration's code, which
+        fails the load as an error, not a finding). A finding of
         the origin's state (`extract-origin-unreachable`,
         `extract-origin-incompatible`, `extract-type-unmapped`,
         `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,

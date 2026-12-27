@@ -170,7 +170,7 @@ const build = (source: string) => {
 const extract = (
    queryName: string,
    built?: string,
-   planned?: Pick<PlannedExtract, "sql" | "inputs">,
+   planned?: Partial<Pick<PlannedExtract, "sql" | "inputs">>,
 ) => {
    const modelDef = pkg.getModel("m.malloy")!.getModelDef()!;
    return pkg.extractBuildRefusal(
@@ -255,25 +255,27 @@ describe("a package that asks for permits", () => {
 
    it("refuses an extract by what it is built from and by what its query is on", async () => {
       hold();
-      for (const [query, built] of [
-         ["copied"],
-         ["copied_summary", "copied_other"],
-         ["copied_other"],
-      ]) {
-         expect([query, await extract(query, built)]).toEqual([
+      const t = { inputs: [inputKey("lake", "t")] };
+      const u = { inputs: [inputKey("lake", "u")] };
+      for (const [query, built, reads] of [
+         ["copied", undefined, t],
+         ["copied_summary", "copied_other", t],
+         ["copied_other", undefined, u],
+      ] as const) {
+         expect([query, await extract(query, built, reads)]).toEqual([
             query,
             undefined,
          ]);
       }
       await lake.runSQL("ALTER TABLE t ALTER k TYPE VARCHAR");
-      const refused = await extract("copied");
+      const refused = await extract("copied", undefined, t);
       expect(refused).toBeInstanceOf(SourceRefusedError);
       expect((refused as SourceRefusedError).sourceName).toBe("copied");
       // Built from another table, over the stored table of the broken source.
-      expect(await extract("copied_summary", "copied")).toBeInstanceOf(
+      expect(await extract("copied_summary", "copied", t)).toBeInstanceOf(
          SourceRefusedError,
       );
-      expect(await extract("copied_other")).toBeUndefined();
+      expect(await extract("copied_other", undefined, u)).toBeUndefined();
    });
 
    it("refuses a source for the columns that it reads, until they are put back", async () => {
@@ -409,10 +411,13 @@ export { by_k }`,
       expect(await reads("t")).toBeInstanceOf(SourceRefusedError);
       expect(await reads("u")).toBeUndefined();
       expect(await reads("in_no_contract")).toBeInstanceOf(SourceRefusedError);
-      // What it reads is not known.
-      expect(await extract("copied_other", undefined, { sql })).toBeInstanceOf(
-         InputCheckPendingError,
-      );
+      // What it reads is not known: a contract that should hold it has no check of it.
+      const unknown = () => extract("copied_other", undefined, { sql });
+      expect(await unknown()).toMatchObject({
+         finding: { code: "load-extract-unchecked" },
+      });
+      delete pkg.getInputContract()!.holdsExtractInputs;
+      expect(await unknown()).toBeInstanceOf(InputCheckPendingError);
    });
 
    it("only reports a break with `refuseOnDrift` off, except of a source with an access rule", async () => {

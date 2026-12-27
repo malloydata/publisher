@@ -42,6 +42,14 @@ class KeyRepair(unittest.TestCase):
         st.write_workload(now)
         self.assertEqual(st.workload(self.w.id, self.w.goldens_version), self.w)
         self.assertEqual(st.workload(self.w.id, now.goldens_version), now)
+        # A newer version whose items another run is still loading is passed over.
+        items = next(st.out.glob(f"opt_workload_item__*{now.goldens_version[:8]}.csv"))
+        items.write_text("".join(items.read_text().splitlines(keepends=True)[:2]))
+        self.assertEqual(st.workload(self.w.id), self.w)
+        for f in st.out.glob("opt_workload_item__*.csv"):
+            f.unlink()
+        with self.assertRaisesRegex(SystemExit, "no version of workload .* has all of its items"):
+            st.workload(self.w.id)
 
     def test_new_needs_alone_are_not_a_golden_change(self):
         """GO4: the needs sit outside the golden's fixed part, so an edit that

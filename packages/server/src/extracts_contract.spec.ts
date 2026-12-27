@@ -2826,7 +2826,6 @@ source: orders is pg.table('public.orders') -> {
          "column-unknown-key",
          "column-unparseable",
          "extract-unparseable",
-         "extract-invalid",
       ]) {
          expect(v0.ExtractFindingCode.enum).not.toContain(code);
          expect(v1.ExtractFindingCode.enum).not.toContain(code);

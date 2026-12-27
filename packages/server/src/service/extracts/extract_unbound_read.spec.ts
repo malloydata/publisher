@@ -70,13 +70,15 @@ describe("a file holding an extract note the load did not bind", () => {
       return internalErrorToHttpError(refused as Error, { log: false });
    }
 
-   it("fails the load when a model imports it in a triple-quoted string", async () => {
+   it("reads one a model imports in a triple-quoted string as any other", async () => {
       const answer = await refusalOf({
          "m.malloy": `import """i.txt"""\nsource: t is q\n`,
          "i.txt": DECLARING,
       });
-      expect(answer.status).toBe(424);
-      expect(answer.json.message).toContain(REFUSED);
+      expect(answer.status).toBe(400);
+      expect(answer.json.message).toContain(
+         "i.txt:2: [extract-into-invalid] #(extract) on q: into= must name",
+      );
    });
 
    it("fails the load when a model imports it through the package's realpath", async () => {

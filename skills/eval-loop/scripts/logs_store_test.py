@@ -32,11 +32,29 @@ class Response(io.BytesIO):
         return False
 
 
+# What the workload reader selects that no recorded query did.
+TIMING = ("version", "duration_ms", "decision")
+
+
+def with_timing(exchange):
+    """NOT RECORDED: a recorded query and its answer with TIMING added, each value from the same row's recorded `record`.
+    It stands in for the server until the exchanges are recorded again; the recorded file is left as it was."""
+    rows = json.loads(exchange["response"]["result"])
+    if "given_names\n" not in exchange["query"]:
+        return exchange["query"], exchange["response"]
+    said = {r["event_id"]: r["record"] for e in LIVE["exchanges"] for r in json.loads(e["response"]["result"])
+            if "record" in r}
+    said = {k: json.loads(v) if isinstance(v, str) else v for k, v in said.items()}
+    rows = [{**r, **{k: said[r["event_id"]].get({"duration_ms": "durationMs"}.get(k, k)) for k in TIMING}} for r in rows]
+    return (exchange["query"].replace("given_names\n", f"given_names, {', '.join(TIMING)}\n"),
+            {**exchange["response"], "result": json.dumps(rows)})
+
+
 @contextlib.contextmanager
 def replay(test: unittest.TestCase):
     """The recorded server: each recorded query answers as it did, and any
     other request fails the test. Yields the queries sent."""
-    answers = {(e["url"], e["query"]): e["response"] for e in LIVE["exchanges"]}
+    answers = {(e["url"], q): r for e in LIVE["exchanges"] for q, r in ((e["query"], e["response"]), with_timing(e))}
     sent = []
 
     def urlopen(req, timeout=None):

@@ -137,7 +137,16 @@ fetches live schemas), then reads which columns it depends on:
 - the columns a source exposes after `accept:` and `except:`, since an ad-hoc query can use any of
   them. From 0.31.0 this holds in a curated package for a source that `index.malloy` does not export
   too;
-- the columns builds (`#(materialize)`, rollups, extracts) read from their origin.
+- the columns builds (`#(materialize)`, rollups, extracts) read from their origin. An extract's
+  readers compile against its target, so its own query is compiled for this too; a table only that
+  query reads is an input like any other (from 0.30.1). A changed column that only an extract reads
+  refuses the builds of every extract over that table. A live or stored source is refused for it
+  only when that source reads the column, or when Publisher cannot tell. From 0.31.0 a publish that
+  cannot read the table is refused, as for any input. The contract of a version published earlier
+  may lack such a table; the server adds it once it has read the table, at its first start or after.
+  Until then the package has the warning `load-extract-unchecked`, and the extract's builds are
+  refused where 0.30.1 or 0.30.2 published the version, and run unchecked where an earlier release
+  did.
 
 The contract holds those columns, in the names and case the connection reports, each with its
 Malloy type (number kind included: integer, float or bigint) and its **native type**
@@ -1481,6 +1490,7 @@ code upper-cased.
 | `load-model-refused` | error | a model file did not compile on a load of an accepted version with no previous model (a placement, a restart, a manifest bind's load); Malloy's message is its `why` (built in 0.25.0) | the file (`MODEL_REFUSED`), with its importers |
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or a curation file, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
+| `load-extract-unchecked` | warn | an extract's own query reads a table the version's contract does not hold: an earlier release published the version, before 0.30.1 or while the table could not be read, or could not store the type of one of its columns, and this server could not read the table since. A package warning, one per extract, gone once the server has read the table. No version published on 0.31.0 gets it. New in 0.30.1 | the extract's builds (`source_refused`) when 0.30.1 or 0.30.2 published the version without the table; nothing for an earlier one, or where the type could not be stored |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 | `load-binding-record-passed-over` | warn | a placement's or manifest bind's `bindingRecord` was not applied because the version has no input contract (its host named no `contractLocation`); cause `contract`, its generation in `detail`. The version is held to the contract this server captures for it | nothing |
 | `load-contract-absent` | warn | the version has no whole contract yet: a table or an SQL text that it reads could not be read in full when its contract was recorded, and none came from a host (`detail.reason` `no_location`; `capture_set_aside` is no longer reported); cause `contract`. What reads an input whose columns could not be read does not answer; where only the database's own column types could not be read, or an output column has no name, it answers. They are read again when a query names the version, at a reload and at a check | nothing |

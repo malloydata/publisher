@@ -61,13 +61,13 @@ source: sales_lines is duckdb.table('data/order_items.parquet') extend {
 }
 ```
 
-**5. Make the values people search for searchable.** When people name a value ("orders from Texas"), put `#(index)` on the dimension that holds it, so search finds the field from the value.
+**5. Make the values people search for searchable.** When people name a value ("orders from Texas"), put `#(index)` on the dimension that holds it as they say it, not as a code, so search finds the field from the value. Over 5,000 values, a local index leaves some out: the malloy-document skill says what to do.
 
 ```malloy
 source: customers is duckdb.table('data/customers.parquet') extend {
   dimension:
     #(index)
-    #(doc) The customer's home state, two letters (TX, CA)
+    #(doc) The customer's home state, spelled out (Texas, California)
     home_state is state
 }
 ```

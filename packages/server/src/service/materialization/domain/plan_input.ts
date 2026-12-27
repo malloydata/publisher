@@ -50,6 +50,10 @@ export interface StoredTextData {
    aliases: readonly string[];
    givens: readonly string[];
    flags: readonly string[];
+   /** Which definition each name read stands for, when the texts alone do not say. */
+   links?: readonly unknown[];
+   /** Each source or given its text reads that names no declaration the scan found. */
+   unresolved?: readonly string[];
 }
 
 /** A package file a stored source reads, as the text address hashes it: by content in a published version, else by path. */

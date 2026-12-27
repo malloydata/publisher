@@ -429,12 +429,18 @@ def said(st) -> list[str]:
 
 def command(R, a) -> int:
     st = R.State.load(a.out)
+    if st.get("workflow") and not st.get("step"):
+        raise R.Refused("this run has ended, and definitions are proposed before R end, in its open step.",
+                        "name the terms nobody defined in your reply, for a person to define; the next "
+                        "improve-quality run that meets them proposes a definition")
     if st.task() != "improve-quality":
         raise R.Refused("only an improve-quality run proposes definitions.", "R begin --task improve-quality")
     if st.get("pending") or st.open_candidate():
         raise R.Refused("a check or a candidate is still open, and a definition is proposed only after the last "
                         "decision, so that no number includes it.", "finish it (R show says what is next), then R "
                                                                     "definitions")
+    st["definitions_named"] = True  # asked for: R end no longer names it first (record.definitions_first)
+    st.save()
     R.pay_owed(a, st, "R definitions")
     if not st.get("definitions"):
         terms = terms_of(R, a, st)
