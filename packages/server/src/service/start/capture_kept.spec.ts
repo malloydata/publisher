@@ -7,7 +7,7 @@
  * that were built for it before stay at their addresses.
  */
 
-import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -29,6 +29,7 @@ import {
    REQUESTS_OF_NEW_PUBLISH,
 } from "../inputs/capture_requests";
 import { contractIdentity, encodeCheckState } from "../inputs/check_state";
+import * as inputReads from "../inputs/read_inputs";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { backgroundWorkInFlight } from "../core/background_work";
 import { bindAtStart } from "./bind_at_start";
@@ -187,6 +188,42 @@ it("captures one with no contract, whose tables stay where they are, and the nex
    expect(next.made).toEqual([]);
 }, 90_000);
 
+it("captures before the server is ready what has no contract, and leaves what takes too long for later", async () => {
+   await server.publish(FILES);
+   await server.store.deleteVersionContract(...KEY);
+
+   const { promise: held, resolve: goOn } = Promise.withResolvers<void>();
+   const slow = await started({ duringJob: () => held });
+   let ended = 0;
+   const start = { workers: 2, ended: () => void ended++ };
+   await slow.held.captureFound({ ...start, timeoutMs: 50 });
+   expect({ ended, ...shown(slow.held) }).toEqual({
+      ended: 1,
+      state: "no_contract",
+   });
+   expect(slow.held.versionsOf(NAME.environmentName)).toMatchObject([
+      { awaitsCapture: { serves: false, connections: [] } },
+   ]);
+   goOn();
+   await slow.held.captureWaiting();
+   expect(shown(slow.held)).toMatchObject({ state: "loaded", files: SAVED });
+
+   await server.store.deleteVersionContract(...KEY);
+   const next = await started();
+   await next.held.captureFound({ ...start, timeoutMs: 60_000 });
+   expect(ended).toBe(2);
+   expect(shown(next.held)).toMatchObject({ state: "loaded", files: SAVED });
+   expect(await whole()).not.toBeNull();
+   // What an earlier start left is deleted also when nothing is left to capture.
+   await new VersionFiles(directory).put("a".repeat(64), {
+      contentHash: "of another content",
+      compilerOutput: VERSION_OUTPUT,
+      files: [],
+   });
+   await next.held.captureWaiting();
+   expect(await versionFiles()).toEqual([keyOf(next.held)]);
+}, 90_000);
+
 it("answers with the rest while one table cannot be read, and binds what is stored over it once it can", async () => {
    await server.publish(FILES);
    const addresses = await addressesOf();
@@ -239,6 +276,61 @@ it("answers with the rest while one table cannot be read, and binds what is stor
       missing: [],
    });
    expect(await whole()).not.toBeNull();
+}, 90_000);
+
+it("reads nothing at the next start for a version whose own text keeps it from a whole contract", async () => {
+   const { typesBefore031 } = inputReads;
+   const output = mock(() => {});
+   const types = spyOn(inputReads, "typesBefore031").mockImplementation(
+      (...args) => {
+         const reader = typesBefore031(...args);
+         return {
+            ...reader,
+            output: async (connection, text) => {
+               output();
+               const read = await reader.output(connection, text);
+               // The second column has a name that the database does not know.
+               return "columns" in read
+                  ? { ...read, columns: read.columns.slice(0, 1) }
+                  : read;
+            },
+         };
+      },
+   );
+   const { warehouse } = server;
+   const reads = [
+      output,
+      spyOn(warehouse, "fetchSchemaForTables"),
+      spyOn(warehouse, "fetchSchemaForSQLStruct"),
+   ];
+   const readNow = () =>
+      reads.reduce((n, read) => n + read.mock.calls.length, 0);
+   try {
+      await server.publish({
+         "s.malloy": `source: s is warehouse.sql("SELECT id, 1 + 1 FROM orders")`,
+      });
+      await server.store.deleteVersionContract(...KEY);
+      for (const read of reads) read.mockClear();
+      const start = { workers: 1, timeoutMs: 60_000, ended: () => {} };
+      const first = await started();
+      await first.held.captureFound(start);
+      expect(shown(first.held)).toMatchObject({
+         files: { "s.malloy": "saved" },
+      });
+      expect(await whole()).toBeNull();
+      expect(readNow()).toBeGreaterThan(0);
+
+      for (const read of reads) read.mockClear();
+      const next = await started();
+      await next.held.captureFound(start);
+      await next.held.captureWaiting();
+      expect(readNow()).toBe(0);
+      expect(next.made).toEqual([]);
+      expect(shown(next.held)).toEqual(shown(first.held));
+   } finally {
+      types.mockRestore();
+      for (const read of reads.slice(1)) read.mockRestore();
+   }
 }, 90_000);
 
 it("refuses what an earlier release refused until a check has read it, over a capture and a restart too", async () => {

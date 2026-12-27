@@ -322,6 +322,7 @@ describe("the README check", () => {
             "package_load_gates.ts",
             "stored_address_files.ts",
             "stored_address_port.ts",
+            "transient_retry.ts",
             "version_listing.ts",
             "version_to_serve.ts",
          ],
@@ -349,7 +350,7 @@ describe("the README check", () => {
          readmeProblems(
             "service/package",
             good(
-               "**Public files:** `package.ts`, `model.ts`, `load_package.ts`, `package_load_gates.ts`, `stored_address_files.ts`, `stored_address_port.ts`, `version_listing.ts`, `version_to_serve.ts`, `load/package_load_worker.ts` and `load/package_load_pool.ts`.",
+               "**Public files:** `package.ts`, `model.ts`, `load_package.ts`, `package_load_gates.ts`, `stored_address_files.ts`, `stored_address_port.ts`, `transient_retry.ts`, `version_listing.ts`, `version_to_serve.ts`, `load/package_load_worker.ts` and `load/package_load_pool.ts`.",
             ),
          ),
       ).toEqual([]);
@@ -359,7 +360,7 @@ describe("the README check", () => {
       );
       expect(wrong).toHaveLength(1);
       expect(wrong[0]).toContain(
-         "missing load/package_load_pool.ts, load/package_load_worker.ts, load_package.ts, model.ts, package_load_gates.ts, stored_address_files.ts, stored_address_port.ts, version_listing.ts, version_to_serve.ts;",
+         "missing load/package_load_pool.ts, load/package_load_worker.ts, load_package.ts, model.ts, package_load_gates.ts, stored_address_files.ts, stored_address_port.ts, transient_retry.ts, version_listing.ts, version_to_serve.ts;",
       );
       expect(wrong[0]).toContain("not public package_patch.ts;");
    });

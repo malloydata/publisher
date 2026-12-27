@@ -150,7 +150,7 @@ describe("the versions that a start finds", () => {
             environmentName: "e1",
          }),
       ]);
-      expect(progress).toEqual([{ versions: 0, done: 0 }]);
+      expect(progress).toEqual([{ versions: 1, done: 0 }]);
       expect(await saves()).toEqual(before);
    });
 
@@ -416,7 +416,7 @@ source: kept is orders -> { group_by: region; aggregate: n }`,
       ]);
    });
 
-   it("ask no database before the server is ready when they have no contract, and do not hold it up", async () => {
+   it("are not counted as done when they have no contract, and nothing is read for them here", async () => {
       await server.store.deleteVersionContract(...KEY);
       const calls: string[] = [];
       const counted = new Proxy(server.warehouse, {
@@ -445,7 +445,7 @@ source: kept is orders -> { group_by: region; aggregate: n }`,
          bind: bindAtStart,
       });
       expect(started[0]!.state).toBe("no_contract");
-      expect(progress).toEqual([{ versions: 0, done: 0 }]);
+      expect(progress).toEqual([{ versions: 1, done: 0 }]);
       expect(calls).toEqual([]);
 
       // The same connection counts what a compile that may read it asks.

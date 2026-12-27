@@ -912,7 +912,11 @@ function notHeldError(
       return new ContractLocationNotAllowedError(message);
    }
    if (error instanceof ContractUnavailableError) {
-      return new ContractUnavailableError(message, error.why);
+      return new ContractUnavailableError(
+         message,
+         error.why,
+         error.retryAfterSeconds,
+      );
    }
    return held.isRefused
       ? new VersionRefusedError(message)
@@ -1135,6 +1139,15 @@ export interface HeldVersion {
    isRefused?: true;
    /** It has no record since it could not be bound. */
    isUnbound?: true;
+   /** Not all that it reads was read for its contract yet, and a later try may. */
+   awaitsCapture?: {
+      /** Whether any of its files answers. */
+      serves: boolean;
+      /** Those that did not open or did not answer. */
+      connections: readonly string[];
+      /** Those that it names and its environment does not have. With no `connections` either: the start did not wait any longer. */
+      unconfigured: readonly string[];
+   };
    /** Its last binds failed, so it answers from the one before them. */
    stale?: { error: Error; at: Date; attempts: number };
    /** When this was found. A later bind does not change it. */
@@ -1309,6 +1322,38 @@ async function manifestLocationIn(folder: string): Promise<string | undefined> {
    return typeof named === "string" ? named : undefined;
 }
 
+/** What `loadErrors` says of a version that is not captured whole. */
+function awaitedMessage({
+   connections,
+   unconfigured,
+}: NonNullable<HeldVersion["awaitsCapture"]>): Pick<
+   UnreadTables,
+   "awaitsCapture" | "message"
+> {
+   const quoted = (names: readonly string[]) =>
+      names.map((name) => `"${name}"`).join(" and ");
+   const said = [
+      ...(connections.length > 0
+         ? [
+              `What this version reads on ${quoted(connections)} could not be read, because the connection did not open or its database did not answer, so the files that read it are refused. The server tries again by itself for 5 minutes after its start, and later when a query names the version or the package is reloaded.`,
+           ]
+         : []),
+      ...(unconfigured.length > 0
+         ? [
+              `This version reads the connection ${quoted(unconfigured)}, which its environment does not have, so the files that read it are refused. Once it is configured, they are read when a query names the version, and when the package is reloaded.`,
+           ]
+         : []),
+   ];
+   return {
+      awaitsCapture: {
+         transient: connections.length > 0 || unconfigured.length === 0,
+      },
+      message:
+         said.join(" ") ||
+         "The start ended before what this version reads was read, so it answers nothing yet. It is tried again now that the server is ready. A database that is slow or does not answer is the usual cause.",
+   };
+}
+
 /** A package that is held with no version. */
 interface UnreadTables {
    packageName: string;
@@ -1316,6 +1361,8 @@ interface UnreadTables {
    versionId?: string;
    /** It reads a connection whose secret cannot be decrypted, and `message` says all of it. */
    secret?: true;
+   /** The version has no whole contract yet, and `message` says all of it: `transient` where a database may answer later. */
+   awaitsCapture?: { transient: boolean };
    message: string;
    failedAt: string;
    /** Whether another of its files answers. */
@@ -2906,13 +2953,22 @@ export class Environment {
    /**
     * Load every registered package that is not resident, as the boot does
     * for the packages the database holds. A failed load is recorded against
-    * its package (see `recordLoadError`), never thrown.
+    * its package (see `recordLoadError`), never thrown. `unversionedOnly`: the
+    * start has yet to hold the published versions.
     */
-   public async loadRegisteredPackages(): Promise<void> {
+   public async loadRegisteredPackages({
+      unversionedOnly = false,
+   } = {}): Promise<void> {
       await Promise.all(
-         this.lifecycle
-            .registeredNames()
-            .map((packageName) => this.listedPackage(packageName, {}, true)),
+         this.lifecycle.registeredNames().map(async (packageName) => {
+            // One that cannot be told is loaded, which records what failed.
+            const isSkipped =
+               unversionedOnly &&
+               (await this.versionService
+                  ?.isVersioned(packageName)
+                  .catch(() => false));
+            if (!isSkipped) await this.listedPackage(packageName, {}, true);
+         }),
       );
    }
 
@@ -11823,11 +11879,32 @@ export class Environment {
 
    /**
     * The packages served with no version whose load could not read a table, and
-    * so refused the files that read it; and each package that reads a connection
-    * whose secret this server cannot decrypt.
+    * so refused the files that read it; each package that reads a connection
+    * whose secret this server cannot decrypt; and each version whose first read a
+    * database has yet to answer.
     */
    public getUnreadTables(): UnreadTables[] {
-      return [...this.secretsUnreadable(), ...this.unversionedUnread()];
+      return [
+         ...this.secretsUnreadable(),
+         ...this.unversionedUnread(),
+         ...this.awaitingCapture(),
+      ];
+   }
+
+   private awaitingCapture(): UnreadTables[] {
+      return this.heldVersions().flatMap(({ row, loadedAt, awaitsCapture }) =>
+         awaitsCapture
+            ? [
+                 {
+                    packageName: row.packageName,
+                    versionId: row.versionId,
+                    ...awaitedMessage(awaitsCapture),
+                    failedAt: loadedAt.toISOString(),
+                    serving: awaitsCapture.serves,
+                 },
+              ]
+            : [],
+      );
    }
 
    private secretsUnreadable(): UnreadTables[] {

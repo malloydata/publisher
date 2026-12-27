@@ -360,6 +360,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          oneJobAtATime: () => getPackageLoadPool().oneJobAtATime(),
       },
       workers: getPackageLoadWorkerCount(),
+      timeoutMs: settings.get("packageLoad.timeoutMs"),
    });
    onShutdownBegin(() => versions.stop());
    const ADMIN_CATALOGS = ADMIN_CATALOG_CONFIG

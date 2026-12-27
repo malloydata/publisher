@@ -32,8 +32,8 @@ The compile itself runs off the main thread, in [`load/`](./load/README.md).
 
 **Public files:** `load/package_load_pool.ts`, `load/package_load_worker.ts`,
 `load_package.ts`, `model.ts`, `package.ts`, `package_load_gates.ts`,
-`stored_address_files.ts`, `stored_address_port.ts`, `version_listing.ts` and
-`version_to_serve.ts`.
+`stored_address_files.ts`, `stored_address_port.ts`, `transient_retry.ts`,
+`version_listing.ts` and `version_to_serve.ts`.
 
 Other imports of this directory's files are allowlisted outside imports that
 stood when the rule (R21) was installed.

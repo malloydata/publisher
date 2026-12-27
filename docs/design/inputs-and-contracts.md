@@ -183,10 +183,16 @@ inputs of a new version are bound at once on the server that captured them.
 - **A try never takes anything away.** No schema and no saved model of an earlier try is deleted because a table could
   not be read this time.
 - **What starts another try:** a reload, a placement or a bind, `POST …/checks`, and the first query after a wait that
-  doubles from one minute to one day. No timer starts one.
+  doubles from one minute to one day. For a database that did not answer, that wait is 5 minutes at most, and the server
+  tries by itself for 5 minutes after its start, first after 2 seconds, then after up to 60.
 
-**The start of a server reads no author's database for a published version.** A package under development is the
-exception. It has no contract and must compile before the server is ready, so its schemas are read at the start.
+**The start of a server reads no author's database for a published version that has a contract.** One that has none is
+captured before the server is ready, as after an upgrade from a release that kept none, so that it answers from the first
+request on. The next start reads nothing for it, unless its database did not answer. A start waits for a version no longer than `packageLoad.timeoutMs`, and
+for a connection that does not answer only once, for 15 seconds, or for the time of one capture's reads if it opened and
+then answered no read of a version. A version that is not done by then is named in
+`loadErrors` and tried again once the server is ready. A package under development has no contract and must compile before
+the server is ready, so its schemas are read at each start.
 
 ### Contracts from 0.30.x
 

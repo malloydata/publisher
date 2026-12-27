@@ -17,6 +17,7 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { parsePackageName } from "../core/identity";
 import { withModel } from "../package/load_package";
+import { packageLoadProblems } from "../server_root/environment_store";
 
 const KEY = ["pkg", "1.0.0"] as const;
 const NAME = { environmentName: "e1", packageName: "pkg", versionId: "1.0.0" };
@@ -107,6 +108,24 @@ it.each(["a query", "a reload"])(
    },
    90_000,
 );
+
+it("is named by a start that finds the version, as one that no later try helps", async () => {
+   await stand.server.publish(FILES);
+   await stand.server.store.deleteVersionContract("env-1", ...KEY);
+   configure(WAREHOUSE);
+   await stand.restart();
+   const start = { workers: 1, timeoutMs: 60_000, ended: () => {} };
+   await stand.held.captureFound(start);
+
+   const told = packageLoadProblems("e1", environment());
+   expect(told).toMatchObject([{ versionId: "1.0.0" }]);
+   expect(told[0]).not.toHaveProperty("transient");
+   expect(told[0].message).toContain(
+      'reads the connection "other", which its environment does not have',
+   );
+   expect(told[0].message).not.toContain("did not answer");
+   expect(await ask("here")).toMatchObject({ rows: ['{"id":1}'] });
+}, 60_000);
 
 it("of a package with no version, is told to its author with its line and the connections that there are", async () => {
    configure(WAREHOUSE);

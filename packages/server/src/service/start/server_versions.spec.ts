@@ -60,7 +60,11 @@ const filesOf = (dir: string) =>
 async function boot() {
    const store = new EnvironmentStore(path.join(root, "server"));
    const alone = spyOn(pool, "oneJobAtATime");
-   const versions = holdVersions(store, { pool, workers: 1 });
+   const versions = holdVersions(store, {
+      pool,
+      workers: 1,
+      timeoutMs: 60_000,
+   });
    void store.start();
    expect(alone).not.toHaveBeenCalled();
    await store.finishedInitialization;
@@ -117,7 +121,7 @@ it("captures nothing on a server whose start failed", async () => {
                   }),
                },
             },
-            { pool, workers: 1 },
+            { pool, workers: 1, timeoutMs: 60_000 },
          );
          const loadVersions = await start!(new Map());
          await loadVersions(() => {});
@@ -179,5 +183,65 @@ it("binds a version again when a connection is edited while the start loads it",
    } finally {
       holds.mockRestore();
       rebind.mockRestore();
+   }
+}, 60_000);
+
+it("names a version that the start stopped waiting for, until it is captured", async () => {
+   const opened = async (makes: typeof pool.makeSaves, timeoutMs: number) => {
+      const store = new EnvironmentStore(path.join(root, "server"));
+      const versions = holdVersions(store, {
+         pool: { makeSaves: makes, oneJobAtATime: () => {} },
+         workers: 1,
+         timeoutMs,
+      });
+      void store.start();
+      await store.finishedInitialization;
+      const close = async () => {
+         versions.stop();
+         for (const each of store.getLoadedEnvironments()) {
+            await each.closeAllConnections();
+         }
+         await (
+            store as unknown as { storageManager: { close(): Promise<void> } }
+         ).storageManager.close();
+      };
+      const name = parseEnvironmentName("Shop");
+      return { store, close, shop: await store.getEnvironment(name, false) };
+   };
+   const make: typeof pool.makeSaves = (request) => pool.makeSaves(request);
+   const before = await opened(make, 60_000);
+   const { contracts, versions } = before.shop.atStart();
+   const [row] = await versions();
+   await contracts!.deleteVersionContract!(
+      row!.environmentId,
+      "sales",
+      "1.0.0",
+   );
+   await before.close();
+
+   const { promise: answers, resolve: answer } = Promise.withResolvers<void>();
+   const { store, close } = await opened(async (request) => {
+      await answers;
+      return make(request);
+   }, 20);
+   try {
+      const { loadErrors } = await store.getStatus();
+      const named = loadErrors!.find(({ versionId }) => versionId === "1.0.0");
+      expect(named).toMatchObject({ package: "sales", transient: true });
+      expect(named!.message).toContain("tried again now that the server");
+      answer();
+      const until = Date.now() + 30_000;
+      let status = await store.getStatus();
+      while (status.loadErrors && Date.now() < until) {
+         await Bun.sleep(20);
+         status = await store.getStatus();
+      }
+      expect(status.loadErrors).toBeUndefined();
+      expect(status.environments?.[0]?.packages).toMatchObject([
+         { versionId: "1.0.0", loaded: true },
+      ]);
+   } finally {
+      answer();
+      await close();
    }
 }, 60_000);

@@ -32,6 +32,7 @@ import { Package } from "../package/package";
 import { loadOutcomeOrThrow } from "../package/package_load_gates";
 import { connectionsWith, jobIn } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
+import type { OpenedOnce } from "./opened_once";
 
 export interface CaptureWith {
    /** The folder of the saves. */
@@ -43,6 +44,8 @@ export interface CaptureWith {
    signal: AbortSignal;
    /** It checks and discards, so no metric counts what it finds. */
    isDryRun?: boolean;
+   /** Before the server is ready: no capture waits for a connection that did not answer. */
+   opened?: OpenedOnce;
 }
 
 /**
@@ -65,6 +68,7 @@ export async function captureSaves(
       checks,
       signal,
       isDryRun = false,
+      opened,
    }: CaptureWith & {
       /** Where the version's files are. */
       folder: string;
@@ -116,9 +120,27 @@ export async function captureSaves(
          },
       },
       async (config) => {
-         const connection = (name?: string): Promise<Connection> =>
-            config.connections.lookupConnection(name);
-         capture = new Capture(connection, file);
+         const connection = (name?: string): Promise<Connection> => {
+            const open = () => config.connections.lookupConnection(name);
+            const { environmentName } = environment;
+            return opened?.open(environmentName, name, open) ?? open();
+         };
+         capture = new Capture(
+            connection,
+            file,
+            opened && {
+               readMs: (name) =>
+                  opened.readMs(environment.environmentName, name),
+               answeredRead: (name) =>
+                  opened.answeredRead(environment.environmentName, name),
+               leftUnanswered: (name, givenUp) =>
+                  opened.leftUnanswered(
+                     environment.environmentName,
+                     name,
+                     givenUp,
+                  ),
+            },
+         );
          const extracts = declaresExtract ? extractBinderOf(config) : undefined;
          const readerStored = (await extracts?.readerStored()) ?? [];
          const captured = await captureVersion({

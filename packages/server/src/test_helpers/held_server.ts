@@ -22,9 +22,9 @@ export interface HeldServer {
    readonly held: HeldVersions;
    /**
     * Holds what a start of the server finds, in place of what is held, and answers
-    * how many versions it compiled.
+    * how many versions it compiled. Without `captures`, what has no contract waits.
     */
-   restart(): Promise<number>;
+   restart(how?: { captures: boolean }): Promise<number>;
    /** Where its saves are, for a spec's own files too. */
    readonly directory: string;
    close(): Promise<void>;
@@ -58,7 +58,7 @@ export async function heldServer(
       server,
       held,
       directory,
-      async restart() {
+      async restart({ captures } = { captures: true }) {
          for (const { environmentName, row } of held.all()) {
             const { packageName, versionId } = row;
             held.release({ environmentName, packageName, versionId });
@@ -75,7 +75,7 @@ export async function heldServer(
             progress: () => {},
          });
          for (const version of started) held.hold(version);
-         await held.captureWaiting();
+         if (captures) await held.captureWaiting();
          return started.filter(
             (each) => each.state === "loaded" && each.isCompiled,
          ).length;

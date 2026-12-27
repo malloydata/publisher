@@ -403,11 +403,12 @@ export function packageLoadProblems(
          packageName,
          {
             message:
-               unread.secret === true
+               unread.secret === true || unread.awaitsCapture
                   ? message
                   : `A table or a SQL text that the package reads could not be read, so the files that read it are refused ${until}: ${message}`,
             failedAt,
             ...(retry ? transientFields(retry) : {}),
+            ...(unread.awaitsCapture?.transient ? { transient: true } : {}),
          },
          versionId,
          serving,
@@ -1906,7 +1907,9 @@ export class EnvironmentStore
             stored,
          );
 
-         await environmentInstance.loadRegisteredPackages();
+         await environmentInstance.loadRegisteredPackages({
+            unversionedOnly: true,
+         });
       } catch (error) {
          this.recordEnvironmentInitializationFailure(dbEnvironment.name, error);
       }
@@ -2134,6 +2137,12 @@ export class EnvironmentStore
          await loadVersions?.((now) => {
             this.startup = now;
          });
+         // Each is held by now, or why it does not load is recorded.
+         await Promise.all(
+            [...this.environments.values()].map((environment) =>
+               environment.loadRegisteredPackages(),
+            ),
+         );
          // Before anything reports ready, so a gate that refuses the boot
          // prints PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
          await this.readyGate?.(this.environments);

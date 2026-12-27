@@ -55,10 +55,13 @@ export function holdVersions(
    {
       pool,
       workers,
+      timeoutMs,
    }: {
       pool: Pick<PackageLoadPool, "makeSaves" | "oneJobAtATime">;
       /** How many jobs compile at once before the server is ready. */
       workers: number;
+      /** For how long the start waits for what one version reads. */
+      timeoutMs: number;
    },
 ): { held: HeldVersions; stop(): void } {
    const directory = path.join(store.serverRootPath, PUBLISHER_DATA_DIR, SAVES);
@@ -97,6 +100,8 @@ export function holdVersions(
       repository: ReturnType<Store["storageManager"]["getRepository"]>,
       progress: Parameters<typeof startVersions>[0]["progress"],
    ) => {
+      let now = { versions: 0, done: 0 };
+      const report = (next: typeof now) => progress((now = next));
       const { diskFull } = await held.holdFound(async () =>
          startVersions({
             environments: [...registered.values()].map((each) =>
@@ -109,9 +114,13 @@ export function holdVersions(
             workers,
             bind: bindAtStart,
             hold: checks.hold,
-            progress,
+            progress: report,
          }),
       );
+      if (!stopped) {
+         const ended = () => report({ ...now, done: now.done + 1 });
+         await held.captureFound({ workers, timeoutMs, ended });
+      }
       await held.serveAll();
       if (diskFull) {
          logger.error(
@@ -124,7 +133,7 @@ export function holdVersions(
          // It ends too when the start failed; then this server serves nothing.
          if (store.getInitError()) return;
          pool.oneJobAtATime();
-         return held.captureWaiting();
+         return held.captureWaiting().then(() => held.captureAway(timeoutMs));
       });
    };
    return {

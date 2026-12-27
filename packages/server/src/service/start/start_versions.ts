@@ -28,7 +28,7 @@ export type StartedVersion = {
    row: Version;
 } & VersionState;
 
-/** `versions`: all but those that wait for a capture. `done`: made, or failed for good. */
+/** `versions`: all but those whose contract lacks an input. `done`: made, or failed for good. */
 interface StartProgress {
    versions: number;
    done: number;
@@ -92,9 +92,10 @@ export async function startVersions({
       }
    }
 
+   // The start captures them after these.
    const waiting = started.filter(({ state }) => state === "no_contract");
    const now: StartProgress = {
-      versions: kept.length + started.length - waiting.length,
+      versions: kept.length + started.length,
       done: started.length - waiting.length,
    };
    progress({ ...now });

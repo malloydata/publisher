@@ -3,10 +3,12 @@
 
 /**
  * What the server holds of each version, from the start on, and the later tries of
- * one that could not be loaded. No timer starts those: a query does, after a wait
- * that grows, or a reload, at once. What a bind could not read, a timer reads again.
+ * one that could not be loaded. A query starts those, after a wait that grows, or a
+ * reload, at once; for a database that did not answer, also a timer, for a while after
+ * the start. What a bind could not read, a timer reads again.
  */
 
+import { setTimeout as sleep } from "timers/promises";
 import {
    ContractUnavailableError,
    ModelCompilationError,
@@ -43,6 +45,7 @@ import {
 } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
 import { Away } from "./away";
+import { OpenedOnce } from "./opened_once";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import type { Make } from "../compile/saves/make_once";
 import type { ModelsInMemory } from "../compile/saves/models_in_memory";
@@ -68,6 +71,10 @@ import {
    type VersionContract,
 } from "../inputs/contract";
 import { unlessAborted } from "../core/unless_aborted";
+import {
+   transientRetryDelayMs,
+   transientRetryPolicy,
+} from "../package/transient_retry";
 import type { BindFrom } from "../materialization";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import { outsideLoadSignal } from "../sessions/package_load_deadline";
@@ -121,6 +128,12 @@ interface PreparedVersion extends Prepared {
    version: StartedVersion;
 }
 
+/** How long a try may take, of a version that the start waits for. */
+interface Within {
+   opened: OpenedOnce;
+   limit: AbortSignal;
+}
+
 interface Edited {
    entries: Set<Entry>;
    connections: Set<string>;
@@ -149,6 +162,11 @@ export class HeldVersions implements VersionHolder {
    readonly #edited = new Map<string, Edited>();
    /** The first wait after a manifest could not be read, or a bind failed, in rounds. */
    #soon = 1;
+   /** Which connections answered the captures of the start. */
+   readonly #opened = new OpenedOnce();
+   /** What {@link captureFound} tried. */
+   #tried: VersionName[] = [];
+   #startIsOver = false;
    /** How often the connections of each environment were edited. */
    readonly #edits = new Map<string, number>();
 
@@ -468,9 +486,8 @@ export class HeldVersions implements VersionHolder {
       }
       if (!isUnversioned(row)) return undefined;
       const lasting = missing.find(
-         ({ connectionName, kind, asked, reason, detail }) =>
-            reason !== "not_finished" &&
-            !(detail && isForNow(detail)) &&
+         ({ connectionName, kind, asked, ...why }) =>
+            !didNotAnswer(why) &&
             inputs.some(
                (input) =>
                   input.connection === connectionName &&
@@ -846,6 +863,9 @@ export class HeldVersions implements VersionHolder {
                   ? unreadError(version)
                   : (failureOf(version).refusal ?? new Error(version.reason)),
          }),
+         ...(this.#startIsOver && {
+            awaitsCapture: awaitedOf(version, () => this.#configured(version)),
+         }),
          extracts: failureOf(version).extracts,
          isRefused: failureOf(version).isRefused,
          ...("reason" in version &&
@@ -854,6 +874,7 @@ export class HeldVersions implements VersionHolder {
             error: new ContractUnavailableError(
                curationUnread(unread),
                "table_unreadable",
+               Math.max(5, entry?.tries.secondsToNext(new Date()) ?? 0),
             ),
          }),
       };
@@ -865,20 +886,113 @@ export class HeldVersions implements VersionHolder {
    }
 
    /**
+    * Captures each version that has no contract, before the server is ready: `workers`
+    * at once, each for at most `timeoutMs`. One that is not done by then still waits,
+    * for {@link captureWaiting}. `ended` is called after each. Of those that an earlier
+    * start captured in part, only one whose database did not answer then is tried: a
+    * version never changes, so what lies in its own text would come out the same.
+    */
+   async captureFound({
+      workers,
+      timeoutMs,
+      ended,
+   }: {
+      workers: number;
+      timeoutMs: number;
+      ended(): void;
+   }): Promise<void> {
+      const found = this.all().filter(
+         (version) => version.state === "no_contract" || this.#wasAway(version),
+      );
+      this.#tried = found.map(nameOf);
+      await runBounded(
+         found.map((version) => async () => {
+            if (this.#stopped.signal.aborted) return;
+            await this.#tryWithin(nameOf(version), timeoutMs);
+            if (version.state === "no_contract") ended();
+         }),
+         workers,
+      );
+      this.#startIsOver = true;
+   }
+
+   async #tryWithin(name: VersionName, timeoutMs: number) {
+      const opened = this.#opened;
+      const limit = AbortSignal.timeout(timeoutMs);
+      await unlessAborted(this.tryNow(name, { opened, limit }), limit).catch(
+         () =>
+            logger.warn(
+               "What a version reads was not read in time; it is tried again later",
+               { ...name, timeoutMs },
+            ),
+      );
+   }
+
+   /**
     * Tries each version that waits for a capture, one after the other, whatever comes
     * of it, then deletes the compiled models that no version uses. Call it once the
     * server is ready.
     */
    async captureWaiting(): Promise<void> {
       const waiting = this.all().filter(
-         (version) => needsCapture(version) && !this.#waitsForQuery(version),
+         (version) =>
+            needsCapture(version) &&
+            !this.#waitsForQuery(version) &&
+            // Of a start, these are for `captureAway`.
+            !(this.#startIsOver && this.#awaited(version).length > 0),
       );
       for (const version of waiting) {
+         const name = nameOf(version);
+         // The start may have stopped waiting for one that still runs.
+         await this.#entries.get(keyOf(name))?.running;
          if (this.#stopped.signal.aborted) return;
-         await this.tryNow(nameOf(version));
+         const now = this.get(name);
+         if (now && needsCapture(now)) await this.tryNow(name);
       }
-      if (waiting.length === 0) return;
-      await trackBackgroundWork(() => this.#deleteUnused(waiting.map(nameOf)));
+      const tried = [...this.#tried, ...waiting.map(nameOf)];
+      if (tried.length === 0) return;
+      await trackBackgroundWork(() => this.#deleteUnused(tried));
+   }
+
+   /**
+    * Tries each version again whose database did not answer, by itself: with the waits,
+    * and for as long, as a package's first load is tried again (transient_retry.ts).
+    * Those on a connection that gave no answer in time come last: they hold up no
+    * other. Another of them is first in each round, so that one whose own read is slow
+    * does not keep the others from the connection each time. Call it after
+    * {@link captureWaiting}.
+    */
+   async captureAway(timeoutMs: number): Promise<void> {
+      const { signal } = this.#stopped;
+      const { now, windowMs } = transientRetryPolicy();
+      const end = now() + windowMs;
+      for (let attempt = 1; ; attempt++) {
+         const wait = transientRetryDelayMs(attempt);
+         const away = this.all().filter(
+            (version) => !isUnversioned(version.row) && this.#isAway(version),
+         );
+         if (away.length === 0 || now() + wait > end) return;
+         for (const version of away) {
+            const entry = this.#entries.get(keyOf(nameOf(version)));
+            entry?.tries.nextIn(wait, new Date());
+         }
+         await sleep(wait, undefined, { signal, ref: false }).catch(() => {});
+         this.#opened.askAgain();
+         const isLate = (version: HeldVersion) =>
+            this.#awaited(version).some((name) =>
+               this.#opened.isLate(version.environmentName, name),
+            );
+         const late = away.filter(isLate);
+         const first = late.length > 0 ? (attempt - 1) % late.length : 0;
+         for (const version of [
+            ...away.filter((each) => !isLate(each)),
+            ...late.slice(first),
+            ...late.slice(0, first),
+         ]) {
+            if (signal.aborted) return;
+            await this.#tryWithin(nameOf(version), timeoutMs);
+         }
+      }
    }
 
    /**
@@ -888,8 +1002,7 @@ export class HeldVersions implements VersionHolder {
     */
    #waitsForQuery(version: HeldVersion): boolean {
       if (version.state !== "loaded" || !version.isFromPart) return false;
-      const environment = this.given.environment(version.environmentName);
-      const names = new Set(environment?.connections().map(({ name }) => name));
+      const names = this.#configured(version);
       const { files } = version.record.current.compiled!.version;
       return !files.some(
          (file) =>
@@ -899,6 +1012,34 @@ export class HeldVersions implements VersionHolder {
                   input.kind === "connection" && names.has(input.connection),
             ),
       );
+   }
+
+   /** Whether an earlier capture found a connection away that is configured now. */
+   #wasAway(version: HeldVersion): boolean {
+      return (
+         version.state === "loaded" &&
+         version.isFromPart === true &&
+         this.#isAway(version)
+      );
+   }
+
+   /** Whether it lacks what a database did not answer for. */
+   #isAway(version: HeldVersion): boolean {
+      return (
+         version.state === "no_contract" || this.#awaited(version).length > 0
+      );
+   }
+
+   /** The connections that did not answer for it. */
+   #awaited(version: HeldVersion): readonly string[] {
+      const awaited = awaitedOf(version, () => this.#configured(version));
+      return awaited?.connections ?? [];
+   }
+
+   /** The names of the connections of its environment. */
+   #configured({ environmentName }: HeldVersion): Set<string | undefined> {
+      const environment = this.given.environment(environmentName);
+      return new Set(environment?.connections().map(({ name }) => name));
    }
 
    /** Not while a version that is none of `tried` lacks its file, as at a start. */
@@ -951,7 +1092,10 @@ export class HeldVersions implements VersionHolder {
     * Tries now, whatever the last try found, unless the version lacks nothing.
     * Waits for the try, or for the one that runs, and answers what is held then.
     */
-   async tryNow(name: VersionName): Promise<HeldVersion | undefined> {
+   async tryNow(
+      name: VersionName,
+      within?: Within,
+   ): Promise<HeldVersion | undefined> {
       const entry = this.#entries.get(keyOf(name));
       // No try runs meanwhile: this one is after it.
       while (entry?.running && entry.running === entry.binding) {
@@ -960,15 +1104,16 @@ export class HeldVersions implements VersionHolder {
       const canTry = entry && !entry.running;
       if (canTry && entry.version.state !== "loaded") {
          entry.tries.begin(new Date());
-         void this.#try(name, entry);
+         void this.#try(name, entry, within);
       } else if (canTry) {
          const before = entry.version;
          if (needsCapture(before)) {
             entry.tries.begin(new Date());
-            await this.#try(name, entry);
+            await this.#try(name, entry, within);
          }
-         // A capture that gives nothing new binds nothing.
+         // A capture that gives nothing new binds nothing, and a start has just bound it.
          if (
+            !within &&
             entry.version === before &&
             !entry.running &&
             isToBindAgain(entry)
@@ -1162,11 +1307,15 @@ export class HeldVersions implements VersionHolder {
    }
 
    /** Never rejects. */
-   #try(name: VersionName, entry: Entry): Promise<void> {
-      return trackBackgroundWork(() => this.#tryUncounted(name, entry));
+   #try(name: VersionName, entry: Entry, within?: Within): Promise<void> {
+      return trackBackgroundWork(() => this.#tryUncounted(name, entry, within));
    }
 
-   #tryUncounted(name: VersionName, entry: Entry): Promise<void> {
+   #tryUncounted(
+      name: VersionName,
+      entry: Entry,
+      within: Within | undefined,
+   ): Promise<void> {
       // Held with the version that it is of, and not when that one is dropped.
       let holdContract = () => {};
       const hold: HeldChecks["hold"] = (...of) => {
@@ -1174,7 +1323,11 @@ export class HeldVersions implements VersionHolder {
       };
       const cancel = new AbortController();
       entry.cancel = cancel;
-      const signal = AbortSignal.any([cancel.signal, this.#stopped.signal]);
+      const signal = AbortSignal.any([
+         cancel.signal,
+         this.#stopped.signal,
+         ...(within ? [within.limit] : []),
+      ]);
       const before =
          entry.version.state === "loaded" ? entry.version.record : undefined;
       const running: Promise<void> = this.#deleting
@@ -1187,6 +1340,7 @@ export class HeldVersions implements VersionHolder {
                bind: (toBind, record) =>
                   this.given.bind({ ...toBind, before }, record),
                signal,
+               opened: within?.opened,
                before: entry.version,
                tries: entry.tries,
                rowNow: async () => (await this.#inStore(name))?.row,
@@ -1232,6 +1386,7 @@ export class HeldVersions implements VersionHolder {
             });
          })
          .finally(() => {
+            if (this.#isAway(entry.version)) entry.tries.foundAway();
             entry.running = undefined;
             entry.cancel = undefined;
          });
@@ -1256,12 +1411,14 @@ export class HeldVersions implements VersionHolder {
          before,
          tries,
          rowNow,
+         opened,
          ...given
       }: {
          hold: HeldChecks["hold"];
          bind?: BindAtStart;
          isWaitedFor?: boolean;
          signal: AbortSignal;
+         opened?: OpenedOnce;
          before?: VersionState;
          tries?: CaptureTries;
          rowNow(): Promise<Version | undefined>;
@@ -1288,6 +1445,7 @@ export class HeldVersions implements VersionHolder {
             pool,
             checks: this.given.checks(),
             signal,
+            opened,
          });
       } catch (error) {
          const notMade = error instanceof NotMadeError ? error : undefined;
@@ -1402,6 +1560,45 @@ const standingOf = ({
 
 const NOT_CAPTURED =
    "What its models read could not be read now. The server's log says why.";
+
+/** Whether its database did not say, for now, what an input is. */
+const didNotAnswer = ({
+   reason,
+   detail,
+}: Pick<MissingInput, "reason" | "detail">): boolean =>
+   reason === "not_finished" || (detail !== undefined && isForNow(detail));
+
+/** Undefined also where what it lacks is gone or refused: no later try reads that. */
+function awaitedOf(
+   version: VersionState,
+   configured: () => ReadonlySet<string | undefined>,
+): Held["awaitsCapture"] {
+   if (version.state === "no_contract")
+      return { serves: false, connections: [], unconfigured: [] };
+   if (version.state !== "loaded" || !version.uncaptured) return undefined;
+   const { files } = version.record.current.compiled!.version;
+   const lacking = new Set([
+      ...version.missing
+         .filter(didNotAnswer)
+         .map(({ connectionName }) => connectionName),
+      // One that did not open: its files did not get as far as asking for a table.
+      ...files.flatMap((file) =>
+         file.state === "refused"
+            ? file.inputs.flatMap((input) =>
+                 input.kind === "connection" ? input.connection : [],
+              )
+            : [],
+      ),
+   ]);
+   if (lacking.size === 0) return undefined;
+   const names = configured();
+   const sorted = [...lacking].sort();
+   return {
+      serves: files.some(({ state }) => state === "saved"),
+      connections: sorted.filter((name) => names.has(name)),
+      unconfigured: sorted.filter((name) => !names.has(name)),
+   };
+}
 
 /** Whether a capture is what gets the version further. */
 const needsCapture = (version: VersionState): boolean =>

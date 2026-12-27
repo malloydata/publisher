@@ -3833,11 +3833,10 @@ export class ContractUnavailableError extends ServiceUnavailableError {
       return "contract_unavailable";
    }
 
-   readonly retryAfterSeconds = 5;
-
    constructor(
       message: string,
       readonly why: "storage_unavailable" | "table_unreadable",
+      readonly retryAfterSeconds = 5,
    ) {
       super(message);
       this.name = "ContractUnavailableError";

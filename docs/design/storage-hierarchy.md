@@ -35,11 +35,15 @@ to read a stored table gives another.
 
 **There are three exceptions, each counted in a metric:**
 
-1. **A published version that has no contract yet** compiles once after ready. Its compile must read a database, and a
-   start reads no author's database for a published version. This does not apply when the contract file that 0.30.x wrote
-   for the version holds every input the compile asks for: that version compiles before ready, from the file. While one of
-   its tables cannot be read, a version still has no contract, but it compiles again only if a schema it reads has
-   changed ([the capture list](#the-capture-list)).
+1. **A published version that a start could not finish** compiles after ready. A version that has no contract is captured
+   before ready, and this is the one case in which a start reads an author's database for a published version. The start
+   waits a limited time: `packageLoad.timeoutMs` for each version, and 15 seconds, once, for each connection to answer. One
+   that opens and then answers no read while a version is captured counts as away for the rest of that start; while it
+   answers others, a slow read keeps only its own version waiting. A
+   version that is not done by then is captured after ready, and so is one whose contract file from 0.30.x lacks an input
+   that the compile asks for. The outcome is kept, so a later start captures again only what a database did not answer.
+   While one of its tables cannot be read, a version still has no contract, but it compiles
+   again only if a schema it reads has changed ([the capture list](#the-capture-list)).
 2. **A save that is missing or damaged** is made again when a query needs it. Saves may be deleted at any time, so this
    cannot be ruled out.
 3. **A build run, and a request for a build plan,** compile the generated models of the stored tables on the worker, each
@@ -149,7 +153,8 @@ the part. A part is replaced by one that answers for at least the same files, so
 away.
 
 After such a start the version is captured again at its first query or its next reload, or at once where a connection that
-it lacked is configured now. A version that has no part is captured once the server is ready. A capture reads each input
+it lacked is configured now. A version that has no part is captured by the start itself, before the server is ready, or
+once it is ready when that took too long. A capture reads each input
 again, except one that the version's 0.30.x contract file holds. The inputs hash is worked out from each entry and its
 schema, or from the fixed words "no schema". If a version file has that key, it is used and nothing compiles.
 

@@ -267,6 +267,22 @@ interface Asked {
 
 /** How many schemas are read at once. */
 const READS = 8;
+
+/** For each connection, by its name. */
+interface ReadLimits {
+   readMs(connectionName: string): number;
+   /** The database answered a read. */
+   answeredRead(connectionName: string): void;
+   /**
+    * A read was given up after `hadMs`. The capture began to read at `since`, and
+    * all its reads together had `ofMs`.
+    */
+   leftUnanswered(
+      connectionName: string,
+      givenUp: { since: number; hadMs: number; ofMs: number },
+   ): void;
+}
+
 const NOT_IN_TIME = "It was not read in time.";
 
 const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${INSTEAD_OF_CREDENTIAL}`;
@@ -293,6 +309,8 @@ export class Capture {
    /** The connections that it logged as not opened. */
    readonly #notOpened = new Set<string>();
    #finished = false;
+   /** When its first read began. */
+   #since: number | undefined;
    /** What was asked of the databases, failed ones too: a table or an SQL text each. */
    readonly asks = { schemas: 0, types: 0 };
    /** Of the load it is made in: the worker asks from outside that load. */
@@ -306,6 +324,7 @@ export class Capture {
    constructor(
       lookup: (name?: string) => Promise<InfoConnection>,
       file?: VersionContract,
+      private readonly limits?: ReadLimits,
    ) {
       this.file = file;
       const inFile = file && heldByContract(file);
@@ -338,19 +357,28 @@ export class Capture {
       wanted: readonly WantedInput[],
       ms: number,
    ): Promise<ReadInputs> {
+      const since = (this.#since ??= Date.now());
       const until = Date.now() + ms;
       const inputs: GivenInput[] = [];
       const connections: GivenConnection[] = [];
       const found = await runBounded(
          wanted.map((input) => async () => {
-            const left = until - Date.now();
+            const left = Math.min(
+               until - Date.now(),
+               this.limits?.readMs(input.connection) ?? Infinity,
+            );
             const read =
                left > 0
                   ? await within(
                        // One that is given up runs on until the database answers.
                        trackBackgroundWork(() => this.#read(input)),
                        left,
-                       () => undefined,
+                       () =>
+                          this.limits?.leftUnanswered(input.connection, {
+                             since,
+                             hadMs: left,
+                             ofMs: ms,
+                          }),
                     )
                   : undefined;
             return read ?? this.#unread(input, NOT_IN_TIME);
@@ -601,6 +629,9 @@ export class Capture {
    #store(read: CapturedRead): void {
       this.asks.schemas++;
       if (this.#times) this.#times.schemaFetches++;
+      if (read.schema || isMaybeHidden(read.error ?? "")) {
+         this.limits?.answeredRead(read.connectionName);
+      }
       const asked = read.kind === "table" ? read.path : read.selectStr;
       const entry = this.#asked.get(
          readKey(read.connectionName, read.kind, asked),

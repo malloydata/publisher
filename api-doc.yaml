@@ -6301,16 +6301,17 @@ components:
           description: >-
             How far the start is, while `operationalState` is `initializing`:
             before it is ready, the server compiles every version whose compiled
-            models are not on its disk. Absent before the versions are counted,
-            and once the server is ready.
+            models are not on its disk, and reads the columns that a version with
+            no input contract reads. Absent before the versions are counted, and
+            once the server is ready.
           required: [versions, done]
           properties:
             versions:
               type: integer
               description: >-
-                The versions that the start makes ready. One that waits for a
-                table's columns from its database is not counted: that is done
-                after the start.
+                The versions that the start makes ready. One whose contract lacks
+                a table that it reads is not counted: that table's columns are
+                read after the start.
             done:
               type: integer
               description: Those of them that are ready, or that failed to load.
@@ -8762,7 +8763,9 @@ components:
         file that `explores` names, reads one that cannot be read, and the
         version has no whole contract yet. That one is tried
         again at the first load after a start, at a reload, and when a query
-        names the version, after waits that grow from a minute to a day; once
+        names the version, after waits that grow from a minute to a day, or
+        to 5 minutes where the database did not answer; for such a database
+        the server also tries by itself for 5 minutes after its start. Once
         the table is read, `loaded` is true, with no new publish.
         `notLoadedMessage` says which of the two it is. A version that has a
         whole contract stays loaded when a table cannot be read. `archived`, it is archived, and does not load

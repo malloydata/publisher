@@ -13,6 +13,7 @@ import {
 } from "../service/package/load/package_load_pool";
 import { EnvironmentStore } from "../service/server_root/environment_store";
 import { holdVersions } from "../service/start/server_versions";
+import { settings } from "../settings";
 
 export function startedStore<T extends { start(): Promise<void> }>(
    store: T,
@@ -25,6 +26,7 @@ export function startedStore<T extends { start(): Promise<void> }>(
             oneJobAtATime: () => {},
          },
          workers: getPackageLoadWorkerCount(),
+         timeoutMs: settings.get("packageLoad.timeoutMs"),
       });
    }
    void store.start();

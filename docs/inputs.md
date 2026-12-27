@@ -304,8 +304,11 @@ republish of the same files, which makes a new version.
 **A declared contract must cover what the model reads.** A declared type that omits a column the
 model reads rejects the publish, with a finding naming the column.
 
-**A version published before contracts** has its contract captured once, after the first start on
-0.31.0 is ready, from the live tables, whether or not a host owns it. A host reads it from
+**A version published before contracts** has its contract captured once, by the first start on
+0.31.0 before it is ready, from the live tables, whether or not a host owns it. The start waits at
+most `packageLoad.timeoutMs` for each version; one that takes longer is named in `loadErrors` and is
+captured once the server is ready. A later start reads again only for a version whose database did
+not answer. A host reads it from
 `GET …/versions/{v}/contract`, or with a **capture load**: a reload with `strict=true`, which first
 reads what is still missing. It answers the whole contract, which the host may store and send as
 `contractLocation` from then on. While an input could not be read it answers 424 `INPUTS_REFUSED`

@@ -17,7 +17,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { logger } from "../logger";
-import { Settings } from "../settings";
+import { settings, Settings } from "../settings";
 import type { EnvironmentStore } from "../service/server_root/environment_store";
 
 /** What a one-shot mode supplies to {@link withTemporaryLoad}. */
@@ -215,6 +215,7 @@ export async function withTemporaryLoad<T>(
       stop = holdVersions(store, {
          pool: getPackageLoadPool(),
          workers: getPackageLoadWorkerCount(),
+         timeoutMs: settings.get("packageLoad.timeoutMs"),
       }).stop;
       return await body(store);
    } finally {

@@ -30,6 +30,18 @@ describe("when a query starts a capture", () => {
    });
 });
 
+it("waits five minutes at most where a database did not answer, or for the time of the next try", () => {
+   const tries = new CaptureTries();
+   for (const minute of [0, 1, 3, 7]) tries.begin(at(minute));
+   expect(tries.secondsToNext(at(7))).toBe(8 * 60);
+   tries.foundAway();
+   expect(tries.secondsToNext(at(7))).toBe(5 * 60);
+   expect(tries.beginForQuery(at(11.9))).toBe(false);
+   tries.nextIn(4_000, at(8));
+   expect(tries.secondsToNext(at(8))).toBe(4);
+   expect(tries.beginForQuery(at(8.1))).toBe(true);
+});
+
 it("starts one at once after an edit of its connections, and waits a minute again", () => {
    const tries = new CaptureTries();
    for (const minute of [0, 1, 3]) tries.begin(at(minute));

@@ -4,11 +4,12 @@
 
 The work that a start does before the server is ready: each version in the store
 gets its compiled models on disk and its record in memory, bound to its stored
-tables. No model is loaded into memory, and no table is read. A managed database is
+tables. No model is loaded into memory. The tables of a version are read only while it
+has no contract: it is captured before the server is ready, within a limit. A managed database is
 opened only where a version that extracts into it lacks its file, or where it holds a
 stored table. A warehouse is asked only for the columns of the stored tables that are
-bound. After ready, it captures the versions that have no whole contract, and tries
-again what could not be loaded.
+bound. After ready, it captures the versions that have no whole contract yet, and
+tries again what could not be loaded.
 
 It also holds what the server answers from later on: a version that is published,
 placed, reloaded or bound again goes through here, and so does a package that has no
@@ -39,15 +40,20 @@ contracts (`storage/`), or how a table is bound (`service/materialization/`).
 
 - [`away.ts`](./away.ts): `Away`, the connections that did not answer in one round of
   binds, so that the others of the round do not wait for them too.
+- [`opened_once.ts`](./opened_once.ts): `OpenedOnce`, which asks each connection once
+  whether it answers, so that those captures do not wait for the same one again.
 - [`held_versions.ts`](./held_versions.ts): `HeldVersions`, what the server holds of
   each version. `bindEvery` binds again, by a timer and with the limits of a start,
   each version whose bind could not read its manifest or a table. It reads only what
   is not bound, and a version whose tables stay away waits longer each time.
-  `captureWaiting`, called once the server is ready, captures each version that needs
-  it, one after the other. A version that was loaded from its part, what an earlier
+  `captureFound`, called before the server is ready, captures each version that has no
+  contract, several at once and each for a limited time. `captureWaiting`, called once the server is ready, captures each version that needs
+  it, one after the other; `captureAway`, after it, repeats that for 5 minutes for what
+  a database did not answer. A version that was loaded from its part, what an earlier
   capture could read, waits for its first query. A query's `triedByQuery` starts a try of one that still
   needs a capture, that `failed` for now or is `contract_unread`: the first at once,
-  then after a minute, doubled each time, up to a day. A reload's `tryNow` waits for
+  then after a minute, doubled each time, up to a day, or 5 minutes where a database
+  did not answer. A reload's `tryNow` waits for
   one. A publish that ends during a try wins.
 
 **A change has two steps.** `prepare` makes the record of a new version, of another

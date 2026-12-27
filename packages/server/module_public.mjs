@@ -52,6 +52,7 @@ export const MODULE_PUBLIC = {
       "stored_address_files",
       "stored_address_port",
       "package_load_gates",
+      "transient_retry",
    ],
    "service/compile": [
       "compile_source",
@@ -393,8 +394,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/package/package_patch":
       "reorg",
-   "service/environment/environment.ts -> service/package/transient_retry":
-      "reorg",
    "service/environment/environment.ts -> service/versions/version_cache":
       "reorg",
    "service/environment/environment.ts -> service/versions/version_file_hashes":
@@ -407,8 +406,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/simulation_report.ts -> service/logs/events": "reorg",
    "service/environment/version_slot.ts -> service/inputs/verdict": "reorg",
-   "service/environment/version_slot.ts -> service/package/transient_retry":
-      "reorg",
    "service/environment/version_slot.ts -> service/versions/version_owner":
       "reorg",
    "service/extracts/bigquery_describe.ts -> service/connections/bigquery_table_get":
@@ -657,8 +654,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/server_root/environment_store.ts -> service/package/package_memory_governor":
       "reorg",
    "service/server_root/environment_store.ts -> service/package/publish_checks":
-      "reorg",
-   "service/server_root/environment_store.ts -> service/package/transient_retry":
       "reorg",
    "service/server_root/environment_store.ts -> service/sessions/instance":
       "reorg",
