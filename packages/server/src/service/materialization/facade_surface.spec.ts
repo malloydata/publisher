@@ -66,6 +66,7 @@ const FACADE_SURFACE = [
    "indexedDataIdentity",
    "onBoundDataChanged",
    "boundTables",
+   "extractPlanSoFar",
    "findingRefusalWarnings",
    "formatInvalidAnnotations",
    "formatFreshnessGateText",

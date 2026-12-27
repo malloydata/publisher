@@ -134,6 +134,11 @@ function wordingFor(
             message: `${s.its("input")} was not fully checked.`,
             why: "The binding check has not read all of the input: it has not run yet since the version was loaded on a DuckDB release that may read a file's types otherwise, the load's deadline passed, or the read failed for now without saying the table is gone or not permitted (the database or its connection was unreachable, busy, out of sessions, rate-limited, resuming, or hit its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
          };
+      case "load-extract-unchecked":
+         return {
+            message: `${s.it} reads a table for its extract that the version's input contract does not hold.`,
+            why: "The table could not be read when the version was published, or the version was published before 0.30.1, so a change to its columns would go unseen. Publish the package again as a new version while the extract's database answers.",
+         };
       case "load-input-type-unchecked":
          return {
             message:

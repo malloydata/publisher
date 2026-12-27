@@ -757,8 +757,12 @@ such as a 64-bit integer when its values fit.
 A stored table's content address is its text address, `publisher-stored/1`: a digest of its
 environment and package, its connection's stored identity, the Malloy text that defines it (its
 declaration without its name, each ancestor's text, the imports' renames, the `given:` declarations
-it reads, the compiler flags, and the `#(materialize)` keys that define content, such as
-`inline=`), the upstream columns it reads with their types, and the package files it reads. It
+it reads and those their defaults read, the compiler flags, and the `#(materialize)` keys that
+define content, such as `inline=`), the upstream columns it reads with their types, and the
+package files it reads. An imported name is followed as Malloy resolves it, through each file's
+`export { … }`, to the file that declares it; where two definitions share a name, the address also
+holds which one each name stands for. A definition that reads a name no import resolves has no
+address: no table is built for it (`address_unresolved`) and it is answered live. The address
 never reads the SQL a Malloy release compiles to or how a release spells a type, so an upgrade
 that changes only those moves no address; a deliberate per-dialect epoch bump, named in the
 release notes, is the one way a release rebuilds what it changes. The connection's identity names
@@ -1023,7 +1027,7 @@ words and, where a client may branch on it, a `code`:
 | `incremental_merge_key_null` | A stored incremental build's delta held a NULL merge key; nothing was written. | no |
 | `cut_swap_unsettled` | A re-sent instruction found a swap another runner cut short at its table, and could neither put the previous table back nor prove the table at the name is a committed build; no build started, though the settle may have moved tables at that name, and its target reports what it `owes` ([local-state.md](local-state.md#what-a-run-records-as-it-builds)). | yes |
 | `fence_stale` | Only on a run that sent `buildInstructions.fence` (from 0.29.0): a newer epoch wrote the table or the extract's address, or, under the fence, the instruction's generation is older than its table's build; nothing was written ([the fence](host-integration.md#the-fence-an-epoch-per-placement)). | no |
-| `source_refused` | The build reads an input that no longer holds what the version was published with, as the check at the start of the run finds it: a table or column gone, or a column of another type ([inputs.md](inputs.md#4-the-binding-check)). In 0.30.0, only a column this server's DuckDB reads as another type, or an input that waits for its first check after the upgrade. Nothing was written, and the table that serves is kept. `retryable` is always sent. | no, until the input is repaired or a new version is published; yes while it waits for its first check |
+| `source_refused` | The build reads an input that no longer holds what the version was published with, as the check at the start of the run finds it: a table or column gone, or a column of another type ([inputs.md](inputs.md#4-the-binding-check)). In 0.30.0, only a column this server's DuckDB reads as another type, or an input that waits for its first check after the upgrade. Nothing was written, and the table that serves is kept. Also an extract that reads a table the version's contract does not hold, though it was captured on 0.30.1 or later and could have stored the table ([`load-extract-unchecked`](inputs.md#2-contracts)). `retryable` is always sent. | no, until the input is repaired or a new version is published; yes while it waits for its first check |
 | `extract_finding` | An extract's build failed; `extractFinding` carries the finding, its `code` saying which ([extracts.md](extracts.md)). | only `extract-build-conflict` |
 | `connection_pool_exhausted` | The session broker had no database session for one of the build's statements; that statement wrote nothing. An earlier step of the build may have written its staging table: if its drop could not get a session either, the table is left and the next build of that source drops it first. `pool` says why (its `cause`: `queue_full`, `cap`, `breaker`, `login_rate` or `total`; see [connections.md](connections.md#sizing-database-sessions)), and `retryAfterSeconds` when to build again, the 503's `Retry-After`. Also on an extract's failure. | yes |
 

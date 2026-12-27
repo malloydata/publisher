@@ -349,6 +349,13 @@ export function textAddressesOf(
          out[sourceID] = { untextable: "its declaration's text was not read" };
          continue;
       }
+      // A definition its text names but does not hold: it has no address.
+      if (text.unresolved?.length) {
+         out[sourceID] = {
+            untextable: `its text reads ${text.unresolved.join(", ")}, which no file it imports was found to export`,
+         };
+         continue;
+      }
       if (identity === undefined) {
          out[sourceID] = {
             untextable: `connection ${connectionName} did not resolve`,

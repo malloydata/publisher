@@ -54,6 +54,7 @@ import {
    refusalFindingFor,
    refusalOf,
    refusedSourcesOf,
+   refusedToModels,
    verdictsOf,
    type InputVerdict,
 } from "../inputs/refusal";
@@ -73,6 +74,7 @@ import {
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
+   type InputName,
    type InputRowWire,
    type VersionContract,
 } from "../inputs/contract";
@@ -212,6 +214,7 @@ import type { LoadPackageRequest } from "./load/protocol";
 import { modelReadKeys } from "./load/job_files";
 import type { StaleCompileError } from "./package_lifecycle";
 import { queryBoundaryActive } from "../core/package_manifest";
+import { findingWording } from "../../finding_wording";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
    type PackageRetrievalSettings,
@@ -271,7 +274,11 @@ import {
 } from "../duckdb/duckdb_instance_sharing";
 import { formatDuration, logger } from "../../logger";
 import { errorCodeOf } from "../../error_code";
-import { EXTRACT_UPSTREAM_REFUSED } from "../extracts/extract_stored_upstreams";
+import {
+   decidedAgainst,
+   withheldFrom,
+   withholdsCopy,
+} from "../extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "../extracts/extract_status_cache";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
@@ -533,6 +540,9 @@ export type ApiPackage = components["schemas"]["Package"];
 type ApiPackageServingState = components["schemas"]["PackageServingState"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** The code of an extract that reads a table its version's contract does not hold. */
+const EXTRACT_UNCHECKED = "load-extract-unchecked";
 
 /** A GitHub `/tree/<ref>` location served from another ref (#2225). */
 export const LOCATION_REF_NOT_FOUND = "location-ref-not-found";
@@ -987,6 +997,8 @@ export class Package implements LoadGatedPackage {
     * told from one of the models served now.
     */
    private inputReads: readonly CheckRead[] = [];
+   /** See {@link LoadInputsResult.uncheckedExtracts}: this load's. */
+   private uncheckedExtracts: readonly string[] = [];
    /** What is reported of the version's inputs: {@link standingFindings}, then {@link checkFindings}. */
    private inputFindings: LoadFinding[] = [];
    /** What the load itself found (a refused model file, a contract it could not read), which no check re-reads. */
@@ -1683,7 +1695,11 @@ export class Package implements LoadGatedPackage {
    private applyInputRefusalsToModels(): void {
       for (const model of this.models.values()) {
          // A model built outside a load (a spec's double) may not take them.
-         model.setInputRefusals?.(() => this.inputVerdicts);
+         model.setInputRefusals?.(
+            () =>
+               this.inputVerdicts &&
+               refusedToModels(this.inputVerdicts, this.inputReads),
+         );
          model.setInputRecheck?.(() => {
             if (this.rechecksOnWarehouseRejection()) this.inputRecheck?.();
          });
@@ -2687,6 +2703,7 @@ export class Package implements LoadGatedPackage {
          ? { contract: inputs.contract }
          : outcome.inputs;
       pkg.inputReads = outcome.inputs?.reads ?? [];
+      pkg.uncheckedExtracts = outcome.inputs?.uncheckedExtracts ?? [];
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.compile = failedRead
          ? { result: "unread", finishedAt: detectedAt }
@@ -2815,8 +2832,8 @@ export class Package implements LoadGatedPackage {
          );
          // An extract whose stored upstream the build plan refused is
          // refused alone: its readers answer 409 naming that upstream.
-         extractBinderOf(malloyConfig)?.setUpstreamRefusals((address) =>
-            pkg.storedUpstreamRefusal(address),
+         extractBinderOf(malloyConfig)?.setUpstreamRefusals((target) =>
+            pkg.storedUpstreamRefusal(target),
          );
          // What the build plan and `/status` say of each extract.
          enterLoadPhase("reading the package's extracts");
@@ -3621,8 +3638,8 @@ export class Package implements LoadGatedPackage {
       code: string;
       findingId: string;
    }[] {
-      const verdicts = this.inputVerdicts;
-      if (!verdicts) return [];
+      if (!this.inputVerdicts) return [];
+      const verdicts = refusedToModels(this.inputVerdicts, this.inputReads);
       const out: {
          modelPath: string;
          sourceName: string;
@@ -4061,6 +4078,7 @@ export class Package implements LoadGatedPackage {
     * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
+      this.replanUndecided();
       return this.mz.plan.extractPlan;
    }
 
@@ -4094,43 +4112,50 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Why the extract at `address` is refused for a stored upstream the
-    * build plan refused (`extract-upstream-refused`); undefined when it is
-    * not, or while the extract plan is still being made.
+    * Why the plan refuses the extract into `target` whatever generation is
+    * bound (`withheldFrom`): for a stored upstream, or because its text does
+    * not match what a live query reads. The last plan answers while a later
+    * one is made; before the first, the text alone does, and what it cannot
+    * clear is undecided.
     */
    public storedUpstreamRefusal(
-      address: string,
+      target: string,
    ): PlannedExtract["refusal"] | undefined {
-      let plan: readonly PlannedExtract[];
-      try {
-         plan = this.getExtractPlan();
-      } catch {
-         return undefined;
-      }
-      const refusal = plan.find((p) => p.address === address)?.refusal;
-      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
+      this.replanUndecided();
+      const last = this.mz.plan.lastExtractPlan;
+      if (last) return withheldFrom(last, target);
+      const byText = extractBinderOf(this.malloyConfig)?.planByText();
+      if (!byText) return undefined;
+      const refusal = this.mz.plan
+         .joinedExtracts(byText)
+         .find((p) => p.target === target)?.refusal;
+      if (!withholdsCopy(refusal)) return undefined;
+      if (decidedAgainst(refusal)) return refusal;
+      return {
+         code: "extract-origin-unreachable",
+         message: "its package's extracts are not planned yet",
+         undecided: "read",
+      };
    }
 
-   /** See {@link MaterializationPackage.buildRefusal}. */
+   /**
+    * See {@link MaterializationPackage.buildRefusal}. `verdicts` is what the
+    * root's build meets: a stored table's, unless an extract asks.
+    */
    public buildRefusal(
       name: string,
       root: unknown,
       modelDef: unknown,
+      verdicts = this.inputVerdicts &&
+         refusedToModels(this.inputVerdicts, this.inputReads),
    ): SourceRefusedError | undefined {
       const contract = this.inputs?.contract;
-      if (!contract || !this.inputVerdicts) return undefined;
+      if (!contract || !verdicts) return undefined;
       const refusal = refusalOf(
          root,
          (modelDef as { contents?: Record<string, unknown> } | undefined)
             ?.contents,
-         refusedToBuilds(
-            this.inputVerdicts,
-            new Set(
-               this.inputReads
-                  .filter((r) => r.extractTarget)
-                  .map((r) => inputKey(r.connectionName, r.handle)),
-            ),
-         ),
+         this.refusedToBuilds(verdicts),
       );
       if (!refusal) return undefined;
       const named = refusalFindingFor(refusal.verdict, name);
@@ -4150,10 +4175,105 @@ export class Package implements LoadGatedPackage {
       const contents = modelDef?.contents;
       const name =
          planned.sourceName ?? planned.runTargetSource ?? planned.queryName;
-      return this.buildRefusal(
+      return (
+         this.buildRefusal(
+            name,
+            [contents?.[planned.queryName], contents?.[name]],
+            modelDef,
+            this.inputVerdicts,
+         ) ?? this.extractInputRefusal(name, planned)
+      );
+   }
+
+   /**
+    * What `planned`'s own query reads that nothing checks: `unread` when the
+    * version's contract lacks a table for no stated reason, or what the query
+    * reads is not known; else the first input the contract could not store.
+    * An extract it reads is its binder's to check.
+    */
+   private uncheckedRead({
+      inputs,
+   }: PlannedExtract): "unread" | InputName | undefined {
+      const contract = this.inputs?.contract;
+      const keyOf = (i: InputName) => inputKey(i.connectionName, i.handle);
+      const held = new Set(contract?.inputs.map(keyOf));
+      const lacking = inputs?.filter(
+         (key) =>
+            !held.has(key) &&
+            !namesExtractAddress((JSON.parse(key) as [string, string])[1]),
+      );
+      if (!lacking) return "unread";
+      const unstorable = new Map(
+         contract?.unstorable?.map((u) => [keyOf(u), u]),
+      );
+      return lacking.every((key) => unstorable.has(key))
+         ? unstorable.get(lacking[0])
+         : "unread";
+   }
+
+   /** The refusals of `verdicts` no build may read past, this version's extract targets told apart. */
+   private refusedToBuilds(
+      verdicts: ReadonlyMap<string, InputVerdict>,
+   ): Map<string, InputVerdict> {
+      return refusedToBuilds(
+         verdicts,
+         new Set(
+            this.inputReads
+               .filter((r) => r.extractTarget)
+               .map((r) => inputKey(r.connectionName, r.handle)),
+         ),
+      );
+   }
+
+   /**
+    * The refusal of what the extract `name`'s own query reads, which no
+    * served model says: the first input no build may read past, or, under a
+    * contract that should hold them all, one it lacks.
+    */
+   private extractInputRefusal(
+      name: string,
+      planned: PlannedExtract,
+   ): SourceRefusedError | undefined {
+      const contract = this.inputs?.contract;
+      if (!contract || inputCheckMode() !== "enforce") return undefined;
+      const refused = this.refusedToBuilds(this.inputVerdicts ?? new Map());
+      const verdict = planned.inputs
+         ?.map((key) => refused.get(key))
+         .find((v) => v);
+      const named = verdict && refusalFindingFor(verdict, name);
+      if (named) {
+         return new SourceRefusedError(
+            name,
+            named.finding,
+            undefined,
+            named.readThrough,
+         );
+      }
+      if (
+         !contract.holdsExtractInputs ||
+         this.uncheckedRead(planned) !== "unread"
+      ) {
+         return undefined;
+      }
+      return new SourceRefusedError(
          name,
-         [contents?.[planned.queryName], contents?.[name]],
-         modelDef,
+         finishFinding(
+            {
+               scope: "extract",
+               cause: "contract",
+               code: EXTRACT_UNCHECKED,
+               severity: "error",
+               ...findingWording(EXTRACT_UNCHECKED),
+               location: { sourceName: name },
+            },
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            new Date(),
+            this.findingPhase,
+         ),
       );
    }
 
@@ -4184,27 +4304,56 @@ export class Package implements LoadGatedPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.plan.refreshExtractPlan(async () =>
-         (await binder.planExtracts()).map((planned) => {
-            // Its own file's and source's, never another's: a query against
-            // that source carries the same layers.
-            const model = this.getModel(planned.modelPath);
-            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
-            const sourceName = planned.sourceName ?? planned.runTargetSource;
-            const sourceQueryMetadata = sourceName
-               ? model
-                    ?.getDeclaredSourceQueryMetadata()
-                    .find((s) => s.sourceName === sourceName)?.queryMetadata
-               : undefined;
-            return {
-               ...planned,
-               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
-               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
-            };
-         }),
+      await this.mz.plan.refreshExtractPlan(() =>
+         this.planExtractsOver(binder),
       );
       await this.refreshExtractStatuses();
    }
+
+   /** See `ExtractBinder.extractsThatDiffer`. */
+   public extractsThatDiffer(): ReturnType<
+      ExtractBinder["extractsThatDiffer"]
+   > {
+      return (
+         extractBinderOf(this.malloyConfig)?.extractsThatDiffer() ?? new Map()
+      );
+   }
+
+   private async planExtractsOver(
+      binder: ExtractBinder,
+   ): Promise<PlannedExtract[]> {
+      return (await binder.planExtracts()).map((planned) => {
+         // Its own file's and source's, never another's: a query against
+         // that source carries the same layers.
+         const model = this.getModel(planned.modelPath);
+         const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+         const sourceName = planned.sourceName ?? planned.runTargetSource;
+         const sourceQueryMetadata = sourceName
+            ? model
+                 ?.getDeclaredSourceQueryMetadata()
+                 .find((s) => s.sourceName === sourceName)?.queryMetadata
+            : undefined;
+         return {
+            ...planned,
+            ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+            ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+         };
+      });
+   }
+
+   /** Plan the extracts again in the background, while one is undecided. */
+   private replanUndecided(): void {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder || this.released) return;
+      if (!binder.planUndecided && !this.mz.plan.extractPlanFailed) return;
+      this.mz.plan.replanExtracts(
+         () => this.planExtractsOver(binder),
+         () => this.refreshExtractStatuses(),
+      );
+   }
+
+   /** Set once its connections are released: nothing plans it again. */
+   private released = false;
 
    /** `/status`'s extract states, made once the package binds extracts. */
    private extractStatusCache: ExtractStatusCache | undefined;
@@ -5577,7 +5726,56 @@ export class Package implements LoadGatedPackage {
             message: upstreamTypesUnreadMessage(this.upstreamTypesUnread),
          });
       }
-      return warnings;
+      return [...warnings, ...this.uncheckedExtractWarnings()];
+   }
+
+   /**
+    * `load-extract-unchecked` for each extract that reads a table the
+    * version's contract does not hold: a build of it stops, or, under a
+    * contract captured before 0.30.1 or that could not store the table, runs
+    * unchecked.
+    */
+   private uncheckedExtractWarnings(): ApiPackageWarning[] {
+      const contract = this.inputs?.contract;
+      if (!contract) return [];
+      const outcome =
+         contract.holdsExtractInputs && inputCheckMode() === "enforce"
+            ? "Its builds are refused, and the copy it has keeps answering."
+            : "Its builds run without that check.";
+      const warning = (name: string, message: string): ApiPackageWarning => ({
+         subject: name,
+         code: EXTRACT_UNCHECKED,
+         severity: "warn",
+         message,
+      });
+      const unread = new Set(this.uncheckedExtracts);
+      const unstorable = new Map<string, InputName>();
+      for (const planned of this.mz.extractPlanSoFar()) {
+         const name = planned.sourceName ?? planned.queryName;
+         const read = planned.inputs && this.uncheckedRead(planned);
+         if (read === "unread") unread.add(name);
+         else if (read) {
+            unread.delete(name);
+            unstorable.set(name, read);
+         }
+      }
+      return [
+         ...[...unread].map((name) => {
+            const { message, why } = findingWording(EXTRACT_UNCHECKED, name);
+            return warning(name, `${message} ${outcome} ${why}`);
+         }),
+         ...[...unstorable].map(([name, read]) =>
+            warning(
+               name,
+               `The extract "${name}" reads "${redactSecrets(read.handle)}" on connection "${redactSecrets(read.connectionName)}", which has a column whose type an input contract cannot store. ` +
+                  "Its builds run without the check of that input, so a change to its columns would go unseen. " +
+                  (this.uncheckedExtracts.includes(name)
+                     ? "Its query could not be compiled when this version was loaded, so its other inputs were not checked either. "
+                     : "") +
+                  "Publishing the package again does not change this: read the table through a view or a `.sql()` source that leaves the column out or casts it to a plain type.",
+            ),
+         ),
+      ];
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
@@ -6113,6 +6311,7 @@ export class Package implements LoadGatedPackage {
     * package's and stay open.
     */
    public releaseConnections(): Promise<void> {
+      this.released = true;
       this.endInputCheckWait();
       this.mz.binding.dispose();
       return closeMalloyConfig(this.malloyConfig);
@@ -6390,6 +6589,7 @@ export class Package implements LoadGatedPackage {
          this.inputsCheckedNow = false;
          if (this.inputs?.contract) {
             this.inputReads = outcome.inputs?.reads ?? [];
+            this.uncheckedExtracts = outcome.inputs?.uncheckedExtracts ?? [];
             this.standingFindings = [
                // A model file still refused (kept by keepLastGoodModels)
                // keeps its finding.

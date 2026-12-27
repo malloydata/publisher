@@ -114,6 +114,7 @@ import {
    destinationMoveOf,
    extractAddressesOf,
    extractBinderOf,
+   extractInputQueriesOf,
 } from "../../extracts/extract_binding";
 import { unlessAborted } from "../../package_sources/types";
 import {
@@ -446,6 +447,8 @@ export interface LoadPackageJob {
    extractReaderStored?: LoadPackageRequest["extractReaderStored"];
    /** See {@link LoadPackageRequest.extractBound}. */
    extractBound?: LoadPackageRequest["extractBound"];
+   /** See {@link LoadPackageRequest.extractQueries}. */
+   extractQueries?: LoadPackageRequest["extractQueries"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -1172,6 +1175,9 @@ export class PackageLoadPool {
             : {}),
          ...(qj.request.extractBound
             ? { extractBound: qj.request.extractBound }
+            : {}),
+         ...(qj.request.extractQueries
+            ? { extractQueries: qj.request.extractQueries }
             : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
@@ -2685,7 +2691,11 @@ async function compileConnections(request: LoadPackageJob): Promise<{
    if (request.replacement) {
       overlay.set(request.replacement.modelPath, request.replacement.source);
    }
-   const scan = await binder.scan(overlay);
+   const scan = await binder.scan(
+      overlay,
+      false,
+      request.refreshSchemas === true,
+   );
    // Running an extract's target answers from its stored copy, never live:
    // the compile reads each declaring file with its targets re-rooted on
    // their tables (extracts/extract_binding.ts, rerootedFiles).
@@ -2698,6 +2708,9 @@ async function compileConnections(request: LoadPackageJob): Promise<{
          ...request,
          ...(rewrites.length > 0 ? { rewrites } : {}),
          extractBound: boundExtractFiles(scan),
+         ...(request.inputs && scan.declarations.length > 0
+            ? { extractQueries: extractInputQueriesOf(scan) }
+            : {}),
          ...(readerStored.length > 0
             ? { extractReaderStored: readerStored }
             : {}),

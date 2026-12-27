@@ -125,7 +125,24 @@ export interface VersionContract {
     * ({@link withUpstreamReadings}).
     */
    upstreamSchemas?: UpstreamSchemaReadings;
+   /**
+    * Captured by a release that adds what each extract's own query reads
+    * (from 0.30.1): such a table missing from `inputs` could not be read at
+    * the capture, so no build may read it unchecked. Earlier releases
+    * ignore it.
+    */
+   holdsExtractInputs?: true;
+   /**
+    * With {@link holdsExtractInputs}: the inputs that were read, but whose
+    * schema a contract cannot store ({@link schemaRefusal}). Publishing again
+    * would not add them, so an extract over one builds unchecked, with a
+    * warning.
+    */
+   unstorable?: InputName[];
 }
+
+/** An input by its connection and handle. */
+export type InputName = Pick<InputContract, "connectionName" | "handle">;
 
 /** One field of a Malloy schema, as far as this module reads it. */
 interface SchemaField {
@@ -227,6 +244,8 @@ export function buildContract(
    captured: CapturedSchemas,
    capturedAt: Date,
    capturedBy?: ContractRelease,
+   /** Filled with the inputs left out for their schema. */
+   unstorable: InputName[] = [],
 ): VersionContract {
    const inputs: InputContract[] = [];
    for (const read of reads) {
@@ -259,6 +278,10 @@ export function buildContract(
          read.kind === "sql" ? "sql_select" : "table",
       );
       if (schemaRefusal(shaped, read.kind === "sql" ? "sql_select" : "table")) {
+         unstorable.push({
+            connectionName: read.connectionName,
+            handle: read.handle,
+         });
          continue;
       }
       const whole = read.columns === "all";
@@ -777,6 +800,22 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       const readings = upstreamReadingsOf(r.upstreamSchemas);
       if (readings) r.upstreamSchemas = readings;
       else delete r.upstreamSchemas;
+   }
+   // One that names no inputs is dropped, so an extract over what it meant
+   // is refused as any other that is not held.
+   if (
+      r.unstorable !== undefined &&
+      !(
+         Array.isArray(r.unstorable) &&
+         r.unstorable.every(
+            (u) =>
+               isRecord(u) &&
+               isHandleText(u.connectionName) &&
+               isHandleText(u.handle),
+         )
+      )
+   ) {
+      delete r.unstorable;
    }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];

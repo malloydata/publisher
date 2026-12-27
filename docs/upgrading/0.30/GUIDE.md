@@ -84,6 +84,8 @@ Package authors:
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
   with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, your own macros included, or hold
   [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
+- From 0.30.1, an `#(extract)` whose build does not match its live query is refused alone, and queries on it
+  answer 409.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 - A stored source with a parameter that has a default answers from its table only at that default. A query with
@@ -119,6 +121,8 @@ Operators:
 - `publisher_heap_used_bytes` and `publisher_memory_native_bytes` count the package-load workers' heaps
   as JS heap.
 - Under Bun, four `v8js_memory_heap_*` series are gone from `/metrics`.
+- From 0.30.1, some stored tables that read imported names, or names that two files declare, get a new address
+  and are built once more. Until then their sources answer live, or 409 with `freshness.fallback="refuse"`.
 - With `refuseOnDrift` off, a published version no longer adopts a changed upstream table.
 - Connections and storage destinations are read from `settings` and `secrets`, and a row whose secret is
   missing is refused.
@@ -213,6 +217,7 @@ models on 0.27.4, before you upgrade.
 | An expression with no alias in DuckDB `.sql()`, such as `trim(name)`, whose name DuckDB 2.0.1 changes | loads | `field-not-found` in a model that uses the old name. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | add an alias, and publish a new version | [which ones](#unaliased-duckdb-expressions-that-change-name) |
 | DuckDB SQL that picks columns by a pattern, such as `* ~ 'x'` or `* SIMILAR TO 'x'`, in a model that uses a column whose name matches only in part | loads | `field-not-found`; the message says to write `COLUMNS('x')`. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | write `COLUMNS('x')` and publish a new version | [row below](#1-package-authors-models) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
+| An `#(extract)` whose build does not match its live query | answers | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-invalid` or `extract-caller-dependent` | 0.30.1 | make the change its warning names, publish a new version and build it | [what to do](#an-extract-that-does-not-match-its-live-query) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
 | An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.30.0 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
 
@@ -408,8 +413,8 @@ Then read the rows above that apply to you, and check:
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth and the
-tenth, and checked the seventh and the eighth only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth, the
+tenth and the eleventh, and checked the seventh, the eighth and the twelfth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -442,14 +447,16 @@ tenth, and checked the seventh and the eighth only by reading the code.
   ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
   ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
-- **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
-  with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
-  number to text: the filter then compares text, so 10 > 9 is false. Publish a version whose extract casts each such
-  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and build it. This works before
-  the change and after it, also where a build has already stored wrong rows. If you cannot publish at once, stop that
-  extract's builds before the change: its copy keeps answering the right rows. Publishing the same text again, a
-  Malloy cast (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish
-  again any version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+- **In 0.30.0, an `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can
+  succeed with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change
+  from number to text: the filter then compares text, so 10 > 9 is false. From 0.30.1 such a build stops, and readers
+  keep the last good copy. A version published before 0.30.1 is not checked until you publish it again.
+  If a column has changed type, publish a version whose extract casts it in the SQL text of a `.sql()` source, such as
+  `CAST(qty AS integer) AS qty`, and build it. This works before the change and after it, also where a build has
+  already stored wrong rows. From 0.30.1 a Malloy cast (`qty::number`) works too; on 0.30.0 it does not help, and
+  neither does publishing the same text again or exposing the origin table as a source. If you cannot publish at once
+  on 0.30.0, stop that extract's builds before the change: its copy keeps answering the right rows.
+  ([#3241](https://github.com/malloydata/publisher/issues/3241))
 - **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
   watches only the columns that the SQL returns, so nothing is reported. For example, in
   `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
@@ -473,3 +480,13 @@ tenth, and checked the seventh and the eighth only by reading the code.
   for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
   `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
   BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))
+- **A stored source that also uses SQL text can keep its old table after a column's type changes.** This happens
+  when it joins a table to a `.sql()` source, or holds a SQL expression such as `sql_number()`, and no other stored
+  source in the package reads that table without either. Nothing is reported, and a new version with the same text
+  answers from the old table. Publish the package again, then run `malloy-pub materialize --force-refresh` once.
+  ([#3275](https://github.com/malloydata/publisher/issues/3275))
+- **An `#(extract)` can look newer than its data.** This happens when a standalone run of named sources builds an
+  extract over a stored table and does not build that table again. The extract's `dataAsOf` is then the time of the
+  run, not the age of the table, and its freshness limit is measured from that time. The rows are those of the stored
+  table. Run the whole package instead of naming the extract alone.
+  ([#3276](https://github.com/malloydata/publisher/issues/3276))
