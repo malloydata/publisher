@@ -3774,8 +3774,8 @@ export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
 
    readonly retryAfterSeconds = 5;
 
-   constructor(message: string) {
-      super(message);
+   constructor(message: string, options?: ErrorOptions) {
+      super(message, options);
       this.name = "ExtractCatalogUnreadableError";
    }
 }

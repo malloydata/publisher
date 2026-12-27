@@ -132,6 +132,7 @@ import {
 import type { components } from "../../api";
 import {
    BadRequestError,
+   errorKind,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
@@ -155,7 +156,7 @@ import {
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connections/connection_type";
-import { withheldFatalMessage } from "../../duckdb_fatal";
+import { duckDBKillerOf, withheldFatalMessage } from "../../duckdb_fatal";
 import { runInternalSQL } from "../duckdb/duckdb_lockdown";
 import {
    type BoundReads,
@@ -514,6 +515,26 @@ function hasStringWatermark(
    const watermark = d.incrementalBuild?.watermark.toLowerCase();
    return columns.some(
       (c) => c.type === "string" && c.name.toLowerCase() === watermark,
+   );
+}
+
+/** Why nothing in the managed database `name` can answer, as a query's caller is told. */
+function unreadableCatalog(name: string): string {
+   return `the catalog of the managed database '${name}' could not be read`;
+}
+
+/**
+ * `error`, of opening the managed database `name` or of reading its catalog
+ * for a query, as the query answers it: an error with an answer of its own (a
+ * connection that is being replaced, say) keeps it, and any other is a 503 to
+ * retry. A lookup attaches a catalog that is not attached yet, so a database
+ * that is down fails the lookup too. The log has the error's own text.
+ */
+function asUnreadableCatalog(error: unknown, name: string): unknown {
+   if (errorKind(error) !== "unknown" || duckDBKillerOf(error)) return error;
+   return new ExtractCatalogUnreadableError(
+      `This cannot be read now: ${unreadableCatalog(name)}. Retry shortly`,
+      { cause: error },
    );
 }
 
@@ -1697,6 +1718,27 @@ export class ExtractBoundConnection implements Connection {
          .connections.lookupConnection(destination.name)) as Connection;
    }
 
+   /**
+    * {@link destinationConnection} for a query, which is told to retry when
+    * it fails. A schema read keeps the lookup's own error, which its compile
+    * reports.
+    */
+   private async destinationToRead(): Promise<Connection> {
+      return this.destinationConnection().catch((error: unknown) => {
+         throw this.unreadable(error);
+      });
+   }
+
+   /** {@link asUnreadableCatalog} for the destination, logged. */
+   private unreadable(error: unknown): unknown {
+      const answered = asUnreadableCatalog(
+         error,
+         this.args.destination?.name ?? this.args.name,
+      );
+      if (answered !== error) this.unreadableProblem(error);
+      return answered;
+   }
+
    async fetchSchemaForTables(
       tables: Record<string, string>,
       options: FetchSchemaOptions,
@@ -2027,9 +2069,9 @@ export class ExtractBoundConnection implements Connection {
          if (check.refuses) return { state: "refused", refusal: copy.found };
          this.copiesReported.set(target.address, copy.found);
       }
-      return "error" in copy && check.refuses
-         ? { state: "catalog_unreadable", problem: copy.error }
-         : state;
+      if (!("error" in copy) || !check.refuses) return state;
+      this.logProblem(target, copy.error);
+      return { state: "catalog_unreadable", problem: copy.error };
    }
 
    /** See {@link ExtractBinder.refusalToBuildFrom}. */
@@ -2041,11 +2083,12 @@ export class ExtractBoundConnection implements Connection {
       const d = this.args.destination;
       const check = target && this.args.copyCheck?.(target.declared);
       if (!target || !d || !check?.refuses) return undefined;
-      const connection = await this.destinationConnection();
+      const connection = await this.destinationToRead();
       const copy = await this.checkedCopy(read, check.judge, d, connection);
       if ("error" in copy) {
+         this.logProblem(target, copy.error);
          throw new ExtractCatalogUnreadableError(
-            `${target.declared} cannot be read now: ${copy.error}. Retry shortly`,
+            `${target.declared} cannot be read now: ${unreadableCatalog(d.name)}. Retry shortly`,
          );
       }
       return copy.found && this.refusedBy(target, copy.found);
@@ -2071,7 +2114,7 @@ export class ExtractBoundConnection implements Connection {
       const found = known && (await known);
       // Most queries end here, with no read of the catalog.
       if (found && "found" in found && !found.found) return undefined;
-      const destination = await this.destinationConnection();
+      const destination = await this.destinationToRead();
       const state = (await this.resolvedStates([target], destination)).get(
          target.address,
       );
@@ -2463,7 +2506,7 @@ export class ExtractBoundConnection implements Connection {
          }
          if (state.state === "catalog_unreadable") {
             throw new ExtractCatalogUnreadableError(
-               `${target.declared} cannot be read now: ${state.problem}. Retry shortly`,
+               `${target.declared} cannot be read now: ${unreadableCatalog(this.args.destination!.name)}. Retry shortly`,
             );
          }
          if (state.state === "awaiting_build") {
@@ -2627,29 +2670,8 @@ export class ExtractBoundConnection implements Connection {
             outlasts: (finding, generationBound) =>
                originStateVerdict(finding, generationBound).state === "bound",
             readCatalog: (wanted) => this.generationFacts(wanted, destination),
-            unreadable: (error, handles) => {
-               // A DuckDB INTERNAL or FATAL error's text can quote a value
-               // or a server path: fixed words in its place.
-               const text =
-                  withheldFatalMessage(error) ??
-                  redactSecrets(this.asWritten(errMessage(error)));
-               const problem = `the destination's catalog could not be read: ${text}`;
-               // Once per failure, not per statement: logged again only
-               // after a read succeeds, or with another error.
-               if (this.catalogUnreadableLogged !== problem) {
-                  this.catalogUnreadableLogged = problem;
-                  logger.warn(
-                     "Extract binding could not read its destination's catalog",
-                     {
-                        destination: d?.name,
-                        code: errorCodeOf(error),
-                        error: text,
-                        targets: handles,
-                     },
-                  );
-               }
-               return problem;
-            },
+            unreadable: (error, handles) =>
+               this.unreadableProblem(error, handles),
             readable: () => {
                this.catalogUnreadableLogged = undefined;
             },
@@ -2662,6 +2684,33 @@ export class ExtractBoundConnection implements Connection {
                ),
          },
       );
+   }
+
+   /**
+    * What `/status` says of a catalog that `error` left unread, also logged:
+    * once per failure, not per statement, and again only after a read
+    * succeeds, or with another error.
+    */
+   private unreadableProblem(error: unknown, targets?: number): string {
+      // A DuckDB INTERNAL or FATAL error's text can quote a value
+      // or a server path: fixed words in its place.
+      const text =
+         withheldFatalMessage(error) ??
+         redactSecrets(this.asWritten(errMessage(error)));
+      const problem = `the destination's catalog could not be read: ${text}`;
+      if (this.catalogUnreadableLogged !== problem) {
+         this.catalogUnreadableLogged = problem;
+         logger.warn(
+            "Extract binding could not read its destination's catalog",
+            {
+               destination: this.args.destination?.name,
+               code: errorCodeOf(error),
+               error: text,
+               ...(targets !== undefined ? { targets } : {}),
+            },
+         );
+      }
+      return problem;
    }
 
    /**
@@ -2737,7 +2786,9 @@ export class ExtractBoundConnection implements Connection {
          await this.internalSQL(
             destination,
             `SELECT id FROM ${quoteIdentifier(d.name, "duckdb")}.current_snapshot()`,
-         )
+         ).catch((error: unknown) => {
+            throw this.unreadable(error);
+         })
       ).rows as { id?: unknown }[];
       return String(rows[0]?.id);
    }
@@ -2994,7 +3045,7 @@ export class ExtractBoundConnection implements Connection {
       options?: RunSQLOptions,
    ): Promise<MalloyQueryData> {
       if (!this.args.destination) return this.args.managed.runSQL(sql, options);
-      const destination = await this.destinationConnection();
+      const destination = await this.destinationToRead();
       const admitted = await this.admit(sql, destination);
       const result = await destination
          .runSQL(admitted.sql, options)
@@ -3030,7 +3081,7 @@ export class ExtractBoundConnection implements Connection {
          }
          return;
       }
-      const destination = await this.destinationConnection();
+      const destination = await this.destinationToRead();
       const admitted = await this.admit(sql, destination);
       if (!destination.canStream()) {
          const result = await destination
@@ -3055,7 +3106,7 @@ export class ExtractBoundConnection implements Connection {
       if (!this.args.destination) {
          return this.args.managed.estimateQueryCost(sql);
       }
-      const destination = await this.destinationConnection();
+      const destination = await this.destinationToRead();
       const admitted = await this.admit(sql, destination);
       return destination
          .estimateQueryCost(admitted.sql)
@@ -4582,7 +4633,7 @@ export class ExtractBinder {
       declared: string,
       read: CopyRead,
    ): Promise<SourceRefusedError | undefined> {
-      const bound = await this.lookup(declared.split(".")[0]);
+      const bound = await this.boundToRead(declared);
       return bound instanceof ExtractBoundConnection
          ? bound.refusalToBuildFrom(declared, read)
          : undefined;
@@ -4596,10 +4647,18 @@ export class ExtractBinder {
    async servedCopyRefusal(
       declared: string,
    ): Promise<SourceRefusedError | undefined> {
-      const bound = await this.lookup(declared.split(".")[0]);
+      const bound = await this.boundToRead(declared);
       return bound instanceof ExtractBoundConnection
          ? bound.servedCopyRefusal(declared)
          : undefined;
+   }
+
+   /** The bound connection of the extract declared as `<connection>.<name>`, for a query or a build. */
+   private boundToRead(declared: string): Promise<Connection | undefined> {
+      const name = declared.split(".")[0];
+      return this.lookup(name).catch((error: unknown) => {
+         throw asUnreadableCatalog(error, name);
+      });
    }
 
    /** Bind `config`'s lookups through this binder. */
