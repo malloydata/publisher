@@ -153,7 +153,7 @@ describe("checksVerdict", () => {
   });
 });
 
-type GateRun = { id: number; sha?: string; title?: string; at?: string; jobs: { name: string; status: string; conclusion: string | null; startedAt?: string }[] };
+type GateRun = { id: number; sha?: string; title?: string; at?: string; status?: string; jobs: { name: string; status: string; conclusion: string | null; startedAt?: string }[] };
 /** A job of a run as REST gives it, from the bucket `gh pr checks` would show. */
 const jobOf = ({ name, bucket }: { name: string; bucket: string }) => ({
   name,
@@ -298,7 +298,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       [{ id: 9, jobs: ((fx.allChecks ?? []) as { name: string; bucket: string }[]).filter((c) => c.name.startsWith("Gate (")).map(jobOf) }];
     if (args[0] === "api" && args[1]?.includes("/release-gates.yml/runs?event=workflow_dispatch&branch=")) {
       if (fx.gatesDown === "runs") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
-      return tsv(gateRuns.map(({ id, sha = HEAD, title = `Release gates on ${sha}`, at = "2026-12-20T10:00:00Z" }) => [JSON.stringify({ id, sha, title, at })]));
+      return tsv(gateRuns.map(({ id, sha = HEAD, title = `Release gates on ${sha}`, at = "2026-12-20T10:00:00Z", status = "completed" }) => [JSON.stringify({ id, sha, title, at, status })]));
     }
     if (args[0] === "api" && args[2]?.includes("/jobs?filter=latest")) {
       if (fx.gatesDown === "jobs") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
@@ -1370,6 +1370,14 @@ describe("mergeWhenGreen landing a release branch on main", () => {
       waitsOn(await land([{ id: 8, at: early, jobs: jobs({ 1: "pending" }).map((j, i) => (i === 1 ? { ...j, startedAt: "" } : j)) }, { id: 9, at: later, jobs: ok }]), gates[1].name);
       // While its roll-up is to come, an older one does not stand.
       waitsOn(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: later, jobs: [...ok.slice(1), job(win, "pass", later)] }]), gates[0].name);
+    });
+    it("and waits for a run dispatched while an older one still ran", async () => {
+      // Run 8's jobs start after run 9 is dispatched, which is queued behind it.
+      const ran = { id: 8, at: early, jobs: ok.map((j) => ({ ...j, startedAt: "2026-12-20T12:00:00Z" })) };
+      const next = (status: string) => land([ran, { id: 9, at: late, status, jobs: [] }]);
+      for (const status of ["queued", "in_progress"]) waitsOn(await next(status), ...gates.map((g) => g.name));
+      // Cancelled before it began, it decides nothing.
+      expect(await next("completed")).toContain(MERGES);
     });
     it("and lets the run that started last decide, a re-run included", async () => {
       expect(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: late, jobs: jobs({ 1: "fail" }) }])).toContain("is not green");

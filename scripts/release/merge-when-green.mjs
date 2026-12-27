@@ -1356,8 +1356,9 @@ const isGateJob = (name) => GATE_CALLERS.some((caller) => name.startsWith(`${cal
  * Every run on `sha` gives its jobs, and tipVerdict takes the one of each name
  * that started last. A run's own start does not say which that is: re-running
  * one job moves it, and leaves the other jobs with their old times and
- * results. A run with no roll-up of a gate yet gives a pending one, so an older
- * pass does not stand while it runs.
+ * results. A run with no roll-up of a gate yet gives a pending one: the newest
+ * of all until the run ends, as it may be queued behind a run whose jobs start
+ * after it was dispatched.
  *
  * A gate that a run reused has no job in it. The run it was reused from, of a
  * commit with the same tree, gives its jobs instead: the one that the roll-up
@@ -1374,7 +1375,7 @@ function gateJobs({ gh, sha, branch }) {
   };
   const runs = read([
     "api", `repos/{owner}/{repo}/actions/workflows/release-gates.yml/runs?event=workflow_dispatch&branch=${encodeURIComponent(branch)}&per_page=100`,
-    "--jq", ".workflow_runs[] | {id, sha: .head_sha, title: .display_title, at: .run_started_at} | tojson",
+    "--jq", ".workflow_runs[] | {id, sha: .head_sha, title: .display_title, at: .run_started_at, status} | tojson",
   ])
     .map((l) => JSON.parse(l))
     // The run's name says which commit it tested.
@@ -1412,7 +1413,7 @@ function gateJobs({ gh, sha, branch }) {
     return [...from].flatMap((r) => {
       const own = jobsOf(r).filter((j) => j.name.startsWith(`${caller} / `))
         .map((j) => ({ name: j.name, bucket: bucketOf(j) ?? "skipping", startedAt: j.startedAt ?? "" }));
-      if (!own.some((c) => c.name === rollup)) own.push({ name: rollup, bucket: "pending", startedAt: r.at });
+      if (!own.some((c) => c.name === rollup)) own.push({ name: rollup, bucket: "pending", startedAt: r.status === "completed" ? r.at : "" });
       return own.map((c) => ({ ...c, workflow: "Release gates", run: r.id }));
     });
   });
