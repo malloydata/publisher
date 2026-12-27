@@ -91,6 +91,7 @@ import {
    PackageNotFoundError,
    PackageFetchFailedError,
    PackageArchiveInvalidError,
+   PackageScopeConflictError,
    PackageVersionError,
    type PackageVersionErrorReason,
    PayloadTooLargeError,
@@ -208,6 +209,15 @@ const CASES: Array<[string, () => unknown]> = [
          () => new PackageVersionError(reason, `version refused: ${reason}`),
       ],
    ),
+   [
+      "PackageScopeConflictError",
+      () =>
+         new PackageScopeConflictError(
+            "version 2.0.0 declares another scope",
+            "package",
+            "version",
+         ),
+   ],
    [
       "BuildPlanUnavailableError",
       () => new BuildPlanUnavailableError("build plan could not be derived"),

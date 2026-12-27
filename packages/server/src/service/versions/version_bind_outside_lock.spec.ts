@@ -148,6 +148,7 @@ function host(): VersionHost<Loaded> {
       },
       withPackageLock: (_packageName, fn) => fn(),
       assertNoPackageCaseConflict: async () => {},
+      notePackageScope: () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
