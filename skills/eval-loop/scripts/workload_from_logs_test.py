@@ -323,6 +323,34 @@ class Automated(unittest.TestCase):
             self.assertEqual(set(got.values()),
                              {"it comes with the same other questions each time, as often as they do"})
 
+    def test_a_page_and_a_person_s_round_of_questions_are_no_test_suite(self):
+        """The queries of a page come together by nature, and so do five questions one person asks each morning."""
+        rnd = random.Random(4)
+        opened = sorted(rnd.uniform(0, 5 * self.DAY) for _ in range(40))
+        page = [{"query": f"run: tile_{n}", "modelPath": "m", "session": f"s{i}", "count": 1, "at": t + n / 10, "ms": 1,
+                 "caller": "app"} for i, t in enumerate(opened) for n in range(20)]
+        own = [r | {"session": f"{r['session']}-{r['query']}"} for r in page]
+        ask = lambda rows: [r | {"question": r["query"]} for r in rows]  # noqa: E731
+        six = lambda rows: [r for r in rows if int(r["query"].split("_")[1]) < 6]  # noqa: E731
+        for name, rows, marked in (
+                ("a page of six, no question on the rows", six(page), False),
+                ("a page of twenty, a session for each query, no question on the rows", own, False),
+                ("a page of twenty in one session, its queries named as questions", ask(page), False),
+                ("six named questions, a session each", ask(six(own)), False),
+                ("twenty named questions, a session each: nothing in a log tells it from a suite", ask(own), True)):
+            with self.subTest(name):
+                got = {it["group"] for it in wl.grouped(rows, 5)}
+                self.assertEqual(got, {wl.LIKELY_TEST if marked else "asked"})
+        # In a log that names other callers too.
+        others = [{"query": f"run: other_{i}", "modelPath": "m", "session": f"o{i}", "count": 1, "at": i, "ms": 1,
+                   "caller": f"c{i}"} for i in range(3)]
+        got = [it["group"] for it in wl.grouped(six(page) + others, 5) if it["caller"] == "app"]
+        self.assertEqual((len(got), set(got)), (240, {"asked"}))
+        for minutes in (5, 20):
+            round_of_five = {f"q{n}": [d * self.DAY + 9 * 3600 + rnd.uniform(-60, 60) * minutes + 20 * n for d in range(42)
+                                       if d % 7 < 5] for n in range(5)}
+            self.assertEqual(self.flagged(round_of_five), {})
+
     def test_no_popular_question_is_called_automated_however_busy_the_log(self):
         for seed in range(24):
             rnd = random.Random(seed)

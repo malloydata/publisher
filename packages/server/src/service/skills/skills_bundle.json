@@ -441,6 +441,10 @@
                "digest": "sha256:63a8b634f075ce6211fa12d55c9f7ea33f11cec098646c48f0f063d3a0d9326d",
                "size": 34258
             },
+            "scripts/access_gates.py": {
+               "digest": "sha256:e4f41af49cbe21a67465b877b8013e756ba6bd0bdad308046b409f8bce7708cf",
+               "size": 8089
+            },
             "scripts/agent_harness.py": {
                "digest": "sha256:e772689cce59e6d9ec9639d31273967591aad9780e985400466013981fdd3f0f",
                "size": 50397
@@ -689,10 +693,6 @@
                "digest": "sha256:91b956f031fe97cff6122f48144818a04549aca557d2f911bcbd78c7c1994fd3",
                "size": 10397
             },
-            "scripts/gate_shape.py": {
-               "digest": "sha256:e4f41af49cbe21a67465b877b8013e756ba6bd0bdad308046b409f8bce7708cf",
-               "size": 8089
-            },
             "scripts/golden_audit.py": {
                "digest": "sha256:7e5e7a80a686eb2621a99cef98b486c07ff82b2ddc66efad574c1db7f34b7795",
                "size": 51224
@@ -870,8 +870,8 @@
                "size": 2220
             },
             "scripts/workload_from_logs.py": {
-               "digest": "sha256:0ef788e8535f860bb6828f8d9cef8c7ba6c026799e771995a34e311b66d5c028",
-               "size": 40296
+               "digest": "sha256:1cc148bf0ce4fc273237af900dea354576727b61cfd1e41d582b4a5507441255",
+               "size": 41273
             },
             "templates/eval-run-package/README.md": {
                "digest": "sha256:fca3a970c8bb3b7f0b79024e22153dcd127b942cac16632af3b8af1c10bcf1ec",

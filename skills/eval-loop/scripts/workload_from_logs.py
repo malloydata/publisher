@@ -108,7 +108,11 @@ EVEN_FROM_S = 120
 # A test suite: a question that comes with SUITE_OTHERS others or more, as often as each of them, in EVEN_SHARE of its
 # batches (sessions under BATCH_GAP_S apart) or, for runs with no pause between them, of its stretches of
 # SUITE_STRETCH sessions, SUITE_STRETCHES of them or more. Popular questions come together too, but not equally often.
+# A page that sends its queries together, and a person's round of a few questions, do come equally often: so a question
+# of the same session is not another one, a row must say its `question`, and the questions that come with one another
+# number SUITE_LEAST or more.
 SUITE_OTHERS = 4
+SUITE_LEAST = 12
 BATCH_GAP_S = 60
 SUITE_STRETCH = 10
 SUITE_STRETCHES = 8
@@ -315,9 +319,10 @@ def near_even(times: list[float]) -> bool:
     return sum(abs(g - max(1, round(g / usual)) * usual) <= off for g in gaps) >= EVEN_SHARE * len(gaps)
 
 
-def suite_others(times: dict[str, list[float]], many: int) -> dict[str, int]:
-    """For each question, how many others come with it each time, as often as it does (SUITE_OTHERS)."""
-    times = {q: sorted(ts) for q, ts in times.items() if len(ts) >= many}
+def suite_others(sessions: dict[str, dict[str, float]], many: int) -> dict[str, int]:
+    """For each question, how many others come with it each time, as often as it does, in sessions of their own
+    (SUITE_OTHERS). `sessions` is each question's sessions, with when each asked it."""
+    times = {q: sorted(by.values()) for q, by in sessions.items() if len(by) >= many}
     batches: list[dict[str, int]] = []
     last = None
     for t, q in sorted((t, q) for q, ts in times.items() for t in ts):
@@ -329,6 +334,8 @@ def suite_others(times: dict[str, list[float]], many: int) -> dict[str, int]:
 
     @functools.cache
     def keeps_pace(q: str, p: str) -> bool:
+        if 2 * len(sessions[q].keys() & sessions[p].keys()) >= len(sessions[q]):
+            return False
         edges = times[q][::SUITE_STRETCH]
         stretches = list(zip(edges, edges[1:]))
         in_batch = sum(b.get(p) == b[q] for b in mine[q])
@@ -337,7 +344,16 @@ def suite_others(times: dict[str, list[float]], many: int) -> dict[str, int]:
         return any(len(of) >= least and n >= EVEN_SHARE * len(of) for n, of, least in (
             (in_batch, mine[q], many), (in_stretch, stretches, SUITE_STRETCHES)))
     # Both ways: a person's question asked about as often as a suite runs keeps pace with its tests by chance.
-    return {q: sum(keeps_pace(q, p) and keeps_pace(p, q) for p in times if p != q) for q in times}
+    others = {q: {p for p in times if p != q and keeps_pace(q, p) and keeps_pace(p, q)} for q in times}
+
+    def together(q: str) -> set[str]:
+        found, todo = {q}, [q]
+        while todo:
+            more = {p for p in others[todo.pop()] if len(others[p]) >= SUITE_OTHERS} - found
+            found |= more
+            todo += more
+        return found
+    return {q: len(ps) if len(ps) >= SUITE_OTHERS and len(together(q)) >= SUITE_LEAST else 0 for q, ps in others.items()}
 
 
 def said_as(text: Any) -> str:
@@ -365,8 +381,9 @@ def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS, test_cal
             by = seen.setdefault(asked(it), {}).setdefault(str(it.get("caller") or ""), {})
             at, was = it.get("at"), by.get(str(it["session"]))
             by[str(it["session"])] = at if was is None else was if at is None else min(at, was)
-    others = {who: suite_others({q: list(by[who].values()) for q, by in seen.items()
-                                 if who in by and None not in by[who].values()}, many)
+    questions = {asked(it) for it in items if it.get("question")}
+    others = {who: suite_others({q: by[who] for q, by in seen.items()
+                                 if q in questions and who in by and None not in by[who].values()}, many)
               for who in {w for by in seen.values() for w in by}}
 
     @functools.cache
@@ -377,7 +394,7 @@ def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS, test_cal
         times = [t for t in sessions.values() if t is not None]
         even = len(times) == len(sessions) and near_even(times)
         # One caller and once a day is as much a person's habit as a job's, unless a timer keeps it exact.
-        if who and len(seen[q]) == 1 and len(callers) > 1 and (even or usual_gap(times) < HABIT_FROM_S):
+        if who and q in questions and len(seen[q]) == 1 and len(callers) > 1 and (even or usual_gap(times) < HABIT_FROM_S):
             return "one caller asks it every time"
         if even:
             return "it comes at near-even times"
