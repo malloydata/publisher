@@ -3918,14 +3918,15 @@ export class Package implements LoadGatedPackage {
    /** See {@link MaterializationPackage.extractUpstreamRefusal}. */
    public async extractUpstreamRefusal({
       target,
-      table,
+      ...copy
    }: {
       target: string;
       table: string;
+      snapshot: number;
    }): Promise<SourceRefusedError | undefined> {
       return extractBinderOf(this.malloyConfig)?.refusalToBuildFrom(
          target,
-         table,
+         copy,
       );
    }
 

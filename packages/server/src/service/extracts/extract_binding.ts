@@ -500,6 +500,12 @@ interface CopyCheck {
    refuses: boolean;
 }
 
+/** Where the rows of one generation are read: increments share a table, each at its own snapshot. */
+type CopyRead = Pick<ServedGeneration, "table" | "snapshot">;
+
+const copyKey = ({ table, snapshot }: CopyRead): string =>
+   `${table}:${snapshot}`;
+
 /** Whether `d` builds in increments bounded by a string column. */
 function hasStringWatermark(
    d: ExtractDeclaration,
@@ -1915,7 +1921,7 @@ export class ExtractBoundConnection implements Connection {
          return { error: state.problem };
       if (state?.state !== "bound") return undefined;
       const read = await this.copySchema(
-         state.served.table,
+         state.served,
          d,
          destination,
          options,
@@ -1934,53 +1940,67 @@ export class ExtractBoundConnection implements Connection {
          : read;
    }
 
-   /** The columns of one generation, by its `table`. */
+   /** The columns of one generation as its readers get them: at its snapshot, whatever its table became since. */
    private async copySchema(
-      table: string,
+      { table, snapshot }: CopyRead,
       { name, schema }: ExtractDestination,
       destination: Connection,
       options: FetchSchemaOptions,
       fresh: boolean,
    ): Promise<{ schema: TableSourceDef } | { error: string }> {
-      const { schemas, errors } = await readTablesOn(
+      const path = [name, schema, table]
+         .map((part) => quoteIdentifier(part, "duckdb"))
+         .join(".");
+      const { structDef, error } = (await readSqlOn(
          destination,
-         { [table]: `${name}.${schema}.${table}` },
+         {
+            connection: name,
+            selectStr: `SELECT * FROM ${path} AT (VERSION => ${snapshot})`,
+         } as SQLSchemaRequest,
          options,
          fresh,
-      ).catch((error: unknown) => ({
-         schemas: {} as Record<string, unknown>,
-         errors: { [table]: errMessage(error) } as Record<string, string>,
-      }));
-      const found = schemas[table] as TableSourceDef | undefined;
-      return found
-         ? { schema: found }
-         : { error: errors[table] ?? `no schema for ${table}` };
+      ).catch((failed: unknown) => ({
+         structDef: undefined,
+         error: errMessage(failed),
+      }))) as { structDef?: SQLSourceDef; error?: string };
+      if (!structDef) return { error: error ?? `no schema for ${table}` };
+      return {
+         schema: {
+            type: "table",
+            name: table,
+            dialect: structDef.dialect,
+            connection: name,
+            tablePath: `${name}.${schema}.${table}`,
+            fields: structDef.fields,
+         },
+      };
    }
 
-   /** What the check of each generation's columns found, by its table: they never change. */
+   /** What the check of each generation's columns found, by {@link copyKey}: they never change. */
    private readonly copiesChecked = new Map<
       string,
       Promise<{ found?: ExtractRefusal } | { error: string }>
    >();
 
-   /** What `judge` finds of the copy `table`, read once. */
+   /** What `judge` finds of `copy`, read once. */
    private checkedCopy(
-      table: string,
+      copy: CopyRead,
       judge: CopyCheck["judge"],
       d: ExtractDestination,
       destination: Connection,
    ) {
-      const known = this.copiesChecked.get(table);
+      const key = copyKey(copy);
+      const known = this.copiesChecked.get(key);
       if (known) return known;
-      const checked = this.copySchema(table, d, destination, {}, true).then(
+      const checked = this.copySchema(copy, d, destination, {}, true).then(
          (read) => {
             if (!("error" in read)) return { found: judge(read.schema) };
             // The next reader asks again.
-            this.copiesChecked.delete(table);
+            this.copiesChecked.delete(key);
             return { error: redactSecrets(this.asWritten(read.error)) };
          },
       );
-      this.copiesChecked.set(table, checked);
+      this.copiesChecked.set(key, checked);
       return checked;
    }
 
@@ -1997,7 +2017,7 @@ export class ExtractBoundConnection implements Connection {
       const check = this.args.copyCheck?.(target.declared);
       if (state.state !== "bound" || !d || !check) return state;
       const copy = await this.checkedCopy(
-         state.served.table,
+         state.served,
          check.judge,
          d,
          destination,
@@ -2015,14 +2035,14 @@ export class ExtractBoundConnection implements Connection {
    /** See {@link ExtractBinder.refusalToBuildFrom}. */
    async refusalToBuildFrom(
       declared: string,
-      table: string,
+      read: CopyRead,
    ): Promise<SourceRefusedError | undefined> {
       const target = this.targetDeclared(declared);
       const d = this.args.destination;
       const check = target && this.args.copyCheck?.(target.declared);
       if (!target || !d || !check?.refuses) return undefined;
       const connection = await this.destinationConnection();
-      const copy = await this.checkedCopy(table, check.judge, d, connection);
+      const copy = await this.checkedCopy(read, check.judge, d, connection);
       if ("error" in copy) {
          throw new ExtractCatalogUnreadableError(
             `${target.declared} cannot be read now: ${copy.error}. Retry shortly`,
@@ -2042,7 +2062,12 @@ export class ExtractBoundConnection implements Connection {
       const named = this.args
          .manifestEntries()
          .find((e) => e.extract?.target?.toLowerCase() === declared);
-      const known = this.copiesChecked.get(named?.physicalTableName ?? "");
+      const table = named?.physicalTableName;
+      const snapshot = named?.extract?.snapshot;
+      const known =
+         table !== undefined && snapshot !== undefined
+            ? this.copiesChecked.get(copyKey({ table, snapshot }))
+            : undefined;
       const found = known && (await known);
       // Most queries end here, with no read of the catalog.
       if (found && "found" in found && !found.found) return undefined;
@@ -2051,8 +2076,12 @@ export class ExtractBoundConnection implements Connection {
          target.address,
       );
       if (state?.state !== "bound") return undefined;
-      const { table } = state.served;
-      const copy = await this.checkedCopy(table, check.judge, d, destination);
+      const copy = await this.checkedCopy(
+         state.served,
+         check.judge,
+         d,
+         destination,
+      );
       return "found" in copy && copy.found
          ? this.refusedBy(target, copy.found)
          : undefined;
@@ -4548,14 +4577,14 @@ export class ExtractBinder {
       this.copyChecks = read;
    }
 
-   /** Why no other extract is built from the copy `table` of the one declared as `<connection>.<name>`. */
+   /** Why no other extract is built from the copy `read` of the one declared as `<connection>.<name>`. */
    async refusalToBuildFrom(
       declared: string,
-      table: string,
+      read: CopyRead,
    ): Promise<SourceRefusedError | undefined> {
       const bound = await this.lookup(declared.split(".")[0]);
       return bound instanceof ExtractBoundConnection
-         ? bound.refusalToBuildFrom(declared, table)
+         ? bound.refusalToBuildFrom(declared, read)
          : undefined;
    }
 

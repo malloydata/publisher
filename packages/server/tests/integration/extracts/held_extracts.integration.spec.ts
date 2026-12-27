@@ -91,6 +91,8 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          "CREATE TABLE public.others (id bigint)",
          "CREATE TABLE public.own (id bigint, amount numeric(12,2))",
          "INSERT INTO public.own VALUES (1, 10.00), (2, 20.00)",
+         "CREATE TABLE public.noted (id integer, amount numeric(12,2), note text)",
+         "INSERT INTO public.noted VALUES (9, 10.00, 'x'), (10, 20.00, 'y')",
          'CREATE SCHEMA "extract target"',
          'CREATE TABLE "extract target".held_copy (id bigint)',
       );
@@ -168,6 +170,16 @@ describe.skipIf(!URL)("a held version with an extract", () => {
       withModel(await now(name), "m.malloy", (model) =>
          answerTo(model!, query),
       );
+   /** The manifest entry that `name` reads the copy of the extract into `target` by. */
+   const entryOf = async (target: string, name: string) => {
+      const { mz } = (await now(name)) as unknown as {
+         mz: { boundTables(): { boundExtractEntries(): ManifestEntry[] } };
+      };
+      return mz
+         .boundTables()
+         .boundExtractEntries()
+         .find((each) => each.extract?.target === target)!;
+   };
    /** Of each table that a run of everything made or failed: `built`, its code or `failed`. */
    const build = async (name = KEY[0] as string, ...sourceNames: string[]) => {
       const { manifest } = await runToSettled(
@@ -361,6 +373,13 @@ source: joins is ids extend { join_one: reader on id = reader.id }`,
          expect(await build(AGED)).toEqual(BUILT);
       }, 300_000);
       afterEach(() => setInputCheckModeForTests(undefined));
+      /** Its table then has the columns that the version expects. */
+      const mend = async (target: string, name: string) => {
+         const { physicalTableName } = await entryOf(target, name);
+         const table = `credible.extracts.${physicalTableName}`;
+         await x.lake(`ALTER TABLE ${table} DROP COLUMN "at"`);
+         await x.lake(`ALTER TABLE ${table} ADD COLUMN "at" TIMESTAMP`);
+      };
 
       it("only reports it where a change is only reported", async () => {
          setInputCheckModeForTests("observe");
@@ -386,7 +405,10 @@ source: joins is ids extend { join_one: reader on id = reader.id }`,
 
       it("refuses its readers, after a restart too, until it is built again", async () => {
          for (const again of [false, true]) {
-            if (again) unloadVersion(x.environment, AGED, KEY[1]);
+            if (again) {
+               await mend("credible.aged_copy", AGED);
+               unloadVersion(x.environment, AGED, KEY[1]);
+            }
             expect(await ask(LATEST, AGED)).toMatchObject(REFUSED);
             // Whether the query uses the join or not, as with any table.
             for (const field of ["reader.at", "id"]) {
@@ -417,6 +439,99 @@ source: joins is ids extend { join_one: reader on id = reader.id }`,
       }, 300_000);
    });
 
+   it.each<[string, (table: string) => string[]]>([
+      [
+         "a column that is read is dropped",
+         (t) => [`ALTER TABLE ${t} DROP COLUMN amount`],
+      ],
+      [
+         "a column that no query reads is dropped",
+         (t) => [`ALTER TABLE ${t} DROP COLUMN note`],
+      ],
+      [
+         "a number is made wider",
+         (t) => [`ALTER TABLE ${t} ALTER id TYPE BIGINT`],
+      ],
+      [
+         "a number gets decimals",
+         (t) => [
+            `CREATE OR REPLACE TABLE ${t} AS SELECT * REPLACE (id::DECIMAL(20,2) AS id) FROM ${t}`,
+         ],
+      ],
+      [
+         "a number becomes text in a table that replaces it",
+         (t) => [
+            `CREATE OR REPLACE TABLE ${t} AS SELECT * REPLACE (id::VARCHAR AS id) FROM ${t}`,
+         ],
+      ],
+      [
+         "a number becomes text in place",
+         (t) => [
+            `ALTER TABLE ${t} DROP COLUMN id`,
+            `ALTER TABLE ${t} ADD COLUMN id VARCHAR`,
+            `UPDATE ${t} SET id = '9'`,
+         ],
+      ],
+   ])(
+      "reads a copy as its build left it, before and after a restart, where %s",
+      async (what, change) => {
+         const NAME = `changed-${what.replaceAll(" ", "-")}`;
+         const target = `credible.${NAME.replaceAll("-", "_")}`;
+         await publish(
+            `#(extract) into="${target}"
+query: copied is pg.table('public.noted') -> { select: id, amount, note }
+source: reader is copied extend { measure: revenue is amount.sum(), latest is id.max() }
+#(extract) into="${target}_over"
+query: over is copied -> { group_by: id, amount }`,
+            KEY[1],
+            NAME,
+         );
+         expect(await build(NAME)).toEqual({ copied: "built", over: "built" });
+         const ASKED = "run: reader -> { aggregate: revenue, latest }";
+         const built = await ask(ASKED, NAME);
+         expect(built).toMatchObject({
+            rows: [expect.stringMatching(/30.*10/)],
+            ...FROM_COPY,
+         });
+         const { physicalTableName } = await entryOf(target, NAME);
+         for (const sql of change(`credible.extracts.${physicalTableName}`)) {
+            await x.lake(sql);
+         }
+         for (const again of [false, true]) {
+            if (again) unloadVersion(x.environment, NAME, KEY[1]);
+            expect(await ask(ASKED, NAME)).toEqual(built);
+            // Another extract is built from it too.
+            expect(await build(NAME, "over")).toMatchObject({ over: "built" });
+         }
+      },
+      300_000,
+   );
+
+   it("awaits a build where the snapshot of its copy is gone", async () => {
+      const NAME = "expired";
+      await publish(
+         `#(extract) into="credible.expired_copy"
+query: copied is pg.table('public.own') -> { select: id, amount }
+source: reader is copied extend { measure: revenue is amount.sum() }`,
+         KEY[1],
+         NAME,
+      );
+      expect(await build(NAME)).toEqual({ copied: "built" });
+      expect(await ask(BY_READER, NAME)).toMatchObject(FROM_COPY);
+      const { extract } = await entryOf("credible.expired_copy", NAME);
+      // A catalog keeps its last snapshot.
+      await x.lake("CREATE TABLE credible.extracts.later (id BIGINT)");
+      await x.lake(
+         `CALL ducklake_expire_snapshots('credible', versions => [${extract!.snapshot}])`,
+      );
+      unloadVersion(x.environment, NAME, KEY[1]);
+      expect(await ask(BY_READER, NAME)).toMatchObject({
+         refused: {
+            message: expect.stringContaining("EXTRACT_AWAITING_BUILD"),
+         },
+      });
+   }, 300_000);
+
    it("answers where a copy that cannot be read is not used, and from the last one until the next is there", async () => {
       const NAME = "unread";
       await publish(
@@ -431,20 +546,11 @@ source: joined is a extend { join_one: b on id = b.id }`,
       expect(await build(NAME)).toEqual({ a: "built", b: "built" });
       const UNUSED = "run: joined -> { group_by: id }";
       const USED = "run: joined -> { group_by: b.amount }";
-      const copyOfB = async () => {
-         const { mz } = (await now(NAME)) as unknown as {
-            mz: { boundTables(): { boundExtractEntries(): ManifestEntry[] } };
-         };
-         return mz
-            .boundTables()
-            .boundExtractEntries()
-            .find((each) => each.extract?.target === "credible.unread_b")!;
-      };
       for (const query of [UNUSED, USED]) {
          expect(await ask(query, NAME)).toMatchObject(FROM_COPY);
       }
 
-      const entry = await copyOfB();
+      const entry = await entryOf("credible.unread_b", NAME);
       const { physicalTableName: table, generation } = entry;
       const next = generation! + 1;
       Object.assign(entry, {

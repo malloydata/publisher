@@ -253,7 +253,7 @@ const READER_SITES: readonly string[] = [
    "service/connections/types/bigquery.ts#listTablesForBigQuery describeTable",
    // An extract's target: predicted from its query, over the contract.
    "service/compile/saves/version_reads.ts#extractTarget readTableSchemas",
-   "service/extracts/extract_binding.ts#ExtractBoundConnection.copySchema readTablesOn",
+   "service/extracts/extract_binding.ts#ExtractBoundConnection.copySchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.predictedTarget readSqlSchema",

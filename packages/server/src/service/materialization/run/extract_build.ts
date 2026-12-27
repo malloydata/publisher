@@ -186,7 +186,7 @@ export interface ExtractBuildContext {
     * the run reads (`MaterializationPackage.extractUpstreamRefusal`), if so.
     */
    refusedUpstream?(
-      upstream: Pick<EchoedGeneration, "target" | "table">,
+      upstream: Pick<EchoedGeneration, "target" | "table" | "snapshot">,
    ): Promise<Error | undefined>;
    signal?: AbortSignal;
    now?: () => Date;

@@ -170,13 +170,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
       },
    ): BuildRefusal | Promise<BuildRefusal>;
    /**
-    * Why no other extract is built from the copy `table` of the extract into
-    * `target`: its columns differ from those that the version was compiled
+    * Why no other extract is built from the copy at `snapshot` of `table`, of the
+    * extract into `target`: its columns differ from those that the version was compiled
     * over, and that is not only reported.
     */
    extractUpstreamRefusal?(upstream: {
       target: string;
       table: string;
+      snapshot: number;
    }): Promise<Awaited<BuildRefusal>>;
    /**
     * An extract over stored tables' query routed over the stored tables
