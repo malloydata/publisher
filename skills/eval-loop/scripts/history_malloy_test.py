@@ -2855,6 +2855,9 @@ class ReadersOfStoredRows(Served):
         r.setUp()
         try:
             r.to_the_answer_check()
+            # Shared values other writers stored again: the queries by id must bring them (record_schema.RESUME_NAMED).
+            r.owned("subject", "")
+            r.owned("workload", "another_run"), r.owned("workload_item", "another_run")
             SERVER.fixtures["resumed"] = package(r.out, TMP / "resumed")
             shutil.rmtree(r.work / "runs")
             store = r.out

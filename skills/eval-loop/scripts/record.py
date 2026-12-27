@@ -289,7 +289,8 @@ from record_schema import (  # noqa: E402
     ALL_ROWS, BASES, DRY_RUNS, FALLBACK_LABEL, FLIP_LABEL, FOCUS_MIN_SET, FOCUS_MIN_TARGETS, FROM_TABLE,
     HISTORY_INDEX, KEPT_STATES, KIND_CODE, LOAD_KEYS, MERGED_INTO, METRICS, PREFIX, RECORD_SCHEMA_VERSION,
     ROW_KINDS, SCHEMA, SERVE_EVENTS, SERVING_STATES, STEP_REASON_LABEL, TASK_KIND, TASK_LABEL, TEST_LABEL, as_kind,
-    as_stored, columns, hosted_database, kind_of, record_tables, stored_table, table_columns, RESUME_TABLES)
+    as_stored, columns, hosted_database, kind_of, record_tables, stored_table, table_columns,
+    RESUME_MUST_HOLD, RESUME_NAMED, RESUME_TABLES, resume_names)
 from record_text import clip  # noqa: E402
 from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
@@ -976,9 +977,12 @@ def fetch_rows(a, wf: str) -> pathlib.Path:
         raise Refused(f"the stored rows of {wf} could not be fetched from {url} (its message is above).",
                       "make that server reachable, then the same command; or, with a local store, --rows <its rows folder>")
     stored = box_store.Store(rows, target)
-    for r in stored.rows("scorecard", workflow_run_id=wf):
+    # What this fetch wrote for this run, whatever run id each row carries.
+    fetched = lambda t: [r for f in [rows / f"{PREFIX}{t}__{slug(wf)}.csv"] if f.is_file()  # noqa: E731
+                         for r in record_io.file_rows(f, t)]
+    for r in fetched("scorecard"):
         stored.scorecard(r["scorecard_id"])  # refuses one that is not whole (NoVerdicts, run_verb)
-    for r in stored.rows("comparison", workflow_run_id=wf):
+    for r in fetched("comparison"):
         stored.comparison(r["comparison_id"])
     return rows
 
@@ -2628,6 +2632,34 @@ def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, d
     return events
 
 
+def refuse_missing_values(rows_dir: pathlib.Path, wf: str, own: dict[str, list[dict]]) -> None:
+    """Refuse a resume when a value the run's rows name by id is stored nowhere (record_schema.RESUME_NAMED). `own`
+    holds the run's rows of the tables only it writes. Without this the first verb that reads the value refuses,
+    after the state was rebuilt. A replay's Comparison may name a base that was compared and never stored
+    (chain.replay_comparison), and nothing reads that base by its id, so what only it names is not asked for.
+    A Workload must come with every item its row counts, in each version the run measured or scored. Another run's
+    version may still be loading: Store.workload passes over it."""
+    rows, missing = dict(own), []
+    for t in (t for t in RESUME_TABLES if t in RESUME_MUST_HOLD):
+        names, own_id = resume_names(t, rows), SCHEMA[t][0][0]
+        held = [r for r in record_io.read_rows(rows_dir, t) if any(r.get(c) == x for c, x in names)]
+        have = {r[own_id] for r in held}
+        missing += [f"{t} {x} (named by {by})" for (c, x), by in sorted(names.items()) if c == own_id and x not in have]
+        rows[t] = [r for r in held if t != "comparison" or r.get("instrument") != "replay"]
+    used = {(r.get("workload_id"), r.get(v) or "") for t, v in (("measurement", "set_sha"), ("scorecard", "workload_version"))
+            for r in rows[t]}
+    items = record_io.read_rows(rows_dir, "workload_item")
+    for r in rows["workload"]:
+        wid, version = r["workload_id"], r.get("set_sha") or ""
+        n = len({i["qid"] for i in items if i["workload_id"] == wid and (i.get("set_sha") or version) == version})
+        if n != int(r.get("items") or 0) and (wid, version) in used:
+            missing.append(f"{int(r.get('items') or 0)} items of workload {wid}, version {version[:12]} ({n} are there)")
+    if missing:
+        raise Refused(f"the record of workflow run {wf} names what no row in {rows_dir} holds: {'; '.join(missing)}.",
+                      "load the rows the first machine wrote and did not load (R flush there), then the same command; "
+                      "where they are gone, begin a new run (R begin)")
+
+
 def resume(a) -> int:
     """Rebuild a workflow run's state from its stored rows: the next step,
     the open step, the checks and their runs, the baseline, the candidates
@@ -2638,7 +2670,9 @@ def resume(a) -> int:
     if a.rows and not pathlib.Path(a.rows).is_dir():
         raise Refused(f"--rows {a.rows} is no folder.", f"R begin --resume {wf}, which fetches the run's stored rows")
     rows_dir = pathlib.Path(a.rows).resolve() if a.rows else fetch_rows(a, wf)
-    R = {t: record_io.read_rows(rows_dir, t, workflow_run_id=wf) for t in (*RESUME_TABLES, *RESUME_KINDS)}
+    # The tables only this run writes. A row of the others is read by its id, never by run id (RESUME_NAMED).
+    R = {t: record_io.read_rows(rows_dir, t, workflow_run_id=wf)
+         for t in (*RESUME_TABLES, *RESUME_KINDS) if t not in RESUME_NAMED}
     if not any(R[t] for t in ("workflow", "step", "measurement")):
         raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
                       "check the id (R ends every reply with it)")
@@ -2660,6 +2694,7 @@ def resume(a) -> int:
                                             else "of the tables merged since are not read."),
                       "resume it with the loop that began it" if newer else
                       "begin a new run (R begin) on a record of this shape: nothing of an older record migrates")
+    refuse_missing_values(rows_dir, wf, R)
     target = a.target or next((r["target"] for t in R.values() for r in t if r.get("target")), "") \
         or set_target(a.set_dir)
     if not target:
@@ -7121,6 +7156,10 @@ def latency_steps(a, st: State) -> list[str]:
         return [f"put the model back (R measure prints the command while the edit of {last['id']} is in the watched "
                 f"package), then R measure: the unchanged model again, so the next candidate's base is beside it "
                 f"({IL}, steps 3.7 and 3.3)", *again]
+    if not base_dir.is_dir():
+        # A run resumed on another machine: the options and a confirm read the base's own files.
+        return [f"the base replay again ({IL}, step 1): R measure. {base_dir.name} is not here ({base_dir}), and the "
+                f"options and a confirm read its files"]
     if int(st.get("options_at") or -1) < int(st.get("base_n") or 0):
         return [f"the options ({IL}, steps 2 and 3.1): the goal and limits in eval.toml [performance], then R exec -- "
                 f"EVAL simulate --set {a.set_dir} --from {base_dir} --count-rows, then R options --simulation "
@@ -11611,12 +11650,11 @@ def cmd_decide(a) -> int:
              *(w for d in base_runs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
              "--no-record", "--rules-only", "--result", str(result), *(["--final"] if final else []),
              "--first-pin", str(first_pin(a, st)), *accept_record(a, st)]
+    result.unlink(missing_ok=True)  # an earlier decision's: never read as this one's
     rc, out = call(words, a.env_file, capture=True)
     if rc not in (0, 1, 4, 5):
         sys.stderr.write(out)
-        raise Refused(f"eval.py accept could not check (exit {rc}); nothing recorded.",
-                      "read its message above; usually a run to measure again, or a rerun served "
-                      "the wrong model")
+        raise accept_refusal(rc, result, "", ", or a rerun served the wrong model")
     r = read_result(result)
     # The one quality decision, made as every caller makes it (boxes/decide.decide over the Comparison
     # accept read, with the keep rule's reading of it): the rule, the triggers that ask for a written
@@ -12973,6 +13011,14 @@ def set_aside_findings(a, st: State, c: dict, base: list[str], r: dict) -> dict[
     return {q: f.id for q, f in found.items()}
 
 
+def accept_refusal(rc: int, result: pathlib.Path, what: str = "", or_else: str = "") -> Refused:
+    """The refusal of a check eval.py accept could not make, with accept's own reason and fix when it gave one."""
+    said, _, fix = (read_result(result).get("detail") or "").partition("Fix: ")
+    return Refused(f"eval.py accept could not check{what} (exit {rc}); nothing recorded."
+                   + (f" It says: {' '.join(said.split())}" if said else ""),
+                   " ".join(fix.split()) or f"read its message above; usually a run to measure again{or_else}")
+
+
 def accept_record(a, st: State) -> list[str]:
     """What tells eval.py accept to store the Scorecards it reads in this run's record, under its target and
     workflow run: the Comparison it decides on then names values the record holds."""
@@ -13116,13 +13162,13 @@ def decide_confirm(a, st: State, cf: dict) -> int:
     # Accept's own lines are not printed: they are the keep rule's (targets
     # short of tries, say), and the confirm check is decided by its own rule,
     # whose lines follow.
+    result.unlink(missing_ok=True)  # an earlier decision's: never read as this one's
     rc, out = call(words, a.env_file, capture=True)
     got = read_result(result)
     rules_ = got.get("rules") or {}
     if rc not in (0, 1, 5) or not all("ok" in (rules_.get(k) or {}) for k in ("score rises", "no held-out question broke")):
         sys.stderr.write(out)
-        raise Refused(f"eval.py accept could not check the confirm check (exit {rc}); nothing recorded.",
-                      "read its message above; usually a run to measure again")
+        raise accept_refusal(rc, result, " the confirm check")
     sc = got.get("score") or {}
     if sc.get("lost"):
         print(f"# confirm check {cf['check']}: lost against the baseline check: {', '.join(sc['lost'])}",

@@ -472,14 +472,16 @@ def main(argv: list[str] | None = None) -> int:
         first = json.loads(a.first_pin.read_text()) if a.first_pin and a.first_pin.is_file() else None
         r = check(cfg, bases, candidates, targets, replay, aa, final=a.final, first_pin=first, record=a.record,
                   record_names=(a.record_target or "", a.record_run or ""), rows=a.rows)
-    except CannotCheck as e:
+    except (CannotCheck, SystemExit) as e:
+        # A reader of the record or the set refuses with SystemExit, whose exit would be 1: a rule that failed.
+        e = str(e).removeprefix("Refused: ")
         print(f"could not check: {e}", file=sys.stderr)
         # The reason goes to --result too, so a caller that ran this check
         # can record it with the attempt.
         if a.result:
             a.result.parent.mkdir(parents=True, exist_ok=True)
             a.result.write_text(json.dumps({"result": "undecided", "reason": "cannot_check",
-                                            "detail": str(e)}, indent=1) + "\n")
+                                            "detail": e}, indent=1) + "\n")
         return 3
     # What this prints is read by whoever conducts the run: a held-out question is counted, never named.
     # The result's lists keep the ids, for the record and for --rerun.
