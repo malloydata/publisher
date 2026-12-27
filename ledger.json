@@ -101,11 +101,16 @@
       ],
       "inputs": {},
       "doneCheck": "the three release gate marks pass on the landing commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "244ab5cb51b291153914e9d2aa8078b056a19b50",
+        "run": 52139662874
+      },
+      "evidence": [
+        "all three marks are success on 244ab5cb51: main thread; upgrade from 0.30.1 and downgrade; platform, with one macOS job (server 3/3, SDK, Console, skills, examples, scripts, CLI) that got no machine and has no result on this commit"
+      ]
     },
     {
       "id": "announce",
@@ -116,11 +121,15 @@
         "issue": 2227
       },
       "doneCheck": "comment on #2227 names the commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "comment": "https://github.com/malloydata/publisher/issues/2227#issuecomment-8126810978"
+      },
+      "evidence": [
+        "posted after 0.30.2 was on npm, Docker and GitHub; names the commit"
+      ]
     },
     {
       "id": "release",
@@ -129,11 +138,20 @@
       ],
       "inputs": {},
       "doneCheck": "the maintainer's yes to publish; 0.30.2 on npm and Docker; hold-release set again",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "run": 52147223939,
+        "tag": "v0.30.2"
+      },
+      "evidence": [
+        "the maintainer's yes to publish, given to the release's main session",
+        "npm: server, sdk, app and cli 0.30.2, create-malloy-package 0.4.22, all at latest; skills unchanged at 0.10.1",
+        "Docker: 0.30.2, 0.30 and latest have the digest sha256:1afc522125fd25dc23a4755e85cc658f226382f00abf0d2ece12e79be9663105, with a signature attached",
+        "GitHub Release v0.30.2 is latest; one sentence of its text was corrected after publishing",
+        "hold-release is set again"
+      ]
     },
     {
       "id": "confirm",
@@ -146,7 +164,11 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "the published server 0.30.2 from npm, over a server root of 0.30.1: serves with no load errors, keeps the tables, and a forced build reads the table of the source it names, where 0.30.1 had read the other one's",
+        "#3329 has a comment with a link to the release and stays open for the rest, planned for 0.31.0",
+        "open: the rollout check downstream"
+      ]
     },
     {
       "id": "sync-release-branch",
@@ -161,7 +183,9 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "waits for work that has to be in release/0.31 first; the sync then brings 0.30.1 and 0.30.2 together"
+      ]
     }
   ],
   "routedOut": [],
