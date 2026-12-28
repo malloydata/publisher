@@ -5,5 +5,5 @@ situation: A `POST` or `PATCH` of an environment that moves a storage destinatio
 before: the destination is moved
 after: 409 `DESTINATION_IN_USE`, with the versions in `affectedVersions`. The destination stays as it was, and the rest of the request is applied. A new password, role or SSL setting is accepted, and so is removing the destination
 action: archive those versions and send the update again, or add the new place as a destination of its own and publish versions that use it
-rollback: 0.30.x moves the destination again.
+rollback: 0.30.x moves a storage destination again while published versions read their tables there.
 ---
