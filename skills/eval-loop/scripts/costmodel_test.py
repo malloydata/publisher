@@ -2,6 +2,7 @@
 """Tests for costmodel.py: each warehouse's bill, the lake's, and the read forecast."""
 import pathlib
 import sys
+import random
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -93,6 +94,90 @@ class Lake(unittest.TestCase):
         self.assertEqual(cm.query_usd("lake", 1000, None, {"lake_usd_per_compute_hour": 0}), 0.0)
 
 
+class CostOrder(unittest.TestCase):
+    """The order options are put in by cost, checked by its properties over many random sets of options."""
+
+    def sets(self):
+        rnd = random.Random(7)
+        for _ in range(400):
+            yield [{"usd_per_day": rnd.choice([None, rnd.randint(0, 6)]), "cost_unit": rnd.choice(["bytes", "bytes", "ms"]),
+                    "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(0, 6)]),
+                    "warehouse_ms_per_day": rnd.choice([None, rnd.randint(0, 6), rnd.randint(0, 6)])}
+                   for _ in range(rnd.randint(1, 7))], rnd
+
+    @staticmethod
+    def sign(x):
+        return (x > 0) - (x < 0)
+
+    def same(self, a, b):
+        """Two orders of the same options are one order."""
+        return all(self.sign(a[i] - a[j]) == self.sign(b[i] - b[j]) for i in range(len(a)) for j in range(i))
+
+    def test_known_dollars_are_never_overturned(self):
+        for os_, _ in self.sets():
+            at = cm.cost_order(os_)
+            for i, a in enumerate(os_):
+                for j, b in enumerate(os_):
+                    if None not in (a["usd_per_day"], b["usd_per_day"]):
+                        self.assertEqual(self.sign(at[i] - at[j]), self.sign(a["usd_per_day"] - b["usd_per_day"]))
+
+    def test_a_table_of_unknown_size_does_not_flip_two_priced_options(self):
+        a, b = ({"usd_per_day": usd, "cost_unit": "bytes", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": ms}
+                for usd, ms in ((0.0024, 10.0), (0.0008, 90.0)))
+        for ms in (None, 1.0, 50.0, 500.0):
+            x = {**a, "usd_per_day": None, "warehouse_ms_per_day": ms}
+            at = cm.cost_order([a, b, x])
+            self.assertLess(at[1], at[0], ms)
+
+    def test_nothing_goes_before_an_option_that_costs_nothing(self):
+        for os_, _ in self.sets():
+            at = cm.cost_order(os_)
+            for i in (i for i, o in enumerate(os_) if o["usd_per_day"] == 0):
+                self.assertEqual(at[i], 0)
+
+    def test_an_option_less_known_never_changes_the_order_of_the_others(self):
+        for os_, rnd in self.sets():
+            before = cm.cost_order(os_)
+            unpriced = {"usd_per_day": None, "cost_unit": "ms", "warehouse_ms_per_day": rnd.choice([None, rnd.randint(0, 6)])}
+            self.assertTrue(self.same(before, cm.cost_order([*os_, unpriced])[:-1]))
+            priced = [{**o, "usd_per_day": 3 if o["usd_per_day"] is None else o["usd_per_day"]} for o in os_]
+            for x in (unpriced, {**unpriced, "cost_unit": "bytes", "warehouse_bytes_per_day": rnd.randint(0, 6)}):
+                self.assertTrue(self.same(cm.cost_order(priced), cm.cost_order([*priced, x])[:-1]))
+
+    def test_the_order_they_are_given_in_does_not_matter(self):
+        for os_, rnd in self.sets():
+            to = list(range(len(os_)))
+            rnd.shuffle(to)
+            got = cm.cost_order([os_[i] for i in to])
+            self.assertTrue(self.same([cm.cost_order(os_)[i] for i in to], got))
+
+    def test_an_unpriced_option_is_placed_by_a_number_it_shares(self):
+        """It is ahead of a priced one only when it, or one placed between them, costs no more in a unit both have;
+        so an option with no price is first exactly when it costs least in that unit, and last when it costs most."""
+        priced = [{"usd_per_day": n, "cost_unit": "bytes", "warehouse_bytes_per_day": n * 10, "warehouse_ms_per_day": n}
+                  for n in (1, 2, 3)]
+        for bytes_, place in ((5, 0), (15, 1), (25, 2), (35, 3)):
+            x = {"usd_per_day": None, "cost_unit": "bytes", "warehouse_bytes_per_day": bytes_, "warehouse_ms_per_day": 0}
+            self.assertEqual(cm.cost_order([*priced, x])[-1], place)
+        for ms, place in ((0.5, 0), (2.5, 2), (9, 3)):
+            x = {"usd_per_day": None, "cost_unit": "ms", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": ms}
+            self.assertEqual(cm.cost_order([*priced, x])[-1], place)
+
+    def test_with_no_price_it_is_the_fewest_bytes_and_with_no_bytes_the_least_time(self):
+        for os_, _ in self.sets():
+            bare = [{**o, "usd_per_day": None} for o in os_]
+            by_bytes = [{**o, "cost_unit": "bytes", "warehouse_bytes_per_day": o["warehouse_bytes_per_day"] or 0} for o in bare]
+            by_ms = [{**o, "cost_unit": "ms", "warehouse_ms_per_day": o["warehouse_ms_per_day"] or 0} for o in bare]
+            for xs, key in ((by_bytes, "warehouse_bytes_per_day"), (by_ms, "warehouse_ms_per_day")):
+                self.assertTrue(self.same([x[key] for x in xs], cm.cost_order(xs)))
+
+    def test_one_with_nothing_known_is_last_and_compared_with_none(self):
+        blank = {"usd_per_day": None, "cost_unit": "bytes", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": None}
+        known = {**blank, "warehouse_ms_per_day": 9.0}
+        self.assertEqual(cm.cost_order([blank, known, blank]), [1, 0, 1])
+        self.assertIsNone(cm.compared_in(blank, known))
+
+
 class Ranges(unittest.TestCase):
     def test_reads_that_pay_for_a_build(self):
         # A build of 10 against a read that saves 5 to 4: two to two and a half.
@@ -109,7 +194,8 @@ class Ranges(unittest.TestCase):
         need = (1.8, 5.1)
         self.assertEqual([cm.pays(r, need) for r in (0, 1.7, 3.6, 5.1, None)],
                          ["no", "no", "about even", "yes", None])
-        self.assertEqual(cm.pays(100, (1.8, None)), "about even")
+        # Enough for the least it needs, and nobody knows the most: unknown, not even.
+        self.assertIsNone(cm.pays(100, (1.8, None)))
         self.assertIsNone(cm.pays(3, (None, None)))
 
     def test_a_warehouse_that_runs_for_nothing_else_wakes_for_each_run(self):

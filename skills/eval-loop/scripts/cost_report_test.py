@@ -237,30 +237,32 @@ class Cheapest(unittest.TestCase):
         rows = replay(count=50, logged=None)
         s = simulated(rows, tables(), {**obj, "objective": objective})
         named = {n: o for o in s["options"] for n in [o["option"], *(o.get("also") or [])]}
-        self.assertTrue(named["cheapest"]["tables"], named["cheapest"]["how_found"])
+        self.assertTrue(named["cheapest"]["tables"])
         return s, named["cheapest"], cost_report.cheapest_line(s, named["cheapest"])
 
     def test_a_lake_with_no_price_is_compared_in_bytes(self):
         s, cheap, said = self.line({**BIGQUERY, "table_storage": "lake"})
         self.assertIsNone(cheap["usd_per_day"])
-        self.assertEqual(cheap["ranked_by"], "bytes")
-        self.assertIn("Cheapest by the bytes the warehouse reads, since not every option has a price "
+        self.assertIn("Compared with every option by the bytes the warehouse reads, not dollars "
                       "(lake_usd_per_compute_hour is unset", said)
-        self.assertIn("The managed lake's own work is not in it", said)
+        self.assertIn("The managed lake's own work is not in that", said)
 
-    def test_fixed_billing_and_an_unpriced_table_are_compared_in_time(self):
-        fixed = {**{k: v for k, v in self.NO_STORAGE.items() if "usd" not in k}, "warehouse_billing": "fixed"}
-        uptime = {**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0}
-        for obj in (fixed, uptime):
-            _, cheap, said = self.line(obj)
-            self.assertEqual(cheap["ranked_by"], "ms")
-            self.assertIn("Cheapest by the time the database works", said)
-            self.assertIn("the storage price is unset", said)
+    def test_an_unpriced_table_on_an_uptime_warehouse_is_compared_in_time(self):
+        _, cheap, said = self.line({**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0})
+        self.assertIn("Compared with every option by the time the database works, not dollars", said)
+        self.assertIn("the storage price is unset", said)
+
+    def test_on_a_fixed_bill_nothing_costs_less_than_no_table(self):
+        """The model as it is adds $0 there, and what a table's storage costs is unknown but never below that."""
+        obj = {**{k: v for k, v in self.NO_STORAGE.items() if "usd" not in k}, "warehouse_billing": "fixed"}
+        s = simulated(replay(count=50, logged=None), tables(), {**obj, "objective": "latency"})
+        cheap = next(o for o in s["options"] if "cheapest" in [o["option"], *(o.get("also") or [])])
+        self.assertEqual((cheap["tables"], cheap["usd_per_day"]), ([], 0))
+        self.assertIn("Cheapest: the model as it is", cost_report.cheapest_line(s, cheap))
 
     def test_with_every_price_it_is_the_fewest_dollars(self):
         _, cheap, said = self.line(BIGQUERY)
-        self.assertEqual(cheap["ranked_by"], "usd")
-        self.assertNotIn("Cheapest by", said)
+        self.assertNotIn("Compared", said)
 
     def test_an_option_whose_least_is_lower_is_named_beside_it(self):
         s = simulated(replay(), tables(), BIGQUERY)
@@ -270,7 +272,7 @@ class Cheapest(unittest.TestCase):
 
     def test_an_option_with_no_known_cost_leaves_the_cheapest_unsaid(self):
         s, cheap, _ = self.line(self.NO_STORAGE)
-        s["options"][-1].update(warehouse_bytes_per_day=None, usd_per_day=None, cost_unknown="2 builds report no bytes")
+        s["options"][-1].update(feasible=True, warehouse_bytes_per_day=None, warehouse_ms_per_day=None, usd_per_day=None, cost_unknown="2 builds report no bytes")
         self.assertIn("Cheapest: cannot say: what", cost_report.cheapest_line(s, cheap))
 
 
@@ -368,6 +370,82 @@ class PredictedAgainstMeasured(unittest.TestCase):
         self.assertIn("reads of the tables: predicted", "\n".join(sim.check_lines(got, "r")))
 
 
+class Nearest(unittest.TestCase):
+    def test_a_build_of_unknown_time_is_not_nearer_for_it(self):
+        def option(name, *ms):
+            return {"option": name, "tables": [{}], "feasible": False, "blocked": ["over max_build_ms_per_day"],
+                    "limits": [], "builds": [{"ms": x, "per_day": 1.0} for x in ms]}
+        known, unknown = option("b", 1500.0), option("a", 1100.0, None)
+        self.assertEqual(cost_report.closest([unknown, known], {"max_build_ms_per_day": 1000}), known)
+
+
+class CheckedDay(unittest.TestCase):
+    """cost_report.measured_cost, by hand: each side of the day from its own evidence."""
+    def cost(self, preds, replay, builds=(), **obj):
+        opt = {"option": "x", "refreshes_per_day": 1.0, "builds": [b for b, _ in builds]}
+        base = [{**p, "option": "baseline", "covered": False, "ran_on": "warehouse", "bytes": GB, "bytes_basis": "reported"}
+                for p in preds]
+        sims = {"objective": {**BIGQUERY, **obj}, "predictions": [*base, *({**p, "option": "x"} for p in preds)]}
+        return cost_report.measured_cost(sims, opt, [{"qid": p["qid"], "count": p["count"]} for p in preds],
+                                         {m["qid"]: m for m in replay}, list(builds))
+
+    def pred(self, qid, where="warehouse", covered=True, count=10, **more):
+        return {"qid": qid, "count": count, "covered": covered, "ran_on": where, "bytes": 0 if where == "lake" else GB,
+                "predicted_ms": 100.0, "low_ms": 50.0, "high_ms": 200.0, "before_ms": 1000.0, "uncached_ms": 1000.0, **more}
+
+    def test_a_query_forecast_for_the_lake_that_ran_live_is_the_warehouses(self):
+        lake = {"served_by": {"kind": "extract"}, "median_ms": 80.0, "query_cost_bytes": 0}
+        live = {"served_by": {"kind": "live"}, "median_ms": 1000.0, "query_cost_bytes": GB}
+        got = self.cost([self.pred("a", "lake"), self.pred("b", "lake")], [{"qid": "a", **lake}, {"qid": "b", **live}])
+        self.assertEqual(got["bytes"]["day"], {"low": 0, "high": 0, "measured": 10 * GB, "today": 20 * GB})
+        self.assertEqual(got["lake"], {"predicted": 2, "measured": 1})
+        said = "\n".join(cost_report.measured_lines(got))
+        self.assertIn("queries still answered live: predicted 0 bytes, measured 10 GB, above the forecast "
+                      "(0 queries forecast here, 1 ran here)", said)
+        self.assertNotIn("reads of the tables", said)
+        self.assertIn("not counted: what the managed lake does (2 of these queries were forecast there, 1 ran there)", said)
+
+    def test_each_build_counts_at_its_own_tables_rate(self):
+        def b(name, per_day):
+            return {"table": name, "per_day": per_day, "bytes": 7 * GB, "ms": 1000.0}
+        got = self.cost([], [], [(b("w", 1 / 7), {"scannedBytes": 7 * GB, "buildMs": 1000}),
+                                 (b("d", 1.0), {"scannedBytes": 7 * GB, "buildMs": 1000})])
+        self.assertEqual(got["bytes"]["builds"], {"low": 8 * GB, "high": 8 * GB, "measured": 8 * GB})
+        got = self.cost([], [], [(b("w", 1 / 7), None), (b("d", 1.0), {"scannedBytes": 7 * GB, "buildMs": 1000})])
+        self.assertIsNone(got["bytes"]["day"]["measured"])
+        self.assertEqual(got["builds_unreported"], 1)
+
+    def test_a_weekly_and_a_daily_table_built_as_forecast_cost_what_was_forecast(self):
+        """Each reads 10 GB a build, one a week and one a day: 11.4 GB a day, 37% less than today's 18.1 GB."""
+        p = self.pred("a", count=1, bytes=0)
+        builds = [({"table": t, "per_day": n, "bytes": 10 * GB, "ms": 1000.0}, {"scannedBytes": 10 * GB, "buildMs": 1000})
+                  for t, n in (("w", 1 / 7), ("d", 1.0))]
+        got = self.cost([p], [{"qid": "a", "served_by": {"kind": "rollup"}, "median_ms": 100.0, "query_cost_bytes": 0}],
+                        builds, min_bytes_per_query=0)
+        got["bytes"]["day"]["today"] = 18.1 * GB
+        self.assertAlmostEqual(got["bytes"]["day"]["measured"] / GB, 11.43, 2)
+        self.assertEqual(got["bytes"]["day"]["measured"], got["bytes"]["day"]["high"])
+        self.assertIn("37% less", "\n".join(cost_report.measured_lines(got)))
+
+    def test_a_build_is_matched_to_one_table_or_to_none(self):
+        opt = {"tables": [{"kind": "materialized", "source": "a", "name": "a"}, {"kind": "rollup", "source": "a", "name": "r"}],
+               "builds": [{"table": "a"}, {"table": "r"}]}
+        a, r, other = {"source": "a"}, {"source": "r"}, {"source": "z"}
+        self.assertEqual([m for _, m in sim.match_builds(opt, [r, a, other])], [a, r])
+        self.assertEqual([m for _, m in sim.match_builds(opt, [a, dict(a)])], [None, None])
+
+    def test_the_result_cache_is_taken_off_once(self):
+        p = self.pred("a", covered=False, cache_hit_rate=0.5, low_ms=505.0, high_ms=505.0, before_ms=505.0)
+        got = self.cost([p], [{"qid": "a", "served_by": {"kind": "live"}, "median_ms": 1000.0, "query_cost_bytes": GB}])
+        self.assertEqual(got["ms"]["live"], {"low": 5000, "high": 5000, "measured": 5000})
+        self.assertEqual(got["bytes"]["live"], {"low": 5 * GB, "high": 5 * GB, "measured": 5 * GB})
+        self.assertEqual(got["ms"]["day"]["today"], 5000)
+        # A read of a table has no result cache in front of it.
+        got = self.cost([{**p, "covered": True}], [{"qid": "a", "served_by": {"kind": "rollup"}, "median_ms": 100.0,
+                                                    "query_cost_bytes": GB}])
+        self.assertEqual(got["ms"]["reads"]["measured"], 1000)
+
+
 class Log(unittest.TestCase):
     LOG = {"runs": 100, "days": 2.0, "bytes": 40 * GB, "bytes_runs": 80, "cached_runs": 30}
 
@@ -376,7 +454,7 @@ class Log(unittest.TestCase):
                 {"logged": {"runs": 4, "days": 2.0, "log": self.LOG}}]
         share, whole, cached = cost_report.log_lines(rows)
         self.assertEqual(share, "They are 10% of the log's runs. The rest is not priced")
-        self.assertEqual(whole, "The whole log read 20 GB a day (80 of its 100 runs say)")
+        self.assertEqual(whole, "The whole log read at least 20 GB a day (80 of its 100 runs say)")
         self.assertTrue(cached.startswith("20% of these queries' logged runs read 0 bytes"))
 
     def test_a_typed_workload_and_a_log_with_no_bytes(self):
@@ -394,7 +472,7 @@ class OwnReplays(unittest.TestCase):
                 (runs / label).mkdir()
                 (runs / label / "results.jsonl").write_text("".join(json.dumps({"replay_bytes": b}) + "\n" for b in read))
             self.assertEqual(cost_report.replays_words(runs, "w1"),
-                             "this run's own 2 replays read 6 GB, and 1 timed queries did not say. No option's cost holds it")
+                             "this run's own 2 replays read at least 6 GB: 1 query failed or did not say. No option's cost holds it")
             (runs / "l-w3-1").mkdir()
             (runs / "l-w3-1" / "results.jsonl").write_text('{"qid": "a"}\n')
             self.assertIn("unknown number of bytes", cost_report.replays_words(runs, "w3"))

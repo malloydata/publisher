@@ -592,7 +592,7 @@ def two_on_one_option(d: pathlib.Path) -> None:
     w = history_model_test.write
     sim = "sim-1"
     w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o, "warehouse_bytes_per_day": n, **x}
-                    for o, n, x in (("baseline", 9.3e9, {}), ("fastest", 11e9, {
+                    for o, n, x in (("baseline", 9.3e9, {"warehouse_bytes_basis": "measured"}), ("fastest", 11e9, {
                         "warehouse_bytes_per_day_low": 8.2e9, "warehouse_bytes_per_day_high": 11.9e9}))])
     w(d, "option_query", [{"workflow_run_id": LWF, "simulation_id": sim, "option": "fastest", "query_id": q}
                           for q in ("a", "b")])
@@ -2485,9 +2485,10 @@ class LatencyFamily(Served):
         self.assertEqual(len(self.run_view("option_two", "option_rows", "for_option", "", "t")), 2)
 
     def test_an_options_bytes_a_day_stand_beside_todays(self):
-        cols = ("warehouse_bytes_per_day_low", "warehouse_bytes_per_day_high", "today_bytes_per_day")
+        cols = ("warehouse_bytes_per_day_low", "warehouse_bytes_per_day_high", "today_bytes_per_day",
+                "today_bytes_basis")
         got = {r["option"]: tuple(r[c] for c in cols) for r in self.run_view("option_two", "options", "by_option", "", "t")}
-        self.assertEqual(got["fastest"], (8.2e9, 11.9e9, 9.3e9))
+        self.assertEqual(got["fastest"], (8.2e9, 11.9e9, 9.3e9, "measured"))
 
     def test_an_option_carries_its_writers_status_codes(self):
         """An option's page and a query's page say the status of the change that wrote it from the option's own row,

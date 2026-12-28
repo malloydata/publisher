@@ -191,7 +191,9 @@ ending in `-hand-tables`, and are never the run's choice.
   its tables (`build_ms`, `build_bytes`), `refreshes_per_day`, the day's build
   time and budget (`build_ms_per_day`, `max_build_ms_per_day`), the
   warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`) with
-  its least and most (`_low`, `_high`, null when that end is unknown), the
+  its least and most (`_low`, `_high`, null when that end is unknown) and
+  whether the bytes are `measured`, `estimated` (a dry run's among them) or
+  `predicted` (`warehouse_bytes_basis`), the
   reads that pay for one refresh (`break_even_reads_per_refresh_low`,
   `_high`), the reads a log counted between refreshes (`reads_per_refresh`)
   and whether they pay (`pays_for_builds`, never a reason to refuse),

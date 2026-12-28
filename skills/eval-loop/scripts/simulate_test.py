@@ -472,6 +472,27 @@ class ModelChanges(unittest.TestCase):
         opt, _ = sim.score([r], got, OBJ, "x")
         self.assertTrue(opt["changes_shape"])
 
+    def test_among_sets_equally_fast_only_those_that_may_be_picked_are_compared_by_cost(self):
+        """Tables p and u are equally fast alone. Their pair is the cheapest in dollars and the slowest in time, and
+        may not be picked, since neither table earns its place in it. It must not lend u, which has no price and takes
+        more time than p, a place ahead of p."""
+        from unittest import mock
+        rows = [row("a", ["status"], [], 1000)]
+        p, u = ({"kind": "rollup", "source": "order_items", "name": n, "grain": ["status"]} for n in ("p", "u"))
+        costs = {"": (900.0, 9.0, 9.0), "p": (100.0, 0.5, 20.0), "u": (100.0, None, 30.0), "pu": (100.0, 0.4, 50.0)}
+
+        def score(_rows, ts, _obj, _label):
+            after, usd, ms = costs["".join(sorted(t["name"] for t in ts))]
+            return {"objective_after": after, "usd_per_day": usd, "warehouse_ms_per_day": ms, "cost_unit": "ms",
+                    "warehouse_bytes_per_day": None, "blocked": [], "feasible": True, "build_ms_per_day": 0.0,
+                    "slow_share_after": 0, "p95_after_ms": after, "p50_after_ms": after, "mean_after_ms": after,
+                    "saved_ms_per_day": 0.0}, []
+        with mock.patch.object(sim, "score", score), mock.patch.object(
+                sim, "earns", lambda o, without, _obj: o["objective_after"] < without["objective_after"]), \
+                mock.patch.object(sim, "covers", lambda t, r: (True, None)):
+            got, how = sim.choose(rows, [u, p], {**OBJ, "objective": "p95_ms"})
+        self.assertEqual([t["name"] for t in got], ["p"], how)
+
     def test_the_greedy_search_ends_with_no_table_another_makes_redundant(self):
         # `wide` answers both queries and `narrow` only one: whatever order the
         # search adds them in, the add-then-drop passes end on `wide` alone.

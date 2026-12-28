@@ -257,6 +257,8 @@ source: options is option extend {
   dimension:
     #(doc) The bytes the warehouse reads a day for the same queries with the model as it is: what `warehouse_bytes_per_day_low` and `_high` are read against.
     today_bytes_per_day is baseline.warehouse_bytes_per_day
+    #(doc) Whether `today_bytes_per_day` is `measured` (every replayed query reported its bytes) or `estimated` (some are a dry run's).
+    today_bytes_basis is baseline.warehouse_bytes_basis
     #(doc) A candidate wrote it.
     chosen is candidate_id is not null
     #(doc) Its tables were written by hand (`simulate --tables`), so it is not one of the sets the run proposed.
@@ -268,7 +270,7 @@ source: options is option extend {
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
       warehouse_bytes_per_day, warehouse_ms_per_day, warehouse_bytes_per_day_low, warehouse_bytes_per_day_high,
-      today_bytes_per_day, reads_per_refresh, break_even_reads_per_refresh_low, break_even_reads_per_refresh_high,
+      today_bytes_per_day, today_bytes_basis, reads_per_refresh, break_even_reads_per_refresh_low, break_even_reads_per_refresh_high,
       pays_for_builds, feasible, infeasible_because, chosen,
       candidate_id, candidates, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id,
       simulated_at, hand_written, `key`

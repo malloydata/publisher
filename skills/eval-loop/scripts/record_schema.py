@@ -674,6 +674,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("warehouse_ms_per_day", "double", V),
         # The day's least and most: before a build, what a table's read and its build cost is a range. Null when
         # that end is unknown.
+        ("warehouse_bytes_basis", "varchar", ("measured", "estimated", "predicted", "")),
         ("warehouse_bytes_per_day_low", "double", V), ("warehouse_bytes_per_day_high", "double", V),
         ("warehouse_ms_per_day_low", "double", V), ("warehouse_ms_per_day_high", "double", V),
         ("usd_per_day_low", "double", V), ("usd_per_day_high", "double", V),

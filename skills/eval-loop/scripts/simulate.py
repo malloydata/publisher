@@ -166,7 +166,7 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "usd_per_day", "price_basis", "warehouse_usd_per_day", "lake_usd_per_day",
                   "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
                   # The day's least and most, and the reads that pay for one refresh (pays_for_itself).
-                  "warehouse_bytes_per_day_low", "warehouse_bytes_per_day_high",
+                  "warehouse_bytes_basis", "warehouse_bytes_per_day_low", "warehouse_bytes_per_day_high",
                   "warehouse_ms_per_day_low", "warehouse_ms_per_day_high",
                   "usd_per_day_low", "usd_per_day_high", "reads_per_refresh",
                   "break_even_reads_per_refresh_low", "break_even_reads_per_refresh_high",
@@ -2412,6 +2412,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         high.append((hi, count))
         preds.append({"option": label, "qid": r["qid"], "source": r.get("source"), "count": count,
                       "bytes": read_bytes, **bounds, "bytes_basis": bytes_basis, "ran_on": where,
+                      # What check() prices a live run by: its time with no result cache, and how many tables it reads.
+                      "uncached_ms": ms, "reads_tables": today["tables"],
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already), "fails": bool(fail),
@@ -2674,6 +2676,10 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                                  round(sum(p["predicted_ms"] * p["count"] for p in preds
                                            if p["ran_on"] == WAREHOUSE) + build_day, 1)),
         "warehouse_bytes_per_day": cost["warehouse_bytes_per_day"],
+        # Whether that is what the replay's queries reported, holds a dry run's estimate, or is a forecast.
+        "warehouse_bytes_basis": (None if cost["warehouse_bytes_per_day"] is None else "predicted" if serving else
+                                  "measured" if all(p["bytes_basis"] == "reported" for p in preds
+                                                    if p["ran_on"] == WAREHOUSE) else "estimated"),
         **{k: cost[k] for k in cost if k.endswith(("_low", "_high"))},
         "cost_unit": unit, "cost_parts": cost_parts,
         # What the lake does is in no warehouse byte or second.
@@ -2956,25 +2962,6 @@ def latency_key(o: dict[str, Any]) -> tuple[float, float, float, float]:
     return (*(after[k] for k in LATENCY_AIMS), o["mean_after_ms"])
 
 
-SPEND_KEYS = {"usd": "usd_per_day", "bytes": "warehouse_bytes_per_day", "ms": "warehouse_ms_per_day"}
-
-
-def spend_unit(scored: list[dict[str, Any]]) -> str:
-    """The one unit every option's cost is ranked in: dollars only when every
-    one of `scored` has them, else the bytes the warehouse reads where all are
-    counted in bytes, else the time it works. An option with no price is not
-    dearer than one with a price: it is compared in a number both have."""
-    if all(o["usd_per_day"] is not None for o in scored):
-        return "usd"
-    return "bytes" if all(o.get("cost_unit") == "bytes" for o in scored) else "ms"
-
-
-def day_spend(o: dict[str, Any], unit: str) -> float:
-    """What an option costs a day in `unit` (spend_unit), to rank by; an
-    unknown amount ranks last, and the report then says no cheapest is known."""
-    return unknown_last(o[SPEND_KEYS[unit]])
-
-
 def option_label(t: dict[str, Any]) -> str:
     """The name of the option that adds `t` alone: its kind, source and
     grain, or for a stored result its own name (several share a source)."""
@@ -3091,7 +3078,6 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # itself.
     needed = {r for t in useful for r in t.get("requires") or []}
     useful += [t for t in tables if t.get("name") in needed and t not in useful]
-    unit = obj.get("spend_unit") or spend_unit([score(rows, ts, obj, "x")[0] for ts in ([], *([t] for t in useful))])
     limit = obj.get("max_query_ms")
     if limit:
         stuck = [r["qid"] for r in rows if r["median_ms"] > limit
@@ -3105,33 +3091,49 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 
     # Every set scored, by the ids of its tables: the search's own record,
     # read again for each table's gain (earns) and for the Pareto front.
-    seen: dict[frozenset[int], tuple[dict[str, Any], tuple[Any, Any], list[dict[str, Any]]]] = {}
+    seen: dict[frozenset[int], tuple[dict[str, Any], list[dict[str, Any]]]] = {}
     gate = goal == "fastest"   # the minimum gain per table holds for the fastest set
 
-    def rank(ts: list[dict[str, Any]]) -> tuple[dict[str, Any], tuple[Any, Any]]:
+    def scored(ts: list[dict[str, Any]]) -> dict[str, Any]:
         ids = frozenset(id(t) for t in ts)
-        if ids in seen:
-            return seen[ids][0], seen[ids][1]
-        o, _ = score(rows, ts, obj, "x")
-        after: Any = o["objective_after"] if o["objective_after"] is not None else math.inf
-        spend: Any = day_spend(o, unit)
-        if obj["objective"] == "latency":
-            # Build time breaks a tie and is never traded for speed: it is a
-            # limit (max_build_ms_per_day), checked by score().
-            after = latency_key(o)
-            spend = (len(ts), unknown_last(o["build_ms_per_day"])) if goal == "fastest" else (spend, len(ts))
-        # `cheapest` is the same search with the two keys swapped.
-        key = (after, spend) if goal == "fastest" else (spend, after)
-        seen[ids] = (o, key, list(ts))
-        return o, key
+        if ids not in seen:
+            seen[ids] = (score(rows, ts, obj, "x")[0], list(ts))
+        return seen[ids][0]
+
+    def ranked(sets: list[list[dict[str, Any]]]) -> list[tuple[Any, ...]]:
+        """These sets' keys, lowest best, beside each other: a cost has a place only among others
+        (costmodel.cost_order)."""
+        os_ = [scored(ts) for ts in sets]
+        afters: list[Any] = [latency_key(o) if obj["objective"] == "latency" else unknown_last(o["objective_after"])
+                             for o in os_]
+        # For the fastest, cost only breaks a tie, so it is ordered among the
+        # sets that tie: a slower one has no say in which of them is cheaper.
+        ties: dict[Any, list[int]] = {}
+        for i, after in enumerate(afters):
+            ties.setdefault(after if goal == "fastest" else None, []).append(i)
+        places = {i: place for its in ties.values()
+                  for i, place in zip(its, costmodel.cost_order([os_[i] for i in its]))}
+        out: list[tuple[Any, ...]] = []
+        for i, (ts, o, after) in enumerate(zip(sets, os_, afters)):
+            spend: Any = places[i]
+            if obj["objective"] == "latency":
+                # Build time breaks a tie and is never traded for speed: it is a
+                # limit (max_build_ms_per_day), checked by score().
+                spend = (len(ts), unknown_last(o["build_ms_per_day"])) if goal == "fastest" else (spend, len(ts))
+            # `cheapest` is the same search with the two keys swapped.
+            # Two sets level on every number both have: the one whose cost can
+            # be said. Never for the fastest under `latency`, which cost has no part in.
+            unsaid = o["usd_per_day"] is None and not (obj["objective"] == "latency" and goal == "fastest")
+            out.append((*((after, spend) if goal == "fastest" else (spend, after)), unsaid))
+        return out
 
     def earned(ts: list[dict[str, Any]]) -> bool:
         # Every table in the set earns its place (earns); always so for the
         # cheapest, which never keeps a table it can drop.
         if not gate:
             return True
-        o, _ = rank(ts)
-        return all(earns(o, rank([x for x in ts if x is not t])[0], obj) for t in ts)
+        o = scored(ts)
+        return all(earns(o, scored([x for x in ts if x is not t]), obj) for t in ts)
 
     def affordable(o: dict[str, Any]) -> bool:
         # A step the greedy search may take: nothing it adds breaks a rule no
@@ -3153,7 +3155,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # on a point no point already on the front dominates.
         pts = sorted(({"key": dims(o), "tables": len(ts),
                        "build": unknown_last(o["build_ms_per_day"]), "set": ts, "o": o}
-                      for o, _, ts in list(seen.values()) if o["feasible"]),
+                      for o, ts in list(seen.values()) if o["feasible"]),
                      key=lambda p_: (p_["key"], p_["tables"], p_["build"]))
         front: list[dict[str, Any]] = []
         for p_ in pts:
@@ -3164,10 +3166,12 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 
     if len(useful) <= EXACT_LIMIT:
         for mask in range(1 << len(useful)):
-            rank([t for i, t in enumerate(useful) if mask >> i & 1])
-        ranked = sorted((key, i) for i, (o, key, ts) in enumerate(seen.values()) if o["feasible"])
-        sets = list(seen.values())
-        best = next((sets[i][2] for _, i in ranked if earned(sets[i][2])), None)
+            scored([t for i, t in enumerate(useful) if mask >> i & 1])
+        # Only the sets that may be picked: one over a limit, or with a table
+        # that does not earn its place, has no say in the others' order.
+        sets = [ts for o, ts in list(seen.values()) if o["feasible"] and earned(ts)]
+        best = min(zip(ranked(sets), range(len(sets))), default=None)
+        best = None if best is None else sets[best[1]]
         if best is None:
             return [], "no combination of the candidates meets every limit"
         if not useful:
@@ -3180,19 +3184,19 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                          "(min_table_saved_ms_per_day, min_table_gain) beats the model as it is"))
     chosen: list[dict[str, Any]] = []
     improved = True
-    while improved:
+    # Each set the search has stood at: a cost's place depends on what it is beside, so stop at one seen before.
+    stood: set[frozenset[int]] = set()
+    while improved and frozenset(map(id, chosen)) not in stood:
+        stood.add(frozenset(map(id, chosen)))
         improved = False
         # Add the table that improves the key most, among those that earn
         # their place in the set they join...
         while True:
-            now_o, now = rank(chosen)
-            steps = []
-            for t in useful:
-                if t in chosen:
-                    continue
-                o, key = rank(chosen + [t])
-                if affordable(o) and key < now and (not gate or earns(o, now_o, obj)):
-                    steps.append((key, t))
+            now_o = scored(chosen)
+            more = [t for t in useful if t not in chosen and affordable(o := scored(chosen + [t]))
+                    and (not gate or earns(o, now_o, obj))]
+            now, *keys = ranked([chosen, *(chosen + [t] for t in more)])
+            steps = [(key, t) for key, t in zip(keys, more) if key < now]
             if not steps:
                 break
             chosen.append(min(steps, key=lambda s_: s_[0])[1])
@@ -3201,13 +3205,13 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # longer earns its place. Repeat until neither helps.
         for t in list(chosen):
             rest = [x for x in chosen if x is not t]
-            o, key = rank(rest)
-            full_o, full_key = rank(chosen)
+            o, full_o = scored(rest), scored(chosen)
+            key, full_key = ranked([rest, chosen])
             if ((o["feasible"] or not full_o["feasible"]) and key < full_key) or \
                     (gate and o["feasible"] and not earns(full_o, o, obj)):
                 chosen = rest
                 improved = True
-    ok = rank(chosen)[0]["feasible"]
+    ok = scored(chosen)["feasible"]
     record()
     return (chosen if ok else []), (f"greedy over {len(useful)} candidates: not proven the {goal}"
                                    + ("; every table chosen earns its place" if gate and ok else "")
@@ -3247,9 +3251,6 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     Today's cost (`baseline_cost`) is what `max_cost_vs_baseline` is a share of."""
     base, _ = score(rows, [], obj, "baseline")
     obj = {**obj, "baseline_cost": today_of(base), "baseline_live_bytes": base["live_bytes_per_day"]}
-    # One unit for every option's cost, so no two are ranked in different ones.
-    unit = spend_unit([base, *(score(rows, [t], obj, "x")[0] for t in tables)])
-    obj["spend_unit"] = unit
     sets: list[tuple[str, list[dict[str, Any]], str | None]] = [("baseline", [], None)]
     if candidate:
         sets.append(("candidate", tables, None))
@@ -3278,7 +3279,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # the cheapest stands beside it so a person sees what the speed costs.
         # Under `targets` the cheapest that meets them is the pick. Priced or
         # not: with a price missing it is the fewest bytes, or the least time
-        # (spend_unit).
+        # (costmodel.cost_order).
         latency = obj["objective"] == "latency"
         priced = targets or latency or base["usd_per_day"] is not None
         if priced and not targets and not latency and not any(obj.get(k) for k in costmodel.COST_LIMITS):
@@ -3292,10 +3293,11 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             if goal == "cheapest" and found:
                 # The greedy search is not proven best, so the cheapest is the
                 # cheapest of everything found, its own pick included.
-                def spend(x: list[dict[str, Any]]) -> tuple[bool, float]:
-                    sc, _ = score(rows, x, o, "x")
-                    return (not sc["feasible"], day_spend(sc, unit))
-                best = min([ts, *found], key=spend)
+                every = [ts, *found]
+                got = [score(rows, x, o, "x")[0] for x in every]
+                fits = [i for i, sc in enumerate(got) if sc["feasible"]] or list(range(len(got)))
+                places = costmodel.cost_order([got[i] for i in fits])
+                best = every[min(zip(places, fits))[1]]
                 if best is not ts:
                     ts, how = best, how + "; a pick from the fastest search was cheaper"
             meets = not targets or score(rows, ts, o, "x")[0]["feasible"]
@@ -3335,7 +3337,6 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             o["how_found"] = how
         opts.append(o)
     for o in opts:
-        o["ranked_by"] = unit       # what `cheapest` compared (spend_unit)
         if o["option"] == "closest":
             o["closest"] = True
         # The fastest set may be another option's too (`also`): the archive
@@ -3366,13 +3367,15 @@ def closest(rows: list[dict[str, Any]], sets: list[list[dict[str, Any]]],
             obj: dict[str, Any]) -> list[dict[str, Any]]:
     """Of `sets`, the one that misses the domains' targets by least
     (domains.miss_key: fewest domains missed, then the smallest overshoot,
-    then the cost). Only the targets decide it: a set that breaks another
+    then the cost, costmodel.cost_order, among those that tie). Only the targets decide it: a set that breaks another
     limit (a budget, a conflict) is passed over when any set does not."""
-    def key(ts: list[dict[str, Any]]) -> tuple[Any, ...]:
-        o, _ = score(rows, ts, obj, "x")
-        other = [w for w in o["blocked"] if not w.startswith("needs ")]
-        return (bool(other), *domains.miss_key(o["domains"], o["usd_per_day"]), len(ts))
-    return min(sets, key=key)
+    got = [score(rows, ts, obj, "x")[0] for ts in sets]
+    misses = [(any(not w.startswith("needs ") for w in o["blocked"]), *domains.miss_key(o["domains"])) for o in got]
+    tied = [i for i, miss in enumerate(misses) if miss == min(misses)]
+    places = costmodel.cost_order([got[i] for i in tied])
+    if not any({"usd", "bytes"} & set(costmodel.costs_known(got[i])) for i in tied):
+        places = [0] * len(tied)        # no price and no bytes: fewer tables, not less database time
+    return sets[min(zip(places, tied), key=lambda x: (x[0], len(sets[x[1]]), got[x[1]]["usd_per_day"] is None, x[1]))[1]]
 
 
 # ------------------------------------------------------------------ check (learn)
@@ -3442,6 +3445,20 @@ def build_names(t: dict[str, Any]) -> set[str]:
     if hit:
         names.add(f"{hit.group(1)}__query")
     return names
+
+
+def match_builds(opt: dict[str, Any], builds: list[dict[str, Any]]
+                 ) -> list[tuple[dict[str, Any], dict[str, Any] | None]]:
+    """Each table the option builds, beside the build a replay's server
+    reported for it: None when none did, or when two tables or two builds
+    answer to one name, since which is which is then a guess."""
+    names: dict[str, set[str]] = {}
+    for t in opt.get("tables") or []:
+        names.setdefault(table_name(t), set()).update(build_names(t))
+    mine = opt.get("builds") or []
+    hits = [[m for m in builds if m.get("source") in names.get(b["table"], {b["table"]})] for b in mine]
+    taken = [id(h[0]) for h in hits if len(h) == 1]
+    return [(b, h[0] if len(h) == 1 and taken.count(id(h[0])) == 1 else None) for b, h in zip(mine, hits)]
 
 
 def builds_reused(built: list[dict[str, Any]], meta: dict[str, Any] | None) -> bool:
@@ -3600,8 +3617,10 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     read = sorted(c["measured_ms"] for c in hits)
     served = set().union(*[build_names(t) for t in opt.get("tables") or [] if t.get("kind") != "refused"])
     built = [b for b in builds or [] if b.get("source") in served and b.get("buildMs") is not None]
-    measured_build = sum(b["buildMs"] for b in built) if built else None
-    per_day = opt.get("refreshes_per_day") or 1
+    # Each table's own build beside its forecast; a table whose build is not reported is on neither side.
+    paired = [(b, m) for b, m in match_builds(opt, builds or []) if m and m.get("buildMs") is not None]
+    measured_build = sum(m["buildMs"] for _, m in paired) if paired else None
+    assumed_build = None if any(b["ms"] is None for b, _ in paired) else round(sum(b["ms"] for b, _ in paired), 1)
     guesses = [
         {"guess": "table_read_ms: how long a query a table answers takes",
          "error_ms_per_day": round(sum((c["measured_ms"] - c["predicted_ms"]) * c["count"]
@@ -3609,16 +3628,16 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         {"guess": "which queries a table answers (the router's grain rule)",
          "error_ms_per_day": round(sum((c["measured_ms"] - c["predicted_ms"]) * c["count"]
                                        for c in wrong), 1)}]
-    if measured_build is not None and opt.get("build_ms") is not None:
+    if paired and assumed_build is not None:
         guesses.append({"guess": "build time: about the slowest live query on the source",
-                        "error_ms_per_day": round((measured_build - opt["build_ms"]) * per_day, 1)})
+                        "error_ms_per_day": round(sum((m["buildMs"] - b["ms"]) * b["per_day"] for b, m in paired), 1)})
     guesses.sort(key=lambda g: -abs(g["error_ms_per_day"]))
     calibration = {}
     if read:
         calibration["table_read_ms"] = read[len(read) // 2]
-    if measured_build is not None and opt.get("build_ms"):
+    if paired and assumed_build:
         calibration["build_factor"] = round(
-            measured_build / opt["build_ms"] * sim["objective"].get("build_factor", 1.0), 4)
+            measured_build / assumed_build * sim["objective"].get("build_factor", 1.0), 4)
     scanned = {str(b["source"]): b["scannedBytes"] for b in built
                if b.get("scannedBytes") is not None}
     if scanned:
@@ -3645,11 +3664,11 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
                             for c in banded if not c["in_band"]],
             "measured_table_read_ms": calibration.get("table_read_ms"),
             "assumed_table_read_ms": sim["objective"]["table_read_ms"],
-            "predicted_build_ms": opt.get("build_ms"), "measured_build_ms": measured_build,
+            "predicted_build_ms": assumed_build if paired else opt.get("build_ms"), "measured_build_ms": measured_build,
             "build_reused": builds_reused(built, meta), "min_delta_ms": min_delta_ms,
             "read_speeds": speeds if read_speeds or speeds["too_fast"] else None,
             # A day's cost, predicted and measured, part by part.
-            "cost": cost_report.measured_cost(sim, opt, out, measured, built),
+            "cost": cost_report.measured_cost(sim, opt, out, measured, match_builds(opt, builds or [])),
             "guesses": guesses, "calibration": calibration, "per_query": out}
 
 
@@ -5186,7 +5205,7 @@ def main(argv: list[str] | None = None) -> int:
            # What the log the workload came from says beside the replay (cost_report.log_lines).
            "log_cost": cost_report.log_lines(rows),
            # What the replay it reads cost to run (cost_report.not_counted).
-           "replay_bytes": cost_report.replay_bytes(rows)[0],
+           "replay_bytes": cost_report.replay_bytes(ledger.read_jsonl(runs / a.from_run / "results.jsonl")),
            # When no option that builds a table meets every limit: the nearest one's name (cost_report.closest).
            "closest_to_limits": (cost_report.closest(opts, obj) or {}).get("option"),
            # The fastest search's Pareto front: the sets it scored that no

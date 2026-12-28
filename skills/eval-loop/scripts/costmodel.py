@@ -33,6 +33,7 @@ can be: see reference/query-performance.md, "4b. Simulate, before building".
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import math
 from typing import Any
@@ -699,12 +700,76 @@ def break_even(build: tuple[float | None, float | None], live: float | None,
 
 def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | None:
     """Whether `reads` between refreshes pay for a build that `need`s this many
-    (break_even): `yes`, `no`, `about even` inside the range, None when unknown."""
+    (break_even): `yes`, `no`, `about even` inside the range, None when unknown,
+    which it is when they reach the least it needs and the most is not known."""
     if reads is None or need[0] is None:
         return None
     if reads < need[0]:
         return "no"
-    return "about even" if need[1] is None or reads < need[1] else "yes"
+    if need[1] is None:
+        return None
+    return "about even" if reads < need[1] else "yes"
+
+
+COMPARED_IN = (("usd", "usd_per_day"), ("bytes", "warehouse_bytes_per_day"), ("ms", "warehouse_ms_per_day"))
+
+
+def costs_known(o: dict[str, Any]) -> dict[str, float]:
+    """An option's day in each unit it is known in. Its bytes count only where cost is counted in them."""
+    return {u: o[k] for u, k in COMPARED_IN
+            if o.get(k) is not None and (u != "bytes" or o.get("cost_unit") == "bytes")}
+
+
+def compared_in(a: dict[str, Any], b: dict[str, Any]) -> str | None:
+    """The unit two options' costs are compared in: the first of dollars, bytes read and database time that both
+    have. Dollars too when one costs none, since the other cannot cost less."""
+    x, y = costs_known(a), costs_known(b)
+    if 0 in (x.get("usd"), y.get("usd")):
+        return "usd"
+    return next((u for u, _ in COMPARED_IN if u in x and u in y), None)
+
+
+def cost_order(options: list[dict[str, Any]]) -> list[int]:
+    """Each option's place by cost, cheapest first; two equal costs share one.
+
+    1. Options with a dollar cost are ordered by it.
+    2. One with no dollars but known bytes goes just before the first placed
+       option that reads no fewer; with none, last so far.
+    3. One with only its database time goes in the same way, by time.
+    4. One with nothing known comes last, and `cheapest` is then not said.
+    5. None goes before one that costs $0: nothing can cost less.
+
+    So known dollars are never overturned, an option whose cost is less known
+    never changes the order of the better known ones, and none is placed for
+    lacking a number, only by one it shares with the option it is put beside.
+    With no price anywhere this is the fewest bytes, or the least time."""
+    known = [costs_known(o) for o in options]
+    places: list[list[int]] = []
+    left = set(range(len(options)))
+    for unit, _ in COMPARED_IN:
+        mine = sorted((i for i in left if unit in known[i]), key=lambda i: known[i][unit])
+        left -= set(mine)
+        free = 1 if unit != "usd" and places and known[places[0][0]].get("usd") == 0 else 0
+        tops: list[float] = []       # the most any option placed so far costs in this unit: it never falls
+        for place in places[free:]:
+            tops.append(max([known[i][unit] for i in place if unit in known[i]] + tops[-1:], default=-math.inf))
+        before: dict[tuple[int, float], list[int]] = {}
+        for i in mine:
+            x = known[i][unit]
+            at = bisect.bisect_left(tops, x)
+            if at < len(tops) and tops[at] == x:
+                places[free + at].append(i)
+            else:
+                before.setdefault((free + at, x), []).append(i)
+        for (at, _x), its in sorted(before.items(), reverse=True):
+            places.insert(at, its)
+    if left:
+        places.append(sorted(left))
+    out = [0] * len(options)
+    for n, place in enumerate(places):
+        for i in place:
+            out[i] = n
+    return out
 
 
 # The limits on a day's cost a person sets ([performance]), and what each is held against.
