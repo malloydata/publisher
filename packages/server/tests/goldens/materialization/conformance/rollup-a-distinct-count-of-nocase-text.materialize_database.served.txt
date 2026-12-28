@@ -1,0 +1,42 @@
+// conformance: rollup: a distinct count of NOCASE text [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { access_modifiers persistence virtual_source }
+
+import { edges_nocase__rollup__region_who__7bc386f2__built is edges_nocase__rollup__region_who__7bc386f2 } from "m.malloy.preaggregate.malloy"
+source: edges_nocase__rollup__region_who__7bc386f2__served is edges_nocase__rollup__region_who__7bc386f2__built extend {
+  measure:
+    #(rollup) grain=["region", "who"]
+    whos is count(who) { where: whos__partial > 0 }
+}
+source: edges_nocase is edges_nocase__rollup__region_who__7bc386f2__served include { internal: whos__partial public: * }
+
+// ==== <pkg>/m.malloy.preaggregate.malloy
+##! experimental.persistence
+import { edges_nocase__rollup_base is edges_nocase } from "m.malloy.rollup-author.malloy"
+
+#@ persist
+source: edges_nocase__rollup__region_who__7bc386f2 is edges_nocase__rollup_base -> {
+  group_by:
+    region
+    who
+  aggregate:
+    whos__partial is count(who)
+}
+
+// ==== <pkg>/m.malloy.rollup-author.malloy
+##! experimental { persistence }
+
+source: edges_nocase is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
+  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
+               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
+""") extend {
+  primary_key: id
+  #(rollup) grain=["region", "who"]
+  measure: whos is count(who)
+}
+
+// ==== <pkg>/m.malloy.rollup.malloy
+##! experimental { access_modifiers persistence virtual_source }
+import { edges_nocase } from "m.malloy"

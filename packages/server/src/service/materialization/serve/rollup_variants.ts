@@ -221,6 +221,7 @@ import {
    type Pinned,
    unaddressedHandle,
 } from "../domain/binding";
+import { mergesSpellings } from "../domain/column_contract";
 import {
    isDeclineOf,
    LegDecline,
@@ -354,6 +355,20 @@ interface CompiledVariant {
 }
 
 /** One model's rollup variants. */
+
+/** Declines a Postgres or BigQuery rollup whose one row stands for several spellings of a string. */
+function checkSpellings(pinned: Pinned, tableId: string | undefined): void {
+   const contract =
+      tableId === undefined
+         ? undefined
+         : pinned.snapshot.contracts?.get(tableId);
+   if (contract && mergesSpellings(contract)) {
+      throw new LegDecline(
+         "rollup_merged_spellings",
+         "the rollup stores a string that reads different spellings as equal, or whose collation is not known",
+      );
+   }
+}
 
 /**
  * A decline for what the query's source does that no rollup reproduces,
@@ -1201,6 +1216,7 @@ export class RollupVariantServe {
             "the rollup has no fresh table",
          );
       }
+      checkSpellings(q.args.pinned, table.sourceEntityId);
       return {
          runnable,
          rollupSourceName: plan.rollupSourceName,
@@ -1420,6 +1436,7 @@ export class RollupVariantServe {
             "the rollup has no fresh table",
          );
       }
+      checkSpellings(args.pinned, table.sourceEntityId);
       return {
          runnable,
          rollupSourceName: plan.rollupSourceName,

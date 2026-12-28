@@ -11,7 +11,8 @@
  * collation for the other's (a lookup keyed by the bare name kept whichever
  * table came last): each compares the name under every collation a table
  * read holds it under, and fails closed when they differ. Postgres under
- * `C` and an ICU collation; DuckDB under binary and `NOCASE`.
+ * `C` and an ICU collation; DuckDB under binary and `NOCASE`, where one
+ * `COLLATE` in the database answers every comparison of text live.
  *
  * The same tables, and a gated source beside them, are judged with no
  * catalog read, no extra compile and no walk of the IR per query: what each
@@ -175,12 +176,15 @@ const tiers: {
    label: string;
    collateA: string;
    collateB: string;
+   /** What answers a comparison on one byte-exact table, or past its gate. */
+   alone: "materialized" | "live";
    warehouse: () => Promise<{ config: unknown; drop?: () => Promise<void> }>;
 }[] = [
    {
       label: "DuckDB",
       collateA: "",
       collateB: "COLLATE NOCASE",
+      alone: "live",
       warehouse: async () => ({
          config: {
             name: "warehouse",
@@ -195,6 +199,7 @@ const tiers: {
               label: "Postgres",
               collateA: `COLLATE "C"`,
               collateB: `COLLATE "und-x-icu"`,
+              alone: "materialized" as const,
               warehouse: async () => {
                  const db = `sn_coll_${process.pid}_${Date.now()}`;
                  const admin = new PostgresConnection({
@@ -269,8 +274,8 @@ for (const tier of tiers) {
          });
       }
 
-      it("serves the entry alone from its table", () => {
-         expect(served["the entry alone"].kind).toBe("materialized");
+      it(`the entry alone is answered from ${tier.alone}`, () => {
+         expect(served["the entry alone"].kind).toBe(tier.alone);
       });
    });
 }
@@ -345,9 +350,9 @@ for (const tier of tiers) {
          await freshLoadPool();
       });
 
-      it("answers every query as live does, the gated source from its table", () => {
+      it(`answers every query as live does, the gated source from ${tier.alone}`, () => {
          expect(served.map((s) => s.rows)).toEqual(live);
-         expect(served.at(-1)?.kind).toBe("materialized");
+         expect(served.at(-1)?.kind).toBe(tier.alone);
       });
 
       it("runs no SQL and compiles nothing to judge them", async () => {
