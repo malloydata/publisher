@@ -240,6 +240,8 @@ describe("an update that moves a storage destination in use", () => {
       const written = await answerOf(() => store.updateEnvironment(ENV, body));
       expect(written?.status).toBe(409);
       expect(dry).toEqual([written, written]);
+      // One text answers both, so it cannot say that anything was applied.
+      expect(JSON.stringify(written)).not.toContain("applied");
    });
 
    it("is a move by each part of the place", async () => {

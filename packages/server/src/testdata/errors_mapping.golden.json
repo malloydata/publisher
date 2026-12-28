@@ -6738,7 +6738,7 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+        "message": "Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). Only this change is refused, not the rest of the request. Archive those versions, or bind them to tables in another destination, then send the move again.",
         "reason": "DESTINATION_IN_USE",
         "retry": "none",
         "scope": "all",
@@ -6753,7 +6753,7 @@
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+      "message": "An unexpected internal error occurred during executeQuery.: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). Only this change is refused, not the rest of the request. Archive those versions, or bind them to tables in another destination, then send the move again.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -6772,7 +6772,7 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). Only this change is refused, not the rest of the request. Archive those versions, or bind them to tables in another destination, then send the move again.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
