@@ -181,6 +181,7 @@ describe("every input of the text address moves it", () => {
          rollup: { grain: ["a"], measures: ["m"] },
          materialize: { inline: ["j"], lanes: ["j", "k"] },
          inheritedView: "v",
+         links: [["", "", [["a", 1]], []]],
       },
       tableFold: "name=a.b",
       upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]],
@@ -218,6 +219,7 @@ describe("every input of the text address moves it", () => {
       rollup: { rollup: { grain: ["b"], measures: ["m"] } },
       materialize: { materialize: { inline: ["j", "k"] } },
       inheritedView: { inheritedView: "w" },
+      links: { links: undefined },
    };
 
    it("pins the inputs, each with its mutation", () => {

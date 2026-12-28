@@ -409,6 +409,12 @@ function tableFactsOf(
    if (!declared || !text) {
       return NO_TEXT;
    }
+   // A definition its text names but does not hold: it has no address.
+   if (text.unresolved?.length) {
+      return {
+         untextable: `its text reads ${text.unresolved.join(", ")}, which no file it imports was found to export`,
+      };
+   }
    // What its build reads was not recorded: no address with an empty
    // upstream fold.
    if (!reads) return { untextable: "what its build reads was not read" };

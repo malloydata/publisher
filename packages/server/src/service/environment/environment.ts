@@ -6829,6 +6829,9 @@ export class Environment {
                  packageName,
                  held.row.versionId,
               );
+      const replaced = isUnversioned
+         ? this.packages.get(packageKeyOf(packageName))
+         : this.versionService?.cache.peek(packageName, held.row.versionId);
       const loaded = await Package.ofVersion({
          environmentName: this.environmentName,
          packageName,
@@ -6853,7 +6856,10 @@ export class Environment {
               ),
          ofInputs: isUnversioned ? [] : unnamedInPublished(held.missing),
          unreadContract: held.unreadContract,
-         extracts: this.extractEnvironment(),
+         extracts: {
+            ...this.extractEnvironment(),
+            differed: replaced?.extractsThatDiffer(),
+         },
          origins: isUnversioned
             ? undefined
             : {

@@ -79,6 +79,7 @@ import {
 } from "../materialization/domain/freshness";
 import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../core/malloy_text";
+import { overlayKey } from "../core/overlay_key";
 import type { QueryMetadata } from "../connections/query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import {
@@ -147,6 +148,21 @@ export interface ExtractDeclaration {
     * address.
     */
    shapeUndecided?: { code: string; message: string };
+   /**
+    * Its query before a chain is put in: the text that reads each extract it
+    * copies by name from that one's own query, as a live query does
+    * (extract_live_check.ts). Absent when it copies none by name.
+    */
+   unchained?: { compileText: string; compileQuery?: string };
+   /** The extracts whose copies it reads, each `<connection>.<target>`, lower case. */
+   copies?: readonly string[];
+   /** The names of what its text reads that also stand for another definition, with the files that declare or import each. */
+   namedTwice?: readonly { name: string; modelPaths: readonly string[] }[];
+   /**
+    * Why it alone is refused, never built and never read, while the package
+    * loads: its text does not match what a live query reads.
+    */
+   refusedAlone?: { code: string; message: string };
    /**
     * What a hand-written extract's describe at load found of its origin:
     * the first finding, once its binder described it, which the outcome
@@ -462,15 +478,23 @@ export function declaresExtract(text: string): boolean {
    return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
 }
 
-/** What `text` imports, as it writes them: read from its plain quoted strings, never parsed. */
-export const importedIn = (text: string): string[] =>
-   [...text.matchAll(IMPORT_STRING)].flatMap(([, quoted]) => {
+/**
+ * What `text` imports, as it writes them: read from its plain quoted strings,
+ * never parsed. Undefined where only a parse can say, as for a `"""` path.
+ */
+export function importedIn(text: string): string[] | undefined {
+   const plain = [...text.matchAll(IMPORT_STRING)];
+   if ((text.match(IMPORT_KEYWORD) ?? []).length > plain.length) {
+      return undefined;
+   }
+   return plain.flatMap(([, quoted]) => {
       try {
          return [stringValue(quoted)];
       } catch {
          return [];
       }
    });
+}
 
 /** {@link declaresExtract}, or perhaps the retired `storage=`, which a scan refuses. */
 export const mayDeclareExtract = (text: string): boolean =>
@@ -584,6 +608,20 @@ function stringValue(text: string): string {
    return text;
 }
 
+/** An import's path as written: a short string, or a `"""` one. */
+function importPathOf(text: string): string {
+   return text.startsWith('"""') ? text.slice(3, -3) : stringValue(text);
+}
+
+/** What an extract's text resolves an import to: a file's URL only when neither holds a character a URL escapes. */
+function plainImportUrl(text: string, from: string): string | undefined {
+   try {
+      return decodeURI(new URL(stringValue(text), from).toString());
+   } catch {
+      return undefined;
+   }
+}
+
 /** Tokens that are notes, not definition. */
 const NOTE_TOKENS = new Set([
    "ANNOTATION",
@@ -614,6 +652,35 @@ function canonicalText(file: ParsedFile, node: ParseNode): string {
    return codeTokens(file, node)
       .map((t) => t.text ?? "")
       .join(" ");
+}
+
+/**
+ * `text`, canonical, with each raw SQL string spaced as its author wrote it:
+ * canonical text puts one space after the string's opening and one after each
+ * query embedded in it, which are then the SQL's.
+ */
+export function sqlAsWritten(text: string): string {
+   if (!text.includes('"""')) return text;
+   const file = parseFile("internal://canonical.malloy", "", text);
+   if (!file) return text;
+   let out = "";
+   let from = 0;
+   /** Each open brace: whether it embeds a query in SQL. */
+   const embeds: boolean[] = [];
+   for (const token of file.tokens) {
+      const symbol = file.symbol(token);
+      if (symbol === "OCURLY" || symbol === "OPEN_CODE") {
+         embeds.push(symbol === "OPEN_CODE");
+      }
+      const sqlFollows =
+         symbol === "SQL_BEGIN" || (symbol === "CCURLY" && embeds.pop());
+      if (!sqlFollows) continue;
+      const end = file.at(token.stop + 1);
+      if (text[end] !== " ") continue;
+      out += text.slice(from, end);
+      from = end + 1;
+   }
+   return out + text.slice(from);
 }
 
 /** A terminal node's text. */
@@ -735,8 +802,14 @@ interface FileStatements {
    modelGates: string[];
    /** The texts of its model-level (`##`) notes on an access-gate route. */
    modelGateTexts: string[];
-   /** Each import: its resolved URL, and its selected names (local -> remote), if selective. */
-   imports: { url: string; select?: Map<string, string> }[];
+   /**
+    * Each import: its resolved URL, and its selected names (local -> remote),
+    * if selective. `unread`: a path an extract's text does not follow, one
+    * with a character a URL escapes, or a `"""` one.
+    */
+   imports: { url: string; select?: Map<string, string>; unread?: true }[];
+   /** The names its `export { … }` statements list; undefined when it has none, and exports its own definitions. */
+   exports?: Set<string>;
 }
 
 /** The leftmost name of a source or query expression, and how it goes on. */
@@ -838,6 +911,7 @@ function viewRefinementsOf(
 function statementsOf(file: ParsedFile): FileStatements {
    const definitions: Definition[] = [];
    const imports: FileStatements["imports"] = [];
+   let exports: Set<string> | undefined;
    const flags: string[] = [];
    const modelNotes: { text: string; line: number }[] = [];
    for (const statement of callList(file.root, "malloyStatement")) {
@@ -874,8 +948,8 @@ function statementsOf(file: ParsedFile): FileStatements {
          const urlText = textOf(file, call(importStatement, "importURL"));
          let resolved: string | undefined;
          try {
-            resolved = decodeURI(
-               new URL(stringValue(urlText), file.url).toString(),
+            resolved = overlayKey(
+               decodeURI(new URL(importPathOf(urlText), file.url).toString()),
             );
          } catch {
             resolved = undefined;
@@ -891,7 +965,21 @@ function statementsOf(file: ParsedFile): FileStatements {
                   select.set(local, ids[1] ? idName(file, ids[1]) : local);
                }
             }
-            imports.push({ url: resolved, ...(select ? { select } : {}) });
+            imports.push({
+               url: resolved,
+               ...(select ? { select } : {}),
+               ...(plainImportUrl(urlText, file.url) === resolved
+                  ? {}
+                  : { unread: true }),
+            });
+         }
+         continue;
+      }
+      const exportStatement = call<ParseNode>(statement, "exportStatement");
+      if (exportStatement) {
+         exports ??= new Set();
+         for (const item of callList(exportStatement, "exportItem")) {
+            exports.add(idName(file, call(item, "id")));
          }
          continue;
       }
@@ -954,6 +1042,7 @@ function statementsOf(file: ParsedFile): FileStatements {
       file,
       definitions,
       imports,
+      ...(exports ? { exports } : {}),
       flags,
       modelGates: gateRoutesOf(file, [], modelNotes),
       modelGateTexts: modelNotes
@@ -1169,9 +1258,49 @@ function statementsOfText(
    }
 }
 
-/** An `import "…"` statement's quoted path (also matched in a comment or a string, which costs a read). */
+/**
+ * An `import "…"` statement's quoted path, in its plain forms (also matched
+ * in a comment or a string, which costs a read): one with a comment, a quoted
+ * name or a `"""` path is not matched.
+ */
 const IMPORT_STRING =
-   /\bimport\s+(?:\{[^}]*\}\s*from\s+)?("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/gi;
+   /\bimport\s*(?:\{[^}`#/-]*\}\s*from\s*)?("(?:[^"\\\n]|\\.)+"|'(?:[^'\\\n]|\\.)+')/gi;
+
+/** An `import` with a path, a list or a comment after it. */
+const IMPORT_KEYWORD = /\bimport(?=\s*(?:["'{]|--|\/\/|\/\*))/gi;
+
+/**
+ * The files `text` (the file at `url`) imports, by path: its plain quoted
+ * `import` strings, read without a parse, and what a parse finds when the
+ * text holds an `import` that is not one. An import outside the package at
+ * `root`, its compile refuses.
+ */
+function importedPathsOf(root: string, url: string, text: string): string[] {
+   const plain = [...text.matchAll(IMPORT_STRING)];
+   const all = text.match(IMPORT_KEYWORD) ?? [];
+   const urls = plain.flatMap(([, quoted]) => {
+      try {
+         return [new URL(stringValue(quoted), url).toString()];
+      } catch {
+         return [];
+      }
+   });
+   if (all.length > plain.length) {
+      for (const imported of statementsOfText(url, "", text)?.imports ?? []) {
+         urls.push(imported.url);
+      }
+   }
+   const paths = new Set<string>();
+   for (const imported of urls) {
+      try {
+         const abs = path.resolve(diskFile(root, imported));
+         if (abs.startsWith(root + path.sep)) paths.add(abs);
+      } catch {
+         // Not a package file: its compile reports it.
+      }
+   }
+   return [...paths];
+}
 
 /** A notebook's code cells, each as text; a notebook that does not parse, whole. */
 function notebookCells(text: string, file: string): string[] {
@@ -1259,23 +1388,6 @@ export async function scanExtracts(
       }
       return parsed.get(abs) ?? undefined;
    };
-   /**
-    * The package files `text` (at `url`) imports, read from its plain
-    * quoted `import` strings, never parsed: a plan of what its compile
-    * reads, which the package's reader checks whatever this misses
-    * (`boundExtractFiles`). One outside the package, its compile refuses.
-    */
-   const importsIn = (url: string, text: string): string[] =>
-      [...text.matchAll(IMPORT_STRING)].flatMap(([, quoted]) => {
-         try {
-            const importPath = path.resolve(
-               diskFile(root, new URL(stringValue(quoted), url)),
-            );
-            return importPath.startsWith(root + path.sep) ? [importPath] : [];
-         } catch {
-            return [];
-         }
-      });
    // Every file a compile can read: each model, and each file a model or a
    // notebook's code cell imports (whatever its name, a dot directory's
    // too), and theirs.
@@ -1285,10 +1397,8 @@ export async function scanExtracts(
       reached.add(abs);
       const text = await read(abs);
       if (text === undefined) return;
-      for (const imported of importsIn(
-         compileURL(path.relative(root, abs)).href,
-         text,
-      )) {
+      const url = compileURL(path.relative(root, abs)).href;
+      for (const imported of importedPathsOf(root, url, text)) {
          await reach(imported);
       }
    };
@@ -1311,7 +1421,9 @@ export async function scanExtracts(
          });
       }
       for (const cell of cells) {
-         for (const imported of importsIn(url, cell)) await reach(imported);
+         for (const imported of importedPathsOf(root, url, cell)) {
+            await reach(imported);
+         }
       }
    }
    // Most packages declare none, and pay one read per file. One that does
@@ -1695,35 +1807,60 @@ function filesRefused(files: readonly FileStatements[]): FileStatements[] {
 /** The definitions a file names, by the name it reads each by. */
 type Scope = Map<string, { file: FileStatements; def: Definition }>;
 
-/** The definitions visible by name in `file`: its own, then its imports'. */
-function scopeOf(file: FileStatements, byUrl: StatementsByUrl): Scope {
-   const scope: Scope = new Map();
-   // An import brings in the imported file's own definitions: Malloy does
-   // not re-export what that file imports.
-   const own = (f: FileStatements) =>
+/**
+ * The definitions visible by name in each file, as Malloy resolves them: its
+ * own, and what each file it imports exports. A file with an `export { … }`
+ * exports the names it lists, those it imports itself included, each found
+ * in the file that declares it; one with none exports its own definitions.
+ * Each file's scope is read once, and shared: never change one.
+ *
+ * `directly`: what an extract's text follows, each imported file's own
+ * definitions, none it re-exports and none of an `unread` import.
+ */
+function scopesOf(
+   byUrl: StatementsByUrl,
+   directly = false,
+): (file: FileStatements) => Scope {
+   const held = new Map<FileStatements, Scope>();
+   // A view is its source's, never a top-level name.
+   const ownOf = (file: FileStatements): Scope =>
       new Map(
-         f.definitions
+         file.definitions
             .filter((def) => def.kind !== "view")
-            .map((def) => [def.name, { file: f, def }] as const),
+            .map((def) => [def.name, { file, def }] as const),
       );
-   for (const imported of file.imports) {
-      const from = byUrl.get(imported.url);
-      if (!from) continue;
-      const theirs = own(from);
-      if (imported.select) {
-         for (const [local, remote] of imported.select) {
+   const exportsOf = (file: FileStatements): Scope => {
+      const own = ownOf(file);
+      if (directly || !file.exports) return own;
+      const visible = scopeOf(file);
+      const out: Scope = new Map();
+      for (const name of file.exports) {
+         // Its own first: files that import each other are read in turn, and
+         // the one being read holds only its imports so far.
+         const found = own.get(name) ?? visible.get(name);
+         if (found) out.set(name, found);
+      }
+      return out;
+   };
+   const scopeOf = (file: FileStatements): Scope => {
+      const read = held.get(file);
+      if (read) return read;
+      const scope: Scope = new Map();
+      held.set(file, scope);
+      for (const imported of file.imports) {
+         const from = byUrl.get(imported.url);
+         if (!from || (directly && imported.unread)) continue;
+         const theirs = exportsOf(from);
+         for (const [local, remote] of imported.select ??
+            [...theirs.keys()].map((name) => [name, name] as const)) {
             const found = theirs.get(remote);
             if (found) scope.set(local, found);
          }
-      } else {
-         for (const [name, found] of theirs) scope.set(name, found);
       }
-   }
-   // A view is its source's, never a top-level name.
-   for (const def of file.definitions) {
-      if (def.kind !== "view") scope.set(def.name, { file, def });
-   }
-   return scope;
+      for (const [name, found] of ownOf(file)) scope.set(name, found);
+      return scope;
+   };
+   return scopeOf;
 }
 
 /** One `<connection>.table('<path>')`, `.sql(…)` or `.virtual(…)` a definition names. */
@@ -1984,12 +2121,12 @@ export function extractTargetTableOf(
 }
 
 /** `source` as a caller-dependent read names it: gated by a `kind` gate. */
-function gatedWhat(source: string, kind: string): string {
+export function gatedWhat(source: string, kind: string): string {
    return `${source}, which is protected by an #(${kind}) gate (its own, a joined source's, or inherited from a source it derives from)`;
 }
 
 /** `extract-caller-dependent`'s message for `q`, which reads `what`. */
-function callerDependentMessage(q: string, what: string): string {
+export function callerDependentMessage(q: string, what: string): string {
    return `${q} reads ${what}, so its rows depend on the caller: put the gate or the given on ${q}'s source, in its extension, or on a source built on ${q}, outside the copied query part`;
 }
 
@@ -2306,7 +2443,7 @@ function derivesFrom(
    def: Definition,
    file: FileStatements,
    target: Definition | undefined,
-   byUrl: ReadonlyMap<string, FileStatements>,
+   scopeOf: (file: FileStatements) => Scope,
 ): boolean {
    if (!target) return false;
    let at: { file: FileStatements; def: Definition } | undefined = {
@@ -2315,11 +2452,11 @@ function derivesFrom(
    };
    for (let depth = 0; at && depth < 64; depth++) {
       if (at.def.kind === "view") {
-         at = scopeOf(at.file, byUrl).get(at.def.parent!);
+         at = scopeOf(at.file).get(at.def.parent!);
          continue;
       }
       if (!at.def.head) return false;
-      at = scopeOf(at.file, byUrl).get(at.def.head);
+      at = scopeOf(at.file).get(at.def.head);
       if (at?.def === target) return true;
    }
    return false;
@@ -2510,11 +2647,18 @@ function newAncestry(
  */
 interface AncestryFiles {
    scope(file: FileStatements): Scope;
+   /** {@link namesReadBy}, or `names` alone for an extract. */
+   namesRead(names: Iterable<string>, from: FileStatements): Iterable<string>;
    references(file: ParsedFile, def: Definition): References;
+   /** {@link sourceRefNamesOf}, a view's own source included. */
+   sourceNames(file: ParsedFile, def: Definition): ReadonlySet<string>;
    text(file: ParsedFile, def: Definition): string;
 }
 
-function ancestryFilesOf(byUrl: StatementsByUrl): AncestryFiles {
+function ancestryFilesOf(
+   byUrl: StatementsByUrl,
+   forExtracts = false,
+): AncestryFiles {
    const once = <K, A extends unknown[], V>(
       keyOf: (...args: A) => K,
       read: (...args: A) => V,
@@ -2527,14 +2671,48 @@ function ancestryFilesOf(byUrl: StatementsByUrl): AncestryFiles {
       };
    };
    const defOf = (_file: ParsedFile, def: Definition) => def;
+   const scope = scopesOf(byUrl, forExtracts);
    return {
-      scope: once(
-         (file: FileStatements) => file,
-         (file) => scopeOf(file, byUrl),
-      ),
+      scope,
+      namesRead: (names, from) =>
+         forExtracts ? names : namesReadBy(names, from, scope),
       references: once(defOf, (file, def) => referencesOf(file, def.node)),
+      sourceNames: once(defOf, (file, def) => {
+         const names = sourceRefNamesOf(file, def);
+         return def.parent ? names.add(def.parent) : names;
+      }),
       text: once(defOf, (file, def) => canonicalText(file, def.node)),
    };
+}
+
+/**
+ * `names`, and each source a query among them reads by a name `from` binds
+ * to another definition: Malloy keeps a `query:`'s source as a name, and
+ * finds it in the file that reads the query. So `from`'s own is read.
+ */
+function* namesReadBy(
+   names: Iterable<string>,
+   from: FileStatements,
+   scopeOf: (file: FileStatements) => Scope,
+): Iterable<string> {
+   const visible = scopeOf(from);
+   for (const name of names) {
+      yield name;
+      const seen = new Set<Definition>();
+      let read = visible.get(name);
+      while (read?.def.kind === "query" && !seen.has(read.def)) {
+         seen.add(read.def);
+         const { head } = read.def;
+         if (head === undefined) break;
+         const next = scopeOf(read.file).get(head);
+         // A query over a query holds that one's source.
+         if (next?.def.kind !== "query") {
+            const own = visible.get(head);
+            if (own && own.def !== next?.def) yield head;
+         }
+         read = next;
+      }
+   }
 }
 
 /**
@@ -2551,7 +2729,7 @@ function walkAncestry(
    self: Definition,
 ): void {
    const visible = files.scope(from);
-   for (const name of names) {
+   for (const name of files.namesRead(names, from)) {
       const found = visible.get(name);
       if (!found || found.def === self) continue;
       const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
@@ -2599,7 +2777,8 @@ function declarationsOf(
    packageWindow: string | undefined,
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
-   const ancestryFiles = ancestryFilesOf(byUrl);
+   const ancestryFiles = ancestryFilesOf(byUrl, true);
+   const scopeOf = ancestryFiles.scope;
    const findings: ExtractFinding[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
@@ -2653,7 +2832,7 @@ function declarationsOf(
       seen: Set<string>,
       target: string,
    ): string | undefined => {
-      const visible = scopeOf(from, byUrl);
+      const visible = scopeOf(from);
       for (const name of names) {
          const found = visible.get(name);
          if (!found) continue;
@@ -2987,6 +3166,8 @@ function declarationsOf(
    // .table(): its compile reads the upstream's copy, never the upstream's
    // query from its origin. Each such ancestor's text is re-rooted on its
    // copy (its extension kept), which the binding then names by address.
+   /** The extracts whose copies each declaration reads by name. */
+   const copiedBy = new Map<ExtractDeclaration, ExtractDeclaration[]>();
    /** A view target's source definition, in the view target's own file. */
    const viewSourceOf = (u: ExtractDeclaration): Definition | undefined =>
       files
@@ -3001,6 +3182,8 @@ function declarationsOf(
       let unplaced: ExtractDeclaration | undefined;
       /** The connections of the copies it reads, as a .table() chain names them. */
       const copiedFrom = new Set<string>();
+      const copied: ExtractDeclaration[] = [];
+      copiedBy.set(d, copied);
       for (const [id, entry] of compiled.entryOf) {
          const upstream = targetOfDef.get(id);
          if (!upstream || upstream === d) continue;
@@ -3012,6 +3195,7 @@ function declarationsOf(
          }
          lines[entry.index] = `${entry.def.kind}: ${text}`;
          copiedFrom.add(upstream.connection);
+         copied.push(upstream);
          chained = true;
       }
       if (unplaced) {
@@ -3036,7 +3220,7 @@ function declarationsOf(
          let used = false;
          const rewrite = (text: string, statements: FileStatements) => {
             let out = text;
-            for (const [name, found] of scopeOf(statements, byUrl)) {
+            for (const [name, found] of scopeOf(statements)) {
                if (found.def !== sourceDef) continue;
                const call = viewCallPattern(name, u.viewName!);
                if (!new RegExp(call.source).test(out)) continue;
@@ -3059,6 +3243,7 @@ function declarationsOf(
             `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
          );
          copiedFrom.add(u.connection);
+         copied.push(u);
          chained = true;
       }
       if (!chained) continue;
@@ -3099,6 +3284,10 @@ function declarationsOf(
             grew = true;
          }
       }
+      d.unchained = {
+         compileText: d.compileText,
+         compileQuery: d.compileQuery,
+      };
       d.compileText = [
          ...compiled.flags,
          ...generated,
@@ -3149,7 +3338,7 @@ function declarationsOf(
          const target = tableTarget(r);
          if (target) return { reader: def.name, target };
       }
-      const visible = scopeOf(file, byUrl);
+      const visible = scopeOf(file);
       // Only names in a source's place: a dimension or a join's alias that
       // happens to share a target's name is no read of it.
       for (const name of sourceRefNamesOf(file.file, def)) {
@@ -3218,6 +3407,47 @@ function declarationsOf(
       }
       return undefined;
    };
+   // What each name stands for in some file, a selective import's rename
+   // included, with the files that say so; and each definition's names.
+   const meant = new Map<string, Map<unknown, Set<string>>>();
+   const namesOf = new Map<unknown, Set<string>>();
+   const means = (name: string, what: unknown, modelPath: string) => {
+      const by = meant.get(name) ?? new Map<unknown, Set<string>>();
+      meant.set(name, by.set(what, (by.get(what) ?? new Set()).add(modelPath)));
+      namesOf.set(what, (namesOf.get(what) ?? new Set()).add(name));
+   };
+   for (const statements of files) {
+      const { modelPath } = statements.file;
+      for (const def of statements.definitions) {
+         if (def.kind !== "view") means(def.name, def, modelPath);
+      }
+      for (const { select } of statements.imports) {
+         for (const [local, remote] of select ?? []) {
+            if (local === remote) continue;
+            const found = scopeOf(statements).get(local);
+            means(local, found?.def ?? select, modelPath);
+         }
+      }
+   }
+   for (const d of declarations) {
+      const copies = [...upstreamsOf(d), ...(copiedBy.get(d) ?? [])];
+      if (copies.length > 0) {
+         d.copies = copies.map((u) =>
+            `${u.connection}.${u.target}`.toLowerCase(),
+         );
+      }
+      const names = new Set(
+         [...compiledOf.get(d)!.entryOf.values()].flatMap((e) => [
+            ...(namesOf.get(e.def) ?? []),
+         ]),
+      );
+      const twice = [...names].flatMap((name) => {
+         const by = [...meant.get(name)!.values()];
+         const modelPaths = [...new Set(by.flatMap((at) => [...at]))].sort();
+         return by.length > 1 ? [{ name, modelPaths }] : [];
+      });
+      if (twice.length > 0) d.namedTwice = twice;
+   }
    for (const d of declarations) {
       if (d.callerDependent) continue;
       const chained = chainedWhat(d, new Set([d]));
@@ -3243,7 +3473,7 @@ function declarationsOf(
       );
       const view = d.viewName!;
       for (const file of files) {
-         const scope = scopeOf(file, byUrl);
+         const scope = scopeOf(file);
          // The generated query is visible where the view's file is imported whole.
          const sees =
             file === home ||
@@ -3283,7 +3513,7 @@ function declarationsOf(
                (def.kind === "view" &&
                   def.parent === d.sourceName &&
                   file === home) ||
-               derivesFrom(def, file, sourceDef, byUrl) ||
+               derivesFrom(def, file, sourceDef, scopeOf) ||
                tokens.some((t) => scope.get(nameOf(t))?.def === sourceDef);
             if (!reaches) continue;
             for (let i = 0; i < tokens.length; i++) {
@@ -3345,7 +3575,7 @@ function declarationsOf(
    const modelRefinements: ExtractModelRefinement[] = [];
    const queryTargets = declarations.filter((d) => d.targetKind === "query");
    for (const file of files) {
-      const scope = scopeOf(file, byUrl);
+      const scope = scopeOf(file);
       for (const def of file.definitions) {
          if (def.kind !== "query" || !def.head) continue;
          const own = headRefinementsOf(call<ParseNode>(def.node, "sqExpr"));
@@ -3381,7 +3611,7 @@ function declarationsOf(
             if (!next || found.def.headOp === "arrow") break;
             add(found.file.file, next);
             name = found.def.head;
-            at = scopeOf(found.file, byUrl);
+            at = scopeOf(found.file);
          }
          if (unlinked) {
             findings.push({
@@ -3406,7 +3636,7 @@ function declarationsOf(
    // is s -> v + { … }`), which the re-root answers from its copy: compiled
    // against it the same way.
    for (const file of files) {
-      const scope = scopeOf(file, byUrl);
+      const scope = scopeOf(file);
       for (const def of file.definitions) {
          if (def.kind !== "query") continue;
          const call_ = viewRefinementsOf(
@@ -3738,16 +3968,48 @@ interface StoredDeclarationText {
    givens: readonly string[];
    /** The compiler flags of its file and its ancestors' files, sorted. */
    flags: readonly string[];
+   /** {@link linksOf}: which definition each name read stands for, when the texts alone do not say. */
+   links?: readonly unknown[];
+   /**
+    * Each name it or an ancestor reads as a source that no definition its
+    * file sees has, and each given (`$name`) with no declaration, sorted:
+    * with any, the text does not hold all the definition reads.
+    */
+   unresolved: readonly string[];
 }
 
-/** Each `given:` a file declares, by name: its canonical text. */
-function givenTextsOf(file: ParsedFile): Map<string, string> {
-   const out = new Map<string, string>();
+/** One `given:` declaration, and the file whose names its default reads. */
+interface GivenDeclaration {
+   name: string;
+   /** Its canonical text. */
+   text: string;
+   /** The givens its default reads. */
+   reads: readonly string[];
+   file: FileStatements;
+}
+
+type GivensOf = (file: FileStatements) => ReadonlyMap<string, GivenDeclaration>;
+
+/** Each `given:` a file declares, by name. */
+function givenDeclarationsOf(
+   statements: FileStatements,
+): Map<string, GivenDeclaration> {
+   const { file } = statements;
+   const out = new Map<string, GivenDeclaration>();
    for (const statement of callList(file.root, "malloyStatement")) {
       const define = call<ParseNode>(statement, "defineGivenStatement");
       for (const def of callList(call(define, "givenDefList"), "givenDef")) {
-         const name = idName(file, call(def, "givenNameDef"));
-         if (name) out.set(name.replace(/^\$/, ""), canonicalText(file, def));
+         const name = idName(file, call(def, "givenNameDef")).replace(
+            /^\$/,
+            "",
+         );
+         if (!name) continue;
+         out.set(name, {
+            name,
+            text: canonicalText(file, def),
+            reads: [...referencesOf(file, def).givens],
+            file: statements,
+         });
       }
    }
    return out;
@@ -3792,17 +4054,8 @@ export async function storedDeclarationTexts(
          modelPath: path.relative(root, abs).replace(/\\/g, "/"),
          text,
       });
-      for (const [, quoted] of text.matchAll(IMPORT_STRING)) {
-         let imported: string;
-         try {
-            imported = path.resolve(
-               diskFile(root, new URL(stringValue(quoted), url)),
-            );
-         } catch {
-            // Not a package file: its compile reports it.
-            continue;
-         }
-         if (imported.startsWith(root + path.sep)) await reach(imported);
+      for (const imported of importedPathsOf(root, url, text)) {
+         await reach(imported);
       }
    };
    const models = tree
@@ -3840,10 +4093,10 @@ function textsOfFiles(
 ): StoredDeclarationTexts {
    const urlOf = new Map([...paths].map(([url, f]) => [f.modelPath, url]));
    const ancestryFiles = ancestryFilesOf(byUrl);
-   const givensByUrl = new Map<string, Map<string, string>>();
-   const givensOf = (file: FileStatements): Map<string, string> => {
+   const givensByUrl = new Map<string, Map<string, GivenDeclaration>>();
+   const givensOf: GivensOf = (file) => {
       const { url } = file.file;
-      const held = givensByUrl.get(url) ?? givenTextsOf(file.file);
+      const held = givensByUrl.get(url) ?? givenDeclarationsOf(file);
       givensByUrl.set(url, held);
       return held;
    };
@@ -3883,7 +4136,7 @@ function textsOfFiles(
                      found.def,
                      found.name,
                      ancestryFiles,
-                     (name, from) => givenTextOf(name, from, byUrl, givensOf),
+                     (name, from) => givenOf(name, from, byUrl, givensOf),
                   ),
             );
          }
@@ -3899,19 +4152,55 @@ function textsOfFiles(
 }
 
 /**
- * A given `name` as `from`, the file that reads it, sees it: its own
- * file's, else the nearest declaration in its import closure, breadth
- * first, as the text closure reaches an ancestor's file through any depth
- * of imports. A selective import brings in only the names it selects,
- * each under its local name: `import { J is K }` reads `J` as that file's
- * `K`, and an import that does not select `K` hides that file's `K`.
+ * A given `name` as `file` resolves it: its own, else one a file it imports
+ * exports (its own, or with an `export { … }` any it lists).
  */
-function givenTextOf(
+function visibleGivenOf(
+   name: string,
+   file: FileStatements,
+   byUrl: StatementsByUrl,
+   givensOf: GivensOf,
+   seen: ReadonlySet<FileStatements> = new Set(),
+): GivenDeclaration | undefined {
+   const own = givensOf(file).get(name);
+   if (own !== undefined) return own;
+   for (const imported of file.imports) {
+      const from = byUrl.get(imported.url);
+      const remote = imported.select ? imported.select.get(name) : name;
+      if (!from || remote === undefined || seen.has(from)) continue;
+      const found = !from.exports
+         ? givensOf(from).get(remote)
+         : from.exports.has(remote)
+           ? visibleGivenOf(
+                remote,
+                from,
+                byUrl,
+                givensOf,
+                new Set([...seen, file]),
+             )
+           : undefined;
+      if (found !== undefined) return found;
+   }
+   return undefined;
+}
+
+/**
+ * A given `name` as `from`, the file that reads it, sees it
+ * ({@link visibleGivenOf}): its own file's or an import's, else, for a file
+ * that does not compile as it is, the nearest declaration in its import
+ * closure, breadth first, as the text closure reaches an ancestor's file
+ * through any depth of imports. A selective import brings in only the names
+ * it selects, each under its local name: `import { J is K }` reads `J` as
+ * that file's `K`, and an import that does not select `K` hides it.
+ */
+function givenOf(
    name: string,
    from: FileStatements,
    byUrl: StatementsByUrl,
-   givensOf: (file: FileStatements) => ReadonlyMap<string, string>,
-): string | undefined {
+   givensOf: GivensOf,
+): GivenDeclaration | undefined {
+   const visible = visibleGivenOf(name, from, byUrl, givensOf);
+   if (visible !== undefined) return visible;
    const seen = new Set<string>([JSON.stringify([from.file.url, name])]);
    let level = [{ file: from, name }];
    while (level.length > 0) {
@@ -3936,13 +4225,98 @@ function givenTextOf(
    return undefined;
 }
 
+/**
+ * Which definition each name a stored definition's text reads stands for:
+ * `[name, text, [[name read, the entry it stands for], …], [[given read,
+ * its declaration], …]]` for the definition itself (entry 0, with no name or
+ * text) and each it reaches, in the order the texts name them, so that no
+ * file's path is in it. Undefined when the texts and renames alone say it:
+ * no two definitions or givens the walk reaches share a name, and no name is
+ * read as two. The address holds it only then (`StoredText.links`).
+ */
+function linksOf(
+   file: FileStatements,
+   def: Definition,
+   files: AncestryFiles,
+   givenAt: (
+      name: string,
+      from: FileStatements,
+   ) => GivenDeclaration | undefined,
+): unknown[] | undefined {
+   const at = new Map<Definition, number>([[def, 0]]);
+   const nodes = [{ file, def }];
+   const standsFor = new Map<string, unknown>();
+   let ambiguous = false;
+   let renamedGiven = false;
+   const givensRead = new Set<string>();
+   const reads = (kind: string, name: string, target: unknown) => {
+      const key = `${kind} ${name}`;
+      if (standsFor.has(key) && standsFor.get(key) !== target) ambiguous = true;
+      standsFor.set(key, target);
+   };
+   // A default reads only givens declared before it, so the chain ends.
+   const givenLink = (
+      name: string,
+      from: FileStatements,
+      depth = 0,
+   ): unknown[] => {
+      const given = givenAt(name, from);
+      reads("given", name, given?.text);
+      if (!given || depth > 64) return [name];
+      reads("given declared", given.name, given.text);
+      givensRead.add(given.text);
+      if (given.name !== name) renamedGiven = true;
+      return [
+         name,
+         given.text,
+         given.reads.map((read) => givenLink(read, given.file, depth + 1)),
+      ];
+   };
+   const links: unknown[] = [];
+   // The list grows as it is walked.
+   for (const node of nodes) {
+      const refs = files.references(node.file.file, node.def);
+      const scope = files.scope(node.file);
+      const names = new Set(refs.names);
+      if (node.def.parent) names.add(node.def.parent);
+      const read: [string, number][] = [];
+      for (const name of new Set(namesReadBy(names, node.file, files.scope))) {
+         const found = scope.get(name);
+         // Its own name, which its text begins with.
+         if (!found || found.def === node.def) continue;
+         let index = at.get(found.def);
+         if (index === undefined) {
+            index = nodes.push(found) - 1;
+            at.set(found.def, index);
+            reads("declared", found.def.name, found.def);
+         }
+         reads("name", name, found.def);
+         read.push([name, index]);
+      }
+      links.push([
+         ...(node.def === def
+            ? ["", ""]
+            : [node.def.name, files.text(node.file.file, node.def)]),
+         read,
+         [...refs.givens].map((name) => givenLink(name, node.file)),
+      ]);
+   }
+   // Of one given, a rename leaves no doubt.
+   return ambiguous || (renamedGiven && givensRead.size > 1)
+      ? links
+      : undefined;
+}
+
 /** `def`'s text, as a stored table's address hashes it. */
 function storedTextOf(
    file: FileStatements,
    def: Definition,
    name: string,
    files: AncestryFiles,
-   givenText: (name: string, from: FileStatements) => string | undefined,
+   givenAt: (
+      name: string,
+      from: FileStatements,
+   ) => GivenDeclaration | undefined,
 ): StoredDeclarationText {
    const own = files.references(file.file, def);
    const walk = newAncestry(
@@ -3960,6 +4334,28 @@ function storedTextOf(
    }
    walkAncestry(walk, own.names, file, files, def);
    const definitionAt = new Set([...walk.entryOf.values()].map((e) => e.index));
+   const unresolved = new Set<string>();
+   for (const read of [{ statements: file, def }, ...walk.entryOf.values()]) {
+      const visible = files.scope(read.statements);
+      for (const source of files.sourceNames(read.statements.file, read.def)) {
+         if (!visible.has(source)) unresolved.add(source);
+      }
+   }
+   const givens = new Set<string>();
+   // The list grows as it is walked: a default can read another given.
+   const givenReads = [...walk.givenReads];
+   const read = new Set<GivenDeclaration>();
+   for (const { name: given, from } of givenReads) {
+      const declared = givenAt(given, from);
+      givens.add(declared?.text ?? `$${given}`);
+      if (!declared) unresolved.add(`$${given}`);
+      if (!declared || read.has(declared)) continue;
+      read.add(declared);
+      for (const name of declared.reads) {
+         givenReads.push({ name, from: declared.file });
+      }
+   }
+   const links = linksOf(file, def, files, givenAt);
    return {
       modelPath: file.file.modelPath,
       name,
@@ -3976,13 +4372,9 @@ function storedTextOf(
       aliases: walk.ordered
          .filter((_, i) => !definitionAt.has(i))
          .sort(compareCodepoints),
-      givens: [
-         ...new Set(
-            walk.givenReads.map(
-               ({ name: g, from }) => givenText(g, from) ?? `$${g}`,
-            ),
-         ),
-      ].sort(compareCodepoints),
+      givens: [...givens].sort(compareCodepoints),
       flags: [...walk.flags].sort(compareCodepoints),
+      ...(links ? { links } : {}),
+      unresolved: [...unresolved].sort(compareCodepoints),
    };
 }

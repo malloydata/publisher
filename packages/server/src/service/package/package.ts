@@ -60,6 +60,7 @@ import {
    type PackageLoadInputs,
    type InferredContractWire,
    type InputContract,
+   type InputName,
    type InputRowWire,
    isWildcardTable,
    keepsUntyped,
@@ -72,6 +73,7 @@ import {
    throwIfLoadAborted,
 } from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
+import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import {
    inheritDigestConnections,
    recordDigestConnections,
@@ -185,6 +187,7 @@ import {
 } from "./load/package_load_pool";
 import type { LoadPackageRequest, WorkflowsRead } from "./load/protocol";
 import { operatorLlmConfigured } from "../../config";
+import { findingWording } from "../../finding_wording";
 import {
    queryBoundaryActive,
    readPackageManifest,
@@ -254,7 +257,9 @@ import {
 import { logger } from "../../logger";
 import { errorCodeOf } from "../../error_code";
 import {
-   EXTRACT_UPSTREAM_REFUSED,
+   decidedAgainst,
+   withheldFrom,
+   withholdsCopy,
    withUntypedReads,
 } from "../extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "../extracts/extract_status_cache";
@@ -585,6 +590,9 @@ type ApiPackageServingState = components["schemas"]["PackageServingState"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
 type ApiEntityTable = components["schemas"]["EntityTable"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** The code of an extract that reads a table its version's contract does not hold. */
+const EXTRACT_UNCHECKED = "load-extract-unchecked";
 
 /** A GitHub `/tree/<ref>` location served from another ref (#2225). */
 export const LOCATION_REF_NOT_FOUND = "location-ref-not-found";
@@ -3730,6 +3738,7 @@ export class Package implements LoadGatedPackage {
     * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
+      this.replanUndecided();
       return this.mz.plan.extractPlan;
    }
 
@@ -3773,21 +3782,30 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Why the extract at `address` is refused for a stored upstream the
-    * build plan refused (`extract-upstream-refused`); undefined when it is
-    * not, or while the extract plan is still being made.
+    * Why the plan refuses the extract into `target` whatever generation is
+    * bound (`withheldFrom`): for a stored upstream, or because its text does
+    * not match what a live query reads. The last plan answers while a later
+    * one is made; before the first, the text alone does, and what it cannot
+    * clear is undecided.
     */
    public storedUpstreamRefusal(
-      address: string,
+      target: string,
    ): PlannedExtract["refusal"] | undefined {
-      let plan: readonly PlannedExtract[];
-      try {
-         plan = this.getExtractPlan();
-      } catch {
-         return undefined;
-      }
-      const refusal = plan.find((p) => p.address === address)?.refusal;
-      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
+      this.replanUndecided();
+      const last = this.mz.plan.lastExtractPlan;
+      if (last) return withheldFrom(last, target);
+      const byText = extractBinderOf(this.malloyConfig)?.planByText();
+      if (!byText) return undefined;
+      const refusal = this.mz.plan
+         .joinedExtracts(byText)
+         .find((p) => p.target === target)?.refusal;
+      if (!withholdsCopy(refusal)) return undefined;
+      if (decidedAgainst(refusal)) return refusal;
+      return {
+         code: "extract-origin-unreachable",
+         message: "its package's extracts are not planned yet",
+         undecided: "read",
+      };
    }
 
    /** See {@link MaterializationPackage.buildRefusal}. */
@@ -3869,12 +3887,17 @@ export class Package implements LoadGatedPackage {
       | undefined {
       const name =
          planned.sourceName ?? planned.runTargetSource ?? planned.queryName;
+      const unread = this.extractInputRefusal(name, planned);
+      if (unread) return unread;
       const { permits } = this;
       if (permits) {
-         const { modelPath, sql, inputs } = planned;
-         if (!compiled && sql && !inputs) {
+         const { modelPath, sql } = planned;
+         if (!compiled && sql && !planned.inputs) {
             return new InputCheckPendingError(name);
          }
+         // What the contract lacks has no check: `load-extract-unchecked` says so.
+         const lacking = new Set(this.lackingInputs(planned));
+         const inputs = planned.inputs?.filter((key) => !lacking.has(key));
          return this.withModels([modelPath], ([model]) => {
             const { contents, givens } = (model?.getModelDef() ??
                {}) as Partial<ModelDef>;
@@ -3882,7 +3905,7 @@ export class Package implements LoadGatedPackage {
             // source of the model has the name.
             const isTable =
                extractBinderOf(this.malloyConfig)?.isTargetTable(name) ||
-               inputs?.some((key) => {
+               planned.inputs?.some((key) => {
                   const { connectionName, handle } = inputOfKey(key);
                   return name === `${connectionName}:${handle}`;
                });
@@ -3923,6 +3946,81 @@ export class Package implements LoadGatedPackage {
             modelDef,
          );
       });
+   }
+
+   /** The keys of what `planned`'s own query reads and the version's contract, once it has one, does not hold; undefined: not known. */
+   private lackingInputs({ inputs }: PlannedExtract): string[] | undefined {
+      const contract = this.inputs?.contract;
+      if (!contract) return [];
+      const held = new Set(
+         contract.inputs.map((input) =>
+            inputKey(input.connectionName, input.handle),
+         ),
+      );
+      return inputs?.filter(
+         (key) =>
+            !held.has(key) && !namesExtractAddress(inputOfKey(key).handle),
+      );
+   }
+
+   /**
+    * What `planned`'s own query reads that nothing checks: `unread` when the
+    * version's contract lacks a table for no stated reason, or what the query
+    * reads is not known; else the first input the contract could not store.
+    * An extract it reads is its binder's to check.
+    */
+   private uncheckedRead(
+      planned: PlannedExtract,
+   ): "unread" | InputName | undefined {
+      const lacking = this.lackingInputs(planned);
+      if (!lacking) return "unread";
+      const unstorable = new Map(
+         this.inputs?.contract?.unstorable?.map((input) => [
+            inputKey(input.connectionName, input.handle),
+            input,
+         ]),
+      );
+      return lacking.every((key) => unstorable.has(key))
+         ? unstorable.get(lacking[0])
+         : "unread";
+   }
+
+   /**
+    * The refusal of what the extract `name`'s own query reads, under a
+    * contract that should hold it all and lacks some.
+    */
+   private extractInputRefusal(
+      name: string,
+      planned: PlannedExtract,
+   ): SourceRefusedError | undefined {
+      const contract = this.inputs?.contract;
+      if (!contract || inputCheckMode() !== "enforce") return undefined;
+      if (
+         !contract.holdsExtractInputs ||
+         this.uncheckedRead(planned) !== "unread"
+      ) {
+         return undefined;
+      }
+      return new SourceRefusedError(
+         name,
+         finishFinding(
+            {
+               scope: "extract",
+               cause: "contract",
+               code: EXTRACT_UNCHECKED,
+               severity: "error",
+               ...findingWording(EXTRACT_UNCHECKED),
+               location: { sourceName: name },
+            },
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            new Date(),
+            this.findingPhase,
+         ),
+      );
    }
 
    /** See {@link MaterializationPackage.extractUpstreamRefusal}. */
@@ -4003,30 +4101,9 @@ export class Package implements LoadGatedPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.plan.refreshExtractPlan(async () => {
-         const all = await this.withTypedReads(await binder.planExtracts());
-         const declared = this.queryMetadataDeclarations();
-         return all.map((planned) => {
-            // Its own file's and source's, never another's: a query against
-            // that source carries the same layers.
-            const { modelPath, sourceName = planned.runTargetSource } = planned;
-            const layer = (level: "model" | "source", subject?: string) =>
-               declared.find(
-                  (one) =>
-                     one.level === level &&
-                     one.modelPath === modelPath &&
-                     one.subject === subject,
-               )?.queryMetadata;
-            const modelQueryMetadata = layer("model");
-            const sourceQueryMetadata =
-               sourceName && layer("source", sourceName);
-            return {
-               ...planned,
-               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
-               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
-            };
-         });
-      });
+      await this.mz.plan.refreshExtractPlan(() =>
+         this.planExtractsOver(binder),
+      );
       await this.refreshExtractStatuses();
    }
 
@@ -4058,6 +4135,55 @@ export class Package implements LoadGatedPackage {
       }
       return withUntypedReads(planned, readings);
    }
+
+   /** See `ExtractBinder.extractsThatDiffer`. */
+   public extractsThatDiffer(): ReturnType<
+      ExtractBinder["extractsThatDiffer"]
+   > {
+      return (
+         extractBinderOf(this.malloyConfig)?.extractsThatDiffer() ?? new Map()
+      );
+   }
+
+   private async planExtractsOver(
+      binder: ExtractBinder,
+   ): Promise<PlannedExtract[]> {
+      const all = await this.withTypedReads(await binder.planExtracts());
+      const declared = this.queryMetadataDeclarations();
+      return all.map((planned) => {
+         // Its own file's and source's, never another's: a query against
+         // that source carries the same layers.
+         const { modelPath, sourceName = planned.runTargetSource } = planned;
+         const layer = (level: "model" | "source", subject?: string) =>
+            declared.find(
+               (one) =>
+                  one.level === level &&
+                  one.modelPath === modelPath &&
+                  one.subject === subject,
+            )?.queryMetadata;
+         const modelQueryMetadata = layer("model");
+         const sourceQueryMetadata = sourceName && layer("source", sourceName);
+         return {
+            ...planned,
+            ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+            ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+         };
+      });
+   }
+
+   /** Plan the extracts again in the background, while one is undecided. */
+   private replanUndecided(): void {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder || this.released) return;
+      if (!binder.planUndecided && !this.mz.plan.extractPlanFailed) return;
+      this.mz.plan.replanExtracts(
+         () => this.planExtractsOver(binder),
+         () => this.refreshExtractStatuses(),
+      );
+   }
+
+   /** Set once its connections are released: nothing plans it again. */
+   private released = false;
 
    /** `/status`'s extract states, made once the package binds extracts. */
    private extractStatusCache: ExtractStatusCache | undefined;
@@ -5368,7 +5494,51 @@ export class Package implements LoadGatedPackage {
             message: upstreamTypesUnreadMessage(this.upstreamTypesUnread),
          });
       }
-      return warnings;
+      return [...warnings, ...this.uncheckedExtractWarnings()];
+   }
+
+   /**
+    * `load-extract-unchecked` for each extract that reads a table the
+    * version's contract does not hold: a build of it stops, or, under a
+    * contract captured before 0.30.1 or that could not store the table, runs
+    * unchecked.
+    */
+   private uncheckedExtractWarnings(): ApiPackageWarning[] {
+      const contract = this.inputs?.contract;
+      if (!contract) return [];
+      const outcome =
+         contract.holdsExtractInputs && inputCheckMode() === "enforce"
+            ? "Its builds are refused, and the copy it has keeps answering."
+            : "Its builds run without that check.";
+      const warning = (name: string, message: string): ApiPackageWarning => ({
+         subject: name,
+         code: EXTRACT_UNCHECKED,
+         severity: "warn",
+         message,
+      });
+      const unread = new Set<string>();
+      const unstorable = new Map<string, InputName>();
+      for (const planned of this.mz.extractPlanSoFar()) {
+         const name = planned.sourceName ?? planned.queryName;
+         if (planned.refusal) continue;
+         const read = this.uncheckedRead(planned);
+         if (read === "unread") unread.add(name);
+         else if (read) unstorable.set(name, read);
+      }
+      return [
+         ...[...unread].map((name) => {
+            const { message, why } = findingWording(EXTRACT_UNCHECKED, name);
+            return warning(name, `${message} ${outcome} ${why}`);
+         }),
+         ...[...unstorable].map(([name, read]) =>
+            warning(
+               name,
+               `The extract "${name}" reads "${redactSecrets(read.handle)}" on connection "${redactSecrets(read.connectionName)}", which has a column whose type the release that published the version could not store in its input contract. ` +
+                  "Its builds run without the check of that input, so a change to its columns would go unseen. " +
+                  "The server adds the table to the contract once it can read it: make sure that its database answers and that the connection's login may describe the table.",
+            ),
+         ),
+      ];
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
@@ -5731,6 +5901,7 @@ export class Package implements LoadGatedPackage {
     * package's and stay open.
     */
    public releaseConnections(): Promise<void> {
+      this.released = true;
       this.mz.binding.dispose();
       return closeMalloyConfig(this.malloyConfig);
    }

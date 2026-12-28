@@ -109,14 +109,17 @@ const COMPILE_SITES: Record<
       "extends",
       "the index's own query for one dimension",
    ],
-   "service/extracts/extract_binding.ts#ExtractBinder.outputsAsWritten new Runtime":
-      ["compiles", "an extract's outputs as live gives them"],
    "service/extracts/extract_binding.ts#ExtractBinder.ownTextRuntime new Runtime":
       ["compiles", "an extract's own query"],
    "service/extracts/extract_binding.ts#ExtractBinder.refinementCompileProblem new Runtime":
       ["compiles", "a refinement over an extract's copy"],
    "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots new Runtime":
       ["compiles", "each file as written, to rewrite storage="],
+   "service/extracts/extract_binding.ts#ExtractBinder.writtenFiles new Runtime":
+      [
+         "compiles",
+         "the files as written: an extract's outputs, and its live query",
+      ],
    "service/governance/query_governor.ts#QueryGovernor.buildGraftedMaterializer _loadModelFromModelDef":
       ["extends", "a model with access conditions put in"],
    "service/governance/surface_view.ts#surfaceMaterializer _loadModelFromModelDef":

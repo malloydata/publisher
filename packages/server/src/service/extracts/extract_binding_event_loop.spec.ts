@@ -363,7 +363,8 @@ describe("a package of many extracts over one large source", () => {
    it("hands the event loop a turn between one extract and the next", async () => {
       /**
        * The turns before each extract's step, on a fresh binding: its
-       * prediction (its query compiled in the scan), its shape (the re-root's
+       * prediction (its query compiled in the scan), its compile beside its
+       * live query's, its shape (the re-root's
        * first compile of it), its re-root and its build query.
        */
       const marks = async (name: string) => {
@@ -386,14 +387,15 @@ describe("a package of many extracts over one large source", () => {
             binder.planExtracts(),
          );
          return {
-            predict: scanned.ownTextModel,
+            predict: scanned.ownTextModel.slice(0, FILES * PER_FILE),
+            compare: scanned.ownTextModel.slice(FILES * PER_FILE),
             // The shapes are read, one compile each, before any re-root.
             shapes: rerooted.ownTextModel.slice(0, FILES * PER_FILE),
             reroot: rerooted.copyReroot,
             plan: planned.buildSqlOf,
          };
       };
-      const steps = ["predict", "shapes", "reroot", "plan"] as const;
+      const steps = ["predict", "compare", "shapes", "reroot", "plan"] as const;
       // At 0, every step past the budget yields: every step does.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
@@ -981,20 +983,21 @@ describe("declaring files compiled as written over one shared import", () => {
       return use;
    }
 
-   it("translates the import once for the scan's source roots, and once for the re-root's outputs", async () => {
+   it("translates the import once for the scan's source roots, once for its live queries, and once for the re-root's outputs", async () => {
       const binder = sharedImportBinder("shared_import");
       let scan!: Awaited<ReturnType<ExtractBinder["scan"]>>;
-      // The scan roots each plain source in its file compiled as written.
+      // The scan roots each plain source in its file compiled as written, and
+      // compiles each extract's live query in it.
       const scanned = await importCacheUse(async () => {
          scan = await binder.scan();
       });
-      expect(scanned).toEqual({ kept: 1, reused: 2 });
+      expect(scanned).toEqual({ kept: 2, reused: 4 });
       // The re-root reads each extract's outputs from its file compiled as written.
       const rerooted = await importCacheUse(() => binder.rerootedFiles(scan));
       expect(rerooted).toEqual({ kept: 1, reused: 2 });
    }, 120_000);
 
-   it("checks the budget before compiling each declaring file for its source roots", async () => {
+   it("checks the budget before compiling each declaring file for its source roots and its live query", async () => {
       /** The turns before each declaring file's compile as written in the scan. */
       const marks = async (name: string) => {
          const binder = sharedImportBinder(name);
@@ -1025,7 +1028,7 @@ describe("declaring files compiled as written over one shared import", () => {
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
          const yielding = await marks("roots_turns");
-         expect(yielding).toHaveLength(3);
+         expect(yielding).toHaveLength(6);
          expect(turnBetweenEach(yielding)).toBe(true);
          setEventLoopYieldBudgetMsForTesting(Infinity);
          expect(turnBetweenEach(await marks("roots_no_turns"))).toBe(false);

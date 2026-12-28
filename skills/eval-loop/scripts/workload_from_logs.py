@@ -33,7 +33,8 @@ Three inputs:
   asked it: `dashboard`, `ai`; the same query from two surfaces stays two
   lines, so a replay can split its time by surface). `session`, `caller` (any
   ids) and `question` (what the person or the test asked) say who repeats what:
-  below.
+  below. `durationMs`, `version` (of the package) and `decision` (`bypassed`
+  when the gates were skipped) are read for the logged time and the reuse.
 
 Every run counts, however often a question repeats: popular is not scheduled.
 With sessions, each line also says in how many (`sessions`), how often in all
@@ -41,10 +42,18 @@ With sessions, each line also says in how many (`sessions`), how often in all
 evidence, written as `why_test`: its caller is one `--test-caller` names, or
 the same question (the query's text when none is given) came in
 `--repeated-sessions` sessions or more, either all from one caller in a log
-that names others, or from one caller at near-even times. Such a line also
-gives `count_once`, what it would count as one session of it. `--likely-tests
-once` weighs it by that. A `dashboard` or `report` query repeats by design, so
-only `--test-caller` marks one. Ids and questions are not written.
+that names others, or from one caller at near-even times (a few late or missing
+runs aside), or from one caller with the same other questions each time, as
+often as they come. It is a guess: the summary names the questions, and
+`--test-question` and `--not-test-question` say what the owner knows. Such a
+line also gives `count_once`, what it would count as one session of it.
+`--likely-tests once` weighs it by that. A `dashboard` or `report` query repeats
+by design, so only the owner's word marks one. The file holds no id and no
+question.
+
+`--reuse-windows 600,3600,86400` adds what reusing an answer for that many
+seconds would have avoided, a line (`reuse`) and in total (`reuse()` has the
+rule).
 
 A query that names givens without their values cannot be replayed as it ran:
 it is left out and counted, never guessed. A refused query (access denied, a
@@ -63,7 +72,9 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import bisect
 import datetime as dt
+import functools
 import json
 import pathlib
 import re
@@ -84,8 +95,27 @@ DAY_S = 86_400.0
 REPEATED_SESSIONS = 5
 # Surfaces whose queries repeat by design, and refresh on a timer.
 TILES = ("dashboard", "report")
-# How far a gap between two sessions may be from the usual gap and still be a timer's.
+# When sessions come round like a timer's: this share of the gaps is within EVEN_WITHIN of the usual gap, or of two,
+# three or more of it when runs are missing, and never further off than EVEN_WITHIN_S. A question that comes once a day
+# (HABIT_FROM_S) may be a person's morning habit, so there only a timer's own exactness counts (HABIT_WITHIN_S). Under
+# EVEN_FROM_S, whole minutes would look even by themselves. Chosen by judgement.
+EVEN_SHARE = 0.8
 EVEN_WITHIN = 0.1
+EVEN_WITHIN_S = 600
+HABIT_FROM_S = 72_000
+HABIT_WITHIN_S = 60
+EVEN_FROM_S = 120
+# A test suite: a question that comes with SUITE_OTHERS others or more, as often as each of them, in EVEN_SHARE of its
+# batches (sessions under BATCH_GAP_S apart) or, for runs with no pause between them, of its stretches of
+# SUITE_STRETCH sessions, SUITE_STRETCHES of them or more. Popular questions come together too, but not equally often.
+# A page that sends its queries together, and a person's round of a few questions, do come equally often: so a question
+# of the same session is not another one, a row must say its `question`, and the questions that come with one another
+# number SUITE_LEAST or more.
+SUITE_OTHERS = 4
+SUITE_LEAST = 12
+BATCH_GAP_S = 60
+SUITE_STRETCH = 10
+SUITE_STRETCHES = 8
 
 
 def refusal(status: int | None, outcome: str | None) -> str | None:
@@ -114,6 +144,14 @@ def stamp(value: Any) -> float | None:
     except ValueError:
         return None
     return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def number(value: Any) -> float | None:
+    """A logged duration, or None."""
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def window_days(items: Iterable[dict[str, Any]]) -> float | None:
@@ -181,7 +219,8 @@ def from_publisher_log(lines: Iterable[str], package: str,
             continue
         yield {"query": query_text(payload), "modelPath": urllib.parse.unquote(m["model"]),
                "givens": payload.get("givens") or None, "count": 1, "environment": env,
-               "at": at}
+               "at": at, "ms": number(rec.get("durationMs")),
+               "version": payload.get("versionId") or (rec.get("query") or {}).get("versionId")}
 
 
 def logs_client():
@@ -202,7 +241,7 @@ def from_store(base: str, package: str,
     if environment is not None:
         where += f" and environment = {publisher_rest.malloy_literal(environment)}"
     fields = ["event_id", "recorded_at", "environment", "model_path", "query_name",
-              "requested_source", "ad_hoc", "outcome", "status", "given_names"]
+              "requested_source", "ad_hoc", "outcome", "status", "given_names", "version", "duration_ms", "decision"]
     for r in publisher_rest.logs_rows(base, "queries", fields, where=where,
                                       fallback="--publisher-log <its log at debug level>"):
         at = stamp(r.get("recorded_at"))
@@ -223,20 +262,22 @@ def from_store(base: str, package: str,
         yield {"query": query_text({"queryName": r["query_name"],
                                     "sourceName": r.get("requested_source")}),
                "modelPath": r.get("model_path"), "givens": None, "count": 1,
-               "environment": r.get("environment"), "at": at}
+               "environment": r.get("environment"), "at": at, "ms": number(r.get("duration_ms")),
+               "version": r.get("version"), "decision": r.get("decision")}
 
 
-def from_rows(lines: Iterable[str], package: str,
-              environment: str | None = None) -> Iterable[dict[str, Any]]:
+def from_rows(lines: Iterable[str], package: str, environment: str | None = None,
+              fill: dict[str, Any] | None = None) -> Iterable[dict[str, Any]]:
     """`from_records` over a JSONL file's lines."""
-    return from_records((json.loads(raw) for raw in lines if raw.strip()), package, environment)
+    return from_records((json.loads(raw) for raw in lines if raw.strip()), package, environment, fill)
 
 
-def from_records(records: Iterable[dict[str, Any]], package: str,
-                 environment: str | None = None) -> Iterable[dict[str, Any]]:
+def from_records(records: Iterable[dict[str, Any]], package: str, environment: str | None = None,
+                 fill: dict[str, Any] | None = None) -> Iterable[dict[str, Any]]:
     """Executed queries as items: a refused or failed one (`refusal`), or one
     naming givens without their values, is a left-out item that keeps its
-    time, so the window counts it."""
+    time, so the window counts it. `fill` (`--given`) gives those values: a
+    run it has every missing one for is kept."""
     for r in records:
         if r.get("package") != package:
             continue
@@ -250,38 +291,92 @@ def from_records(records: Iterable[dict[str, Any]], package: str,
         if why:
             yield {"skip": why, "at": at, "environment": env}
             continue
-        if r.get("givenKeys") and not r.get("givens"):
+        missing = [k for k in r.get("givenKeys") or [] if (r.get("givens") or {}).get(k) is None]
+        filled = {k: fill[k] for k in missing if k in fill} if fill else {}
+        if len(filled) < len(set(missing)):
             yield {"skip": "names givens without their values", "at": at, "environment": env}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
-               "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
+               "givens": {**(r.get("givens") or {}), **filled} or None, "count": int(r.get("count") or 1),
+               **({"given_here": True} if filled else {}),
                "surface": r.get("surface") or None, "environment": r.get("environment") or None,
                "session": r.get("session") or None, "question": r.get("question") or None,
                "caller": r.get("caller") or None,
-               "at": at}
+               "at": at, "ms": number(r.get("durationMs")), "version": r.get("version"),
+               "decision": r.get("decision")}
 
 
 LIKELY_TEST = "likely_test"
 
 
-def near_even(times: list[float]) -> bool:
-    """Do these times come round like a timer's: every gap close to the middle one (EVEN_WITHIN)?"""
+def usual_gap(times: list[float]) -> float:
     gaps = sorted(b - a for a, b in zip(sorted(times), sorted(times)[1:]))
-    usual = gaps[len(gaps) // 2] if len(gaps) >= 3 else 0
-    return usual > 0 and all(abs(g - usual) <= EVEN_WITHIN * usual for g in gaps)
+    return gaps[len(gaps) // 2] if len(gaps) >= 3 else 0
 
 
-def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS,
-            test_callers: Iterable[str] = ()) -> list[dict[str, Any]]:
+def near_even(times: list[float]) -> bool:
+    """Do these times come round like a timer's (EVEN_SHARE)?"""
+    gaps, usual = [b - a for a, b in zip(sorted(times), sorted(times)[1:])], usual_gap(times)
+    if usual < EVEN_FROM_S:
+        return False
+    off = HABIT_WITHIN_S if usual >= HABIT_FROM_S else min(EVEN_WITHIN * usual, EVEN_WITHIN_S)
+    return sum(abs(g - max(1, round(g / usual)) * usual) <= off for g in gaps) >= EVEN_SHARE * len(gaps)
+
+
+def suite_others(sessions: dict[str, dict[str, float]], many: int) -> dict[str, int]:
+    """For each question, how many others come with it each time, as often as it does, in sessions of their own
+    (SUITE_OTHERS). `sessions` is each question's sessions, with when each asked it."""
+    times = {q: sorted(by.values()) for q, by in sessions.items() if len(by) >= many}
+    batches: list[dict[str, int]] = []
+    last = None
+    for t, q in sorted((t, q) for q, ts in times.items() for t in ts):
+        if last is None or t - last > BATCH_GAP_S:
+            batches.append({})
+        batches[-1][q] = batches[-1].get(q, 0) + 1
+        last = t
+    mine = {q: [b for b in batches if q in b] for q in times}
+
+    @functools.cache
+    def keeps_pace(q: str, p: str) -> bool:
+        if 2 * len(sessions[q].keys() & sessions[p].keys()) >= len(sessions[q]):
+            return False
+        edges = times[q][::SUITE_STRETCH]
+        stretches = list(zip(edges, edges[1:]))
+        in_batch = sum(b.get(p) == b[q] for b in mine[q])
+        in_stretch = sum(abs(bisect.bisect_left(times[p], z) - bisect.bisect_left(times[p], a) - SUITE_STRETCH) <= 1
+                         for a, z in stretches)
+        return any(len(of) >= least and n >= EVEN_SHARE * len(of) for n, of, least in (
+            (in_batch, mine[q], many), (in_stretch, stretches, SUITE_STRETCHES)))
+    # Both ways: a person's question asked about as often as a suite runs keeps pace with its tests by chance.
+    others = {q: {p for p in times if p != q and keeps_pace(q, p) and keeps_pace(p, q)} for q in times}
+
+    def together(q: str) -> set[str]:
+        found, todo = {q}, [q]
+        while todo:
+            more = {p for p in others[todo.pop()] if len(others[p]) >= SUITE_OTHERS} - found
+            found |= more
+            todo += more
+        return found
+    return {q: len(ps) if len(ps) >= SUITE_OTHERS and len(together(q)) >= SUITE_LEAST else 0 for q, ps in others.items()}
+
+
+def said_as(text: Any) -> str:
+    """A question as it is compared: its case and spaces aside."""
+    return " ".join(str(text or "").split()).casefold()
+
+
+def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS, test_callers: Iterable[str] = (),
+            tests: Iterable[str] = (), not_tests: Iterable[str] = ()) -> list[dict[str, Any]]:
     """The items with their `group`: `likely_test`, with the evidence (`why_test`), or `asked`. A question that
     is only popular is `asked`: many sessions alone are no evidence. An item with no session has no group
-    unless its caller is named a test."""
+    unless the owner names its caller or its question (`tests`, `not_tests`: how the question or the query starts)."""
     named = {str(c) for c in test_callers}
+    is_test, is_not = tuple(map(said_as, tests)), tuple(map(said_as, not_tests))
 
     def asked(it: dict[str, Any]) -> str | None:
         if "skip" in it or not it.get("session") or it.get("surface") in TILES:
             return None
-        return " ".join(str(it.get("question") or it.get("query") or "").split()).casefold() or None
+        return said_as(it.get("question") or it.get("query")) or None
     callers = {str(it["caller"]) for it in items if it.get("caller")}
     # question -> caller ("" when the row names none) -> session -> when it first asked
     seen: dict[str, dict[str, dict[str, Any]]] = {}
@@ -290,18 +385,35 @@ def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS,
             by = seen.setdefault(asked(it), {}).setdefault(str(it.get("caller") or ""), {})
             at, was = it.get("at"), by.get(str(it["session"]))
             by[str(it["session"])] = at if was is None else was if at is None else min(at, was)
+    questions = {asked(it) for it in items if it.get("question")}
+    others = {who: suite_others({q: by[who] for q, by in seen.items()
+                                 if q in questions and who in by and None not in by[who].values()}, many)
+              for who in {w for by in seen.values() for w in by}}
 
-    def evidence(it: dict[str, Any]) -> str | None:
-        who = str(it.get("caller") or "")
-        if who and who in named:
-            return "its caller is named a test"
-        sessions = seen[asked(it)][who] if asked(it) else {}
+    @functools.cache
+    def repeats(q: str, who: str) -> str | None:
+        sessions = seen[q][who]
         if len(sessions) < many:
             return None
-        if who and len(seen[asked(it)]) == 1 and len(callers) > 1:
-            return "one caller asks it every time"
         times = [t for t in sessions.values() if t is not None]
-        return "it comes at near-even times" if len(times) == len(sessions) and near_even(times) else None
+        even = len(times) == len(sessions) and near_even(times)
+        # One caller and once a day is as much a person's habit as a job's, unless a timer keeps it exact.
+        if who and q in questions and len(seen[q]) == 1 and len(callers) > 1 and (even or usual_gap(times) < HABIT_FROM_S):
+            return "one caller asks it every time"
+        if even:
+            return "it comes at near-even times"
+        return ("it comes with the same other questions each time, as often as they do"
+                if others[who].get(q, 0) >= SUITE_OTHERS else None)
+
+    def evidence(it: dict[str, Any]) -> str | None:
+        says = [said_as(it.get(k)) for k in ("question", "query")]
+        if any(x.startswith(is_not) for x in says):
+            return None
+        if any(x.startswith(is_test) for x in says):
+            return "the owner names it a test"
+        if str(it.get("caller") or "") in named:
+            return "its caller is named a test"
+        return repeats(asked(it), str(it.get("caller") or "")) if asked(it) else None
 
     out = []
     for it in items:
@@ -309,6 +421,156 @@ def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS,
         out.append({**it, "group": LIKELY_TEST, "why_test": why} if why else
                    {**it, "group": "asked"} if asked(it) else it)
     return out
+
+
+def timed_words(items: list[dict[str, Any]]) -> str:
+    """The figures of these runs, from the durations the log holds."""
+    ms = sorted((it["ms"], it["count"]) for it in items if it.get("ms") is not None)
+    runs, timed = sum(it["count"] for it in items), sum(n for _, n in ms)
+    if not timed:
+        return f"{runs} runs, none with a logged time"
+
+    def at(share: float) -> float:
+        upto = 0
+        for value, n in ms:
+            upto += n
+            if upto >= share * timed:
+                break
+        return value
+    return (f"{runs} runs, {logged_s(sum(v * n for v, n in ms))} of logged time, "
+            f"{sum(n for v, n in ms if v > 1000) / timed:.0%} over 1 second, p50 {at(.5):,.0f} ms, p95 {at(.95):,.0f} ms"
+            + (f" ({runs - timed} runs have no logged time)" if runs > timed else ""))
+
+
+def logged_s(ms: float) -> str:
+    return f"{ms / 1000:,.1f} s"
+
+
+def automated_lines(items: list[dict[str, Any]]) -> list[str]:
+    """The logged figures with and without the likely automated runs, which questions those are, and what follows."""
+    kept = [it for it in items if "skip" not in it]
+    auto = [it for it in kept if it.get("group") == LIKELY_TEST]
+    runs = sum(it["count"] for it in kept)
+    unknown = sum(it["count"] for it in kept if not it.get("group") and not it.get("session"))
+    # No session is no evidence either way: never let such a run read as one a person asked.
+    cannot = ([f"likely automated runs: cannot say for {unknown} of the {runs} runs, which name no session"]
+              if unknown else [])
+    if not auto:
+        return ([f"in the log: {timed_words(kept)}"] if any(it.get("ms") is not None for it in kept) else []) + cannot
+    total = lambda of: sum((it.get("ms") or 0) * it["count"] for it in of)  # noqa: E731
+    out = [f"in the log, every run: {timed_words(kept)}",
+           f"in the log, without likely automated runs: "
+           f"{timed_words([it for it in kept if it.get('group') != LIKELY_TEST])}"]
+    by: dict[str, list[dict[str, Any]]] = {}
+    for it in auto:
+        by.setdefault(" ".join(str(it.get("question") or it.get("query")).split()), []).append(it)
+    out.append(f"likely automated, a guess ({len(by)} questions). The owner says which are tests: --not-test-question "
+               f"\"<how it starts>\" takes one out, --test-question adds one:")
+    top = sorted(by.items(), key=lambda kv: (-total(kv[1]), -len(kv[1])))
+    out += [f"  {q[:80]}: {sum(it['count'] for it in of)} runs in {len({it.get('session') for it in of})} sessions, "
+            f"{logged_s(total(of))}; {of[0]['why_test']}" for q, of in top[:5]]
+    if len(top) > 5:
+        out.append(f"  and {len(top) - 5} more")
+    if total(auto) > total(kept) / 2:
+        out.append(f"MOST OF THE LOGGED TIME IS LIKELY AUTOMATED ({total(auto) / total(kept):.0%}). Ask the owner; when "
+                   f"it is, a cheaper check or a longer interval saves that time with no table")
+    return out + cannot
+
+
+RELATIVE = re.compile(r"\b(?:now|today|yesterday|tomorrow|ago|current_(?:date|time|timestamp))\b|"
+                      r"\b(?:last|this|next)\s+(?:\d+\s+)?(?:complete\s+)?(?:second|minute|hour|day|week|month|quarter|"
+                      r"year)s?\b", re.I)
+NOT_COUNTED_GIVEN = "a given is logged without its value"
+
+
+def uncounted(it: dict[str, Any]) -> str | None:
+    """Why the log cannot say whether this run's answer could have been a reused one, or None."""
+    if "skip" in it:
+        return NOT_COUNTED_GIVEN if it["skip"] == "names givens without their values" else it["skip"]
+    if it.get("given_here"):
+        return "its givens were filled by --given, not logged"
+    # The server writes [REDACTED] for a given whose name looks like a secret's: two values would read the same.
+    if any(v is None or v == "[REDACTED]" for v in (it.get("givens") or {}).values()):
+        return NOT_COUNTED_GIVEN
+    if not it.get("query") or not it.get("modelPath"):
+        return "no query text or model path"
+    if it["count"] != 1:
+        return "one row stands for several runs"
+    return "no time or no duration is logged" if it.get("at") is None or it.get("ms") is None else None
+
+
+def reuse(items: list[dict[str, Any]], window: float) -> dict[int, float]:
+    """The runs a reused answer would have avoided, by their place in `items`, each with its own logged ms.
+
+    A key is the query text, the model path, the package version, every given's value and, when logged, whether the
+    gates were skipped. Its first run starts a window. A later one is avoided when it started after that run finished
+    and within `window` seconds of it; one that started past the window runs, and starts the next. A log's time may be
+    a run's start (a host's) or its end (Publisher's), so each comparison must hold read either way. A failed or refused
+    run is left out, and so is one the log cannot place (uncounted)."""
+    firsts: dict[str, dict[str, Any]] = {}
+    out: dict[int, float] = {}
+    for i, it in sorted(((i, it) for i, it in enumerate(items) if not uncounted(it)), key=lambda x: x[1]["at"]):
+        key = json.dumps([it.get(k) for k in ("query", "modelPath", "environment", "version", "givens")]
+                         + [it.get("decision") == "bypassed" if it.get("decision") else None], sort_keys=True)
+        was = firsts.setdefault(key, it)
+        gap, ran = it["at"] - was["at"], sorted((it["ms"] / 1000, was["ms"] / 1000))
+        if was is it or gap < ran[1]:
+            continue        # the first run, or one that may have started before the first had finished
+        if gap - ran[0] <= window:
+            out[i] = it["ms"]
+        else:
+            firsts[key] = it
+    return out
+
+
+def with_reuse(items: list[dict[str, Any]], windows: list[int]) -> list[dict[str, Any]]:
+    """The items, each with `avoided`: its ms for each window it would have been avoided in."""
+    by = {w: reuse(items, w) for w in windows}
+    return [it if "skip" in it else {**it, "countable": not uncounted(it),
+                                     "avoided": {str(w): by[w].get(i) for w in windows}} for i, it in enumerate(items)]
+
+
+def reuse_lines(items: list[dict[str, Any]], lines: list[dict[str, Any]], windows: list[int]) -> list[str]:
+    """What the summary says of reused answers (reuse)."""
+    ran = [it for it in items if not str(it.get("skip") or "").startswith(("refused", "the query failed"))]
+    people = [it for it in ran if it.get("group") != LIKELY_TEST]
+    why: dict[str, int] = {}
+    for it in ran:
+        if uncounted(it):
+            why[uncounted(it)] = why.get(uncounted(it), 0) + it.get("count", 1)
+
+    def said(of: list[dict[str, Any]], w: int) -> str:
+        got, n = reuse(of, w), sum(it.get("count", 1) for it in of)
+        can = sum(it.get("count", 1) for it in of if not uncounted(it))
+        if n and not can:
+            return f"cannot say, since none of the {n} logged runs can be counted"
+        return (f"{len(got)} of " + (f"{n} logged runs" if can == n else f"the {can} runs that can be counted ({n} logged)")
+                + f", {logged_s(sum(got.values()))}")
+    out = ["repeated answers (counted in the log): runs of the same query, givens and version that would not reach "
+           "the warehouse if an answer were reused for"]
+    out += [f"  {w} s: {said(ran, w)}" + (f"; without likely automated runs, {said(people, w)}"
+                                          if len(people) < len(ran) else "") for w in windows]
+    if why:
+        out.append("  not counted, since the log cannot say: "
+                   + "; ".join(f"{n} runs, {x}" for x, n in sorted(why.items(), key=lambda kv: -kv[1])))
+    last = str(windows[-1])
+    top = sorted((w for w in lines if w["reuse"]["avoided"][last]["runs"]), key=lambda w: -w["reuse"]["avoided"][last]["ms"])
+    out += [f"  {' '.join(w['query'].split())[:80]}: "
+            f"{w['reuse']['avoided'][last]['runs']} of {w['reuse']['logged_runs']} logged runs within {last} s, "
+            f"{logged_s(w['reuse']['avoided'][last]['ms'])}"
+            + (" (LIKELY AUTOMATED)" if w.get("group") == LIKELY_TEST else "")
+            + (" (it reads the current time or a relative date: a reused answer is for the earlier time)"
+               if w.get("relative_date") else "") for w in top[:5]]
+    counted = [it for it in ran if not uncounted(it)]
+    for field, what in (("version", "package version"), ("decision", "decision (whether the gates were skipped)")):
+        if n := sum(1 for it in counted if not it.get(field)):
+            out.append(f"  {n} of the {len(counted)} counted runs name no {what}, so runs that differ in it count as one")
+    return out + [
+        "  a log can leave out a given: standard logs keep the values of #(secure) givens only, and omit one whose gate "
+        "is in another model. Compare the names with the model's givens before you quote these",
+        "  this belongs in the application that calls Publisher, which reuses no answer itself: check the caller's access "
+        "first, key on every given, and record the read there, since a reused answer writes no access record",
+        "  never add it to what a table saves on the same query"]
 
 
 def weighed(w: dict[str, Any], tests: str) -> dict[str, Any]:
@@ -341,12 +603,25 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             sessions.setdefault(key, set()).add(str(it["session"]))
         if key in merged:
             merged[key]["count"] += it["count"]
+            if it.get("given_here"):
+                merged[key]["given_here"] = True
         else:
             # The environment keeps two packages of one name apart; it is not
             # a field the replay reads. A session's id and what was asked in it
             # stay here: the file says only how many there were.
             merged[key] = {k: v for k, v in it.items()
-                           if v is not None and k not in ("environment", "at", "session", "question", "caller")}
+                           if v is not None and k not in ("environment", "at", "session", "question", "caller", "ms",
+                                                          "version", "decision", "countable", "avoided")}
+            if RELATIVE.search(re.sub(r"(?m)(?://|--).*$", "", it["query"])):
+                merged[key]["relative_date"] = True
+        if "avoided" in it:
+            r = merged[key].setdefault("reuse", {"logged_runs": 0, "counted_runs": 0, "avoided": {
+                w: {"runs": 0, "ms": 0.0} for w in it["avoided"]}})
+            r["logged_runs"] += it["count"]
+            r["counted_runs"] += it["count"] if it["countable"] else 0
+            for w, ms in it["avoided"].items():
+                if ms is not None:
+                    r["avoided"][w] = {"runs": r["avoided"][w]["runs"] + 1, "ms": round(r["avoided"][w]["ms"] + ms, 1)}
     for key, ids in sessions.items():
         merged[key]["sessions"] = len(ids)
     out = sorted(merged.values(), key=lambda w: (-w["count"], w["query"]))
@@ -390,8 +665,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="the window the input covers, in days; `count` is runs over it a day. "
                          "Default: the span of the input's timestamps, at least one day")
     ap.add_argument("--given", action="append", default=[], metavar="NAME=VALUE",
-                    help="a given's value for every line that has no givens, repeatable. Logs keep no given "
-                         "values, so on a model whose sources need one each replayed query is refused without "
+                    help="a given's value for every line that has no givens, or names it without a value, "
+                         "repeatable. Logs keep no given values, so on a model whose sources need one each replayed query is refused without "
                          "this. Name a value a real caller has: the times are that caller's")
     ap.add_argument("--likely-tests", choices=("count", "once"), default="count",
                     help="how to weigh a question the log shows to be a scheduled test: `count` (every run, the "
@@ -399,6 +674,13 @@ def main(argv: list[str] | None = None) -> int:
                          "written either way")
     ap.add_argument("--test-caller", action="append", default=[], metavar="CALLER",
                     help="a `caller` of the rows whose queries are tests, repeatable")
+    ap.add_argument("--test-question", action="append", default=[], metavar="TEXT",
+                    help="how a question (or a query's text) that is a test starts, repeatable: the owner's word")
+    ap.add_argument("--not-test-question", action="append", default=[], metavar="TEXT",
+                    help="how one that is not a test starts, repeatable. It wins over every other sign")
+    ap.add_argument("--reuse-windows", default=None, metavar="SECONDS,...",
+                    help="also count the runs and the logged time an answer reused for this long would have avoided, such "
+                         "as 600,3600,86400")
     ap.add_argument("--repeated-sessions", type=int, default=REPEATED_SESSIONS, metavar="N",
                     help="in how many sessions a question must come before its caller or its timing can mark it a "
                          f"likely test. Default {REPEATED_SESSIONS}")
@@ -411,6 +693,11 @@ def main(argv: list[str] | None = None) -> int:
         givens = given_values(a.given)
     except ValueError as exc:
         print(exc, file=sys.stderr)
+        return 2
+    windows = [w.strip() for w in a.reuse_windows.split(",")] if a.reuse_windows is not None else []
+    if not all(re.fullmatch(r"[1-9]\d*", w) for w in windows):
+        print(f"Invalid --reuse-windows: expected whole seconds above 0, got {a.reuse_windows!r}. "
+              f"Fix: --reuse-windows 600,3600,86400", file=sys.stderr)
         return 2
     if a.days is not None and not a.days > 0:
         print(f"Invalid --days: expected a number of days above 0, got {a.days:g}. Fix: --days 7",
@@ -425,7 +712,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         with open(a.publisher_log or a.rows, encoding="utf-8", errors="replace") as f:
             items = list(from_publisher_log(f, a.package, a.environment) if a.publisher_log
-                         else from_rows(f, a.package, a.environment))
+                         else from_rows(f, a.package, a.environment, givens))
     # Two packages of one name in two environments are two packages: their
     # queries are not one workload.
     envs = sorted({it["environment"] for it in items if it.get("environment")})
@@ -437,7 +724,9 @@ def main(argv: list[str] | None = None) -> int:
     if givens:
         items = [it if "skip" in it or it.get("givens") else {**it, "givens": givens, "given_here": True}
                  for it in items]
-    lines, skipped = workload(grouped(items, a.repeated_sessions, a.test_caller))
+    items = grouped(items, a.repeated_sessions, a.test_caller, a.test_question, a.not_test_question)
+    windows = sorted({int(w) for w in windows})
+    lines, skipped = workload(with_reuse(items, windows) if windows else items)
     given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
@@ -453,7 +742,9 @@ def main(argv: list[str] | None = None) -> int:
     for w in per_day(out, days or 1.0):
         print(json.dumps(w))
     refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
-    print(f"{len(lines)} distinct queries ({total} runs over {days or 0:g} days"
+    # One query is on a line of its own for each surface and group its runs fall in: it is one query.
+    distinct = len({(w["query"], w["modelPath"], json.dumps(w.get("givens"), sort_keys=True)) for w in lines})
+    print(f"{distinct} distinct queries ({total} runs over {days or 0:g} days"
           + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
           + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
@@ -464,9 +755,10 @@ def main(argv: list[str] | None = None) -> int:
               f"{total} runs, {sum(w['count'] / (w.get('sessions') or 1) for w in tests):g} counted as one session each. "
               + ("Every run is weighed. To weigh each as one session: --likely-tests once" if a.likely_tests == "count"
                  else "Each is weighed as one session (--likely-tests once); `runs` keeps every run"), file=sys.stderr)
+    print("\n".join(automated_lines(items) + (reuse_lines(items, lines, windows) if windows else [])), file=sys.stderr)
     if givens:
-        print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens; "
-              f"their times are for that caller", file=sys.stderr)
+        print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens or named "
+              f"them without a value; their times are for that caller", file=sys.stderr)
     if not lines and skipped.get("no request body (the log is not at debug level)"):
         print("Fix: restart Publisher with PUBLISHER_LOGGING_LEVEL=debug for the capture window",
               file=sys.stderr)

@@ -43,7 +43,7 @@ def app_reads() -> set[str]:
 def pull_reads() -> set[str]:
     names = {s for s, _ in (*pull_set.SOURCES.values(), *pull_set.ROUTE_SOURCES.values())}
     asked = []
-    pull_set.write_answers(lambda q: asked.append(q) or [], "t", "w1", pathlib.Path(tempfile.mkdtemp()))
+    pull_set.write_answers(lambda q: asked.append(q) or [], "t", "w1", pathlib.Path(tempfile.mkdtemp()), pathlib.Path(tempfile.mkdtemp()))
     return names | {re.search(r"run: (\w+)", q)[1] for q in asked}
 
 

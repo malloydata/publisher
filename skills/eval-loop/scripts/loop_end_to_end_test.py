@@ -33,6 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 import history_server
+import publish
 import record
 from boxes import fixtures  # noqa: F401  (quiet_git)
 
@@ -302,6 +303,8 @@ class ImproveQuality(EndToEnd):
         loop.R("measure")
         cls.checked = loop.R("check")
         cls.decided = loop.R("decide")
+        # One term of the run has no definition: R end names R definitions first, then ends the run without it.
+        loop.R("end", exits=1)
         cls.ended = loop.R("end")
         loop.R("push")
 
@@ -417,6 +420,110 @@ class ImproveLatency(EndToEnd):
 
     def test_nothing_was_built(self):
         self.assertEqual(self.rows("run: built_tables -> { group_by: candidate_id }"), [])
+
+
+class GatedSource(EndToEnd):
+    """workflows/improve-latency.md, "When an access gate blocks the tables". The run names the gate and is refused a
+    source of its own. A person then merges one, and a replay measures it, over a table Publisher really builds before
+    NORTH had a row."""
+    QUESTIONS = ("storefront-tour-top-category",)
+    MODEL_SERVER = ("--watch-env", "examples")
+    MODEL = """
+given: AREAS :: string[]
+#(access_filter) area in $AREAS
+source: visits is duckdb.table('data/visits.csv') extend { measure: total is n.sum() }
+source: visits_here is visits extend {}
+"""
+    EDIT = """
+#(materialize) freshness.window="24h" freshness.max="24h"
+#(access_filter) area in $AREAS
+source: visits_by_area is duckdb.table('data/visits.csv') -> { group_by: area aggregate: n is n.sum() } extend {
+  measure: total is n.sum()
+}
+"""
+    # A rollup a person committed: it serves through other.malloy, and not through the target, which lacks an import.
+    OTHER = {"visits_base.malloy": "source: visits_base is duckdb.table('data/visits.csv') extend { where: n > 0 }\n",
+             "visits_mid.malloy": 'import "visits_base.malloy"\nsource: visits_mid is visits_base extend {\n'
+                                  '  #(rollup) grain=["site"] freshness.window="24h"\n  measure: seen is n.sum()\n}\n',
+             "other.malloy": 'import "visits_base.malloy"\nimport "visits_mid.malloy"\n'}
+    COUNTS = "  #(doc) Distinct products\n"
+    ROLLUP = '  #(rollup) grain=["category"] freshness.window="24h"\n'
+    ROWS = "area,site,n\nEAST,a,1\nEAST,b,2\nWEST,a,4\n"
+    OLD, NEW = ("run: %s -> { group_by: area aggregate: total }" % s for s in ("visits_here", "visits_by_area"))
+
+    @classmethod
+    def workload(cls, loop: Loop, name: str, **line: str) -> pathlib.Path:
+        path = loop.set / name
+        path.write_text("".join(json.dumps({"qid": q, "count": 1, "modelPath": "storefront.malloy",
+                                            "givens": {"AREAS": [q.upper()]}, **line}) + "\n" for q in ("east", "north")))
+        return path
+
+    @classmethod
+    def workflow(cls, loop: Loop) -> None:
+        data, model = loop.model / "data" / "visits.csv", loop.model / "storefront.malloy"
+        data.write_text(cls.ROWS + "NORTH,a,8\n")
+        model.write_text('##! experimental.givens\nimport "visits_mid.malloy"\n' + model.read_text() + cls.MODEL)
+        for name, text in cls.OTHER.items():
+            (loop.model / name).write_text(text)
+        git = ["git", "-C", str(loop.model), "-c", "user.name=test", "-c", "user.email=test@example.com"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "gated visits"], check=True)
+        cls.workload(loop, "workload.jsonl", query=cls.OLD)
+        with (loop.set / "eval.toml").open("a") as f:
+            f.write('\n[performance]\nserving = "warehouse"\nslow_query_ms = 0.01\n')
+        as_it_was = loop.content()
+        loop.until(lambda sha: sha != as_it_was or "visits_here" in model.read_text())
+        ImproveLatency.begin(loop)
+        base = ImproveLatency.base(loop)
+        cls.simulated = loop.exec("simulate", "--from", base, "--count-rows")
+        cls.said = loop.R("options", "--simulation", loop.work / "simulations" / f"sim-{base.name}")
+        cls.ended = loop.R("end", "--reason", "nothing_to_do")
+        as_it_was, before = loop.content(), model.read_text()
+        model.write_text(before.replace(cls.COUNTS, cls.ROLLUP + cls.COUNTS))
+        cls.beside = loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model)
+        model.write_text(before)
+        loop.until(lambda sha: sha == as_it_was)
+        model.write_text(before + cls.EDIT)
+        loop.until(lambda sha: sha not in (None, as_it_was))
+        try:
+            loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model, "--count-rows")
+        except AssertionError as exc:
+            cls.refused = str(exc)
+        # A person merges the same source: the run after that measures it.
+        subprocess.run([*git, "commit", "-qam", "a source by area"], check=True)
+        cls.dry_run = loop.EVAL("simulate", "--set", loop.set, "--from", base, "--candidate", loop.model, "--count-rows")
+        data.write_text(cls.ROWS)
+        port = tomllib.loads((loop.set / "eval.toml").read_text())["model"]["port"]
+        cls.built = publish.build(f"http://localhost:{port}", "examples", "storefront", None)
+        data.write_text(cls.ROWS + "NORTH,a,8\n")
+        whole = cls.workload(loop, "whole.jsonl", query=cls.NEW, when_empty=cls.OLD)
+        cls.merged = loop.EVAL("query-replay", "--set", loop.set, "--queries", whole, "--label", "merged", "--baseline",
+                               base, "--rewritten", "east,north", "--cold")
+        cls.merged_run = loop.work / "runs" / "merged"
+        loop.R("push")
+
+    def test_the_options_name_the_gate_s_field_and_the_section(self):
+        self.assertIn("visits_here: 2 slow queries (", self.simulated)
+        self.assertIn("100% of the slow runs; the gate reads area; it inherits the row filter of visits", self.simulated)
+        self.assertIn("an access gate (it reads area) blocks every table", self.said)
+        self.assertIn('which a person writes (improve-latency.md, "When an access gate blocks the tables")', self.said)
+        self.assertIn("blocks every table", self.ended)
+
+    def test_the_run_is_refused_a_source_of_its_own_and_not_one_a_person_merged(self):
+        self.assertIn("a person must write this: the package has an access gate", self.refused)
+        self.assertIn("dry run: its tables would serve", self.dry_run)
+
+    def test_a_table_that_was_there_and_lacks_an_import_stops_no_other_edit(self):
+        self.assertIn("a rollup on visits_mid inherits the where: of visits_base", self.beside)
+        self.assertIn('This was already here, so leave it as it is; a person should add `import "visits_base.malloy"`', self.beside)
+        self.assertIn("dry run: its tables would serve", self.beside)
+
+    def test_a_merged_source_is_measured_with_the_old_query_behind_it(self):
+        self.assertIn("the new text returned the old text's rows for 2 of 2: east, north", self.merged)
+        self.assertIn("1 of 2 queries with a when_empty returned no rows, so their old text ran too: north", self.merged)
+        got = {r["qid"]: r for r in map(json.loads, (self.merged_run / "results.jsonl").read_text().splitlines())}
+        self.assertEqual(json.loads((self.merged_run / "rows" / "north.json").read_text()), [{"area": "NORTH", "total": 8}])
+        self.assertEqual((got["east"]["served_by"]["kind"], got["north"]["served_by"]["kind"]), ("materialized", "live"))
 
 
 if __name__ == "__main__":

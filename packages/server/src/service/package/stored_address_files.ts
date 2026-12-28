@@ -97,6 +97,8 @@ export async function storedAddressFilesOf(pkg: {
                   aliases: t.aliases,
                   givens: t.givens,
                   flags: t.flags,
+                  ...(t.links ? { links: t.links } : {}),
+                  ...(t.unresolved.length ? { unresolved: t.unresolved } : {}),
                }
             );
          },

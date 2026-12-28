@@ -740,7 +740,7 @@ function foundText(want: ContractColumn, { catalog, malloy }: Columns): string {
 }
 
 /** A development build (`0.0.0-dev`) is this release. */
-export function isBefore031(by: ContractRelease | undefined): boolean {
+function isBefore031(by: ContractRelease | undefined): boolean {
    if (!by) return true;
    const [major, minor] = by.publisher.split(".").map(Number);
    return major === 0 && minor > 0 && minor < 31;

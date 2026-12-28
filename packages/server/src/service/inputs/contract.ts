@@ -141,6 +141,20 @@ export interface VersionContract {
     * table that a planned address holds ({@link keepsUntyped}).
     */
    needsTypes?: true;
+   /**
+    * Captured by a release that adds what each extract's own query reads
+    * (from 0.30.1): such a table missing from `inputs` could not be read at
+    * the capture, so no build may read it unchecked. Earlier releases
+    * ignore it.
+    */
+   holdsExtractInputs?: true;
+   /**
+    * With {@link holdsExtractInputs}: the inputs that were read, but whose
+    * schema 0.30.x could not store. No later release writes this: it adds
+    * such an input once it has read it. Until then an extract over one builds
+    * unchecked, with a warning.
+    */
+   unstorable?: InputName[];
 }
 
 /**
@@ -155,6 +169,9 @@ export const keepsUntyped = (
 ): boolean =>
    versionId !== undefined &&
    !(inputs?.contract ? inputs.contract.needsTypes : inputs?.isNewPublish);
+
+/** An input by its connection and handle. */
+export type InputName = Pick<InputContract, "connectionName" | "handle">;
 
 /** One field of a Malloy schema, as far as this module reads it. */
 interface SchemaField {
@@ -862,6 +879,22 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       const readings = upstreamReadingsOf(r.upstreamSchemas);
       if (readings) r.upstreamSchemas = readings;
       else delete r.upstreamSchemas;
+   }
+   // One that names no inputs is dropped, so an extract over what it meant
+   // is refused as any other that is not held.
+   if (
+      r.unstorable !== undefined &&
+      !(
+         Array.isArray(r.unstorable) &&
+         r.unstorable.every(
+            (u) =>
+               isRecord(u) &&
+               isHandleText(u.connectionName) &&
+               isHandleText(u.handle),
+         )
+      )
+   ) {
+      delete r.unstorable;
    }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];

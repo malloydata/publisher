@@ -91,7 +91,7 @@ async function anyDeclaresExtract(
       // An import reads a file of any name: the scan follows it, and so says.
       const isListed = (named: string) =>
          paths.includes(path.posix.join(path.posix.dirname(file), named));
-      if (!importedIn(text).every(isListed)) return true;
+      if (!importedIn(text)?.every(isListed)) return true;
    }
    return false;
 }
