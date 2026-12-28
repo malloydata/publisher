@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""The cost block and the limits (cost_report.py, simulate.score), against a recorded run on public data.
+
+FEEDERWATCH is a real replay of the Project FeederWatch reports' queries on BigQuery: for each query its runs a day,
+its median ms, the bytes it was billed for, and which of two hand-written tables would answer it."""
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import cost_report  # noqa: E402
+import costmodel  # noqa: E402
+import simulate as sim  # noqa: E402
+
+FEEDERWATCH = [
+    (0.2903, 1117, 838052138, 'checklists'), (0.2581, 566, 6122541, None), (0.2581, 508, 4987669, None),
+    (0.2581, 933, 4987669, None), (0.2258, 391, 361058976, 'checklists'), (0.1935, 1885, 1432663700,
+    'checklists'), (0.1935, 1144, 8013269, None), (0.1935, 1743, 1289790098, 'checklists'), (0.1935, 931,
+    1565530047, None), (0.1613, 344, 0, None), (0.129, 580, 1400969338, None), (0.129, 802, 2389280029, None),
+    (0.129, 586, 2291884500, 'checklists'), (0.129, 782, 1968641484, None), (0.129, 6155, 3784473319, None),
+    (0.129, 677, 1967048896, 'checklists'), (0.129, 1580, 2788813006, 'checklists'), (0.129, 2218, 2088727531,
+    'site_seasons'), (0.129, 681, 1233435481, 'checklists'), (0.129, 879, 1289790098, 'checklists'), (0.129,
+    1684, 1597970873, None), (0.129, 460, 677258798, 'checklists'), (0.129, 556, 1092110602, 'checklists'),
+    (0.129, 1672, 2381296666, 'checklists'), (0.129, 1144, 1596593714, None), (0.129, 1010, 1652441662, None),
+    (0.129, 2441, 1713837972, 'checklists'), (0.129, 1239, 2012239442, 'checklists'), (0.129, 378, 0, None),
+    (0.129, 1531, 1711951812, 'checklists'), (0.129, 500, 1173855912, 'checklists'), (0.129, 651, 1516903524,
+    None), (0.129, 477, 1154251960, 'checklists'), (0.129, 2681, 2088727531, 'site_seasons'), (0.129, 553,
+    1092110602, 'checklists'), (0.129, 483, 1092110602, 'checklists'), (0.129, 3983, 2075069771, 'checklists'),
+    (0.129, 1171, 1598019033, None), (0.129, 1638, 2428105022, None), (0.129, 585, 2653274868, 'checklists'),
+    (0.129, 680, 1596720985, 'checklists'), (0.129, 665, 1930494132, 'checklists'), (0.129, 556, 1930494132,
+    'checklists'), (0.129, 1843, 2283282218, 'checklists'), (0.129, 787, 2744304844, None)]
+
+BIGQUERY = {"objective": "latency", "max_staleness_hours": 24.0, "max_build_ms_per_day": None, "table_read_ms": 100.0,
+            "table_storage": "warehouse", "warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25,
+            "min_bytes_per_query": 10 * 2 ** 20, "usd_per_gb_month": 0.02, "price_basis": "list_price"}
+GB = 1e9
+
+
+def replay(logged=True, **over):
+    return [{"qid": f"q{i}", "source": "observations", "median_ms": ms, "count": n, "query_cost_bytes": b,
+             "served_by": {"kind": "live"}, "logged": {"runs": round(n * 31)} if logged else None,
+             "shape": {"sourceName": "observations", "groupedBy": [], "filteredBy": [], "measures": []}, **over}
+            for i, (n, ms, b, _) in enumerate(FEEDERWATCH)]
+
+
+def tables(**checklists):
+    """checklists: 4,072,905 rows of 12 columns, its build between the largest query it replaces (2.79 GB) and the
+    largest on its source (3.78 GB). site_seasons: 349,226 rows of 5, its build measured at 2.09 GB."""
+    def one(name, rows, columns, **more):
+        return {"kind": "answer", "source": name, "name": name, "rows": rows, "tier": "hand", "measures": [],
+                "grain": [f"c{i}" for i in range(columns)],
+                "answers": [f"q{i}" for i, r in enumerate(FEEDERWATCH) if r[3] == name], **more}
+    return [one("checklists", 4_072_905, 12,
+                **{"build_bytes": 2_788_813_006, "build_bytes_high": 3_784_473_319, **checklists}),
+            one("site_seasons", 349_226, 5, build_bytes=2_088_727_531)]
+
+
+def simulated(rows, ts, obj):
+    opts, preds = sim.options(rows, ts, obj, candidate=False)
+    return {"options": opts, "predictions": preds, "objective": obj, "assumptions": [], "unmergeable": [],
+            "label": "x", "tier": "hand", "from": "r", "packageErrors": [],
+            "closest_to_limits": (cost_report.closest(opts, obj) or {}).get("option")}
+
+
+def text(s):
+    return "\n".join(cost_report.limit_lines(s) + cost_report.lines(s))
+
+
+class RecordedRun(unittest.TestCase):
+    def day(self, hours=24.0, **over):
+        return sim.score(replay(), tables(), {**BIGQUERY, "max_staleness_hours": hours, **over}, "x")[0]
+
+    def test_today(self):
+        base = sim.score(replay(), [], BIGQUERY, "baseline")[0]
+        self.assertAlmostEqual(base["warehouse_bytes_per_day_low"] / GB, 9.29, 2)
+        self.assertEqual(base["warehouse_bytes_per_day_low"], base["warehouse_bytes_per_day_high"])
+        self.assertAlmostEqual(base["usd_per_day"], 0.0528, 4)
+
+    def test_two_tables_refreshed_daily_and_weekly(self):
+        for hours, low, high, usd in ((24.0, 8.16, 11.94, (0.046, 0.069)), (168.0, 3.98, 6.91, (0.022, 0.040))):
+            o = self.day(hours)
+            self.assertAlmostEqual(o["warehouse_bytes_per_day_low"] / GB, low, 1)
+            self.assertAlmostEqual(o["warehouse_bytes_per_day_high"] / GB, high, 1)
+            self.assertGreater(o["usd_per_day_low"], usd[0])
+            self.assertLess(o["usd_per_day_high"], usd[1])
+        parts = self.day()["cost_parts"]
+        self.assertAlmostEqual(parts["live"]["bytes_low"] / GB, 3.24, 2)
+        self.assertAlmostEqual(parts["reads"]["bytes_low"] / GB, 0.04, 2)
+        self.assertAlmostEqual(parts["reads"]["bytes_high"] / GB, 2.83, 2)
+        self.assertAlmostEqual(parts["builds"]["bytes_high"] / GB, 5.87, 2)
+
+    def test_reads_that_pay_for_each_build(self):
+        chk, site = self.day()["break_even"]
+        self.assertAlmostEqual(chk["break_even_reads_per_refresh_low"], 1.8, 1)
+        self.assertAlmostEqual(chk["break_even_reads_per_refresh_high"], 5.1, 1)
+        self.assertAlmostEqual(chk["reads_per_refresh"], 3.61, 2)
+        self.assertEqual(chk["pays_for_builds"], "about even")
+        self.assertAlmostEqual(site["break_even_reads_per_refresh_high"], 1.0, 1)
+        self.assertAlmostEqual(site["reads_per_refresh"], 0.258, 3)
+        self.assertEqual(site["pays_for_builds"], "no")
+        # A refresh rarer than the reads: a week holds 1.8 of them.
+        weekly = self.day(168.0)["break_even"][1]
+        self.assertAlmostEqual(weekly["reads_per_refresh"], 1.806, 3)
+        self.assertEqual(weekly["pays_for_builds"], "yes")
+
+    def test_a_table_that_costs_more_than_it_saves_is_still_the_pick(self):
+        s = simulated(replay(), [tables()[1]], BIGQUERY)
+        best = next(o for o in s["options"] if o["option"] == "fastest")
+        self.assertTrue(best["feasible"])
+        self.assertEqual(best["pays_for_builds"], "no")
+        self.assertIsNone(best["why_not"])
+        said = text(s)
+        self.assertIn("With fastest, predicted, refreshed daily: 10.8 GB read a day (17% more)", said)
+        self.assertIn("It costs 1.55 to 1.56 GB a day more than it saves", said)
+        self.assertIn("site_seasons: a build pays for itself after 1 read; the log shows 0.26 between refreshes, so it "
+                      "costs more than it saves. Refreshed every 4 days or less often, it pays", said)
+        self.assertIn("Cheapest: the model as it is; not the simulation's pick, whose aim is speed", said)
+        self.assertIn("this workload reads 0.25 TiB a month, so the bill may be $0", said)
+
+    def test_what_a_person_reads_of_the_tables_they_wrote(self):
+        said = text(simulated(replay(), tables(), BIGQUERY))
+        for line in ("Today, measured: the 45 replayed queries, 6.74 runs a day: 9.29 GB read a day. At list price: "
+                     "$0.0528 a day, $1.58 a month",
+                     "With all, predicted, refreshed daily: 8.16 to 11.9 GB read a day (12% less to 29% more)",
+                     "Still answered live: 3.24 GB, from the replay",
+                     "checklists: a build pays for itself after 1.8 to 5.1 reads; the log shows 3.6 between "
+                     "refreshes, about even",
+                     "Refreshed weekly instead: 3.98 to 6.91 GB read a day (26% to 57% less)"):
+            self.assertIn(line, said)
+
+
+class Unknowns(unittest.TestCase):
+    def test_runs_someone_typed_say_nothing_of_break_even(self):
+        s = simulated(replay(logged=False), tables(), BIGQUERY)
+        o = next(o for o in s["options"] if o["option"] == "all")
+        self.assertIsNone(o["reads_per_refresh"])
+        self.assertIsNone(o["pays_for_builds"])
+        self.assertIn("Cannot say how many there are: the workload's runs do not come from a log", text(s))
+
+    def test_a_table_nothing_reads_has_no_break_even(self):
+        t = {**tables()[1], "answers": []}
+        [b] = sim.score(replay(), [t], BIGQUERY, "x")[0]["break_even"]
+        self.assertEqual((b["queries"], b["reads_per_refresh"], b["pays_for_builds"]), (0, None, None))
+        self.assertIn("answers no query itself", cost_report.break_even_line(b))
+
+    def test_a_read_no_cheaper_than_the_live_query_never_pays(self):
+        rows = replay(query_cost_bytes=5e6)
+        [b] = sim.score(rows, [tables()[1]], BIGQUERY, "x")[0]["break_even"]
+        self.assertEqual(b["pays_for_builds"], "never")
+        self.assertIn("never, on cost alone", cost_report.break_even_line(b))
+
+    def test_bytes_nobody_reported_stay_unknown(self):
+        s = simulated(replay(query_cost_bytes=None), tables(build_bytes=None, build_bytes_high=None), BIGQUERY)
+        for o in s["options"]:
+            self.assertIsNone(o["usd_per_day_low"])
+            self.assertIsNone(o["warehouse_bytes_per_day_high"])
+        self.assertIn("unknown bytes a day", text(s))
+        self.assertNotIn("$0", text(s).split("Not in these numbers")[0])
+
+    def test_a_build_with_no_upper_bound_has_no_most(self):
+        t = tables(build_bytes=None, build_bytes_high=None)[0]
+        o = sim.score(replay(), [t], BIGQUERY, "x")[0]
+        self.assertEqual((o["builds"][0]["bytes_low"], o["builds"][0]["bytes_high"]), (2_788_813_006, None))
+        self.assertIsNone(o["usd_per_day_high"])
+        self.assertIn("the most is unknown; a dry run (--dry-run-bytes) settles it",
+                      cost_report.build_known(o["builds"][0]))
+        # The size of what it reads bounds it.
+        sized = sim.score(replay(), [t], {**BIGQUERY, "source_bytes": {"observations": 9e9}}, "x")[0]
+        self.assertEqual(sized["builds"][0]["bytes_high"], 9e9)
+        dry = sim.score(replay(), [{**t, "dry_run_build_bytes": 3e9}], BIGQUERY, "x")[0]["builds"][0]
+        self.assertEqual((dry["bytes_low"], dry["bytes_high"]), (3e9, 3e9))
+
+    def test_a_replay_that_read_the_table_replaces_the_range(self):
+        q = next(f"q{i}" for i, r in enumerate(FEEDERWATCH) if r[3] == "site_seasons")
+        ran = {"qid": q, "min_ms": 90.0, "median_ms": 95.0, "source": "site_seasons",
+               "served_by": {"kind": "answer", "tableId": "t1"}}
+        t = {**tables()[1], "tableId": "t1"}
+        for read, low, high in ((14e6, 14e6, 14e6), (0, 10 * 2 ** 20, 349_226 * 5 * 16)):
+            seen = {k: [m] for k, m in costmodel.measured_reads([{**ran, "query_cost_bytes": read}]).items()}
+            o = sim.score([r for r in replay() if r["qid"] == q], [t], {**BIGQUERY, "measured": seen}, "x")[0]
+            # 0 bytes is the result cache's answer: it says nothing of what a read costs.
+            self.assertAlmostEqual(o["cost_parts"]["reads"]["bytes_low"], 0.129 * low, delta=1)
+            self.assertAlmostEqual(o["cost_parts"]["reads"]["bytes_high"], 0.129 * high, delta=1)
+
+
+class OtherWarehouses(unittest.TestCase):
+    def test_a_fixed_cost_database_is_counted_in_its_own_time(self):
+        """One stored view on a local database: 4.60 s of queries and a 4.80 s build against 4.83 s a day."""
+        rows = [{"qid": "a", "source": "s", "median_ms": 335.0, "count": 1, "served_by": {"kind": "live"},
+                 "logged": {"runs": 30}, "shape": {"sourceName": "s", "groupedBy": ["x"], "filteredBy": [],
+                                                   "measures": []}},
+                {"qid": "b", "source": "o", "median_ms": 4498.4, "count": 1, "served_by": {"kind": "live"},
+                 "shape": {"sourceName": "o", "groupedBy": [], "filteredBy": [], "measures": []}}]
+        t = {"kind": "answer", "source": "s", "name": "v", "grain": ["x"], "measures": [], "tier": "hand", "rows": 40,
+             "answers": ["a"], "build_ms": 4799.0}
+        obj = {**{k: v for k, v in BIGQUERY.items() if "usd" not in k and "price" not in k},
+               "warehouse_billing": "fixed"}
+        o = sim.score(rows, [t], obj, "x")[0]
+        self.assertEqual(o["cost_unit"], "ms")
+        self.assertAlmostEqual(o["cost_parts"]["live"]["ms_low"], 4498, 0)
+        self.assertEqual(o["cost_parts"]["builds"]["ms_low"], 4799)
+        self.assertGreater(o["warehouse_ms_per_day_low"], 9290)
+        self.assertLess(o["warehouse_ms_per_day_high"], 9600)
+        self.assertEqual(o["pays_for_builds"], "no")
+        s = simulated(rows, [t], {**obj, "max_cost_vs_baseline": 1.0})
+        self.assertIn("4.83 s of database time a day", text(s))
+        self.assertIn("over max_cost_vs_baseline (100% of today's cost)", text(s))
+
+    def test_a_dollar_limit_that_cannot_be_checked_is_never_met(self):
+        obj = {**BIGQUERY, "warehouse_billing": "time", "usd_per_compute_hour": 2.0, "max_usd_per_day": 5.0}
+        s = simulated(replay(), tables(), obj)
+        for o in s["options"]:
+            if o["tables"]:
+                self.assertFalse(o["feasible"])
+                self.assertIn("max_usd_per_day $5 cannot be checked", o["why_not"])
+                self.assertIsNone(o["usd_per_day_high"])
+        said = text(s)
+        self.assertIn("no option with a table meets every limit", said)
+        self.assertIn("limit on the model as it is: unpriced: max_usd_per_day $5 cannot be checked", said)
+
+    def test_a_warehouse_billed_while_it_runs_shows_both_bounds(self):
+        obj = {**BIGQUERY, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0}
+        said = text(simulated(replay(), tables(), obj))
+        self.assertIn("A query has no cost of its own here: if the warehouse already runs for others, $0.00434 a day; "
+                      "if this is all it runs, up to $2.25 a day", said)
+        self.assertIn("reading it wakes the warehouse too", said)
+
+
+class Log(unittest.TestCase):
+    LOG = {"runs": 100, "days": 2.0, "bytes": 40 * GB, "bytes_runs": 80, "cached_runs": 30}
+
+    def test_the_share_of_the_log_the_replay_prices(self):
+        rows = [{"logged": {"runs": 6, "days": 2.0, "bytes": GB, "bytes_runs": 5, "cached_runs": 1, "log": self.LOG}},
+                {"logged": {"runs": 4, "days": 2.0, "log": self.LOG}}]
+        share, whole, cached = cost_report.log_lines(rows)
+        self.assertEqual(share, "They are 10% of the log's runs. The rest is not priced")
+        self.assertEqual(whole, "The whole log read 20 GB a day (80 of its 100 runs say)")
+        self.assertTrue(cached.startswith("20% of these queries' logged runs read 0 bytes"))
+
+    def test_a_typed_workload_and_a_log_with_no_bytes(self):
+        self.assertIn("do not come from a log", cost_report.log_lines([{"count": 3}])[0])
+        log = {"runs": 4, "days": 1.0}
+        self.assertEqual(cost_report.log_lines([{"logged": {**log, "log": log}}]), ["They are 100% of the log's runs"])
+
+
+class Limits(unittest.TestCase):
+    def test_when_nothing_meets_the_limits_each_stop_and_the_closest_are_named(self):
+        s = simulated(replay(), tables(), {**BIGQUERY, "max_bytes_per_day": 1e9})
+        said = text(s)
+        self.assertIn("limit on the model as it is: reads 9.29 GB a day, over max_bytes_per_day 1 GB", said)
+        self.assertIn("answer-site_seasons: reads 10.8 GB a day, over max_bytes_per_day 1 GB", said)
+        self.assertEqual(s["closest_to_limits"], "answer-checklists")
+        self.assertIn("closest: answer-checklists: 6.6 to 10.4 GB read a day", said)
+        self.assertIn("its speed is not known", said)
+
+    def test_a_met_limit_says_nothing(self):
+        s = simulated(replay(), tables(), {**BIGQUERY, "max_bytes_per_day": 20e9, "max_usd_per_day": 1.0})
+        self.assertIsNone(s["closest_to_limits"])
+        self.assertEqual(cost_report.limit_lines(s), [])
+
+    def test_the_cheapest_is_listed_beside_the_fastest_and_never_leads(self):
+        s = simulated(replay(), tables(), BIGQUERY)
+        named = {n: i for i, o in enumerate(s["options"]) for n in [o["option"], *(o.get("also") or [])]}
+        self.assertIn("cheapest", named)
+        self.assertEqual(named["fastest"], 0)
+
+    def test_an_option_ruled_out_by_more_than_a_limit_is_not_the_closest(self):
+        o = {"option": "a", "tables": [1], "feasible": False, "blocked": ["needs x, which this option does not build"]}
+        self.assertIsNone(cost_report.closest([o], {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

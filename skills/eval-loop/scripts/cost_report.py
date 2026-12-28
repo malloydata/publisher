@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""What a day costs, today and with each option, in words. Stdlib only; read by
+simulate.py's report. The numbers are simulate.score's and the rules are
+costmodel.py's: this file only says them.
+
+Every cost says its unit of time, whether it was measured or predicted, and
+what it leaves out. An unknown is said to be unknown, never 0.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import costmodel
+
+WEEK_HOURS = 168
+NOT_PICKED = "not the simulation's pick, whose aim is speed"
+
+
+def ends(o: dict[str, Any], key: str) -> tuple[float | None, float | None]:
+    return o.get(f"{key}_low"), o.get(f"{key}_high")
+
+
+def in_unit(o: dict[str, Any]) -> tuple[str, Any]:
+    """The option's cost without a price: which number it is, and how to say it."""
+    if o.get("cost_unit") == "bytes":
+        return "warehouse_bytes_per_day", lambda low, high: (
+            "unknown bytes" if low is None else f"{costmodel.bytes_text(low, high)} read")
+    return "warehouse_ms_per_day", lambda low, high: (
+        "unknown database time" if low is None else f"{costmodel.times_text(low, high)} of database time")
+
+
+def amount(o: dict[str, Any]) -> str:
+    """What a day costs with an option: bytes or time, with dollars where they are known."""
+    key, said = in_unit(o)
+    low, high = ends(o, key)
+    usd = ends(o, "usd_per_day")
+    dollars = "" if usd[0] is None or (usd[1] == 0 and not o.get("lake")) else f", {costmodel.usd_text(*usd)}"
+    return f"{said(low, high)} a day{dollars}"
+
+
+def against(now: tuple[float | None, float | None], then: tuple[float | None, float | None]) -> str | None:
+    """A range beside today's, as a percentage: `12% less to 29% more`."""
+    if None in (*now, *then) or not now[0] or not now[1]:
+        return None
+
+    def one(x: float) -> str:
+        return "about the same" if abs(x) < 0.005 else f"{abs(x):.0%} {'more' if x > 0 else 'less'}"
+    a, b = sorted((then[0] / now[0] - 1, then[1] / now[1] - 1))
+    low, high = one(a), one(b)
+    if low == high:
+        return low
+    if low.split()[-1] == high.split()[-1] and "same" not in (low + high):
+        small, big = sorted((abs(a), abs(b)))
+        return f"{small:.0%} to {big:.0%} {low.split()[-1]}"
+    return f"{low} to {high}"
+
+
+def refreshed(o: dict[str, Any], hours: float) -> tuple[float | None, float | None]:
+    """The option's day in its own unit when every table refreshes each
+    `hours` instead: its queries as they are, its builds as often as that."""
+    unit = "bytes" if o.get("cost_unit") == "bytes" else "ms"
+    parts, rate = o["cost_parts"], 24 / hours
+    each = [{e: b.get(f"{unit}_{e}", b.get(unit)) for e in ("low", "high")} for b in o["builds"]]
+    out = []
+    for end in ("low", "high"):
+        xs = [parts["live"][f"{unit}_{end}"], parts["reads"][f"{unit}_{end}"], *(b[end] for b in each)]
+        out.append(None if None in xs else sum(xs[:2]) + sum(xs[2:]) * rate)
+    return out[0], out[1]
+
+
+def every(hours: float) -> str:
+    return ("daily" if hours == 24 else "weekly" if hours == WEEK_HOURS else "hourly" if hours == 1 else
+            f"every {hours:g} h" if hours < 48 else f"every {hours / 24:.3g} days")
+
+
+def few(x: float) -> str:
+    return f"{x:,.0f}" if x >= 100 else f"{x:.2g}"
+
+
+def reads_needed(b: dict[str, Any]) -> str:
+    low, high = ends(b, "break_even_reads_per_refresh")
+    if low is None:
+        return "an unknown number of reads"
+    if high is None:
+        return f"at least {few(low)} read{'' if few(low) == '1' else 's'}"
+    if few(low) == few(high):
+        return f"{few(low)} read{'' if few(low) == '1' else 's'}"
+    return f"{few(low)} to {few(high)} reads"
+
+
+def break_even_line(b: dict[str, Any]) -> str:
+    """Whether one table's reads pay for its builds."""
+    name = b["table"]
+    if not b["queries"]:
+        return f"{name}: it answers no query itself; other tables are built on it"
+    if b["pays_for_builds"] == "never":
+        return f"{name}: never, on cost alone: a read of it costs no less than the live query"
+    if b["break_even_reads_per_refresh_low"] is None:
+        return f"{name}: cannot say: what a build, a live run or a read of it costs is unknown"
+    need = f"{name}: a build pays for itself after {reads_needed(b)}"
+    if b["reads_per_refresh"] is None:
+        return f"{need} between refreshes. Cannot say how many there are: the workload's runs do not come from a log"
+    line = f"{need}; the log shows {few(b['reads_per_refresh'])} between refreshes"
+    if b["pays_for_builds"] == "yes":
+        return f"{line}, so it pays"
+    if b["pays_for_builds"] == "about even":
+        return f"{line}, " + ("about even" if b["break_even_reads_per_refresh_high"] is not None else
+                              "and the most it needs is unknown")
+    high = b["break_even_reads_per_refresh_high"]
+    days = math.ceil((high or b["break_even_reads_per_refresh_low"]) / b["reads_per_day"]) if b["reads_per_day"] else 0
+    slower = ("" if not days else f". Refreshed every {days} days or less often, it pays" if high is not None else
+              f". It needs a refresh every {days} days or less often to pay, at the least")
+    return f"{line}, so it costs more than it saves{slower}"
+
+
+def build_known(b: dict[str, Any]) -> str:
+    """What one build's bytes come from, and what would narrow them."""
+    basis, high = str(b["bytes_basis"]), b.get("bytes_high")
+    if basis == "unknown":
+        return "unknown. Fix: simulate --dry-run-bytes, or [performance] source_bytes"
+    if basis.startswith("largest query"):
+        return (f"at least the {basis}" + (", at most every table it reads" if high is not None else
+                                           ", and the most is unknown") + "; a dry run (--dry-run-bytes) settles it")
+    if basis == "summary fact":
+        basis = "size as given"
+    return "a dry run" if basis == "dry_run" else basis if b.get("bytes_low") == high else f"at most its {basis}"
+
+
+def difference(now: tuple[float | None, float | None], then: tuple[float | None, float | None], unit: str) -> str:
+    """Whether an option costs more or less than today, first in words."""
+    if None in now or then[0] is None:
+        return ""
+    said = costmodel.bytes_text if unit == "bytes" else costmodel.times_text
+    if then[0] > now[1]:
+        return f". It costs {said(then[0] - now[1], None if then[1] is None else then[1] - now[0])} a day more than it saves"
+    if then[1] is not None and then[1] < now[0]:
+        return f". It saves {said(now[0] - then[1], now[1] - then[0])} a day"
+    return ". It may cost more or less than today: the parts below say why"
+
+
+def how_known(parts: dict[str, Any], o: dict[str, Any], unit: str) -> list[str]:
+    """Each part of the option's day, and what its range comes from."""
+    text = costmodel.bytes_text if unit == "bytes" else costmodel.times_text
+    out = [f"Still answered live: {text(*ends(parts['live'], unit))}, from the replay"]
+    if o["break_even"]:
+        out.append(f"Read from the tables: {text(*ends(parts['reads'], unit))}, predicted"
+                   + (": from the smallest read the warehouse bills to the whole table" if unit == "bytes"
+                      and ends(parts["reads"], unit)[0] != ends(parts["reads"], unit)[1] else ""))
+        basis = "; ".join(f"{b['table']}: {build_known(b)}" for b in o["builds"])
+        out.append(f"Building the tables, {every(24 / o['refreshes_per_day'])}: {text(*ends(parts['builds'], unit))}, predicted"
+                   + (f" ({basis})" if unit == "bytes" else " from the slowest live query each replaces, a guess"))
+    return out
+
+
+def left_out(sim: dict[str, Any], base: dict[str, Any]) -> list[str]:
+    """What the costs do not count."""
+    obj, out = sim["objective"], []
+    a_day = base.get("warehouse_bytes_per_day")
+    if costmodel.billing(obj) == "bytes" and a_day is not None:
+        tib = a_day * 30 / costmodel.TIB
+        if not obj.get("free_tib_per_month"):
+            out.append(f"what the account scans free each month (BigQuery on demand: 1 TiB; this workload reads "
+                       f"{tib:.2g} TiB a month" + (", so the bill may be $0)" if tib < 1 else ")"))
+        out.append("discounts")
+    if sim.get("replay_bytes"):
+        out.append(f"this run's own replays ({costmodel.bytes_text(*[sim['replay_bytes']] * 2)} for the one simulated)")
+    return out
+
+
+def lines(sim: dict[str, Any]) -> list[str]:
+    """The cost block: today, the pick, what each table needs to pay, a slower
+    refresh, the cheapest beside the pick, and what is left out."""
+    named = {n: o for o in sim["options"] for n in [o["option"], *(o.get("also") or [])]}
+    base = named.get("baseline")
+    if not base or not base.get("cost_parts"):
+        return []
+    obj = sim["objective"]
+    key, said = in_unit(base)
+    unit = "bytes" if key == "warehouse_bytes_per_day" else "ms"
+    now, now_usd = ends(base, key), ends(base, "usd_per_day")
+    out = ["", f"cost: {base['cost_method']}"]
+    runs = sum(p["count"] for p in sim["predictions"] if p["option"] == base["option"])
+    measured = {p["bytes_basis"] for p in sim["predictions"] if p["option"] == base["option"]} <= {"reported"}
+    out.append(f"  Today, {'measured' if unit == 'ms' or measured else 'partly from dry runs'}: the "
+               f"{sum(1 for p in sim['predictions'] if p['option'] == base['option'])} replayed queries, {runs:.3g} runs a "
+               f"day: {said(*now)} a day" + dollars(now_usd, obj))
+    out += [f"    {x}" for x in sim.get("log_cost") or []]
+    aims = ["cheapest", "closest"] if obj.get("objective") == "targets" else ["fastest"]
+    pick = next((named[n] for n in aims if n in named and named[n].get("tables")), None)
+    # A table a person wrote may have no forecast, and then no pick holds it: what they asked about is shown too.
+    asked = named.get("candidate") or (named.get("all") or next((o for o in sim["options"] if o.get("tables")), None)
+                                       if sim.get("tier") == "hand" else None)
+    for shown in [o for i, o in enumerate((pick, asked)) if o and not (i and o is pick)]:
+        out += option_lines(sim, shown, now)
+    cheap = named.get("cheapest")
+    if pick and cheap and cheap is not pick:
+        out.append("  Cheapest: " + ("the model as it is" if not cheap.get("tables") else
+                                     f"{cheap['option']}: {amount(cheap)}, p95 "
+                                     f"{costmodel.times_text(cheap['p95_after_ms'], cheap['p95_after_ms'])}")
+                   + f"; {NOT_PICKED}")
+    if missing := left_out(sim, base):
+        out.append("  Not in these numbers: " + "; ".join(missing))
+    return out
+
+
+def option_lines(sim: dict[str, Any], pick: dict[str, Any], now: tuple[float | None, float | None]) -> list[str]:
+    """One option's day beside today's (`now`): its parts, what its tables
+    need to pay, and a weekly refresh."""
+    obj, out = sim["objective"], []
+    key, said = in_unit(pick)
+    unit = "bytes" if key == "warehouse_bytes_per_day" else "ms"
+    then = ends(pick, key)
+    share = against(now, then)
+    out.append(f"  With {pick['option']}, predicted, refreshed {every(24 / pick['refreshes_per_day'])}: "
+               f"{said(*then)} a day" + (f" ({share})" if share else "")
+               + dollars(ends(pick, "usd_per_day"), obj) + difference(now, then, unit))
+    out += [f"    {x}" for x in how_known(pick["cost_parts"], pick, unit)]
+    if costmodel.billing(obj) == "uptime" and pick["cost_parts"]["reads"]["ms_high"]:
+        out.append("    A table in the same warehouse does not lower the second number by itself: reading it wakes "
+                   "the warehouse too")
+    if pick.get("lake"):
+        out.append("    The managed lake's own work is not in these " + ("bytes" if unit == "bytes" else "times"))
+    out.append("  Reads that pay for a build (reported, never a reason to refuse a table):")
+    out += [f"    {break_even_line(b)}" for b in pick["break_even"]]
+    if (obj.get("max_staleness_hours") or 0) < WEEK_HOURS and None not in then:
+        weekly = refreshed(pick, WEEK_HOURS)
+        share = against(now, weekly)
+        out.append(f"  Refreshed weekly instead: {said(*weekly)} a day" + (f" ({share})" if share else "")
+                   + ". How old an answer may be is freshness_hours")
+    return out
+
+
+def dollars(usd: tuple[float | None, float | None], obj: dict[str, Any]) -> str:
+    """The dollars of a day beside its bytes or time, and the month's."""
+    if usd[0] is None:
+        return ""
+    b = costmodel.billing(obj)
+    if b == "uptime":
+        return (f". A query has no cost of its own here: if the warehouse already runs for others, ${usd[0]:.3g} a "
+                f"day; if this is all it runs, "
+                + (f"up to ${usd[1]:.3g} a day" if usd[1] is not None else "unknown"))
+    if b == "fixed" and not usd[1]:
+        return ", $0 more: the database costs the same whether it runs or not"
+    month = tuple(None if x is None else x * 30 for x in usd)
+    price = "list price" if obj.get("price_basis") == "list_price" else "the set's prices"
+    return f". At {price}: {costmodel.usd_text(*usd)} a day, {costmodel.usd_text(*month)} a month"
+
+
+def log_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """What the log says beside a replay's own numbers: the share of its runs
+    the replayed queries are, what the rest read, and the share its result
+    cache answered, which a replay times and prices as if none were."""
+    logged = [r["logged"] for r in rows if r.get("logged")]
+    log = next((x["log"] for x in logged if x.get("log")), None)
+    if not log or not log["runs"]:
+        return [] if logged else ["Their runs a day do not come from a log, so this is not what a day really costs"]
+    mine = sum(x["runs"] for x in logged)
+    out = [f"They are {mine / log['runs']:.0%} of the log's runs"
+           + ("" if mine >= log["runs"] else ". The rest is not priced")]
+    if log.get("bytes_runs"):
+        a_day = log["bytes"] / log["days"]
+        part = "" if log["bytes_runs"] == log["runs"] else f" ({log['bytes_runs']} of its {log['runs']} runs say)"
+        out.append(f"The whole log read {costmodel.bytes_text(a_day, a_day)} a day{part}")
+        cached, of = (sum(x.get(k) or 0 for x in logged) for k in ("cached_runs", "bytes_runs"))
+        if cached:
+            out.append(f"{cached / of:.0%} of these queries' logged runs read 0 bytes: the warehouse's result cache "
+                       f"answered them free. The numbers here count every run as billed unless [performance] "
+                       f"cache_hit_rate says otherwise")
+    return out
+
+
+# ------------------------------------------------------------------ limits
+
+def overshoot(o: dict[str, Any], obj: dict[str, Any]) -> tuple[int, float] | None:
+    """How far an option is from the limits a person set: how many cannot be
+    checked, then by how much it is over the rest, summed as shares of each.
+    None when something other than a limit rules it out, which no nearer
+    number would fix."""
+    limits = ("max_usd_per_day", "max_cost_vs_baseline", "max_bytes_per_day", "max_build_ms_per_day", "max_query_ms")
+    if any(not any(k in w for k in limits) for w in o.get("blocked") or []):
+        return None
+    over = sum(c["over_by"] or 0 for c in o.get("limits") or [])
+    build = sum(b["ms"] * b["per_day"] for b in o.get("builds") or [] if b["ms"] is not None)
+    if obj.get("max_build_ms_per_day"):
+        over += max(0.0, build / obj["max_build_ms_per_day"] - 1)
+    over += o.get("query_over_by") or 0.0
+    return sum(1 for c in o.get("limits") or [] if c["status"] == costmodel.CANNOT_CHECK), round(over, 6)
+
+
+def closest(options: list[dict[str, Any]], obj: dict[str, Any]) -> dict[str, Any] | None:
+    """When no option that builds a table meets every limit: the one nearest
+    to them. None when one does, or when no limit is what stops them."""
+    built = [o for o in options if o.get("tables")]
+    if not built or any(o["feasible"] for o in built):
+        return None
+    near = [(overshoot(o, obj), o) for o in built]
+    ranked = sorted(((far, o["option"], o) for far, o in near if far is not None), key=lambda x: x[:2])
+    return ranked[0][2] if ranked else None
+
+
+def limit_lines(sim: dict[str, Any]) -> list[str]:
+    """What the limits a person set did: today against each, and, when no
+    option meets them, which limit stopped each and the nearest one."""
+    obj = sim["objective"]
+    base = next((o for o in sim["options"] if o["option"] == "baseline" or "baseline" in (o.get("also") or [])), None)
+    out = [f"limit on the model as it is: {c['why']}" for c in (base or {}).get("limits") or [] if c["why"]]
+    near = next((o for o in sim["options"] if o["option"] == sim.get("closest_to_limits")), None)
+    if near:
+        out += ["no option with a table meets every limit. What stopped each:"]
+        stopped: dict[str, list[str]] = {}
+        for o in sim["options"]:
+            if o.get("tables"):
+                stopped.setdefault(o["why_not"], []).append(o["option"])
+        out += [f"  {', '.join(names)}: {why}" for why, names in stopped.items()]
+        speed = ("its speed is not known: " + "; ".join(near["cannot_tell"]["missing"]) if near.get("cannot_tell") else
+                 f"p95 {costmodel.time_text(near['p95_before_ms'])} -> {costmodel.time_text(near['p95_after_ms'])}")
+        out.append(f"closest: {near['option']}: {amount(near)}, {speed}. It is not picked. To take it, change the "
+                   f"limit, which is its owner's to say")
+    return [""] + out if out else []

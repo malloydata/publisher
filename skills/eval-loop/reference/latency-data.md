@@ -165,7 +165,8 @@ unknown. `price_basis` is `list_price` when any price came from the list, and
 | `warehouse_billing` | `bytes`, `time`, `uptime` or `fixed` (reference/cost-model.md) | nothing is priced |
 | `usd_per_tib_scanned`, `usd_per_tb_scanned` | USD per 2^40 or per 10^12 bytes scanned | not set: bytes are not priced |
 | `min_bytes_per_query` | bytes; BigQuery bills at least 10 MiB | not set: 10 MiB |
-| `usd_per_compute_hour` | USD per hour the warehouse runs (`time`, `uptime`) | not set: time is not priced |
+| `free_tib_per_month` | TiB the billing account scans free each month, taken off the day's cost over 30 days | not set: nothing is taken off |
+| `usd_per_compute_hour` | USD per hour the warehouse runs (`uptime`) | not set: time is not priced |
 | `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` | s, s, h: the `uptime` inputs | not set: the simulator's defaults (600 s, 60 s, 10 h) |
 | `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
 | `lake_usd_per_compute_hour`, `lake_usd_per_gb_month` | USD per hour the managed lake reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
@@ -175,7 +176,8 @@ unknown. `price_basis` is `list_price` when any price came from the list, and
 | `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
 
 A cost per query on a warehouse billed by `uptime` is null by design: one
-query has no cost of its own (`costmodel.warehouse_usd` prices the day).
+query has no cost of its own (`costmodel.warehouse_usd` prices the day). On
+one billed by `time` every dollar is null (`cost-model.md`).
 
 ## Per forecast: `option` and `option_query`
 

@@ -83,9 +83,9 @@ class Options(unittest.TestCase):
         self.assertEqual(opt["build_ms_per_day"], 800)
         # Its stored size is unknown (no rows counted), so its cost is too: never $0 of storage.
         self.assertEqual((opt["stored_bytes"], opt["stored_bytes_unreported"], opt["usd_per_day"]), (None, 1, None))
-        priced = {**OBJ, "usd_per_gb_month": 0.02}
-        opt, _ = sim.score(ROWS, [{**t, "rows": 40}], priced, "x")
-        base, _ = sim.score(ROWS, [], priced, "baseline")
+        priced = {**OBJ, "usd_per_gb_month": 0.02, "usd_per_tb_scanned": 5.0}
+        opt, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], priced, "x")
+        base, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [], priced, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
         self.assertEqual(opt["usd_per_day"],
                          round(opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 4))
@@ -94,7 +94,7 @@ class Options(unittest.TestCase):
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
         self.assertEqual(opt["locations"], {sim.table_name(t): "warehouse"})
         on = {**priced, "table_storage": "lake", "lake_usd_per_compute_hour": 3.0}
-        same, _ = sim.score(ROWS, [{**t, "rows": 40}], on, "x")
+        same, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], on, "x")
         self.assertEqual((same["lake_usd_per_day"], same["usd_per_day"]),
                          (0.0, opt["usd_per_day"]))
         # A stored copy lives in the warehouse in every mode: storage= is
@@ -106,8 +106,9 @@ class Options(unittest.TestCase):
             self.assertEqual(sim.table_location(copy, {"table_storage": mode}), "warehouse")
         ex = {"kind": "extract", "source": "order_items", "name": "extract of order_items",
               "columns": None, "grain": [], "measures": [], "tier": "estimate", "rows": 1000}
-        dear, _ = sim.score(ROWS, [ex], on, "x")
-        cheap, _ = sim.score(ROWS, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
+        sized = [{**r, "query_cost_bytes": 2e9} for r in ROWS]
+        dear, _ = sim.score(sized, [ex], on, "x")
+        cheap, _ = sim.score(sized, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
         self.assertLess(cheap["lake_usd_per_day"], dear["lake_usd_per_day"])
         self.assertLess(cheap["warehouse_usd_per_day"], opt["warehouse_usd_per_day"])
         self.assertEqual(cheap["locations"], {"extract of order_items": "lake"})
@@ -143,7 +144,9 @@ class Options(unittest.TestCase):
             self.assertIsNone(o["warehouse_bytes_per_day"], o["option"])
             self.assertGreater(o["bytes_unreported"], 0)
         self.assertTrue(all(o["build_bytes"] is None for o in built))
-        self.assertIn("bytes scanned not reported", sim.report({"options": opts, "predictions": [],
+        obj = {**OBJ, "warehouse_billing": "bytes"}
+        opts, _ = sim.options(rows, sim.proposed_tables(rows), obj, candidate=False)
+        self.assertIn("did not report their bytes", sim.report({"options": opts, "predictions": [],
                                                                 "objective": OBJ, "assumptions": [],
                                                                 "unmergeable": [], "label": "x",
                                                                 "tier": "estimate", "from": "r",
@@ -2060,7 +2063,7 @@ class Bytes(unittest.TestCase):
         # A rollup reads the columns its queries need, not the whole source.
         self.assertEqual(opt["build_bytes"], 2e9)
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
-        self.assertEqual(opt["build_usd_per_day"], round(100 / 3_600_000 * 3.0, 4))
+        self.assertEqual(opt["build_bytes_per_day"], 2e9)
 
 
 class OvernightBugs(unittest.TestCase):
@@ -2334,11 +2337,11 @@ class LocalRunBugs(unittest.TestCase):
         text = sim.report({"options": [opt], "predictions": [], "objective": lake, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
                            "packageErrors": []})
-        self.assertIn("lake unknown: lake_usd_per_compute_hour is unset", text)
+        self.assertIn("the lake's unknown: lake_usd_per_compute_hour is unset", text)
         # Under a dollar cap the same option is unpriced: listed, never feasible.
         capped, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], {**lake, "max_usd_per_day": 5.0}, "o")
         self.assertEqual((capped["feasible"], capped["unpriced"]), (False, True))
-        self.assertIn("unpriced: its cost a day is unknown", capped["why_not"])
+        self.assertIn("cannot be checked: its cost a day is unknown (lake_usd_per_compute_hour is unset", capped["why_not"])
         # Set to 0 on purpose, it stays $0.
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
                            {**lake, "lake_usd_per_compute_hour": 0.0}, "o")

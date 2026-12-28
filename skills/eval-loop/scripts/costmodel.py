@@ -7,14 +7,18 @@ Warehouses bill four ways (`[performance] warehouse_billing`):
 - `bytes`: per byte scanned, each query billed at least `min_bytes_per_query`
   (BigQuery on demand: `usd_per_tib_scanned = 6.25`, per TiB of 2^40 bytes,
   10 MiB minimum). A result the cache answers (0 bytes) is free.
-- `time`: per second a query runs (BigQuery editions slots, MotherDuck Pulse).
+- `time`: per unit of compute a query uses (BigQuery editions slots,
+  MotherDuck Pulse). How many slots or units a query takes does not follow
+  from how long it runs, so its dollars are not predicted: its time is.
 - `uptime`: per second the warehouse is running, not per query (Snowflake,
   Databricks SQL). Each resume bills at least `min_resume_seconds` and the
   warehouse stays up `auto_suspend_seconds` after its last query, so one
   query in an idle stretch costs minutes, and ten queries in the same minute
-  cost about the same. The day's timeline is not in a replay, so queries are
-  spread evenly over `active_hours_per_day`; an always-on warehouse is
-  `active_hours_per_day = 24` with a long suspend, and saves nothing.
+  cost about the same. The one number spreads the queries evenly over
+  `active_hours_per_day`; an always-on warehouse is `active_hours_per_day =
+  24` with a long suspend, and saves nothing. A query has no cost of its own
+  here, so two bounds go with it: the warehouse already runs for others, or
+  this workload is all it runs (uptime_bounds).
 - `fixed`: a database you pay for whether it runs or not (Postgres, MySQL,
   SQL Server, self-hosted Trino). A query costs nothing extra; its time is
   load on that database, reported in ms, not dollars.
@@ -29,6 +33,8 @@ can be: see reference/query-performance.md, "4b. Simulate, before building".
 """
 from __future__ import annotations
 
+import functools
+import math
 from typing import Any
 
 import rules
@@ -43,7 +49,8 @@ DAY_S = 86_400
 PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("warehouse_billing", "varchar", (*BILLINGS, "")),
     ("usd_per_tib_scanned", "double", None), ("usd_per_tb_scanned", "double", None),
-    ("min_bytes_per_query", "double", None), ("usd_per_compute_hour", "double", None),
+    ("min_bytes_per_query", "double", None), ("free_tib_per_month", "double", None),
+    ("usd_per_compute_hour", "double", None),
     ("auto_suspend_seconds", "double", None), ("min_resume_seconds", "double", None),
     ("active_hours_per_day", "double", None), ("usd_per_gb_month", "double", None),
     ("lake_usd_per_compute_hour", "double", None), ("lake_usd_per_gb_month", "double", None),
@@ -159,7 +166,7 @@ def per_byte(obj: dict[str, Any]) -> float | None:
 def billing(obj: dict[str, Any]) -> str | None:
     """How the source warehouse bills, from `warehouse_billing`, else from
     which price is set: a per-byte price is bytes, `usd_per_compute_hour`
-    time. None when nothing is priced."""
+    uptime, the one bill by the hour that is priced. None when nothing is priced."""
     b = obj.get("warehouse_billing")
     if b:
         if b not in BILLINGS:
@@ -169,27 +176,33 @@ def billing(obj: dict[str, Any]) -> str | None:
     if per_byte(obj) is not None:
         return "bytes"
     if obj.get("usd_per_compute_hour"):
-        return "time"
+        return "uptime"
     return None
 
 
-def billed_bytes(scanned: float | None, obj: dict[str, Any]) -> float | None:
+def billed_bytes(scanned: float | None, obj: dict[str, Any], tables: int = 1) -> float | None:
     """The bytes a warehouse bills for one query: none when it scanned none
-    (the result cache answered it), else at least the per-query minimum when
-    the warehouse bills by bytes. Unreported (None) stays unknown."""
+    (the result cache answered it), else at least the minimum for each of the
+    `tables` it reads when the warehouse bills by bytes (BigQuery bills at
+    least 10 MiB a query, and a table). Unreported (None) stays unknown."""
     if scanned is None or scanned == 0:
         return scanned
     if billing(obj) != "bytes":
         return scanned
-    return max(scanned, obj.get("min_bytes_per_query") or MIN_BYTES)
+    return max(scanned, (obj.get("min_bytes_per_query") or MIN_BYTES) * max(1, tables))
 
 
-def scan_usd(scanned: float | None, obj: dict[str, Any]) -> float | None:
+# Why a warehouse billed by the compute a query uses gets no dollars.
+NOT_BY_SECONDS = ("not priced: this warehouse bills the slots or compute units a query uses, which do not follow "
+                  "from how long it runs, so its cost is given as time")
+
+
+def scan_usd(scanned: float | None, obj: dict[str, Any], tables: int = 1) -> float | None:
     """What one query's scan costs on a warehouse billed by bytes: nothing
     when it scanned nothing (the result cache answered it), else at least the
     minimum. Unreported bytes (None) cost unknown, not nothing. The history
     model prices each logged query by the same rule (query_usd_sql)."""
-    billed = billed_bytes(scanned, {**obj, "warehouse_billing": "bytes"})
+    billed = billed_bytes(scanned, {**obj, "warehouse_billing": "bytes"}, tables)
     if billed == 0:
         return 0.0
     price = per_byte(obj)
@@ -209,26 +222,23 @@ def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
     return (f"(case when {ran_on} = '{rules.LAKE}' "
             f"then {ms} / 3600000.0 * {p}.lake_usd_per_compute_hour "
             f"when {billing} = 'bytes' then {scan} "
-            f"when {billing} = 'time' then {ms} / 3600000.0 * {p}.usd_per_compute_hour "
             f"when {billing} = 'fixed' then 0.0 end)")
 
 
 def query_usd(ran_on: str, ms: float | None, scanned: float | None,
               obj: dict[str, Any]) -> float | None:
     """What one query cost where it ran: in the lake, compute time at the
-    lake's rate; on the warehouse, its scan, its time, or nothing on a
-    fixed-cost database. None on a warehouse billed by uptime, where one
-    query has no cost of its own (see warehouse_usd), and None when its time
-    or the rate it needs is unknown: never $0."""
+    lake's rate; on the warehouse, its scan, or nothing on a fixed-cost
+    database. None on a warehouse billed by uptime, where one query has no
+    cost of its own (see warehouse_usd), on one billed by the compute a query
+    uses (NOT_BY_SECONDS), and when its time or the rate it needs is unknown:
+    never $0."""
     if ran_on == rules.LAKE:
         rate = obj.get("lake_usd_per_compute_hour")
         return None if rate is None or ms is None else ms / 3.6e6 * rate
     b = billing(obj)
     if b == "bytes":
         return scan_usd(scanned, obj)
-    if b == "time":
-        rate = obj.get("usd_per_compute_hour")
-        return None if rate is None or ms is None else ms / 3.6e6 * rate
     if b == "fixed":
         return 0.0
     return None
@@ -251,13 +261,18 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     (share of runs the result cache answers). `builds`: one per table built
     there or read from there, each with `ms` and `bytes` for one build;
     `per_day` builds a day, unless a build says its own `per_day` (each
-    table refreshes as its domain's freshness needs)."""
+    table refreshes as its domain's freshness needs). An entry's `tables` is
+    how many tables it reads (1 when left out). `free_tib_per_month` comes off
+    first, spread over 30 days: it is the billing account's, so leave it unset
+    unless this workload is all the account runs."""
     every = lambda t: t.get("per_day") or per_day  # noqa: E731
     b = billing(obj)
     if b is None:
         return None, obj.get("not_priced") or "no warehouse price set"
     if b == "fixed":
         return 0.0, "fixed-cost database: a query costs nothing extra"
+    if b == "time":
+        return None, NOT_BY_SECONDS
     if b == "bytes" and per_byte(obj) is None:
         return None, "warehouse_billing is bytes but no per-byte price (usd_per_tib_scanned) is set"
     if b == "bytes":
@@ -271,10 +286,13 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
             return None, (f"billed by bytes at {unit}, and {unpriced[0]} queries and {unpriced[1]} "
                           f"builds report no bytes, so the cost is not known")
         # Every byte count is known here, and a per-byte price is set.
-        usd = sum(scan_usd(q["bytes"], obj) * q["count"] * (1 - q["cache"]) for q in live)
-        usd += sum(scan_usd(t["bytes"], obj) * every(t) for t in builds)
+        usd = sum(scan_usd(q["bytes"], obj, q.get("tables") or 1) * q["count"] * (1 - q["cache"]) for q in live)
+        usd += sum(scan_usd(t["bytes"], obj, t.get("tables") or 1) * every(t) for t in builds)
+        free = (obj.get("free_tib_per_month") or 0) * TIB / 30
+        usd = max(0.0, usd - free * per_byte(obj))
         floor = obj.get("min_bytes_per_query") or MIN_BYTES
-        return usd, f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, cached runs free"
+        return usd, (f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query and a table, cached runs free"
+                     + (f", after {obj['free_tib_per_month']:g} TiB free a month" if free else ""))
     rate = obj.get("usd_per_compute_hour")
     if rate is None:
         return None, f"warehouse_billing is {b} but usd_per_compute_hour is not set"
@@ -284,10 +302,6 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         return None, (f"billed by {b} at ${rate:g}/hour, and {untimed[0]} queries and {untimed[1]} builds "
                       f"have no time, so the cost is not known")
     run_ms = sum(q["ms"] * q["count"] * (1 - q["cache"]) for q in live)
-    build_ms = sum(t["ms"] * every(t) for t in builds)
-    if b == "time":
-        return (run_ms + build_ms) / 3.6e6 * rate, f"seconds queries and builds run at ${rate:g}/hour"
-    # uptime
     suspend = obj.get("auto_suspend_seconds") or 600.0
     minimum = obj.get("min_resume_seconds") or 60.0
     hours = obj.get("active_hours_per_day") or 10.0
@@ -367,7 +381,8 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     band, and the `method`, best first:
 
     1. `measured`: a replay of this table, built, timed this query
-       (`obj["measured"][qid]`: its warm and median times).
+       (`obj["measured"][qid]`: its warm and median times), and `bytes`,
+       what the read reported.
     2. `small table`: the table holds at most `small_table_rows` rows (known
        or counted). Measured on a hosted deployment, such tables answer in tens of ms
        to about 150 ms whatever the query: `table_read_ms`, inside
@@ -389,7 +404,7 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     m = next((m for m in measurements(obj, row) if measured_here(m, table)), None)
     if m:
         return {"ms": m["warm_ms"], "low": m["warm_ms"], "high": max(m["warm_ms"], m.get("median_ms") or 0),
-                "method": "measured" + (f" in {m['run']}" if m.get("run") else "")}
+                "method": "measured" + (f" in {m['run']}" if m.get("run") else ""), "bytes": m.get("bytes")}
     rows = table.get("rows")
     small = obj.get("small_table_rows") or SMALL_TABLE_ROWS
     base = obj["table_read_ms"]
@@ -498,7 +513,8 @@ def measured_reads(replay_rows: list[dict[str, Any]], run: str | None = None) ->
         if sb.get("kind") in ("live", None) or r.get("min_ms") is None or r.get("table_time") is False:
             continue
         out[r["qid"]] = {"warm_ms": r["min_ms"], "median_ms": r.get("median_ms"),
-                         "table": sb.get("tableId"), "kind": sb.get("kind"),
+                         # 0 bytes is the result cache's answer, not what a read of the table costs.
+                         "bytes": r.get("query_cost_bytes") or None, "table": sb.get("tableId"), "kind": sb.get("kind"),
                          "source": r.get("source") or (r.get("shape") or {}).get("sourceName"),
                          "query": r.get("query"), "run": run}
     return out
@@ -511,27 +527,251 @@ BUDGET_STEPS = (1.0, 1.1, 1.5)
 
 UNPRICED = "unpriced"
 
+# What a check of one limit says of an option. A limit is met only when the top
+# of the option's range is within it: a range that crosses the limit, or a
+# number nobody knows, is not a pass.
+MEETS, OVER, MAY_BE_OVER, CANNOT_CHECK = "meets", "over", "may be over", "cannot be checked"
 
-def within_budget(usd: float | None, obj: dict[str, Any], baseline_usd: float | None) -> str | None:
-    """Why `usd` a day breaks the budget, or None. The budget is a share of
-    today's all-live cost (`max_cost_vs_baseline`, 1.1 is 110%) and/or a
-    dollar cap (`max_usd_per_day`). With either set and `usd` unknown, the
-    option is unpriced: a budget it cannot be checked against is not met."""
-    cap = obj.get("max_usd_per_day")
-    share = obj.get("max_cost_vs_baseline")
-    if usd is None:
-        if cap or share:
-            return (f"{UNPRICED}: its cost a day is unknown, so "
-                    f"{'max_usd_per_day' if cap else 'max_cost_vs_baseline'} cannot be checked; "
-                    f"set the prices it needs ([performance] usd_*, lake_usd_*)")
+
+def held(low: float | None, high: float | None, limit: float) -> str:
+    """How a `low` to `high` range stands against `limit`."""
+    if low is not None and low > limit * (1 + 1e-9):
+        return OVER
+    if low is None or high is None:
+        return CANNOT_CHECK
+    return MEETS if high <= limit * (1 + 1e-9) else MAY_BE_OVER
+
+
+def usd_text(low: float | None, high: float | None) -> str:
+    """A cost in dollars, or its range."""
+    if low is None:
+        return "unknown dollars"
+    if high is None:
+        return f"at least ${low:.3g}"
+    return f"${low:.3g}" if f"{low:.3g}" == f"{high:.3g}" else f"${low:.3g} to ${high:.3g}"
+
+
+def bytes_text(low: float | None, high: float | None) -> str:
+    """Bytes, or their range, in the unit a person would say."""
+    if low is None:
+        return "unknown bytes"
+    if high is None:
+        return f"at least {bytes_text(low, low)}"
+    for size, name in ((1e12, "TB"), (1e9, "GB"), (1e6, "MB"), (1, "bytes")):
+        if high >= size or size == 1:
+            a, b = (f"{x / size:.3g}" if size > 1 else f"{x:.0f}" for x in (low, high))
+            return f"{a} {name}" if a == b else f"{a} to {b} {name}"
+    return "0 bytes"
+
+
+def time_text(ms: float) -> str:
+    """A length of time in the unit a person would say it in."""
+    s = ms / 1000
+    return f"{ms:.3g} ms" if s < 1 else f"{s:.3g} s" if s < 120 else f"{s / 60:.3g} min" if s < 7200 else f"{s / 3600:.3g} h"
+
+
+def times_text(low: float | None, high: float | None) -> str:
+    if low is None:
+        return "an unknown time"
+    if high is None:
+        return f"at least {time_text(low)}"
+    return time_text(low) if time_text(low) == time_text(high) else f"{time_text(low)} to {time_text(high)}"
+
+
+def measured_in(obj: dict[str, Any], live: list[dict[str, Any]]) -> str:
+    """What this warehouse's cost is counted in without a price: `bytes` when
+    it bills by them, or when nothing says how it bills and every query
+    reported its own; else `ms`, the time it works."""
+    b = billing(obj)
+    if b == "bytes" or (b is None and live and all(q["bytes"] is not None for q in live)):
+        return "bytes"
+    return "ms"
+
+
+def bound(entries: list[dict[str, Any]], end: str) -> list[dict[str, Any]]:
+    """The queries or builds of a day at one end (`low`, `high`) of their
+    ranges. A number with no range is itself at both ends."""
+    return [{**e, **{k: e[f"{k}_{end}"] for k in ("bytes", "ms") if f"{k}_{end}" in e}} for e in entries]
+
+
+def day_bytes(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],
+              per_day: float) -> float | None:
+    """The bytes a day of queries and builds is billed for, None when any is unknown."""
+    if any(e["bytes"] is None for e in [*live, *builds]):
         return None
-    if cap and usd > cap:
-        return f"costs ${usd:.4g} a day, over max_usd_per_day ${cap:g}"
-    if share and baseline_usd is not None and usd > baseline_usd * share + 1e-9:
-        return (f"costs ${usd:.4g} a day, over {share:.0%} of today's ${baseline_usd:.4g} "
-                f"(max_cost_vs_baseline)")
-    return None
+    return (sum(billed_bytes(q["bytes"], obj, q.get("tables") or 1) * q["count"] * (1 - q["cache"]) for q in live)
+            + sum(billed_bytes(t["bytes"], obj, t.get("tables") or 1) * (t.get("per_day") or per_day) for t in builds))
 
+
+def day_ms(live: list[dict[str, Any]], builds: list[dict[str, Any]], per_day: float) -> float | None:
+    """How long the warehouse works in a day of queries and builds, None when any time is unknown."""
+    if any(e["ms"] is None for e in [*live, *builds]):
+        return None
+    return (sum(q["ms"] * q["count"] * (1 - q["cache"]) for q in live)
+            + sum(t["ms"] * (t.get("per_day") or per_day) for t in builds))
+
+
+@functools.lru_cache(maxsize=256)
+def awake_seconds(runs: tuple[tuple[float, float], ...], suspend: float, minimum: float) -> float:
+    """How long a warehouse that runs only these is billed for: `runs` are
+    (start, length) in seconds. It wakes for a run, stays up `suspend` after the
+    last one, and bills at least `minimum` each time it wakes."""
+    total, begin, end = 0.0, None, 0.0
+    for start, length in sorted(runs):
+        if begin is not None and start <= end:
+            end = max(end, start + length + suspend)
+            continue
+        if begin is not None:
+            total += max(end - begin, minimum)
+        begin, end = start, start + length + suspend
+    return total + (max(end - begin, minimum) if begin is not None else 0.0)
+
+
+def uptime_bounds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],
+                  per_day: float) -> tuple[float | None, float | None, str]:
+    """The least and the most a day costs on a warehouse billed while it runs,
+    and how the most was worked out. Least: it already runs for others, so
+    this work adds only its own seconds. Most: it runs for nothing else, so it
+    wakes for each run and stays up until it suspends. A query's `at` (when
+    each of its runs started, in seconds, over `at_days`) says which runs share
+    a wake-up; without it every run is taken to wake the warehouse by itself."""
+    rate = obj.get("usd_per_compute_hour")
+    least = day_ms(bound(live, "low"), bound(builds, "low"), per_day)
+    top, top_builds = bound(live, "high"), bound(builds, "high")
+    if rate is None or least is None:
+        return None, None, ""
+    if day_ms(top, top_builds, per_day) is None:
+        return least / 3.6e6 * rate, None, ""
+    suspend, minimum = obj.get("auto_suspend_seconds") or 600.0, obj.get("min_resume_seconds") or 60.0
+    timed = bool(top) and all(q.get("at") and q.get("at_days") for q in top)
+    if timed:
+        up = awake_seconds(tuple((t, q["ms"] / 1000) for q in top for t in q["at"]), suspend, minimum) / top[0]["at_days"]
+    else:
+        up = sum(max(q["ms"] / 1000 + suspend, minimum) * q["count"] * (1 - q["cache"]) for q in top)
+    up += sum(max(t["ms"] / 1000 + suspend, minimum) * (t.get("per_day") or per_day) for t in top_builds)
+    return (least / 3.6e6 * rate, min(up, DAY_S) / 3600 * rate,
+            "the log's own times" if timed else "each run waking it by itself, since the log's times are not known")
+
+
+def warehouse_bounds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],
+                     per_day: float) -> tuple[float | None, float | None]:
+    """The least and the most the source warehouse costs a day (warehouse_usd's
+    dollars), from each query's and build's own range."""
+    if billing(obj) == "uptime":
+        return uptime_bounds(obj, live, builds, per_day)[:2]
+    return (warehouse_usd(obj, bound(live, "low"), bound(builds, "low"), per_day)[0],
+            warehouse_usd(obj, bound(live, "high"), bound(builds, "high"), per_day)[0])
+
+
+def break_even(build: tuple[float | None, float | None], live: float | None,
+               read: tuple[float | None, float | None]) -> tuple[float | None, float | None]:
+    """How many reads between two refreshes pay for one build, least and most:
+    the build over what one read saves. `build` and `read` are (low, high) in
+    one unit, bytes or time; `live` is what one run costs today. The least is
+    math.inf when a read of the table costs no less than the live run even at
+    its best: no number of reads pays. The most is None when it is unknown,
+    or when a read may save nothing."""
+    if live is None or build[0] is None or read[0] is None:
+        return None, None
+    if live <= read[0]:
+        return math.inf, math.inf
+    low = build[0] / (live - read[0])
+    if build[1] is None or read[1] is None or live <= read[1]:
+        return low, None
+    return low, build[1] / (live - read[1])
+
+
+def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | None:
+    """Whether `reads` between refreshes pay for a build that `need`s this many
+    (break_even): `yes`, `no`, `about even` inside the range, None when unknown."""
+    if reads is None or need[0] is None:
+        return None
+    if reads < need[0]:
+        return "no"
+    return "about even" if need[1] is None or reads < need[1] else "yes"
+
+
+# The limits on a day's cost a person sets ([performance]), and what each is held against.
+COST_LIMITS = ("max_usd_per_day", "max_cost_vs_baseline", "max_bytes_per_day")
+
+
+def cost_checks(cost: dict[str, Any], obj: dict[str, Any], today: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Each cost limit that is set, held against one option's day. `cost` and
+    `today` (the same for the model as it is) carry `usd_per_day`,
+    `warehouse_bytes_per_day` and `warehouse_ms_per_day`, each with a `_low`
+    and a `_high`, `lake` (whether the managed lake does any of the work) and
+    `cost_method`.
+
+    A dollar limit needs a dollar cost; where the warehouse's cost cannot be
+    predicted it is `cannot be checked`, never met. A share of today's cost
+    needs no price: with none it compares bytes, on a warehouse whose cost is
+    counted in bytes, else the time the database works. Only the lake's work,
+    which is in neither, then cannot be compared."""
+    out: list[dict[str, Any]] = []
+
+    def ends(c: dict[str, Any], key: str) -> tuple[float | None, float | None]:
+        return tuple(c.get(f"{key}_{e}", c.get(key)) for e in ("low", "high"))  # type: ignore[return-value]
+
+    def add(limit: str, value: float, low: float | None, high: float | None, words: str, fix: str) -> None:
+        status = held(low, high, value)
+        most = high if high is not None else low
+        out.append({"limit": limit, "value": obj[limit], "status": status,
+                    "over_by": None if status == CANNOT_CHECK else max(0.0, (most or 0.0) / value - 1),
+                    "why": None if status == MEETS else f"{words}{fix if status == CANNOT_CHECK else ''}"})
+    if cap := obj.get("max_usd_per_day"):
+        low, high = ends(cost, "usd_per_day")
+        said = usd_text(low, high)
+        status = held(low, high, cap)
+        method = str(cost.get("cost_unknown") or cost.get("cost_method") or "no price is set")
+        add("max_usd_per_day", cap, low, high,
+            {OVER: f"costs {said} a day, over max_usd_per_day ${cap:g}",
+             MAY_BE_OVER: f"costs {said} a day, so it may be over max_usd_per_day ${cap:g}",
+             CANNOT_CHECK: f"{UNPRICED}: max_usd_per_day ${cap:g} cannot be checked: its cost a day is "
+                           + ("unknown" if low is None else said + ", and the most is unknown")}.get(status, ""),
+            f" ({method}). " + ("Fix: bound its bytes with simulate --dry-run-bytes or [performance] source_bytes"
+                                if low is not None else
+                                ("Limit" if billing(obj) == "time" else
+                                 "Set the prices it needs ([performance] usd_*, lake_usd_*), or limit")
+                                + " bytes a day (max_bytes_per_day) or a share of today's cost (max_cost_vs_baseline)"))
+    if share := obj.get("max_cost_vs_baseline"):
+        base = today or {}
+        keys = [("usd_per_day", usd_text)] if billing(obj) in ("bytes", "uptime") else []
+        if not cost.get("lake"):
+            keys.append(("warehouse_bytes_per_day", bytes_text) if cost.get("cost_unit") == "bytes"
+                        else ("warehouse_ms_per_day", lambda a, b: f"{times_text(a, b)} of database time"))
+        low = high = was = None
+        text: Any = usd_text
+        for key, text in keys:
+            (low, high), was = ends(cost, key), ends(base, key)
+            if low is not None and all(was):
+                break
+            low = high = was = None
+        # Like with like: the least against today's least, the most against today's most. Today's are one
+        # number unless the warehouse bills while it runs.
+        ratios = (low / was[0], None if high is None else high / was[1]) if low is not None and was else (None, None)
+        if ratios[1] is not None:
+            ratios = (min(ratios), max(ratios))
+        said = "" if low is None else f"costs {text(low, high)} a day against today's {text(*was)}"
+        limit = f"max_cost_vs_baseline ({share:.0%} of today's cost)"
+        status = held(*ratios, share)
+        add("max_cost_vs_baseline", share, *ratios,
+            {OVER: f"{said}, over {limit}", MAY_BE_OVER: f"{said}, so it may be over {limit}",
+             CANNOT_CHECK: f"{UNPRICED}: {limit} cannot be checked: "
+                           + (f"it {said}, and the most is unknown" if said else "its cost a day is unknown")
+             }.get(status, ""),
+            ". Fix: bound its bytes with simulate --dry-run-bytes or [performance] source_bytes" if said else
+            f" ({cost.get('cost_unknown') or cost.get('cost_method') or 'no price is set'}). Set the prices it needs ([performance] usd_*, lake_usd_*)")
+    if most := obj.get("max_bytes_per_day"):
+        low, high = ends(cost, "warehouse_bytes_per_day")
+        said = bytes_text(low, high)
+        status = held(low, high, most)
+        limit = f"max_bytes_per_day {bytes_text(most, most)}"
+        add("max_bytes_per_day", most, low, high,
+            {OVER: f"reads {said} a day, over {limit}", MAY_BE_OVER: f"reads {said} a day, so it may be over {limit}",
+             CANNOT_CHECK: f"{limit} cannot be checked: it reads {said} a day"}.get(status, ""),
+            ". Fix: bound its bytes with simulate --dry-run-bytes or [performance] source_bytes; a database that "
+            "reports no bytes can only be limited by time (max_cost_vs_baseline)")
+    return out
 
 
 def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dict[str, Any]) -> bool:

@@ -125,4 +125,8 @@ measure` prints all three, `runs over 1 s`) against the
 baseline, if any, and whether each change is outside the keep rule's band
 (`../reference/latency-concepts.md`); and for a confirm: each query's
 measured time against its prediction, each build's time against the budget,
-and whether every answer held, with any query whose data moved.
+and whether every answer held, with any query whose data moved. Then what a
+day costs as measured, in bytes or database time a day, with its unit, and
+in dollars only where there is a price (`../reference/cost-model.md`); after
+a confirm, beside the predicted range. A replay that reported no bytes has an
+unknown cost, never $0.
