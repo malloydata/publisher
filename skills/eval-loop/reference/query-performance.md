@@ -352,7 +352,8 @@ The first option is `fastest`: the set of tables with the lowest objective
 (`weighted_ms` or `p95_ms`) within every limit (`max_usd_per_day`,
 `max_bytes_per_day`, `max_cost_vs_baseline`, `max_build_ms_per_day`,
 `max_query_ms`). `cheapest` stands beside it, and is never the pick under
-`latency`. When no table fits the limits, `closest_to_limits` names the
+`latency`. It ranks every option in one unit: dollars when all have them,
+else the bytes the warehouse reads, else the time it works. When no table fits the limits, `closest_to_limits` names the
 nearest option, and the report what stopped each. With no `max_usd_per_day`, any table
 that saves time is chosen, so set one. Up to 12 useful candidates every
 combination is scored; past that a greedy pick says it is not proven best.

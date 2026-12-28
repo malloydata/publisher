@@ -2486,6 +2486,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # A hand-written table (a model change's) says its own build cost: no
         # query on its source exists before the change.
         builds.append({"ms": t["build_ms"] if t.get("build_ms") is not None else ms,
+                       "ms_given": t.get("build_ms") is not None,
                        "bytes": got, "bytes_basis": basis or "unknown",
                        **build_bounds(t, got, basis, most, rows, obj),
                        "table": table_name(t), "kind": t["kind"], "source": t["source"],
@@ -2525,7 +2526,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     wh_storage = costmodel.storage_usd(obj, None if size_unknown else stored_bytes - lake_stored,
                                        "usd_per_gb_month")
     parts = (wh_usd, cr_compute, cr_storage, wh_storage)
-    usd = None if any(x is None for x in parts) else round(sum(parts), 4)
+    usd = None if any(x is None for x in parts) else round(sum(parts), 6)
     # The same day at the two ends of every range: the time of a table read, the bytes of a build or a read of
     # a table, the size of a table.
     wide = None if size_unknown else sum(table_bytes_most(t, obj) for t in serving if table_location(t, obj) != LAKE)
@@ -2769,9 +2770,12 @@ def pays_for_itself(builds: list[dict[str, Any]], reads: list[dict[str, Any]], u
             return None if x is None else x * (1 - q["today"]["cache"])
         low, high = (mean(lambda q, e=e: one(q, e) if unit in q else 0.0) for e in ("_low", "_high"))
         need = costmodel.break_even(build, mean(live), (low, high))
-        counted = runs / a_day if mine and a_day and all(q.get("logged") for q in mine) else None
+        # The log's own rate: `count` may leave out runs of a test suite, or be set by hand.
+        rate = (sum(q["logged"]["runs"] / q["logged"]["days"] for q in mine)
+                if mine and all((q.get("logged") or {}).get("days") for q in mine) else None)
+        counted = rate / a_day if rate is not None and a_day else None
         never = need[0] == math.inf
-        return {"reads_per_day": None if counted is None else round(runs, 4),
+        return {"reads_per_day": None if counted is None else round(rate, 4),
                 "reads_per_refresh": None if counted is None else round(counted, 4),
                 "break_even_reads_per_refresh_low": None if never or need[0] is None else round(need[0], 4),
                 "break_even_reads_per_refresh_high": None if never or need[1] is None else round(need[1], 4),
@@ -2952,15 +2956,23 @@ def latency_key(o: dict[str, Any]) -> tuple[float, float, float, float]:
     return (*(after[k] for k in LATENCY_AIMS), o["mean_after_ms"])
 
 
-def day_spend(o: dict[str, Any]) -> tuple[int, float]:
-    """What an option costs a day, to rank by: dollars, else the bytes it reads
-    where the cost is counted in them, else the time the warehouse works. A
-    known cost comes before an unknown one, never dollars against bytes or ms."""
-    if o["usd_per_day"] is not None:
-        return 0, o["usd_per_day"]
-    if o.get("cost_unit") == "bytes" and o["warehouse_bytes_per_day"] is not None:
-        return 1, o["warehouse_bytes_per_day"]
-    return 2, unknown_last(o["warehouse_ms_per_day"])
+SPEND_KEYS = {"usd": "usd_per_day", "bytes": "warehouse_bytes_per_day", "ms": "warehouse_ms_per_day"}
+
+
+def spend_unit(scored: list[dict[str, Any]]) -> str:
+    """The one unit every option's cost is ranked in: dollars only when every
+    one of `scored` has them, else the bytes the warehouse reads where all are
+    counted in bytes, else the time it works. An option with no price is not
+    dearer than one with a price: it is compared in a number both have."""
+    if all(o["usd_per_day"] is not None for o in scored):
+        return "usd"
+    return "bytes" if all(o.get("cost_unit") == "bytes" for o in scored) else "ms"
+
+
+def day_spend(o: dict[str, Any], unit: str) -> float:
+    """What an option costs a day in `unit` (spend_unit), to rank by; an
+    unknown amount ranks last, and the report then says no cheapest is known."""
+    return unknown_last(o[SPEND_KEYS[unit]])
 
 
 def option_label(t: dict[str, Any]) -> str:
@@ -3079,6 +3091,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # itself.
     needed = {r for t in useful for r in t.get("requires") or []}
     useful += [t for t in tables if t.get("name") in needed and t not in useful]
+    unit = obj.get("spend_unit") or spend_unit([score(rows, ts, obj, "x")[0] for ts in ([], *([t] for t in useful))])
     limit = obj.get("max_query_ms")
     if limit:
         stuck = [r["qid"] for r in rows if r["median_ms"] > limit
@@ -3101,7 +3114,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             return seen[ids][0], seen[ids][1]
         o, _ = score(rows, ts, obj, "x")
         after: Any = o["objective_after"] if o["objective_after"] is not None else math.inf
-        spend: Any = day_spend(o)
+        spend: Any = day_spend(o, unit)
         if obj["objective"] == "latency":
             # Build time breaks a tie and is never traded for speed: it is a
             # limit (max_build_ms_per_day), checked by score().
@@ -3234,6 +3247,9 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     Today's cost (`baseline_cost`) is what `max_cost_vs_baseline` is a share of."""
     base, _ = score(rows, [], obj, "baseline")
     obj = {**obj, "baseline_cost": today_of(base), "baseline_live_bytes": base["live_bytes_per_day"]}
+    # One unit for every option's cost, so no two are ranked in different ones.
+    unit = spend_unit([base, *(score(rows, [t], obj, "x")[0] for t in tables)])
+    obj["spend_unit"] = unit
     sets: list[tuple[str, list[dict[str, Any]], str | None]] = [("baseline", [], None)]
     if candidate:
         sets.append(("candidate", tables, None))
@@ -3261,8 +3277,8 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # Under `latency` the pick is the fastest set within the limits, and
         # the cheapest stands beside it so a person sees what the speed costs.
         # Under `targets` the cheapest that meets them is the pick. Priced or
-        # not: with no price it is the fewest bytes, or the least time
-        # (day_spend).
+        # not: with a price missing it is the fewest bytes, or the least time
+        # (spend_unit).
         latency = obj["objective"] == "latency"
         priced = targets or latency or base["usd_per_day"] is not None
         if priced and not targets and not latency and not any(obj.get(k) for k in costmodel.COST_LIMITS):
@@ -3278,7 +3294,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 # cheapest of everything found, its own pick included.
                 def spend(x: list[dict[str, Any]]) -> tuple[bool, float]:
                     sc, _ = score(rows, x, o, "x")
-                    return (not sc["feasible"], *day_spend(sc))
+                    return (not sc["feasible"], day_spend(sc, unit))
                 best = min([ts, *found], key=spend)
                 if best is not ts:
                     ts, how = best, how + "; a pick from the fastest search was cheaper"
@@ -3319,6 +3335,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             o["how_found"] = how
         opts.append(o)
     for o in opts:
+        o["ranked_by"] = unit       # what `cheapest` compared (spend_unit)
         if o["option"] == "closest":
             o["closest"] = True
         # The fastest set may be another option's too (`also`): the archive
@@ -5168,7 +5185,7 @@ def main(argv: list[str] | None = None) -> int:
            "options": opts, "predictions": preds,
            # What the log the workload came from says beside the replay (cost_report.log_lines).
            "log_cost": cost_report.log_lines(rows),
-           # What the replay it reads cost to run (cost_report.left_out).
+           # What the replay it reads cost to run (cost_report.not_counted).
            "replay_bytes": cost_report.replay_bytes(rows)[0],
            # When no option that builds a table meets every limit: the nearest one's name (cost_report.closest).
            "closest_to_limits": (cost_report.closest(opts, obj) or {}).get("option"),

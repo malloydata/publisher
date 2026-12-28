@@ -315,6 +315,12 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         # closer together, it stays up through the whole window.
         up = runs * max(each + suspend, minimum) if gap >= suspend else min(window + suspend, DAY_S)
     up += sum(max(t["ms"] / 1000 + suspend, minimum) * every(t) for t in builds)
+    # The log's own times say when it is up; without them the guess stays between the least and the most.
+    least, most, known = uptime_seconds(obj, live, builds, per_day)
+    if known == "the log's own times":
+        return most / 3600 * rate, (f"hours the warehouse runs at ${rate:g}/hour, from the times of the log's own runs, "
+                                    f"suspending {suspend:g} s after the last, at least {minimum:g} s a resume")
+    up = min(max(up, least), most)
     return up / 3600 * rate, (f"hours the warehouse runs at ${rate:g}/hour: {runs:g} runs a day over "
                               f"{hours:g} h, suspending {suspend:g} s after the last, at least "
                               f"{minimum:g} s a resume")
@@ -627,30 +633,40 @@ def awake_seconds(runs: tuple[tuple[float, float], ...], suspend: float, minimum
     return total + (max(end - begin, minimum) if begin is not None else 0.0)
 
 
+def uptime_seconds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],
+                   per_day: float) -> tuple[float, float, str]:
+    """The least and the most seconds a day a warehouse billed while it runs is
+    up for this work, and how the most was worked out; every time is known.
+    Least: it already runs for others, so this work adds only its own seconds.
+    Most: it runs for nothing else, so it wakes for each run and stays up until
+    it suspends. A query's `at` (when each of its runs started, in seconds,
+    over `at_days`) says which runs share a wake-up; without it, or when
+    `count` is no longer the log's rate, every run is taken to wake it."""
+    suspend, minimum = obj.get("auto_suspend_seconds") or 600.0, obj.get("min_resume_seconds") or 60.0
+    timed = bool(live) and all(q.get("at") and q.get("at_days")
+                               and math.isclose(len(q["at"]) / q["at_days"], q["count"], rel_tol=0.01) for q in live)
+    if timed:
+        up = awake_seconds(tuple((t, q["ms"] / 1000) for q in live for t in q["at"]), suspend, minimum) / live[0]["at_days"]
+    else:
+        up = sum(max(q["ms"] / 1000 + suspend, minimum) * q["count"] * (1 - q["cache"]) for q in live)
+    up += sum(max(t["ms"] / 1000 + suspend, minimum) * (t.get("per_day") or per_day) for t in builds)
+    most = min(up, DAY_S)
+    return (min((day_ms(live, builds, per_day) or 0.0) / 1000, most), most,
+            "the log's own times" if timed else "each run waking it by itself, since the log's times are not known")
+
+
 def uptime_bounds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],
                   per_day: float) -> tuple[float | None, float | None, str]:
-    """The least and the most a day costs on a warehouse billed while it runs,
-    and how the most was worked out. Least: it already runs for others, so
-    this work adds only its own seconds. Most: it runs for nothing else, so it
-    wakes for each run and stays up until it suspends. A query's `at` (when
-    each of its runs started, in seconds, over `at_days`) says which runs share
-    a wake-up; without it every run is taken to wake the warehouse by itself."""
+    """uptime_seconds in dollars, from each query's and build's own range."""
     rate = obj.get("usd_per_compute_hour")
-    least = day_ms(bound(live, "low"), bound(builds, "low"), per_day)
-    top, top_builds = bound(live, "high"), bound(builds, "high")
-    if rate is None or least is None:
+    low, high = ((bound(live, e), bound(builds, e)) for e in ("low", "high"))
+    if rate is None or day_ms(*low, per_day) is None:
         return None, None, ""
-    if day_ms(top, top_builds, per_day) is None:
-        return least / 3.6e6 * rate, None, ""
-    suspend, minimum = obj.get("auto_suspend_seconds") or 600.0, obj.get("min_resume_seconds") or 60.0
-    timed = bool(top) and all(q.get("at") and q.get("at_days") for q in top)
-    if timed:
-        up = awake_seconds(tuple((t, q["ms"] / 1000) for q in top for t in q["at"]), suspend, minimum) / top[0]["at_days"]
-    else:
-        up = sum(max(q["ms"] / 1000 + suspend, minimum) * q["count"] * (1 - q["cache"]) for q in top)
-    up += sum(max(t["ms"] / 1000 + suspend, minimum) * (t.get("per_day") or per_day) for t in top_builds)
-    return (least / 3.6e6 * rate, min(up, DAY_S) / 3600 * rate,
-            "the log's own times" if timed else "each run waking it by itself, since the log's times are not known")
+    least = uptime_seconds(obj, *low, per_day)[0] / 3600 * rate
+    if day_ms(*high, per_day) is None:
+        return least, None, ""
+    _, most, how = uptime_seconds(obj, *high, per_day)
+    return least, most / 3600 * rate, how
 
 
 def warehouse_bounds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],

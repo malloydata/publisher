@@ -87,8 +87,7 @@ class Options(unittest.TestCase):
         opt, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], priced, "x")
         base, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [], priced, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
-        self.assertEqual(opt["usd_per_day"],
-                         round(opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 4))
+        self.assertAlmostEqual(opt["usd_per_day"], opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 3)
         # A rollup lives in the warehouse whatever table_storage says, so the
         # lake bills nothing for it.
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
@@ -2030,7 +2029,7 @@ class Bytes(unittest.TestCase):
         self.assertEqual(opt["build_usd_per_day"], round(9e9 / 7 / 1e12 * 6.25 + 0.0143, 4))
         # 9 GB stored for a day at $0.03 a GB-month.
         self.assertEqual(opt["storage_usd_per_day"], 0.009)
-        self.assertEqual(opt["usd_per_day"], 0.1813)
+        self.assertAlmostEqual(opt["usd_per_day"], 0.1813, 4)
 
     def test_without_source_bytes_a_copy_reads_the_largest_query_and_says_that_is_too_low(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]

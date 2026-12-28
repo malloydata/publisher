@@ -40,7 +40,7 @@ GB = 1e9
 
 def replay(logged=True, **over):
     return [{"qid": f"q{i}", "source": "observations", "median_ms": ms, "count": n, "query_cost_bytes": b,
-             "served_by": {"kind": "live"}, "logged": {"runs": round(n * 31)} if logged else None,
+             "served_by": {"kind": "live"}, "logged": {"runs": n * 31, "days": 31} if logged else None,
              "shape": {"sourceName": "observations", "groupedBy": [], "filteredBy": [], "measures": []}, **over}
             for i, (n, ms, b, _) in enumerate(FEEDERWATCH)]
 
@@ -189,7 +189,7 @@ class OtherWarehouses(unittest.TestCase):
     def test_a_fixed_cost_database_is_counted_in_its_own_time(self):
         """One stored view on a local database: 4.60 s of queries and a 4.80 s build against 4.83 s a day."""
         rows = [{"qid": "a", "source": "s", "median_ms": 335.0, "count": 1, "served_by": {"kind": "live"},
-                 "logged": {"runs": 30}, "shape": {"sourceName": "s", "groupedBy": ["x"], "filteredBy": [],
+                 "logged": {"runs": 30, "days": 30}, "shape": {"sourceName": "s", "groupedBy": ["x"], "filteredBy": [],
                                                    "measures": []}},
                 {"qid": "b", "source": "o", "median_ms": 4498.4, "count": 1, "served_by": {"kind": "live"},
                  "shape": {"sourceName": "o", "groupedBy": [], "filteredBy": [], "measures": []}}]
@@ -226,6 +226,113 @@ class OtherWarehouses(unittest.TestCase):
         self.assertIn("A query has no cost of its own here: if the warehouse already runs for others, $0.00434 a day; "
                       "if this is all it runs, up to $2.25 a day", said)
         self.assertIn("reading it wakes the warehouse too", said)
+
+
+class Cheapest(unittest.TestCase):
+    """No option is called cheapest for having a price the others lack."""
+    NO_STORAGE = {k: v for k, v in BIGQUERY.items() if k != "usd_per_gb_month"}
+
+    def line(self, obj, objective="latency"):
+        # Read often enough that a table costs less by any measure.
+        rows = replay(count=50, logged=None)
+        s = simulated(rows, tables(), {**obj, "objective": objective})
+        named = {n: o for o in s["options"] for n in [o["option"], *(o.get("also") or [])]}
+        self.assertTrue(named["cheapest"]["tables"], named["cheapest"]["how_found"])
+        return s, named["cheapest"], cost_report.cheapest_line(s, named["cheapest"])
+
+    def test_a_lake_with_no_price_is_compared_in_bytes(self):
+        s, cheap, said = self.line({**BIGQUERY, "table_storage": "lake"})
+        self.assertIsNone(cheap["usd_per_day"])
+        self.assertEqual(cheap["ranked_by"], "bytes")
+        self.assertIn("Cheapest by the bytes the warehouse reads, since not every option has a price "
+                      "(lake_usd_per_compute_hour is unset", said)
+        self.assertIn("The managed lake's own work is not in it", said)
+
+    def test_fixed_billing_and_an_unpriced_table_are_compared_in_time(self):
+        fixed = {**{k: v for k, v in self.NO_STORAGE.items() if "usd" not in k}, "warehouse_billing": "fixed"}
+        uptime = {**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0}
+        for obj in (fixed, uptime):
+            _, cheap, said = self.line(obj)
+            self.assertEqual(cheap["ranked_by"], "ms")
+            self.assertIn("Cheapest by the time the database works", said)
+            self.assertIn("the storage price is unset", said)
+
+    def test_with_every_price_it_is_the_fewest_dollars(self):
+        _, cheap, said = self.line(BIGQUERY)
+        self.assertEqual(cheap["ranked_by"], "usd")
+        self.assertNotIn("Cheapest by", said)
+
+    def test_an_option_whose_least_is_lower_is_named_beside_it(self):
+        s = simulated(replay(), tables(), BIGQUERY)
+        said = next(x for x in cost_report.lines(s) if "Cheapest" in x)
+        self.assertIn("Cheapest, as predicted: the model as it is", said)
+        self.assertIn("Option all may cost less: 8.16 to 11.9 GB read a day", said)
+
+    def test_an_option_with_no_known_cost_leaves_the_cheapest_unsaid(self):
+        s, cheap, _ = self.line(self.NO_STORAGE)
+        s["options"][-1].update(warehouse_bytes_per_day=None, usd_per_day=None, cost_unknown="2 builds report no bytes")
+        self.assertIn("Cheapest: cannot say: what", cost_report.cheapest_line(s, cheap))
+
+
+class InsideItsRange(unittest.TestCase):
+    def test_every_point_lies_between_its_least_and_its_most(self):
+        burst = {"runs": 10, "days": 1.0, "at": [float(i) for i in range(10)]}
+        spread = {"runs": 10, "days": 1.0, "at": [i * 8000.0 for i in range(10)]}
+        kinds = [{"warehouse_billing": "bytes"}, {"warehouse_billing": "fixed"}, {"warehouse_billing": "time"},
+                 *({"warehouse_billing": "uptime", "usd_per_compute_hour": 2.0, **more} for more in (
+                     {}, {"active_hours_per_day": 0.1}, {"active_hours_per_day": 24, "auto_suspend_seconds": 60},
+                     {"auto_suspend_seconds": 3590, "active_hours_per_day": 10}))]
+        for kind in kinds:
+            for where in ("warehouse", "lake"):
+                for logged in (None, burst, spread):
+                    for count in (0.1, 10, 61, 400):
+                        for hours in (6.0, 168.0):
+                            obj = {**BIGQUERY, "table_storage": where, "lake_usd_per_compute_hour": 1.0,
+                                   "lake_usd_per_gb_month": 0.02, "max_staleness_hours": hours, **kind}
+                            for o in simulated(replay(count=count, logged=logged), tables(), obj)["options"]:
+                                for key in ("usd_per_day", "warehouse_bytes_per_day", "warehouse_ms_per_day"):
+                                    low, x, high = (o[f"{key}_low"], o[key], o[f"{key}_high"])
+                                    if None not in (low, x, high):
+                                        with self.subTest(key=key, kind=kind, where=where, count=count, option=o["option"]):
+                                            # Each number is rounded by itself.
+                                            slack = 2e-6 if key == "usd_per_day" else 3
+                                            self.assertLessEqual(low - slack, x)
+                                            self.assertLessEqual(x, high + slack)
+
+    def test_ten_runs_in_one_burst_are_one_wake_up(self):
+        row = {**replay()[0], "median_ms": 1000.0, "count": 10,
+               "logged": {"runs": 10, "days": 1.0, "at": [float(i) for i in range(10)]}}
+        o = sim.score([row], [], {**BIGQUERY, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0}, "baseline")[0]
+        # Up from the first run's start to 600 s after the last one's end: 9 + 1 + 600 s at $2 an hour.
+        self.assertAlmostEqual(o["usd_per_day"], 610 / 3600 * 2, 5)
+        self.assertEqual(o["usd_per_day"], o["usd_per_day_high"])
+
+
+class SaidRight(unittest.TestCase):
+    def test_the_logs_own_rate_is_read_and_not_the_count(self):
+        rows = [{**r, "count": r["count"] / 2} for r in replay()]
+        o = sim.score(rows, tables(), BIGQUERY, "x")[0]
+        self.assertAlmostEqual({b["table"]: b for b in o["break_even"]}["checklists"]["reads_per_refresh"], 3.61, 2)
+
+    def test_eight_tiny_tables_refreshed_weekly_are_billed_the_minimum_each(self):
+        zero = {f"{u}_{e}": 0 for u in ("bytes", "ms") for e in ("low", "high")}
+        o = {"cost_unit": "bytes", "cost_parts": {"live": {**zero, "bytes_low": 83.9e6, "bytes_high": 83.9e6}, "reads": zero},
+             "builds": [{"bytes": 1000, "bytes_low": 1000, "bytes_high": 1000}] * 8}
+        self.assertAlmostEqual(cost_report.refreshed(o, 168, BIGQUERY)[0], 83.9e6 + 8 * 10 * 2 ** 20 / 7, delta=1)
+
+    def test_tables_that_refresh_at_different_times_are_each_named(self):
+        b = [{"table": "a", "per_day": 1.0}, {"table": "b", "per_day": 1 / 7}]
+        self.assertEqual(cost_report.often({"builds": b, "refreshes_per_day": 1.0}), "a daily, b weekly")
+        self.assertEqual(cost_report.often({"builds": b[:1], "refreshes_per_day": 1.0}), "daily")
+
+    def test_a_given_build_time_is_no_guess_and_a_dry_run_is_not_the_replay(self):
+        obj = {**{k: v for k, v in BIGQUERY.items() if "usd" not in k}, "warehouse_billing": "fixed"}
+        said = text(simulated(replay(), [{**t, "build_ms": 3000.0} for t in tables()], obj))
+        self.assertIn("each build's time as given", said)
+        self.assertNotIn("a guess", said)
+        dry = [{**r, "query_cost_bytes": None, "dry_run_bytes": r["query_cost_bytes"]} for r in replay()]
+        self.assertIn("from dry runs", next(x for x in text(simulated(dry, tables(), BIGQUERY)).splitlines()
+                                            if "Still answered live" in x))
 
 
 class PredictedAgainstMeasured(unittest.TestCase):
