@@ -2137,6 +2137,23 @@ def run_set(a) -> pathlib.Path:
     return a.set_dir or pathlib.Path(began)
 
 
+def say_objective(a, st: State) -> None:
+    """As a quality run begins, before anything is paid for: what it works for, whether it goes on once every answer
+    is right, about what that can cost, and how to choose otherwise."""
+    other = "To choose otherwise, begin the run with --objective"
+    if objective_of(st) == "first_search":
+        n = count_lines(a.set_dir / "cases.jsonl")
+        b = st.get("budget_usd")
+        said = (f"the first search before right answers: improve-quality goes on with search when every answer is already "
+                f"right, for at most {loop_rules.SEARCH['max_candidates']} search changes. A search check pays for no answer; "
+                f"each change costs the agent that writes it, and one answer check covers those kept, about "
+                f"${2 * n * answer_cost(a):.2f} (two runs of {n} questions)"
+                + (f", all within the budget of ${float(b):.2f}" if b else "") + f". {other} answer_quality")
+    else:
+        said = f"right answers: improve-quality stops once every answer is right. {other} first_search"
+    print(f"# this run works for {said}.", file=sys.stderr)
+
+
 def begin(a) -> int:
     if a.mark:
         st = State.load(a.out)
@@ -2180,6 +2197,8 @@ def begin(a) -> int:
         st.save()
         write_step(a, st, seq, "started", a.task)
         print(f"# workflow {st.wf}: step {seq} {a.task} started", file=sys.stderr)
+        if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+            say_objective(a, st)
         audit_at_begin(a, st)
         issue_mark(st)
         return 0
@@ -2243,6 +2262,8 @@ def begin(a) -> int:
     take_lock(a, wf)
     print(f"# workflow {wf}: step {seq} {a.task} started; this run's own asks in the logs are "
           f"those since @{run_started(wf)} (UTC)", file=sys.stderr)
+    if quality:
+        say_objective(a, st)
     storage_note(a)
     audit_at_begin(a, st)
     issue_mark(st)
@@ -2621,6 +2642,18 @@ def take_over(a) -> int:
             raise Refused(f"the set changed since run {lab} was scored (its goldens and questions hashed "
                           f"{scored_on[:12]} then, {(set_now or 'unknown')[:12]} now), so the check is not of "
                           f"this set.", fresh)
+    began = next(iter(releases(a, st)), "")
+    now_ = publisher_rest.server_version(pin.server_of(a.set_dir).publisher) if began else ""
+    if began and now_ and began != now_:
+        # A run taken over holds its base check and no edit, so nothing but that check could be carried to the new
+        # release, and it has to be measured again there: what a new run does.
+        n = count_lines(a.set_dir / "cases.jsonl")
+        raise Refused(f"the model server now runs release {now_}, and this run's base was measured on {began}: every "
+                      f"later measurement would be refused, since a difference would not be the model's alone. Nothing "
+                      f"is recorded, and no edit is lost: the run opened none.",
+                      f"{fresh}. Its base check is measured on {now_} (two runs of {n} question(s), about "
+                      f"${2 * n * answer_cost(a):.2f}). Or, to keep the paid check, serve release {began} again, then R begin "
+                      f"--take-over")
     # What the run pinned when it began comes back from its own rows, never from the set as it is now.
     restore_pins(st, [r for r in stored_rows(a, "golden_pin") if r.get("workflow_run_id") == wf],
                  ([r for r in stored_rows(a, "workflow") if r.get("workflow_run_id") == wf] or [{}])[-1],
@@ -4791,13 +4824,37 @@ def release_guard(a, st: State, base: str) -> None:
     release neither side says refuses nothing."""
     if "quality" not in TASK_KIND.get(st.task(), ""):
         return
-    began = next((r["server_release"] for r in stored_rows(a, "measurement")
-                  if r.get("workflow_run_id") == st.wf and r.get("server_release")), "")
+    began = next(iter(releases(a, st)), "")
     now_ = publisher_rest.server_version(base) if began else ""
     if now_ and now_ != began:
         raise Refused(f"the model server now runs release {now_}, and this run's measurements were made on {began}: "
-                      f"a difference would not be the model's alone.",
-                      f"serve release {began} again; or end this run and begin another, whose baseline is measured on {now_}")
+                      f"a difference would not be the model's alone.", release_ways(a, st))
+
+
+def releases(a, st: State, but: set[str] = frozenset(), only: set[str] | None = None) -> list[str]:
+    """The server releases this run's measurements were made on, each once, oldest first: "A then B" for one the server
+    changed release under. A check that is not valid, or was abandoned, decides nothing, so its runs do not count.
+    `but` leaves out these checks (by number); `only` reads these alone."""
+    dead = {str(n) for n, ck in (st.get("checks") or {}).items() if ck.get("verdict") == "INVALID"} | set(but)
+    return list(dict.fromkeys(
+        r["server_release"] for r in stored_rows(a, "measurement")
+        if r.get("workflow_run_id") == st.wf and r.get("server_release") and str(r.get("check_n") or "") not in dead
+        and (only is None or str(r.get("check_n") or "") in only)))
+
+
+def release_moved(a, st: State) -> str:
+    """How the server changed release during the open check (pin_rules.release_moved), "" when it did not."""
+    from boxes import pin_rules
+    p = st.get("pending")
+    return pin_rules.release_moved(p["n"], releases(a, st, only={str(p["n"])})) if p else ""
+
+
+def release_ways(a, st: State) -> str:
+    """The ways out once the server changed release (pin_rules.release_ways), from what this run measured."""
+    from boxes import pin_rules
+    p = st.get("pending")
+    return pin_rules.release_ways(bool(p), bool(release_moved(a, st)), releases(a, st),
+                                  releases(a, st, but={str(p["n"])} if p else set()))
 
 
 def served_guards(a, st: State, role: str) -> None:
@@ -6909,7 +6966,9 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
             for s_ in ("a", "b"):
                 p[s_] = [rerecord(a, st, r["label"], p["role"], p.get("cand"), p.get("cid") or "", p["n"], s_,
                                   None, p.get("selection") or "all", p.get("params")) for r in p[s_]]
-        print(f"# check {p['n']}: run a and run b measured. Next: R check", file=sys.stderr)
+        moved = release_moved(a, st)
+        print(f"# check {p['n']}: run a and run b measured. " + (f"But {moved}. Next: {release_ways(a, st)}" if moved
+                                                                 else "Next: R check"), file=sys.stderr)
     else:
         print(f"# check {p['n']}: run {side} measured" + ("" if side_complete(p[side], slices)
               else " (part)") + ". Next: R measure", file=sys.stderr)
@@ -7362,6 +7421,9 @@ def open_step(a, st: State, phase: str) -> list[str]:
     confirm check measured and not decided; empty with none."""
     p = st.get("pending")
     if p:
+        moved = release_moved(a, st)
+        if moved:
+            return [f"{moved}: {release_ways(a, st)}"]
         missing = [s for s in ("a", "b") if not p.get(s)]
         return [f"check {p['n']}: " + (f"run {missing[0]} (R measure)" if missing else "R check")]
     oc = st.open_candidate()
@@ -8048,6 +8110,13 @@ def open_words(ph: dict) -> str:
     return f"{len(named)} question(s) the first search did not find are open ({cut_list(named)})"
 
 
+def with_untried(why: str, ph: dict) -> str:
+    """A reason to end the search phase, with this tool's own true sentence naming the questions answered wrongly that no
+    search change aimed at. The one wording for both ways a run is conducted (optimize.py and `--why`)."""
+    said = f"Answered wrongly and left with no search change tried: {', '.join(ph['untried_wrong'])}"
+    return why if not ph["untried_wrong"] or said in why else f"{why.rstrip('. ')}. {said}"
+
+
 def leave_search_phase(a, gate: str, ph: dict, said: str, fix: str) -> None:
     """Leaving the search phase while it is open: refused while a question the first search did not find
     is open, unless `--why`, which is stored on the row (past_gate). The phase is open only while such a
@@ -8059,6 +8128,8 @@ def leave_search_phase(a, gate: str, ph: dict, said: str, fix: str) -> None:
         raise Refused(f"{said} Your reason does not name {', '.join(unsaid)}: answered wrongly, and no search change has "
                       f"aimed at the field its first search misses. Nothing is recorded.",
                       f"{fix}; or say in --why, by id, why no search change is worth trying for each")
+    if why_given(a):
+        a.why = with_untried(why_given(a), ph)
     past_gate(a, gate, f"{said} {open_words(ph)}.", fix)
 
 
@@ -8330,7 +8401,9 @@ def measure_search(a, st: State) -> int:
     try:
         c = compare_box.compare(current, sc)
     except compare_box.CompareRefused as exc:
-        raise Refused(f"{str(exc).removeprefix('Refused: ')} Nothing is decided.", "R measure --search again") from None
+        raise Refused(f"{str(exc).removeprefix('Refused: ')} Nothing is decided.",
+                      f"R measure --search again, on one release of the server from start to end: {release_ways(a, st)}"
+                      if len(releases(a, st)) > 1 else "R measure --search again") from None
     store.write_comparison(c)
     cand = oc[1]
     # A held-out question that moved is counted in the decision's reason and never named in it: R prints the
@@ -10214,6 +10287,9 @@ def cmd_check(a) -> int:
     for r in p["a"] + p["b"]:
         with_summary(a, r, st.get("rows_dir"))
     cases = check_size(a, p)
+    moved = release_moved(a, st)
+    if moved:
+        raise Refused(f"{moved}.", release_ways(a, st))
     cards = check_scorecards(a, st, p)
     # Every doubt counts toward the check's limit, one about a golden sent to review since included.
     doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])

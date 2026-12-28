@@ -241,7 +241,9 @@ server says it runs (`version` in its status), read before and after. Search
 and ranking change between releases, so two results made on different
 releases are refused as a pair and nothing is kept or dropped on them. `R
 measure` refuses before it spends when the server's release is no longer the
-one the run began on. A server that does not say is recorded as unknown and
+one the run began on, and names the ways out: serve that release again, or
+end the run and begin another. When the release changes during a check, that
+check cannot be compared: `R check --abandon`. A server that does not say is recorded as unknown and
 refuses nothing. A server built from source says one constant version, so a
 change to its code does not show here.
 

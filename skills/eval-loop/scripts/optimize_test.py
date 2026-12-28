@@ -361,8 +361,9 @@ class SearchOptimizeBase(OptimizeBase):
             return super().agent(words)
         self.agent_calls.append(req)
         self.answer_runs_at.append(sum(1 for c in self.fake.calls if c[:2] == ["EVAL", "run"]))
-        if self.edits:
-            self.fake.serving, targets, extra = self.edits.pop(0)
+        edit = self.edits.pop(0) if self.edits else None  # None: it says stop
+        if edit:
+            self.fake.serving, targets, extra = edit
             if extra.get("search", True) is not False:  # opened: the next candidate number is this edit's
                 self.fake.models[len(self.fake.models) + 1] = self.fake.serving
             resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "kind": "describe", "cost_usd": 0.1,
@@ -704,6 +705,34 @@ class SearchClimbOptimizeTest(SearchRetryBase):
         self.assertEqual([r["phase"] for r in calls[3:]], ["answer"])
         self.assertIn("the conductor ends the search phase: nothing else. Answered wrongly and left with no search "
                       "change tried: q1, q2", self.err)
+
+    def test_an_answer_edit_opens_past_both_the_judge_check_and_the_open_search_phase(self):
+        # The judge check gave mixed verdicts, and the conductor ends the search phase with q1 and q2 answered
+        # wrongly and never aimed at. R takes one --why for a command: it must hold the reason for each gate.
+        self.edits = [None, None, ("candidate", ["q1", "q2"], {"why_no_search": "an answer decides it"})]
+        with mock.patch.object(record, "judge_check_refusal", lambda a, st: (
+                "judge_mixed", "the judge check gave mixed verdicts on 3 of 10 answers.", "fix their rubrics")):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertNotIn("candidate not opened", self.err)
+        [row] = [r for r in self.rows("opt_candidate__")]
+        self.assertEqual(set(row["gates"].split(",")), {"judge_mixed", "search_first"})
+        self.assertIn("optimize goes past judge_mixed", row["why"])
+        self.assertIn("Answered wrongly and left with no search change tried: q1, q2", row["why"])
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+    def test_the_same_refusal_twice_running_ends_the_run_and_says_nothing_was_opened(self):
+        self.edits = [("bad", ["q1"], {})] * 9
+
+        def refuse(a):
+            raise record.Refused("no candidate may start today.", "start tomorrow")
+        with mock.patch.dict(record.VERBS, {"candidate": refuse}):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual(len(calls), 2)
+        # The second call was told why the first edit was not opened.
+        self.assertIn("no candidate may start today", calls[1]["refused"])
+        self.assertIn("for the same reason, so no more were asked for, and this run opened no edit at all. It said: "
+                      "Refused: no candidate may start today.", self.err)
 
     def test_two_changes_in_a_row_that_helped_no_question_stall_the_phase_and_the_answer_phase_starts(self):
         # Between them they aim at both wrong answers (q1 and q2).

@@ -428,6 +428,8 @@ session with the same set and out folder runs `R begin --take-over`. The run
 keeps its id and a new step begins. It refuses unless the model served has
 the content hash each run of those checks measured and the set's dataset
 hash (every golden, held-out ones included) is the one they were scored on.
+It also refuses when the server now runs another release than the one those
+runs were measured on: a new run measures the base again.
 The stopped session's audit marks are set aside, so the audit reads the
 fresh session's transcript, from the run's start. Nothing an agent of the
 stopped session chose is kept: a run that opened a candidate is not taken

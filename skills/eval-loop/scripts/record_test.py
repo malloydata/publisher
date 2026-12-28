@@ -3928,6 +3928,22 @@ class TakeOverTest(AuditFixtures, Base):
         t = self.fresh(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.assertIn("this run is void", self.refused("measure", "--search", "--transcript", t))
 
+    def test_a_server_on_a_new_release_is_said_at_the_take_over_before_anything_is_recorded(self):
+        with mock.patch.object(record, "releases", lambda a, st, **kw: ["0.30.0"]), \
+                mock.patch.object(record.publisher_rest, "server_version", lambda base: self.now):
+            self.stopped()
+            before = (self.out / "state.json").read_text()
+            from boxes import pin
+            with self.served(), mock.patch.object(pin, "server_of", lambda s: argparse.Namespace(publisher="http://p")):
+                self.now = "0.31.0"
+                msg = self.refused("begin", "--take-over")
+                self.assertIn("now runs release 0.31.0, and this run's base was measured on 0.30.0", msg)
+                self.assertIn("--new. Its base check is measured on 0.31.0 (two runs of 11 question(s), about $5.50)", msg)
+                self.assertIn("serve release 0.30.0 again, then R begin --take-over", msg)
+                self.assertEqual((self.out / "state.json").read_text(), before)
+                self.now = "0.30.0"
+                self.R("begin", "--take-over")
+
     def test_a_changed_model_is_refused(self):
         self.stopped()
         with self.served("0ther"):
@@ -6177,7 +6193,8 @@ class SearchFirstTest(SearchFirstBase):
         for self.release in ("0.30.0", None):  # the same one, and a server that does not say
             record.release_guard(a, st, "http://p")
         self.release = "0.31.0"
-        with self.assertRaisesRegex(record.Refused, "now runs release 0.31.0, and this run's measurements were made on 0.30.0"):
+        with self.assertRaisesRegex(record.Refused, "now runs release 0.31.0, and this run's measurements were made on "
+                                                    "0.30.0(.|\n)*serve release 0.30.0 again, then go on; or R end"):
             record.release_guard(a, st, "http://p")
         # With that check passed by (it is stubbed here), the edit is still neither kept nor dropped.
         self.R("candidate", "--targets", "q0", "--title", "region")
@@ -6185,14 +6202,64 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("not the model's alone", self.refused("measure", "--search"))
         self.assertNotIn(self.state()["candidates"]["1"].get("last"), ("kept", "dropped"))
 
+    def test_a_check_the_server_changed_release_under_names_its_ways_out_and_is_never_offered_again(self):
+        self.release = "0.31.0"
+        release = mock.patch.object(record.publisher_rest, "server_version", lambda base: self.release)
+        release.start(), self.addCleanup(release.stop)
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        on = lambda label, r: self.fake.run_meta.update({f"q-{wf}-{label}": {"serverRelease": r}})  # noqa: E731
+        abandon = "R check --abandon, then R measure, R measure"
+        # Run a itself saw the change: nothing says to serve two releases again.
+        on("1a", "0.30.0 then 0.31.0")
+        self.R("measure")
+        self.assertIn(abandon, self.waits()[0])
+        with self.assertRaises(record.Refused) as got:
+            record.release_guard(a, record.State.load(self.out), "http://p")
+        self.assertIn(abandon, str(got.exception))
+        self.assertNotIn("serve release", str(got.exception))
+        self.R("check", "--abandon")
+        # Abandoned, its runs hold the run to no release.
+        record.release_guard(a, record.State.load(self.out), "http://p")
+        # Between the runs, or during run b.
+        on("2a", "0.30.0"), on("2b", "0.30.0 then 0.31.0")
+        self.R("measure")
+        self.R("measure")
+        self.assertIn("But the server changed release during check 2", self.err)
+        self.assertNotIn("Next: R check\n", self.err)
+        self.assertIn(abandon, self.waits()[0])
+        said = self.refused("check")
+        self.assertIn(f"Fix: {abandon}: both runs of the check on the release served now", said)
+        self.R("check", "--abandon")
+        # The way out works: a check on one release is valid, and the run goes on.
+        on("3a", "0.31.0"), on("3b", "0.31.0")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertEqual(self.state()["checks"]["3"]["verdict"], "VALID")
+        record.release_guard(a, record.State.load(self.out), "http://p")
+
     def test_a_reason_that_names_the_untried_wrong_answer_ends_the_phase(self):
         self.fake.default = {**self.fake.default, "q3": "no_match"}
         self.baseline()
         self.R("measure", "--search")
         self.R("candidate", "--targets", "q3", "--title", "x", "--skip-search", "answers decide", "--why",
                "q3 needs a field whose meaning a person must give")
-        self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "search_first")
+        row = self.rows("opt_candidate__")[-1]
+        self.assertEqual(row["gates"], "search_first")
+        # A person's reason carries the tool's own sentence, as an unattended run's does.
+        self.assertEqual(row["why"], "q3 needs a field whose meaning a person must give. Answered wrongly and left with "
+                                     "no search change tried: q3")
         self.assertEqual(self.phase()["phase"], "answer")
+
+    def test_r_begin_says_what_the_run_works_for_what_it_can_cost_and_how_to_choose(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--budget-usd", "9")
+        line = next(x for x in self.err.splitlines() if x.startswith("# this run works for"))
+        for words in ("goes on with search when every answer is already right", "at most 10 search changes",
+                      "about $5.00 (two runs of 10 questions)", "budget of $9.00", "--objective answer_quality"):
+            self.assertIn(words, line)
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--new", "--objective", "answer_quality")
+        self.assertIn("stops once every answer is right. To choose otherwise, begin the run with --objective "
+                      "first_search", self.err)
 
     def waits(self):
         return json.loads(self.R("show", "--json")[1])["waiting_for"]
