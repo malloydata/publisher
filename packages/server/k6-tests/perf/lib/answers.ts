@@ -121,6 +121,19 @@ export const dimSource = (
 }
 `;
 
+/** The keys and amounts of `rows` facts, written out by DuckDB or by Postgres. */
+export const rowsSource = (
+   name: string,
+   connection: string,
+   rows: number,
+   data: number,
+): string => `
+source: ${name} is ${connection}.sql("""
+  SELECT (i * 7919) % ${KEYS} AS k, (i * 31 + 17) % 1009 + ${data} AS amount
+  FROM generate_series(0, ${rows - 1}) AS t(i)
+""")
+`;
+
 /** A stored table, and the rows it must hold. */
 export const storedSource = (from: string): string => `
 #(materialize) freshness.window="24h"

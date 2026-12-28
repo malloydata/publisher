@@ -244,7 +244,8 @@ all is tenants, scale and churn. Join several with commas.
                                 and count catalog statements per request (docs/load-test.md)
   --checks D1,S3,…              duckdb, storage: run only these phases (default all), and fail if one gives no verdict
   --must-measure                duckdb, storage: fail the run when a check could not take a reading it needs
-  --extract-postgres URL        duckdb: a Postgres to make the extract's managed database in (D7 skips it without)
+  --extract-postgres URL        duckdb: a Postgres to make the extract's managed database in (D7 skips it without);
+                                storage: to keep S13's stored tables in (in memory without)
   --upgrade-from V|none         storage: the release whose folder S10 upgrades (default 0.29.1)
   --duration S                  seconds per measured run; churn uses S per window, duckdb S for its steady run
   --rate R                      tenants/churn arrival rate, req/s
