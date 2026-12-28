@@ -4,7 +4,7 @@ The rules `scripts/dlt_sync.py` applies. They are the rules of Publisher's build
 
 ## Pins
 
-`dlt==1.34.0` and `pyarrow==26.0.1`, as in the script's header, with the built-in sources' own: `requests==2.34.2`, `openpyxl==3.1.5` and `defusedxml==0.7.1`. dlt 1.34.0 is the first to write rows with `meteorjson`; an older one uses `orjson`, which can overrun its buffer on nested arrays from a source (CVE-2026-120506). Under another interpreter the script warns on a different version and refuses a pyarrow below 19, which has no JSON type. `uv run` reads the hashes from `scripts/dlt_sync.py.lock`, which ships with the skill. `requirements.lock.txt` is that lock's `uv export`, kept in the repository, not shipped, for the planned `-dlt` image, where a source will be able to import only what it holds (these pins and their dependencies); anything else will fail as `ingest-source-error`. A test holds the two equal.
+`dlt==1.34.0` and `pyarrow==26.0.1`, as in the script's header, with the built-in sources' own: `requests==2.34.2`, `openpyxl==3.1.5` and `defusedxml==0.7.1`. Under another interpreter the script warns on a different version, and refuses a pyarrow below 19, which has no JSON type, and a dlt below 1.34, which writes rows with `orjson`: that can overrun its buffer on nested arrays from a source (CVE-2026-120506). `uv run` reads the hashes from `scripts/dlt_sync.py.lock`, which ships with the skill. `requirements.lock.txt` is that lock's `uv export`, kept in the repository, not shipped, for the planned `-dlt` image, where a source will be able to import only what it holds (these pins and their dependencies); anything else will fail as `ingest-source-error`. A test holds the two equal.
 
 ## The rules
 
