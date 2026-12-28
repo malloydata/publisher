@@ -204,7 +204,8 @@ class Confirm(Base):
         self.assertEqual((done["outcome"], g["status"], golden_rules.rests_on(g)), ("verified", "verified", "model"))
         self.assertTrue(golden_rules.rests_on_model_alone(g))
         case = gr.cases_by_qid(self.set)["rev"]
-        self.assertEqual((case["goldenRevision"], case["goldenSha"]), (3, "stamp"))   # it says what it said
+        # It says what it said, and is not the stored row its stamp named.
+        self.assertEqual((case["goldenRevision"], "goldenSha" in case), (3, False))
         kept = json.loads((self.set / "gold" / "rev.json").read_text())["confirmation"]
         self.assertEqual(kept["checks"], [{"query": LINES, "shows": "one line an id",
                                            "rows": [{"lines": 7, "ids": 7}], "again": "holds"}])

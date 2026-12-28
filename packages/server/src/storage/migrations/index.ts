@@ -41,6 +41,7 @@ import { storedGenerationMarks } from "./0037_stored_generation_marks";
 import { packageListColumns } from "./0038_package_list_columns";
 import { versionInputChecks } from "./0039_version_input_checks";
 import { materializationTargetStartedAt } from "./0040_materialization_target_started_at";
+import { bindingsContractsObservations } from "./0041_bindings_contracts_observations";
 import type { Migration } from "./migration";
 
 /**
@@ -91,4 +92,5 @@ export const MIGRATIONS: readonly Migration[] = [
    packageListColumns,
    versionInputChecks,
    materializationTargetStartedAt,
+   bindingsContractsObservations,
 ];

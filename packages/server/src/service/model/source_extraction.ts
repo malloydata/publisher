@@ -233,6 +233,8 @@ export function extractSourcesFromModelDef(
    givens: unknown,
    onParseError?: (sourceName: string, err: unknown) => void,
    modelNotes: readonly string[] = modelNoteTexts(modelDef),
+   /** See {@link parseFilterNotes}. */
+   throwWhenRanOut = false,
 ): {
    sources: ExtractedSource[];
    filterMap: Map<string, FilterDefinition[]>;
@@ -411,7 +413,7 @@ export function extractSourcesFromModelDef(
                // One malformed note is dropped alone; the well-formed notes
                // beside it still apply, and a malformed required one makes
                // the source refuse its queries (see servedFilters).
-               const notes = parseFilterNotes(allAnnotations);
+               const notes = parseFilterNotes(allAnnotations, throwWhenRanOut);
                for (const note of notes.invalid) {
                   onParseError?.(sourceName, new Error(note.message));
                }
@@ -437,6 +439,7 @@ export function extractSourcesFromModelDef(
                   });
                }
             } catch (err) {
+               if (throwWhenRanOut && err instanceof RangeError) throw err;
                onParseError?.(sourceName, err);
             }
          }

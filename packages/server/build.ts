@@ -23,7 +23,7 @@ const result = await build({
    entrypoints: [
       "./src/boot/server.ts",
       "./src/boot/instrumentation.ts",
-      "./src/service/package/load/package_load_worker.ts",
+      "./src/boot/package_load_worker.ts",
    ],
    outdir: "./dist",
    // Each entry lands at the top of dist/ whatever directory its source is

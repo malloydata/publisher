@@ -751,50 +751,6 @@
       ]
     }
   },
-  "PackageScopeConflictError": {
-    "class": "PackageScopeConflictError",
-    "http": {
-      "status": 409,
-      "json": {
-        "code": 409,
-        "message": "version 2.0.0 declares another scope",
-        "reason": "PACKAGE_SCOPE_CONFLICT",
-        "retry": "none",
-        "scope": "all",
-        "packageScope": "package",
-        "requestedScope": "version"
-      },
-      "logged": false,
-      "logs": []
-    },
-    "mcp": {
-      "message": "version 2.0.0 declares another scope",
-      "suggestions": [
-        "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way."
-      ],
-      "reason": "PACKAGE_SCOPE_CONFLICT",
-      "retry": "none",
-      "scope": "all",
-      "details": {
-        "packageScope": "package",
-        "requestedScope": "version"
-      },
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: version 2.0.0 declares another scope",
-      "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
-      ],
-      "logs": [
-        [
-          "error",
-          "[MCP Server Error] Error accessing package/model for query"
-        ]
-      ]
-    }
-  },
   "BuildPlanUnavailableError": {
     "class": "BuildPlanUnavailableError",
     "http": {
@@ -892,7 +848,7 @@
     "mcp": {
       "message": "build plan is being re-derived",
       "suggestions": [
-        "Retry in a few seconds: the build plan is being re-derived after a connection change."
+        "Retry in a few seconds: the package's build plan is being made again (after a connection change, or for an extract its database could not answer for)."
       ],
       "reason": "BUILD_PLAN_REFRESHING",
       "retry": "same_target",
@@ -902,7 +858,7 @@
     "mcpSetup": {
       "message": "build plan is being re-derived",
       "suggestions": [
-        "Retry in a few seconds: the build plan is being re-derived after a connection change."
+        "Retry in a few seconds: the package's build plan is being made again (after a connection change, or for an extract its database could not answer for)."
       ],
       "reason": "BUILD_PLAN_REFRESHING",
       "retry": "same_target",
@@ -4297,7 +4253,7 @@
       "message": "No contract at gs://host/contracts/sales-1.0.0.json.",
       "suggestions": [
         "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
-        "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns."
+        "Nothing the request named was recorded. Name a location that holds a contract that a publish or a reload with strict=true returned, and send again. When the version's own recorded contract cannot be read either, send the right file or publish a new version."
       ],
       "reason": "CONTRACT_UNREADABLE",
       "retry": "none",
@@ -4308,7 +4264,7 @@
       "message": "No contract at gs://host/contracts/sales-1.0.0.json.",
       "suggestions": [
         "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
-        "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns."
+        "Nothing the request named was recorded. Name a location that holds a contract that a publish or a reload with strict=true returned, and send again. When the version's own recorded contract cannot be read either, send the right file or publish a new version."
       ],
       "reason": "CONTRACT_UNREADABLE",
       "retry": "none",
@@ -4389,6 +4345,418 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: 'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "InputCheckPendingError": {
+    "class": "InputCheckPendingError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+        "reason": "INPUT_CHECK_PENDING",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+      "suggestions": [
+        "Retry the same query in a few seconds: a check of what the source reads is under way, and nothing is known to be wrong with the source.",
+        "If it repeats, the check cannot reach the source's database: ask the operator to look at its connection."
+      ],
+      "reason": "INPUT_CHECK_PENDING",
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Source orders cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ServerStartingError": {
+    "class": "ServerStartingError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "This server is still starting: it makes ready every version it holds before it answers. Retry shortly; GET /api/v0/status says how far it is.",
+        "reason": "SERVER_STARTING",
+        "retry": "same_target",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This server is still starting: it makes ready every version it holds before it answers. Retry shortly; GET /api/v0/status says how far it is.",
+      "suggestions": [
+        "Retry in a few seconds: the server is still starting, and nothing is known to be wrong with the request.",
+        "get_status answers while the server starts, and its `startup` says how many versions are done."
+      ],
+      "reason": "SERVER_STARTING",
+      "retry": "same_target",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: This server is still starting: it makes ready every version it holds before it answers. Retry shortly; GET /api/v0/status says how far it is.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ContractLocationUnreadableError/why": {
+    "class": "ContractLocationUnreadableError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "The file at <storage path> is no contract that this release can read.",
+        "reason": "CONTRACT_UNREADABLE",
+        "retry": "none",
+        "scope": "all",
+        "detail": {
+          "reason": "format_unsupported"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The file at gs://host/c.json is no contract that this release can read.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+        "Nothing the request named was recorded. Name a location that holds a contract that a publish or a reload with strict=true returned, and send again. When the version's own recorded contract cannot be read either, send the right file or publish a new version."
+      ],
+      "reason": "CONTRACT_UNREADABLE",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "detail": {
+          "reason": "format_unsupported"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The file at gs://host/c.json is no contract that this release can read.",
+      "suggestions": [
+        "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
+        "Nothing the request named was recorded. Name a location that holds a contract that a publish or a reload with strict=true returned, and send again. When the version's own recorded contract cannot be read either, send the right file or publish a new version."
+      ],
+      "reason": "CONTRACT_UNREADABLE",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "detail": {
+          "reason": "format_unsupported"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "VersionContractNotFoundError": {
+    "class": "VersionContractNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "Version 1.0.0 has no contract yet.",
+        "retry": "none",
+        "scope": "all",
+        "missingInputs": [
+          {
+            "connectionName": "wh",
+            "handle": "s.orders",
+            "reason": "table_unreadable"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Version 1.0.0 has no contract yet.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "missingInputs": [
+          {
+            "connectionName": "wh",
+            "handle": "s.orders",
+            "reason": "table_unreadable"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Version 1.0.0 has no contract yet.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ContractRequiredError": {
+    "class": "ContractRequiredError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "This server answers a query only on a version whose input contract it has been given, and it has none for this one. Whoever hosts the version names its contract.",
+        "reason": "CONTRACT_REQUIRED",
+        "retry": "other_replica",
+        "scope": "copy"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This server answers a query only on a version whose input contract it has been given, and it has none for this one. Whoever hosts the version names its contract.",
+      "suggestions": [
+        "Do not retry, and do not rewrite the query: it fails the same way here until the version's host names its contract. Report it to the operator."
+      ],
+      "reason": "CONTRACT_REQUIRED",
+      "retry": "other_replica",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: This server answers a query only on a version whose input contract it has been given, and it has none for this one. Whoever hosts the version names its contract.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ContractUnavailableError": {
+    "class": "ContractUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The contract at <storage path> could not be read now. Nothing was changed. Send the request again.",
+        "reason": "CONTRACT_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "copy",
+        "detail": {
+          "reason": "storage_unavailable"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The contract at gs://host/c.json could not be read now. Nothing was changed. Send the request again.",
+      "suggestions": [
+        "Retry in a few seconds. The request itself is fine: this server could not read what the version is checked against just now."
+      ],
+      "reason": "CONTRACT_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
+      "details": {
+        "detail": {
+          "reason": "storage_unavailable"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The contract at gs://host/c.json could not be read now. Nothing was changed. Send the request again.",
+      "suggestions": [
+        "Retry in a few seconds. The request itself is fine: this server could not read what the version is checked against just now."
+      ],
+      "reason": "CONTRACT_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "copy",
+      "details": {
+        "detail": {
+          "reason": "storage_unavailable"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "StoredTableUnavailableError": {
+    "class": "StoredTableUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.",
+        "reason": "STORED_TABLE_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "headers": {
+        "Retry-After": "60"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.",
+      "suggestions": [
+        "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
+        "Retry the same query after the rebuild."
+      ],
+      "reason": "STORED_TABLE_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The stored table of source orders must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "PackageManifestUnavailableError": {
+    "class": "PackageManifestUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Source orders cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.",
+        "reason": "PACKAGE_MANIFEST_UNAVAILABLE",
+        "retry": "other_replica",
+        "scope": "copy"
+      },
+      "headers": {
+        "Retry-After": "60"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.",
+      "suggestions": [
+        "The query is fine, and changing it does not help: this server cannot read the list of the package's stored tables now.",
+        "Retry the same query in a minute. If it repeats, ask the operator to look at the package's manifest location."
+      ],
+      "reason": "PACKAGE_MANIFEST_UNAVAILABLE",
+      "retry": "other_replica",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Source orders cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "StoredTableUnavailableError (an extract)": {
+    "class": "StoredTableUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The table of the extract into lake.orders must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.",
+        "reason": "STORED_TABLE_UNAVAILABLE",
+        "retry": "same_target",
+        "scope": "all"
+      },
+      "headers": {
+        "Retry-After": "60"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The table of the extract into lake.orders must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.",
+      "suggestions": [
+        "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
+        "Retry the same query after the rebuild."
+      ],
+      "reason": "STORED_TABLE_UNAVAILABLE",
+      "retry": "same_target",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The table of the extract into lake.orders must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5513,46 +5881,6 @@
       ]
     }
   },
-  "CompileSupersededError": {
-    "class": "CompileSupersededError",
-    "http": {
-      "status": 409,
-      "json": {
-        "code": 409,
-        "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
-        "reason": "COMPILE_SUPERSEDED",
-        "retry": "same_target",
-        "scope": "copy"
-      },
-      "logged": false,
-      "logs": []
-    },
-    "mcp": {
-      "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
-      "suggestions": [
-        "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again."
-      ],
-      "reason": "COMPILE_SUPERSEDED",
-      "retry": "same_target",
-      "scope": "copy",
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
-      "suggestions": [
-        "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again."
-      ],
-      "reason": "COMPILE_SUPERSEDED",
-      "retry": "same_target",
-      "scope": "copy",
-      "logs": [
-        [
-          "warn",
-          "[MCP Tool executeQuery] model setup refused"
-        ]
-      ]
-    }
-  },
   "SourceRefusedError": {
     "class": "SourceRefusedError",
     "http": {
@@ -5806,6 +6134,43 @@
           }
         ]
       },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "VersionRefusedError": {
+    "class": "VersionRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "The version is not loaded. Its files are refused.",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The version is not loaded. Its files are refused.",
+      "suggestions": [
+        "This is not transient: this server refuses the version as it was published, and only a new version cures it. The message says why."
+      ],
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The version is not loaded. Its files are refused.",
+      "suggestions": [
+        "This is not transient: this server refuses the version as it was published, and only a new version cures it. The message says why."
+      ],
+      "retry": "none",
+      "scope": "all",
       "logs": [
         [
           "warn",
@@ -6355,6 +6720,59 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: nothing proves analytics.orders is this package's",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "DestinationInUseError": {
+    "class": "DestinationInUseError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+        "reason": "DESTINATION_IN_USE",
+        "retry": "none",
+        "scope": "all",
+        "affectedVersions": [
+          {
+            "packageName": "sales",
+            "versionId": "1.0.0"
+          }
+        ]
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "DESTINATION_IN_USE",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "affectedVersions": [
+          {
+            "packageName": "sales",
+            "versionId": "1.0.0"
+          }
+        ]
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Storage destination 'lake' was not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to (sales@1.0.0). The rest of the request was applied. Archive those versions, or bind them to tables in another destination, then send the move again.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What every open of the store deletes of rows that are gone. A later release
- * relies on this, so no 0.30.x patch changes when it runs or what it runs.
+ * What every open of the store deletes of rows that are gone. The store's mark
+ * (store_mark.ts) stays: this release and every later one must spare it.
  */
 
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
@@ -12,6 +12,7 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { StorageManager } from "./StorageManager";
+import { STORE_MARK_ENVIRONMENT } from "./store_mark";
 
 let dir: string;
 beforeEach(() => {
@@ -52,7 +53,8 @@ async function inStore<T>(work: (db: DuckDBConnection) => Promise<T>) {
 it("runs the same statements at every open, the first and each later one", async () => {
    const sweep = [
       [
-         "DELETE FROM syncs WHERE environment_id NOT IN (SELECT id FROM environments)",
+         "DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
+         [STORE_MARK_ENVIRONMENT],
       ],
       [
          "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || id FROM connections)",
@@ -92,7 +94,9 @@ it("deletes, at an open, a sync whose environment is gone, and the secret of eac
    });
    await open();
    const left = await inStore(async (db) => ({
-      syncs: await db.all("SELECT name FROM syncs"),
+      syncs: await db.all("SELECT name FROM syncs WHERE environment_id <> ?", [
+         STORE_MARK_ENVIRONMENT,
+      ]),
       secrets: await db.all("SELECT ref FROM secrets"),
    }));
    expect(left).toEqual({ syncs: [], secrets: [{ ref: "later_kind/kept" }] });

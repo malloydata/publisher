@@ -122,4 +122,21 @@ describe("DeferredForgets", () => {
       expect(cache.get("u")).toBe("old");
       expect(forgets.held).toBe(0);
    });
+
+   it("forgets everything at once when no job runs, else once the last job ends", () => {
+      const { cache, forgets } = setup();
+      forgets.jobStarted("check-1");
+      forgets.forgetAll();
+      expect(cache.get("t")).toBe("old");
+      forgets.jobEnded("check-1");
+      expect(cache.size).toBe(0);
+      expect(cache.bytes).toBe(0);
+      cache.set("t", "new");
+      // Once alone: the next job's end drops nothing.
+      forgets.jobStarted("check-2");
+      forgets.jobEnded("check-2");
+      expect(cache.get("t")).toBe("new");
+      forgets.forgetAll();
+      expect(cache.get("t")).toBeUndefined();
+   });
 });

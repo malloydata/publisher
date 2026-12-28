@@ -30,13 +30,19 @@ The compile itself runs off the main thread, in [`load/`](./load/README.md).
 
 ## Interface
 
-**Public files:** `load/package_load_pool.ts`, `model.ts` and `package.ts`.
+**Public files:** `load/package_load_pool.ts`, `load/package_load_worker.ts`,
+`load_package.ts`, `model.ts`, `package.ts`, `package_load_gates.ts`,
+`stored_address_files.ts`, `stored_address_port.ts`, `transient_retry.ts`,
+`version_listing.ts` and `version_to_serve.ts`.
 
 Other imports of this directory's files are allowlisted outside imports that
 stood when the rule (R21) was installed.
 
-- [`package.ts`](./package.ts): `Package`, built by `Package.create(environment,
-package, path, connections, cleanupOnFailure, options)`. Its options say
+- [`load_package.ts`](./load_package.ts): `packageToAnswer`, the package a
+  request reads, and `withModel`, one of its models. Read by `service/environment/`,
+  `service/compile/`, `controller/`, `routes/`, `mcp/`, `retrieval/`,
+  `usecases/` and the specs.
+- [`package.ts`](./package.ts): `Package`. The options of its load say
   whether the load is a dry run, which version it is, the manifest it is about
   to bind, whether to refetch schemas, the extract environment and the input
   contract. Read by `service/environment/`, `service/server_root/`,
@@ -49,7 +55,8 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
   `service/environment/` and `service/deprecated/`.
 - [`package_memory_governor.ts`](./package_memory_governor.ts):
   `PackageMemoryGovernor`, constructed in `boot/main_server.ts` and handed to
-  the environment store, which unloads versions under memory pressure.
+  the environment store, which refuses new loads and queries under memory
+  pressure.
 - [`package_lifecycle.ts`](./package_lifecycle.ts): `PackageLifecycle`,
   `PackagePhase`, `PackageStatus`, `PackageLoadTracker`; owned by
   `Environment`.
@@ -75,7 +82,7 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
   `CopyBindingFacts`: what the environment knows of this copy's binding
   while the binding is still kept per copy (see
   [server-domain.md §1.5](../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)).
-  A reload builds a new model set and swaps it in (`reloadAllModels`).
+  A reload makes a new copy.
 - **`Model`**. One compiled file: its `ModelDef`, model info, type
   (`.malloy` or notebook), the bindings it serves over, and the readers the
   package sets on it (string capabilities, scope facts, input refusals).
@@ -104,30 +111,26 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
 - **Stored-table addresses** ([`stored_address_files.ts`](./stored_address_files.ts),
   [`stored_address_port.ts`](./stored_address_port.ts)). A copy's answers for
   its stored tables' text addresses: definition texts, the package files a
-  source reads, and each connection's stored identity.
+  source reads, and each connection's stored identity, from the connection as
+  built or from its settings alone (`configuredStoredIdentity`).
 - **Memory governor** ([`package_memory_governor.ts`](./package_memory_governor.ts)).
-  Samples RSS; under sustained back-pressure it releases memory and then
-  unloads package versions; while stuck it fails readiness.
+  Samples RSS; under sustained back-pressure it releases memory; while stuck
+  it fails readiness.
 
 ## Architecture
 
-- **Loading.** `Package.create` runs under the load deadline
-  (`sessions/package_load_deadline.ts`) and builds the package's `MalloyConfig`
-  (its connections) on the main thread, since native handles cannot cross a
-  thread. It then hands the compile to the worker pool in [`load/`](./load/README.md)
-  (`getPackageLoadPool().loadPackage`), hydrates each returned model, and
-  runs its named phases: checking the compiled package, quoting bound table
-  names, hydrating models, discovering reports, applying the build plan,
-  reading extracts, the load gates, entities and index upstreams. A failed
-  load closes the package's own connections and, only for a staged install,
-  removes its directory.
+- **Loading.** The versions in [`service/start/`](../start/README.md) capture what
+  a version reads, compile it in the worker pool in [`load/`](./load/README.md)
+  and save its models to disk. `Package.ofVersion` makes the package that
+  answers for one: it lists from the version's listing, compiles nothing, and
+  reads a model from disk only for as long as a request uses it. A package with
+  no version is held the same way, with the files of its folder. The load runs
+  under a deadline (`sessions/package_load_deadline.ts`).
 - **Concurrency.** A copy takes no lock of its own. The environment holds the
   package's `package` lock (unversioned) or the version's `versionSlot` lock
   while it creates, reloads or binds a copy; a served copy is read with no
   lock. Moving either tier of bound tables goes through
-  `service/environment/binding/` ([README](../environment/binding/README.md));
-  `reload_all_models_callers_ratchet.spec.ts` holds who may call
-  `reloadAllModels`.
+  `service/environment/binding/` ([README](../environment/binding/README.md)).
 - **Persistence.** None directly: a copy reads its files from disk and the
   catalog through ports the environment passes in.
 - **Depends on** (from `package.ts` and `model.ts`) `materialization/`,
@@ -142,8 +145,7 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
 
 ## Where to start reading
 
-1. [`package.ts`](./package.ts): `Package.create` and `Package.load`, then
-   `reloadAllModels`.
+1. [`package.ts`](./package.ts): `Package.ofVersion`.
 2. [`package_lifecycle.ts`](./package_lifecycle.ts): the phases and events.
 3. [`model.ts`](./model.ts): `Model` and what the package sets on it.
 4. [`load/README.md`](./load/README.md): the worker the compile runs in.

@@ -315,6 +315,13 @@ async function stopServer(s: Server): Promise<void> {
    rmSync(s.root, { recursive: true, force: true });
 }
 
+/** The jobs among `dispatches` that compile a version: `make-saves` since 0.31.0. */
+const loadsIn = (dispatches: Record<string, number>): number =>
+   ["load-package", "load-package+manifest", "make-saves"].reduce(
+      (n, type) => n + (dispatches[type] ?? 0),
+      0,
+   );
+
 /**
  * Wait until the main thread is quiet: two consecutive one-second windows
  * with no Malloy compile, no QueryModel build and no load dispatched, so
@@ -329,11 +336,7 @@ async function waitQuiet(s: Server, limitMs = 120_000): Promise<number> {
    while (Date.now() - start < limitMs) {
       await Bun.sleep(1000);
       const w = await readProbe(s, true);
-      const busy =
-         w.compiles +
-         w.queryModelBuilds +
-         (w.dispatches["load-package"] ?? 0) +
-         (w.dispatches["load-package+manifest"] ?? 0);
+      const busy = w.compiles + w.queryModelBuilds + loadsIn(w.dispatches);
       quietFor = busy === 0 ? quietFor + 1 : 0;
       if (quietFor >= 2) return Date.now() - start;
    }
@@ -982,8 +985,6 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       await Bun.sleep(1000);
       const statusLoads = await readProbe(s);
 
-      const loadsIn = (d: Record<string, number>) =>
-         (d["load-package"] ?? 0) + (d["load-package+manifest"] ?? 0);
       const completedOps = Object.values(ops).reduce(
          (n, x) =>
             n + x.ok + Object.values(x.failed).reduce((a, b) => a + b, 0),

@@ -22,6 +22,10 @@ import {
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference } from "./harness";
+import {
+   bindTables,
+   heldModel,
+} from "../../../src/test_helpers/spec_environment";
 
 const MODEL = `##! experimental { persistence givens access_modifiers }
 given:
@@ -200,11 +204,14 @@ describe("given-scoped joins on the served copy", () => {
    for (const binding of BINDINGS) {
       for (const [name, q, callers] of QUERIES) {
          it(`${binding}: ${name}, each caller as live`, async () => {
-            await fixture.pkg.materialization().bindCompiled({ database: {} });
-            await fixture.pkg.materialization().bindCompiled({
-               database: entriesFor(fixture.database, binding) as never,
-            });
-            await fixture.pkg.getModel("m.malloy")?.prepareServedCopy();
+            await bindTables(fixture.pkg, {});
+            await bindTables(
+               fixture.pkg,
+               entriesFor(fixture.database, binding) as never,
+            );
+            await (
+               await heldModel(fixture.pkg, "m.malloy")
+            )?.prepareServedCopy();
             for (const [i, g] of callers.entries()) {
                const l = live.get(`${name}#${i}`)!;
                const out = await fixture.run("m.malloy", q, g);

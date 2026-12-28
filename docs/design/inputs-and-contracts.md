@@ -91,9 +91,9 @@ are written once and named by their hash.
 no schema methods, and can only be made with a permit. So no compile can run a query, and no query can go out without
 the judge.
 
-**Only two places build a Malloy runtime,** and a lint rule holds that, with one named exception until row S4e of the release
-plan lands: the plan of a build run. The maker compiles model files. The query compiler compiles a caller's own query text
-over the saved models; its `SchemaSource` is the contract, so it reads no database either.
+**Only two places build a Malloy runtime,** and a lint rule holds that, with two named exceptions in 0.31.0: the plan of
+a build run, until 0.32.0, and the old job that loads a whole package, which only checks use, until 0.31.1. The maker
+compiles model files. The query compiler compiles a caller's own query text over the saved models; its `SchemaSource` is the contract, so it reads no database either.
 
 ## 4. The contract
 
@@ -107,19 +107,16 @@ For each input the file holds its connection, its name, its dialect, its schema 
 also holds the column types that the build plan uses, and the **reader version:** a number that goes up when Publisher
 or DuckDB reads types differently.
 
-| Read as                                          | In the contract                                           | Watched                                            |
-| ------------------------------------------------ | --------------------------------------------------------- | -------------------------------------------------- |
-| `conn.table('t')`                                | the table                                                 | the columns that a compiled model holds            |
-| `conn.table('t')::T`                             | the same. Malloy checks `T` at the capture                | the same                                           |
-| `conn.sql("""…""")`                              | the output columns of the text, with their database types | every output column                                |
-| the query of an `#(extract)`                     | the tables it reads                                       | the same as for any table                          |
-| a data file in the package                       | the file as a DuckDB table                                | nothing: a published version's files do not change |
-| `conn.virtual('h')` written by an author         | nothing: a new publish refuses it ([limits](#13-limits))  |                                                    |
-| the same, under a sound `#(pipeline)` (proposed) | nothing: it reads a stored table ([limits](#13-limits))   |                                                    |
+| Read as                                  | In the contract                                           | Watched                                            |
+| ---------------------------------------- | --------------------------------------------------------- | -------------------------------------------------- |
+| `conn.table('t')`                        | the table                                                 | the columns that a compiled model holds            |
+| `conn.table('t')::T`                     | the same. Malloy checks `T` at the capture                | the same                                           |
+| `conn.sql("""…""")`                      | the output columns of the text, with their database types | every output column                                |
+| the query of an `#(extract)`             | the tables it reads                                       | the same as for any table                          |
+| a data file in the package               | the file as a DuckDB table                                | nothing: a published version's files do not change |
+| `conn.virtual('h')` written by an author | nothing: a new publish refuses it ([limits](#13-limits))  |                                                    |
 
-A stored table that a source reads is not an input. The version's binding describes it. **Proposed:** a pipeline's table
-read by its path is refused in the package that declares the pipeline, on a connection that Publisher manages, and is an
-ordinary table in any other package. Browsing a connection, and SQL
+A stored table that a source reads is not an input. The version's binding describes it. Browsing a connection, and SQL
 that a client sends straight to a connection, are outside this design.
 
 ### Which columns are watched
@@ -133,7 +130,8 @@ watching too much.
 - **A raw SQL expression,** such as `sql_number`, or a `%{}` embed, widens each table it can reach to the whole table as
   captured, with the columns that `accept:` or `except:` took out.
 - **A hidden column is watched too,** used or not, while a compiled model holds it.
-- **A caller's query** extends a saved model, so it can name nothing that is not watched.
+- **A caller's query** extends a saved model, so it can name nothing that is not watched, with one exception in the
+  [limits](#13-limits).
 
 **To free a column,** remove it where the table is first named:
 
@@ -148,13 +146,13 @@ source: slim is base extend { except: ssn }
 
 ### Which changes break
 
-| Change in the table                                   | Verdict               |
-| ----------------------------------------------------- | --------------------- |
-| a watched column is gone, or has another type         | broken                |
-| the table is gone, or the login may no longer read it | broken                |
-| a watched column has a wider type that loses nothing  | bound, with a warning |
-| a column was added                                    | bound                 |
-| any change to a column that is not watched            | bound                 |
+| Change in the table                                                | Verdict               |
+| ------------------------------------------------------------------ | --------------------- |
+| a watched column is gone, or has another type                      | broken                |
+| the table is gone, or the database no longer shows it to the login | broken                |
+| a watched column has a wider type that loses nothing               | bound, with a warning |
+| a column was added                                                 | bound                 |
+| any change to a column that is not watched                         | bound                 |
 
 Types are compared as the database writes them, so a `DECIMAL(18,2)` that becomes a `DOUBLE` is a break. This holds for
 the output of a `.sql()` source too ([#3244](https://github.com/malloydata/publisher/issues/3244)). A type that
@@ -185,10 +183,16 @@ inputs of a new version are bound at once on the server that captured them.
 - **A try never takes anything away.** No schema and no saved model of an earlier try is deleted because a table could
   not be read this time.
 - **What starts another try:** a reload, a placement or a bind, `POST …/checks`, and the first query after a wait that
-  doubles from one minute to one day. No timer starts one.
+  doubles from one minute to one day. For a database that did not answer, that wait is 5 minutes at most, and the server
+  tries by itself for 5 minutes after its start, first after 2 seconds, then after up to 60.
 
-**The start of a server reads no author's database for a published version.** A package under development is the
-exception. It has no contract and must compile before the server is ready, so its schemas are read at the start.
+**The start of a server reads no author's database for a published version that has a contract.** One that has none is
+captured before the server is ready, as after an upgrade from a release that kept none, so that it answers from the first
+request on. The next start reads nothing for it, unless its database did not answer. A start waits for a version no longer than `packageLoad.timeoutMs`, and
+for a connection that does not answer only once, for 15 seconds, or for the time of one capture's reads if it opened and
+then answered no read of a version. A version that is not done by then is named in
+`loadErrors` and tried again once the server is ready. A package under development has no contract and must compile before
+the server is ready, so its schemas are read at each start.
 
 ### Contracts from 0.30.x
 
@@ -212,15 +216,15 @@ Versions published since 0.25.0 already have a contract file. In 0.31.0:
 
 A query that a stored table answers reads no input, so it never waits, and it goes on answering when an input breaks.
 
-| Event                                                                                                    | State after                                                                        |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| A check finishes, and the watched columns match                                                          | bound                                                                              |
-| A check finishes, and they do not match, or the table is gone or may not be read                         | broken                                                                             |
-| A check does not finish: the database is out of reach or asleep, the credentials have expired, a timeout | unchanged                                                                          |
-| The connection now points somewhere else: another host, database, account, user, role or dialect         | waiting                                                                            |
-| Only a secret of the connection was changed                                                              | unchanged, where the settings still show where the connection points. Else waiting |
-| The connection or the storage destination is removed                                                     | broken                                                                             |
-| The reader version goes up                                                                               | waiting                                                                            |
+| Event                                                                                                                                      | State after                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| A check finishes, and the watched columns match                                                                                            | bound                                                                              |
+| A check finishes, and they do not match, or the table is gone, or no longer shown to the login                                             | broken                                                                             |
+| A check does not finish: the database is out of reach or asleep, the credentials have expired, the login may not read the table, a timeout | unchanged                                                                          |
+| The connection now points somewhere else: another host, database, account, user, role or dialect                                           | waiting                                                                            |
+| Only a secret of the connection was changed                                                                                                | unchanged, where the settings still show where the connection points. Else waiting |
+| The connection or the storage destination is removed                                                                                       | broken                                                                             |
+| The reader version goes up                                                                                                                 | waiting                                                                            |
 
 **An edit of a connection needs no event of its own.** An observation is stored with the identity of the connection it
 was read under, without any secret, and the judge compares that with where the connection points now. So an edit in the
@@ -242,8 +246,8 @@ tables of that connection that were read since the last check, and the broken on
 allows. Inputs that the running check does not cover all join the one after it, not one check each. A check compares what
 it read with the contracts, and compiles nothing. If the connection was edited while the check ran, its result is dropped.
 
-**A table that seems to be missing is read again after 3 seconds.** If it is still missing, or may not be read, the
-input is broken.
+**A table that seems to be missing is read again after 3 seconds.** If it is still missing, the input is broken.
+Where the login is refused the table, the check did not finish.
 
 ### When one starts
 
@@ -449,22 +453,22 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 9. the measurement of each database;
 10. checks around builds;
 11. what a host needs;
-12. a warning at a publish when an input column's type differs from the version before it.
+12. a warning at a publish when an input column's type differs from the version before it. Moved to 0.32.0, to hold the date.
 
 Items 3, 5 and 9 can be built side by side after 2, and items 7 and 8 after 5. Item 6 also needs the maker of the storage
 design. Hashes are made only in `packages/server/src/service/address/`, by the rules of [hashing](hashing.md).
 
 ## 12. What must be proved while building
 
-| Condition                                                                             | If it fails                                        |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Dropping any unwatched column changes nothing on any route that makes SQL             | the scan must widen that table                     |
-| Every schema request of every compile is in the capture                               | that compile moves inside it                       |
-| Malloy accepts a column whose type it cannot name, and the type's text reaches no SQL | such a table cannot be part of a whole contract    |
-| With Malloy's translator made to throw, every check still gives the same findings     | a check compiles somewhere, and must not           |
-| Two servers that capture equal tables write the same bytes                            | the host's hash check cannot work until they do    |
-| Every type name that an earlier reader version wrote maps to one of today's           | the release that changes the reader does not merge |
-| A schema read is cheap on each database, and wakes no compute                         | checks by age are off there                        |
+| Condition                                                                                                                     | If it fails                                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Dropping any unwatched column changes nothing on any route that makes SQL, but for the raw SQL limit in [part 13](#13-limits) | the scan must widen that table                     |
+| Every schema request of every compile is in the capture                                                                       | that compile moves inside it                       |
+| Malloy accepts a column whose type it cannot name, and the type's text reaches no SQL                                         | such a table cannot be part of a whole contract    |
+| With Malloy's translator made to throw, every check still gives the same findings                                             | a check compiles somewhere, and must not           |
+| Two servers that capture equal tables write the same bytes                                                                    | the host's hash check cannot work until they do    |
+| Every type name that an earlier reader version wrote maps to one of today's                                                   | the release that changes the reader does not merge |
+| A schema read is cheap on each database, and wakes no compute                                                                 | checks by age are off there                        |
 
 ## 13. Limits
 
@@ -475,8 +479,11 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
   that the text uses but does not return, in a `WHERE` or a join say, can change type, and the source can then answer
   other rows with no message ([#3243](https://github.com/malloydata/publisher/issues/3243)). Cast such columns in the
   text. If such a column is dropped, the describe fails and the source is refused.
-- **A `.sql()` source on a database with no describe** that runs nothing is not checked again after the publish.
-  `…/inputs` shows it as not rechecked, and a change shows as the database's own error.
+- **A `.sql()` source read through another Publisher** is checked by Malloy's types only, for nothing describes its text
+  there. A change that Malloy reads as the same type is not seen.
+- **A raw SQL expression that names a column its own source does not have** works only in a caller's query that joins a
+  source that has it. If that source takes the column out with `accept:` or `except:`, the column is not watched. When it
+  is dropped, the caller gets the database's own error. When its type changes, the query can answer other rows with no message.
 - **A change before the first capture is not seen.** For a version that has no contract yet, the tables as they are at
   its capture become the contract.
 - **A table whose columns the catalog does not list** is checked by Malloy's types only. This is so for a login that may
@@ -498,11 +505,7 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
 - **An authored virtual source is refused at a new publish,** until Malloy can declare the missing number types
   ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
   [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). Versions that have one still load. Its
-  query gets an explanation. **Proposed, not decided:** a source with a sound `#(pipeline)` declaration
-  ([ingest](../ingest-design.md#2-declaring-a-stream)) is not refused. It is rooted at a virtual source but reads a stored
-  table, which is not an input ([part 4](#4-the-contract)). The missing number types do not matter there: Publisher
-  creates the table from the declared types, and refuses a pulled value that does not fit them. Any other authored
-  virtual source stays refused.
+  query gets an explanation.
 - **The target of an extract** still compiles from a predicted schema, not from the contract.
 - **Servers share no observations.** One can have seen a break that another has not.
 

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import path from "path";
-import { packageRelativeModelPath } from "./environment";
+import { packageRelativeModelPath } from "../compile/compile_source";
 import { isReportEligiblePath } from "../reports/report";
 
 describe("packageRelativeModelPath", () => {

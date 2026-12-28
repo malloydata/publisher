@@ -49,6 +49,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../../src/test_helpers/temp_storage";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
@@ -285,7 +286,7 @@ describe.skipIf(!POSTGRES_URL)(
 
       async function ask(q: Query): Promise<Outcome> {
          const pkg = await env!.getPackage(parsePackageName(PKG), false);
-         const model = pkg.getModel(q.model);
+         const model = await heldModel(pkg, q.model);
          if (!model) return { error: `${q.model} did not load` };
          try {
             const result = await model.runQuery(

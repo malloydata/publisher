@@ -19,6 +19,7 @@ import {
    getDuckDBDestinationMemoryLimit,
    getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
+   getModelCacheMaxBytes,
    getDuckDBThreads,
    getDuckDBTempDirectory,
    getDuckLakeRowGroupSizeBytes,
@@ -93,8 +94,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
    contractLargeColumns: () => settings.get("contractLargeColumns"),
-   "inputs.recheckSweepSeconds": () =>
-      settings.get("inputs.recheckSweepSeconds"),
+   "inputs.checkIntervalSeconds": () =>
+      settings.get("inputs.checkIntervalSeconds"),
+   "inputs.policy": () => settings.get("inputs.policy"),
    refuseOnDrift: () => inputCheckModeSetting() === "enforce",
    strictPublish: () => strictPublishDefault(),
    contractLocationRoots: () => settings.get("contractLocationRoots"),
@@ -196,7 +198,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
+   "packageLoad.rebuildCompiledModels": () =>
+      settings.get("packageLoad.rebuildCompiledModels"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
+   "packageLoad.modelCacheMaxBytes": () => getModelCacheMaxBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),
    "duckdb.memoryLimit": () => {

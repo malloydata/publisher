@@ -77,7 +77,10 @@ import {
    resolveCompositeResolvedBase,
    resolveQuerySourceBase,
 } from "../model/ir/source_graph";
-import { forEachFieldPath } from "../model/ir/array_query";
+import {
+   forEachFieldPath,
+   isKnownToGovernNothing,
+} from "../model/ir/array_query";
 
 export type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
@@ -575,11 +578,13 @@ export function modelDeclaresCarries(modelDef: ModelDef | undefined): boolean {
    if (!modelDef) return false;
    let declared = carriesMemo.get(modelDef);
    if (declared === undefined) {
-      declared = walkForCarries(
-         Object.values(modelDef.contents ?? {}),
-         modelDef,
-         false,
-      );
+      declared =
+         !isKnownToGovernNothing(modelDef) &&
+         walkForCarries(
+            Object.values(modelDef.contents ?? {}),
+            modelDef,
+            false,
+         );
       carriesMemo.set(modelDef, declared);
    }
    return declared;

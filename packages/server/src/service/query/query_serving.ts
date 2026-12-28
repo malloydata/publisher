@@ -65,6 +65,7 @@ import {
 } from "../materialization/serve/leg";
 import { originOfTable } from "../materialization/domain/table_plans";
 import {
+   joinedSources,
    readPreparedQuery,
    resolveStructRefSource,
 } from "../model/ir/prepared_query";
@@ -73,6 +74,7 @@ import type {
    Variant,
    VariantSkipExplanation,
 } from "./query_router";
+import { type DiscoverySurface, sourceVisibility } from "./refused_source_name";
 
 /**
  * The decline vocabularies each leg's codes are in. The query leg declines
@@ -285,15 +287,12 @@ export function recordingManifest(
 }
 
 /** What serving reads from the model that owns the query. */
-export interface QueryServingHost {
+export interface QueryServingHost extends DiscoverySurface {
    readonly modelPath: string;
    /** The served copy on `virtual`, the `served` candidate. */
    readonly servedCopy: ServedCopyServe;
    modelDef(): ModelDef | undefined;
    materializedTables(): MaterializedTableCatalog | undefined;
-   /** The discovery surface's names, or undefined when everything is listed. */
-   publishedNames(): Set<string> | undefined;
-   admitsSourceByName(name: string): boolean;
    /** Every source's `sourceID` chain in the model. */
    sourceChains(): ReadonlyMap<string, readonly string[]>;
    /** The `#(rollup)` rollup leg. */
@@ -322,6 +321,8 @@ export async function queryPathFor(
       includeHidden: boolean;
       /** The text the router saw, to name the persisted view it calls. */
       queryString?: string;
+      /** The request's own text, whichever tables it can read. */
+      requestText?: string;
    },
 ): Promise<ApiQueryPath | undefined> {
    try {
@@ -347,12 +348,14 @@ export async function queryPathFor(
          ...planned,
          bound: pinned.snapshot.entries,
       };
-      // Past an entry point with a gate, no rollup names its grain: a gate's
-      // fields are grain dimensions, and the report never names what a gate
-      // reads. A gated base's rollups carry none already.
+      // Past a gate, on the entry point or on a source it joins, no rollup
+      // names its grain: a gate's fields are grain dimensions, and the report
+      // never names what a gate reads. A gated base's rollups carry none already.
+      const isGated = (source: unknown) =>
+         liveEntryPointGates(source, modelDef) !== undefined;
       const entryGated =
          struct !== undefined &&
-         liveEntryPointGates(struct, modelDef) !== undefined;
+         (isGated(struct) || joinedSources(struct, prepared).some(isGated));
       const variantRollups = host.rollupVariants.hasRollups()
          ? host.rollupVariants
               .rollups()
@@ -375,6 +378,7 @@ export async function queryPathFor(
       // nothing to name, so skip the chain walks and the catalog reads.
       if (
          (catalog?.planned.size ?? 0) === 0 &&
+         (catalog?.refused?.size ?? 0) === 0 &&
          servedBound.length === 0 &&
          variantRollups.length === 0 &&
          viewTable === undefined &&
@@ -395,16 +399,31 @@ export async function queryPathFor(
          tablePath: b.tablePath,
          freshAsOf: b.freshAsOf,
       });
-      const published = args.includeHidden ? undefined : host.publishedNames();
+      const chain = queriedChain(host, struct, modelDef);
+      const reaches =
+         variantRollups.length > 0
+            ? host.rollupVariants.reaches(
+                 {
+                    prepared,
+                    struct,
+                    chain,
+                    contents: modelDef?.contents ?? {},
+                    text: args.requestText,
+                 },
+                 (reads) =>
+                    host.servedCopy.sourcesBuiltOn(reads, host.modelDef()),
+              )
+            : undefined;
       return buildQueryPath({
          shape,
          modelPath: host.modelPath,
-         chain: queriedChain(host, struct, modelDef),
+         chain,
          catalog,
          freshDatabase: pinned.hasEntries
             ? new Set(Object.keys(pinned.compilerManifest.entries))
             : undefined,
          staleTables: pinned.store.stale,
+         isLost: (address) => pinned.store.lost(address),
          // The `#(materialize)` tables the served copy reads, so a table on
          // the chain is named whichever candidate answered.
          storage: {
@@ -413,7 +432,20 @@ export async function queryPathFor(
                .materializeBindings(pinned, "fresh")
                .map(toTable),
          },
-         rollups: variantRollups.map((r) => ({ ...r, variant: true })),
+         rollups: variantRollups.map((r) => ({
+            ...r,
+            variant: true,
+            reach: reaches?.get(r.baseSourceID),
+         })),
+         ...(variantRollups.length > 0
+            ? {
+                 rollupQuery: host.rollupVariants.queryFacts(prepared, struct, {
+                    viewName: args.viewName,
+                    queryString: args.requestText,
+                    sourceName,
+                 }),
+              }
+            : {}),
          considered: answer.considered,
          storageTablesRead: routed?.tablesRead?.map(toTable),
          sqlEmbedReach: host.servedCopy.ownSqlEmbedReach(struct, modelDef),
@@ -434,24 +466,10 @@ export async function queryPathFor(
          databaseRead: answer.databaseRead,
          ...(viewTable ? { view: viewTable } : {}),
          ...(routed?.rollupMember ? { rollupMember: routed.rollupMember } : {}),
-         ...(variantRollups.length > 0
-            ? {
-                 joinedRollupBases: host.rollupVariants.joinedRollupBaseIDs(
-                    struct,
-                    prepared,
-                 ),
-              }
-            : {}),
          chains: host.sourceChains(),
          // The discovery surface: a name the caller cannot list is never
          // named, unless the caller may see hidden sources.
-         ...(args.includeHidden
-            ? {}
-            : {
-                 isVisibleSource: (name: string) =>
-                    (published === undefined || published.has(name)) &&
-                    host.admitsSourceByName(name),
-              }),
+         isVisibleSource: sourceVisibility(host, args.includeHidden),
       });
    } catch (err) {
       logger.debug("Path report unavailable", {

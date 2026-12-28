@@ -3,8 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import { sha256Hex } from "../../address/digest";
-import { encodeObjectGraph, graphDifference } from "./object_graph";
-import { unpackSave } from "./save_file";
+import {
+   encodeObjectGraph,
+   graphDifference,
+   OBJECTS_PER_STEP,
+} from "./object_graph";
+import { packSave, unpackSaveInTurns } from "./save_file";
 
 const note = { text: "#(authorize) $role = 'admin'" };
 const VALUE = {
@@ -28,9 +32,9 @@ WK1jf6UyQi51P0/dwjFhp07OD179Q+dLKs3t8ocCBQAyBcIzQ1KtvJmiZsUO
  * give the new format a new number, and keep this file as what format 1 is.
  */
 describe("format 1 of a save", () => {
-   it("reads a file written when the format was made", () => {
+   it("reads a file written when the format was made", async () => {
       const bytes = Buffer.from(FORMAT_1, "base64");
-      const { value } = unpackSave(sha256Hex("a model"), bytes);
+      const { value } = await unpackSaveInTurns(sha256Hex("a model"), bytes);
       expect(graphDifference(VALUE, value)).toBeUndefined();
    });
 
@@ -39,4 +43,26 @@ describe("format 1 of a save", () => {
          '[{"sources":[{"notes":[{"$":1}]},{"notes":[{"$":1}]}],"gone":{"$":"undefined"},"data":{"$":["object",{"$":1}]}},{"text":"#(authorize) $role = \'admin\'"}]',
       );
    });
+});
+
+it("gives others a turn while it reads a large save", async () => {
+   const turnsOf = async (objects: number) => {
+      const key = sha256Hex("a model");
+      const value = Array.from({ length: objects }, (_, id) => ({ id }));
+      const { bytes } = await packSave(key, value);
+      let turns = 0;
+      let reading = true;
+      const other = () => {
+         turns++;
+         if (reading) setImmediate(other);
+      };
+      setImmediate(other);
+      const read = await unpackSaveInTurns(key, bytes);
+      reading = false;
+      expect(graphDifference(value, read.value)).toBeUndefined();
+      return turns;
+   };
+   const small = await turnsOf(1);
+   expect(small).toBeGreaterThan(0);
+   expect(await turnsOf(3 * OBJECTS_PER_STEP)).toBe(small + 3);
 });

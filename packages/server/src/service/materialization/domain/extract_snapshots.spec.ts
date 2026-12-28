@@ -49,6 +49,22 @@ describe("a snapshot's tag", () => {
    });
 });
 
+describe("the place in a snapshot's tag", () => {
+   it("reads back, and is absent from a tag that names none", () => {
+      const tag = snapshotTag("a", 2, null, undefined, "d1");
+      expect(readSnapshotTag(tag)).toEqual({
+         address: "a",
+         generation: 2,
+         boundary: null,
+         place: "d1",
+      });
+      expect(readSnapshotTag(snapshotTag("a", 2))).not.toHaveProperty("place");
+      expect(readSnapshotTag(tag.replace('"d1"', "7"))).not.toHaveProperty(
+         "place",
+      );
+   });
+});
+
 describe("expiring snapshots", () => {
    it("names every snapshot but the head and those kept, as an explicit list", () => {
       expect(expirableSnapshots([0, 1, 2, 3, 4, 5], new Set([2, 4]))).toEqual([

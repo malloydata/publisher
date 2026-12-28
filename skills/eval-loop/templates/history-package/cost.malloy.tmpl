@@ -57,7 +57,7 @@ source: option_costs is options extend {
   #(doc) Every option's estimate, the newest simulation first. Filter by target.
   view: at_card_prices is {
     select: target, simulation_id, `option`, kind, `source`, priced_with, reads_usd_per_day, build_usd,
-      storage_usd_per_month, usd_per_day, simulated_at
+      storage_usd_per_month, usd_per_day, simulated_at, hand_written
     order_by: simulated_at desc
   }
 }

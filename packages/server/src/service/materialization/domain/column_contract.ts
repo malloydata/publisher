@@ -35,7 +35,7 @@ import {
 import { columnNamed, diffColumns, namesOf } from "./column_diff";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
-import { releaseSpelling } from "./native_synonyms";
+import { releaseSpelling, withLimits } from "./native_synonyms";
 import { spelledNative } from "./native_type";
 
 /** The contract shape this release writes and reads. */
@@ -566,6 +566,11 @@ type Compatibility =
          * (`load-type-field-widened`): the table holds as built.
          */
         widened?: string[];
+        /**
+         * Those read now as a type that holds less, which is answered as a
+         * wider one is (`load-type-field-narrowed`).
+         */
+        narrowed?: string[];
      }
    | { ok: false; code: IncompatibleCode; columns: string[] };
 
@@ -594,7 +599,12 @@ export function compatible(
       (
          c,
          now,
-      ): "column_retyped" | "collation_changed" | "widened" | undefined => {
+      ):
+         | "column_retyped"
+         | "collation_changed"
+         | "widened"
+         | "narrowed"
+         | undefined => {
          const type = now.nativeType ?? now.type;
          if (
             type === undefined ||
@@ -615,9 +625,11 @@ export function compatible(
          }
          // Read only when the table is compatible, so no column judged
          // recollated is ever left out of it.
-         return widens(c.nativeType, type, contract.dialect)
-            ? "widened"
-            : undefined;
+         if (!widens(c.nativeType, type, contract.dialect)) return undefined;
+         const [from, to] = [c.nativeType, type].map((t) =>
+            withLimits(releaseSpelling(t, contract.dialect), contract.dialect),
+         );
+         return losslessWidening(from, to) ? "widened" : "narrowed";
       },
    );
    for (const [kind, code] of [
@@ -644,7 +656,12 @@ export function compatible(
       }
    }
    const widened = namesOf(diff, "widened");
-   return widened.length > 0 ? { ok: true, widened } : { ok: true };
+   const narrowed = namesOf(diff, "narrowed");
+   return {
+      ok: true,
+      ...(widened.length > 0 ? { widened } : {}),
+      ...(narrowed.length > 0 ? { narrowed } : {}),
+   };
 }
 
 /**

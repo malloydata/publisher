@@ -15,7 +15,8 @@
  * source's own, over the stored columns; a run that does not compile in the
  * source's file falls back as an extension table does.
  *
- * Only the served copy walks here. The build side decides its chain on its
+ * Serving alone walks here: the served copy, and the refusal of a query that
+ * reads a source whose table must serve (refined_sources.ts). The build side decides its chain on its
  * own: an extension's `buildsOver` (plan/materialize_plan.ts) and the
  * generator's rules for what a base declares (plan/build_file_generator.ts).
  * That a term or dimension the build leaves out because a kept block
@@ -38,7 +39,7 @@ import {
    type Token,
 } from "../../core/malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../core/malloy_text";
-import { offsetOf } from "./malloy_lexer";
+import { textAt } from "../../core/text_span";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {
    type KeptAlias,
@@ -56,7 +57,7 @@ const MAX_HOPS = 64;
  * model importing the declaring file does not see unless that file exports
  * it).
  */
-type DeclarationLookup = (sourceID: string) => unknown;
+export type DeclarationLookup = (sourceID: string) => unknown;
 
 /** The node for `sourceID`: this model's, else one another model declares. */
 function nodeIn(
@@ -127,10 +128,9 @@ function namesAncestor(
       }
       const alias = aliases.get(named);
       if (!alias) return false;
-      const from = offsetOf(text, alias.range.start);
-      const to = offsetOf(text, alias.range.end);
-      if (from < 0 || to < from) return false;
-      const spans = declarationSpans(text.slice(from, to));
+      const written = textAt(text, alias.range);
+      const spans =
+         written === undefined ? undefined : declarationSpans(written);
       if (!spans || spans.extendStart !== undefined) return false;
       named = declaredBaseName(text, alias.range);
    }
@@ -326,7 +326,7 @@ function declaredTableBase(
  * the scope is not proven or the package declares no such source: it answers
  * live as before.
  */
-function declaredBaseID(
+export function declaredBaseID(
    name: string,
    url: string,
    text: string,
@@ -397,14 +397,13 @@ export function confirmedAncestors(
          );
       };
       if (!namesAncestor(childText, child, ancestor, bindsAncestor)) break;
-      const from = offsetOf(text, ancestor.range.start);
-      const to = offsetOf(text, ancestor.range.end);
-      if (from < 0 || to < from) break;
-      const spans = declarationSpans(text.slice(from, to));
+      const written = textAt(text, ancestor.range);
+      if (written === undefined) break;
+      const spans = declarationSpans(written);
       if (!spans) break;
       const runText =
          spans.extendStart !== undefined
-            ? text.slice(from + spans.extendStart, to).trimEnd()
+            ? written.slice(spans.extendStart).trimEnd()
             : undefined;
       let imports: string[] = [];
       if (ancestor.url !== ownURL) {

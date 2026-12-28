@@ -9,6 +9,8 @@
  * Pure: reads only the connection it is handed.
  */
 
+import type { Connection, FetchSchemaOptions } from "@malloydata/malloy";
+
 /**
  * A diagnostic read (the binding check's) past a connection's schema cache
  * and without writing it, so the check never moves what a later compile
@@ -156,4 +158,26 @@ export async function readSqlOn<
    const uncached = fresh ? uncachedReader(conn) : undefined;
    if (uncached) return uncached.sql(sentence);
    return conn.fetchSchemaForSQLStruct(sentence as never, options as never);
+}
+
+/** `connection`, whose schemas are read again when last read before `readAt`. */
+export function readSince(connection: Connection, readAt: number): Connection {
+   return new Proxy(connection, {
+      get(target, prop) {
+         const value = Reflect.get(target, prop, target) as unknown;
+         if (typeof value !== "function") return value;
+         const call = value as (...a: unknown[]) => unknown;
+         if (
+            prop === "fetchSchemaForTables" ||
+            prop === "fetchSchemaForSQLStruct"
+         ) {
+            return (asked: unknown, options?: FetchSchemaOptions) =>
+               call.call(target, asked, {
+                  refreshTimestamp: readAt,
+                  ...options,
+               });
+         }
+         return call.bind(target);
+      },
+   });
 }

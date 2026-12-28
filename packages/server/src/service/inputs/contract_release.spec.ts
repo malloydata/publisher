@@ -605,18 +605,18 @@ describe("a nested or remapped reading the native read cannot vouch for", () => 
       native,
    });
 
-   it("refuses a Snowflake OBJECT that lost a member or retyped one", () => {
+   it("takes a Snowflake OBJECT with a member fewer, or of another type, for another sample", () => {
       const a = { name: "a", type: "number", numberType: "float" };
       const b = { name: "b", type: "string" };
       expect(
          codes(sf(record(a, b), "OBJECT"), sf(record(a), "OBJECT")),
-      ).toEqual(["load-type-field-mismatch"]);
+      ).toEqual([]);
       expect(
          codes(
             sf(record(a, b), "OBJECT"),
             sf(record({ ...a, type: "string" }, b), "OBJECT"),
          ),
-      ).toEqual(["load-type-field-mismatch"]);
+      ).toEqual([]);
    });
 
    it("refuses a Databricks ARRAY whose element type changed", () => {
@@ -633,11 +633,17 @@ describe("a nested or remapped reading the native read cannot vouch for", () => 
       ).toEqual(["load-type-field-mismatch"]);
    });
 
-   it("refuses a Snowflake VARIANT record read as sql native", () => {
+   it("takes a Snowflake VARIANT record read as sql native for another sample", () => {
       expect(
          codes(
             sf(record({ name: "a", type: "string" }), "VARIANT"),
             sf({ type: "sql native", rawType: "VARIANT" }, "VARIANT"),
+         ),
+      ).toEqual([]);
+      expect(
+         codes(
+            sf(record({ name: "a", type: "string" }), "VARIANT"),
+            sf({ type: "string" }, "VARCHAR"),
          ),
       ).toEqual(["load-type-field-mismatch"]);
    });

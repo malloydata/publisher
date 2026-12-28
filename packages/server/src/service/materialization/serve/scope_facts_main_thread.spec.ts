@@ -9,6 +9,7 @@
  * record without holding the event loop for long.
  */
 
+import { ModelFacts } from "../../model/version_facts";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -155,14 +156,14 @@ describe("recording a wide bind's scope facts", () => {
          maxBlockMs = Math.max(maxBlockMs, now - last - 10);
          last = now;
       }, 10);
-      const runtimes = models.map(() => ({}));
+      const allKept = models.map(() => new ModelFacts());
       try {
          // Let the timer start before the first recording.
          await Bun.sleep(20);
          last = performance.now();
          takeScopeFactWalksForTesting();
          for (const [j, modelDef] of models.entries()) {
-            await recordScopeFacts(runtimes[j], { modelDef, snapshot, lane });
+            await recordScopeFacts(allKept[j], { modelDef, snapshot, lane });
          }
          // A last tick, so a block at the very end is measured too.
          await Bun.sleep(20);
@@ -171,8 +172,8 @@ describe("recording a wide bind's scope facts", () => {
       }
 
       const { walked, reused } = takeScopeFactWalksForTesting();
-      for (const runtime of runtimes) {
-         expect(scopeFactsOf(runtime, snapshot)).toBeDefined();
+      for (const kept of allKept) {
+         expect(scopeFactsOf(kept, snapshot)).toBeDefined();
       }
       expect(maxBlockMs).toBeLessThan(MAX_BLOCK_MS);
       // Each source's walk asks only about the sources it reads, so a bound
@@ -224,7 +225,7 @@ describe("recording a wide bind's scope facts", () => {
          return write(value, ...rest);
       }) as typeof JSON.stringify;
       try {
-         await recordScopeFacts({}, { modelDef, snapshot, lane });
+         await recordScopeFacts(new ModelFacts(), { modelDef, snapshot, lane });
       } finally {
          JSON.stringify = write;
       }

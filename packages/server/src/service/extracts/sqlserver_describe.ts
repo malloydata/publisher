@@ -269,9 +269,22 @@ function sqlserverOriginType(row: SqlServerDescribedRow): OriginType {
    return { kind: "unmapped", origin, fix: textCastFix(TEXT_CAST_TYPE) };
 }
 
+/** A statement with output columns that have no name, such as `COUNT(*)` with no `AS`. */
+export class UnnamedColumnsError extends Error {
+   constructor(
+      /** Those that have one. */
+      readonly named: readonly OriginColumn[],
+      /** Where the others stand, from 1. */
+      readonly positions: readonly number[],
+   ) {
+      super("SQL Server described a result column with no name");
+   }
+}
+
 /**
  * The described rows as origin columns, `shapes` by output name. Throws on a
- * row the procedure reports an error in, and on a column with no name.
+ * row the procedure reports an error in, and on a column with no name
+ * ({@link UnnamedColumnsError}).
  */
 function sqlserverOriginColumns(
    rows: readonly SqlServerDescribedRow[],
@@ -288,16 +301,17 @@ function sqlserverOriginColumns(
    if (rows.length === 0) {
       throw new Error("SQL Server described no result set for the query");
    }
-   return rows.map((row) => {
+   const unnamed: number[] = [];
+   const named = rows.flatMap((row, i) => {
       if (row.name === null || row.name === "") {
-         throw new Error("SQL Server described a result column with no name");
+         unnamed.push(i + 1);
+         return [];
       }
-      return originColumn(
-         row.name,
-         sqlserverOriginType(row),
-         shapes.get(row.name),
-      );
+      const shape = shapes.get(row.name);
+      return [originColumn(row.name, sqlserverOriginType(row), shape)];
    });
+   if (unnamed.length > 0) throw new UnnamedColumnsError(named, unnamed);
+   return named;
 }
 
 /**

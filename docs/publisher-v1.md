@@ -777,7 +777,7 @@ Every step below keeps its own scope and acceptance; this table says when each s
 | 0.29.0, 0.29.1 | No v1 routes and no track B work. Step 3's switch of readers to `owner` and the run columns (#2852) is planned for 0.29.0. |
 | Alongside 0.30.0 | No v1 routes. Step 3's work under #2512. 0.30.0 itself switches readers to `settings` and `secrets` (step 3, #2842), compiles a published version from its contract, and answers package lists from the database. |
 | 0.31.0 | The storage work: saved compiled models (B3's first change, #2744), binds that recompile no model (B3's second, #2745), the loaded-version LRU with its byte budget (B2, #1396), and build plans made on request. Five rows moved from 0.30.0 (F1, A1, N1, R3 and R5), each only if what it waits for is in. |
-| 0.31.x patches | Refusing a version that keeps crashing the server. Incremental recompile (B3's third change, #2747), when ready. The end of #2852's old copies, once the downstream consumer confirms (D49). |
+| 0.31.x patches | 0.31.1 removes the old job that loads a whole package. Refusing a version that keeps crashing the server. Incremental recompile (B3's third change, #2747), when ready. The end of #2852's old copies, once the downstream consumer confirms (D49). |
 | 0.32.0 | The store cleanup, in the order listed below. B1's records are first written, beside the old ones, and compared; nothing uses them yet, except the saved record of what a host bound. A new publish with an old description form is refused, and a version already published keeps loading with a warning. [Another look at the memory cache](plans/0.31.0-brief.md#out), with figures from 0.31.0 in use. |
 | 0.32.x patches, at the earliest | v1's routes (step 4), once the API review is done and [one rule has changed](#before-the-first-032x-patch-that-carries-this). The host routes also need B1's saved record of what a host bound, first written in 0.32.0. |
 | 0.33.0 | B1's records are used, with the old ones still written so that a rollback finds them. `get_context` stops kicking index builds and B3's retrieval tables move out of the catalog, then the keyphrase index (#2646, by jswir). Malloy tests (#2447, by oliver-credible) if the API review is done, since they need server routes from it. |
@@ -2043,7 +2043,7 @@ Three kinds of setting are exceptions, and the registry marks them:
 Variables Publisher does not own keep their names and stay outside the registry: `NODE_ENV`,
 `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` (which the Docker image sets to its RDS CA bundle), `OTEL_*`,
 `GOOGLE_APPLICATION_CREDENTIALS`, libpq's `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGSERVICE`,
-`PGHOSTADDR`, `PGCHANNELBINDING`, `PGGSSENCMODE`, `PGREQUIREAUTH`, `PGSSLCRL`, `PGSSLCRLDIR` and `PGSSLMINPROTOCOLVERSION` (which Publisher's Postgres connection setup also reads), the `ADBC_*` variables the Docker image's driver shim reads, and `UV_THREADPOOL_SIZE` and `GOMAXPROCS` (which size the native pool DuckDB's blocking calls run on, reported by `statement_usage` as `native_pool`).
+`PGOPTIONS`, `PGTZ`, `PGHOSTADDR`, `PGCHANNELBINDING`, `PGGSSENCMODE`, `PGREQUIREAUTH`, `PGSSLCRL`, `PGSSLCRLDIR` and `PGSSLMINPROTOCOLVERSION` (which Publisher's Postgres connection setup also reads), the `ADBC_*` variables the Docker image's driver shim reads, and `UV_THREADPOOL_SIZE` and `GOMAXPROCS` (which size the native pool DuckDB's blocking calls run on, reported by `statement_usage` as `native_pool`).
 
 #### Types, read the same way from every source
 

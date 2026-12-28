@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { dropCachedSchema } from "../../inputs/schema_reader";
 import { currentSessionScope } from "../../sessions/scope";
 
 /**
@@ -178,12 +179,4 @@ interface Refetch<A> {
    startedAt: number;
    answer: Promise<A | undefined>;
    signal?: AbortSignal;
-}
-
-/** Drop `key` from a Malloy connection's schema cache, if it has one. */
-function dropCachedSchema(conn: object, key: string): void {
-   const cache = (conn as { schemaCache?: unknown }).schemaCache;
-   if (cache !== null && typeof cache === "object") {
-      delete (cache as Record<string, unknown>)[key];
-   }
 }

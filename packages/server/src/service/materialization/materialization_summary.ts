@@ -12,6 +12,7 @@
 
 import { queryNameOfBuildName } from "./domain/table_name";
 import type { components } from "../../api";
+import { findingWording } from "../../finding_wording";
 import {
    extractFindingOf,
    type PlannedExtract,
@@ -56,6 +57,11 @@ export interface MaterializationSummaryInput {
          Record<string, { tableName?: string; builtAt?: string }>
       >;
    };
+   /**
+    * By sourceID, the tables that the manifest does not name, where it names some that
+    * the version does not know (`BoundVersion.outcome`).
+    */
+   notFound?: ReadonlySet<string>;
    /** The last build's failures this server knows, by sourceEntityId. */
    failures?: Readonly<Record<string, { reason: string }>>;
    /**
@@ -250,6 +256,9 @@ function plannedItem(
       state,
       serves: servesOf(refusedAtBind, verdict, !!failure),
       ...whyOf(state, verdict, failure),
+      ...(state === "awaiting_build" &&
+         input.notFound?.has(sourceID) &&
+         notFoundWhy(source.name)),
       ...(facts.length > 0 && { facts }),
       ...freshnessOf(verdict),
    };
@@ -319,6 +328,14 @@ function servesOf(
    if (verdict.verdict === "awaiting_build")
       return failed ? "live" : "after_build";
    return "live";
+}
+
+function notFoundWhy(sourceName: string): Pick<MaterializationItem, "message"> {
+   const { message, why } = findingWording(
+      "load-table-entry-missing",
+      sourceName,
+   );
+   return { message: `${message} ${why}` };
 }
 
 /** The reason, message and fixes: a failure's, else the verdict's. */

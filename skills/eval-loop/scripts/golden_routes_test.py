@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -508,10 +509,29 @@ class Unmerged(UndefinedBase):
         with mock.patch.object(gr.publisher_rest, "package_identity", lambda base, *a: {
                 "sourceContentSha": live["sha"] if base == "http://live" else self.hash}):
             self.refused("not the one http://live serves", "publish it there")
-            live["sha"] = None
-            self.refused("does not say what it serves", "check [published]")
             live["sha"] = "hash-2"
-            self.assertEqual((gr.unmerged(self.set, self.server), self.look()["moved"]), (None, ["best"]))
+            self.assertIsNone(gr.unmerged(self.set, self.server))
+            # A server that does not say its hash: the texts are compared, and a hidden file it does not show is unknown.
+            live["sha"] = None
+            published = {"m.malloy": "as merged\n", "hidden.malloy": "off the surface\n"}
+            shows_hidden = True
+
+            def models(base, *a, hidden=False, **k):
+                if base != "http://live":
+                    return self.served
+                if hidden and not shows_hidden:
+                    raise urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+                return {p: t for p, t in published.items() if hidden or p != "hidden.malloy"}
+            with mock.patch.object(gr.publisher_rest, "package_models", models):
+                repo = self.root / "model"
+                (repo / "m.malloy").write_text("as merged\n")
+                (repo / "hidden.malloy").write_text("an edit\n")
+                self.refused("not the one http://live serves")
+                shows_hidden = False
+                self.refused("does not say what it serves", "check [published]")
+                shows_hidden = True
+                (repo / "hidden.malloy").write_text("off the surface\n")
+                self.assertEqual((gr.unmerged(self.set, self.server), self.look()["moved"]), (None, ["best"]))
 
     def test_with_a_remote_only_what_its_default_branch_holds_is_merged(self):
         up, repo = self.root / "up", self.root / "model"

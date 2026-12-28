@@ -8,14 +8,15 @@
  * | Key | What is hashed |
  * |-----|----------------|
  * | `publisher-compiled-model/1` | what one compile reads ({@link AuthorModelInput}, {@link WrittenModelInput}) |
- * | `publisher-compiled-version/1` | a version's content hash and inputs hash, and the output number |
- * | `publisher-compile-inputs/1` | every schema a version's compiles were given |
+ * | `publisher-compiled-version/1` | a version's content hash and inputs hash, and the compiler output digest |
+ * | `publisher-compile-inputs/1` | every schema a version's compiles were given, every text written for a file, and what the plan of its stored tables read |
  * | `publisher-served-revision/1` | a version's key and what is bound to it |
+ * | `publisher-copy-report/1` | the key of the model that the report is of |
  *
  * Not hashed: the environment, the package, the version number, credentials,
- * a stored table's real name, and times. The **output number** stands for the
- * release's own part in the output: a release that compiles the same input to
- * something else raises it.
+ * a stored table's real name, and times. The **compiler output digest**
+ * (compiler_output.ts) stands for the release's own part in the output: a release
+ * that compiles the same input to something else has another.
  *
  * Objects are hashed whole. A field added to an input is therefore in its key
  * until {@link NOT_READ_BY_A_COMPILE} lists it.
@@ -23,41 +24,57 @@
 
 import { canonicalJson, digest } from "./digest";
 
-/** A table or SQL text a compile reads, with the columns it was given. */
+/** A table or SQL text a compile reads, with the schema it was given. */
 export type CompileInput = {
    connection: string;
    dialect: string;
-   /** The columns, in order, as the compile was given them. Null: none could be read. */
-   schema: readonly unknown[] | null;
+   /**
+    * All that the compile was given for it, not its columns alone: a compiled
+    * model also copies the path the database is read at, which can name the
+    * connection's default project, and the table's description. Null: none
+    * could be read.
+    */
+   schema: object | null;
 } & (
    | { kind: "table"; /** The table's fixed name. */ name: string }
    | { kind: "sql"; sql: string }
 );
 
-/** What a compile of an author's text reads: a model file, a notebook cell, a report tile. */
+/**
+ * What a compile of an author's file reads. A notebook's cells, and a report's
+ * tiles, compile with their file and have no key of their own. A tile compiles
+ * restricted, so it cannot name a table or SQL text that the file does not.
+ */
 export interface AuthorModelInput {
    kind: "author";
    /** The file's path in its package. */
    path: string;
    /** The text's `sha256Hex`. */
    textHash: string;
-   /**
-    * The key of the model the text extends: a notebook cell's is the model of
-    * the cells before it, a report tile's is its report. Null: a file, which
-    * extends none.
-    */
-   over: string | null;
    /** The files it imports itself, each with its model's key. Null: no such file. */
    imports: readonly { path: string; key: string | null }[];
-   /** What the text reads itself. An import's key covers what the import reads. */
+   /**
+    * The tables the text names itself (an import's key covers the import's),
+    * and every SQL input of the version's contract, since only a compile tells
+    * which SQL a text reads. So a key is made once the contract is whole.
+    */
    inputs: readonly CompileInput[];
    /** The names of the connections the compile may use. */
    connections: readonly string[];
+   /**
+    * The dialect of each connection the text names. Absent: it names none.
+    */
+   dialects?: readonly { name: string; dialect: string }[];
    /** The style files, each with its `sha256Hex`. Null: it could not be read. */
    styles: readonly { path: string; hash: string | null }[];
    /** Whether the package limits what can be queried. */
    queriesLimited: boolean;
-   outputNumber: number;
+   /**
+    * The text declares an extract that its package's scan did not bind, and is
+    * refused for it. Another package can bind the same text.
+    */
+   unboundExtract?: true;
+   compilerOutput: string;
 }
 
 /**
@@ -77,7 +94,7 @@ export interface WrittenModelInput {
    storedTables: readonly object[];
    /** Which block of joins the text is written for. */
    block: number;
-   outputNumber: number;
+   compilerOutput: string;
 }
 
 /**
@@ -106,6 +123,40 @@ function readByACompile(storedTable: object): object {
    );
 }
 
+/**
+ * `inputs` as a set of what their schemas say. Left out are the places in a text that
+ * a compile writes into a schema that it is given: they are of an earlier compile. An
+ * SQL text is the one that its schema says, whichever way it was asked for: a
+ * connection may name the tables of a text in full, and a contract then holds that
+ * text and not the one asked for, which a file's own hash holds.
+ */
+function answered(inputs: readonly CompileInput[]): string[] {
+   const held = inputs.map((input) => {
+      if (input.schema === null) return input;
+      const {
+         location: _,
+         fields,
+         ...schema
+      } = input.schema as {
+         location?: unknown;
+         fields?: readonly { location?: unknown }[];
+      };
+      const { selectStr } = input.schema as { selectStr?: unknown };
+      return {
+         ...input,
+         ...(input.kind === "sql" &&
+            typeof selectStr === "string" && { sql: selectStr }),
+         schema: {
+            ...schema,
+            ...(fields && {
+               fields: fields.map(({ location: _at, ...field }) => field),
+            }),
+         },
+      };
+   });
+   return [...new Set(unordered(held))];
+}
+
 /** The key of one compiled model. */
 export function compiledModelKey(
    input: AuthorModelInput | WrittenModelInput,
@@ -117,8 +168,11 @@ export function compiledModelKey(
          {
             ...input,
             imports: unordered(input.imports),
-            inputs: unordered(input.inputs),
+            inputs: answered(input.inputs),
             connections: unordered(input.connections),
+            ...(input.dialects && {
+               dialects: [...new Set(unordered(input.dialects))],
+            }),
             styles: unordered(input.styles),
          },
       ]);
@@ -132,16 +186,45 @@ export function compiledModelKey(
    ]);
 }
 
-/** The inputs hash of a version: every schema its compiles were given. */
-export function compileInputsHash(inputs: readonly CompileInput[]): string {
-   return digest(["publisher-compile-inputs/1", unordered(inputs)]);
+/** The key of what is saved, beside a model over stored tables, of what that model says. */
+export function copyReportKey(modelKey: string): string {
+   return digest(["publisher-copy-report/1", modelKey]);
+}
+
+/** A file whose compile was given another text than its own, and that text's `sha256Hex`. */
+export interface RewrittenFile {
+   path: string;
+   hash: string;
+}
+
+/**
+ * The inputs hash of a version: every schema its compiles were given, and every
+ * text written in place of a file's own. An extract's query decides that text, and
+ * it is compiled over a table that is none of these inputs. `dialects`: those
+ * its keys hold of connections that no input is on. `storedTables`: what the plan
+ * of its stored tables read beside the inputs.
+ */
+export function compileInputsHash(
+   inputs: readonly CompileInput[],
+   rewritten: readonly RewrittenFile[],
+   others: {
+      dialects?: AuthorModelInput["dialects"];
+      storedTables?: object;
+   } = {},
+): string {
+   return digest([
+      "publisher-compile-inputs/1",
+      answered(inputs),
+      unordered(rewritten),
+      ...(Object.keys(others).length > 0 ? [others] : []),
+   ]);
 }
 
 /** The key of a version's own file, which lists its saved models. */
 export function compiledVersionKey(version: {
    contentHash: string;
    inputsHash: string;
-   outputNumber: number;
+   compilerOutput: string;
 }): string {
    return digest(["publisher-compiled-version/1", { ...version }]);
 }

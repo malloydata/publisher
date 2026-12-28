@@ -14,8 +14,8 @@
  *  - the event loop's longest single block, from a 10 ms heartbeat timer's
  *    lateness and from `perf_hooks.monitorEventLoopDelay`;
  *  - jobs posted to the package-load worker pool (`Worker.postMessage` with a
- *    `type: "load-package"` message), so a `/status` poll that starts a load
- *    shows up as a dispatch;
+ *    `type: "load-package"` message, or `"make-saves"`, which compiles a version
+ *    since 0.31.0), so a `/status` poll that starts a load shows up as a dispatch;
  *  - Malloy translations on the main thread (the static `Malloy.compile` in
  *    the `@malloydata/malloy` the bundle resolves, which the bundle keeps
  *    external), each attributed to the bundle function that asked for it,
@@ -179,6 +179,9 @@ function install(): void {
             hookMaterializer(materializer);
             return materializer;
          };
+         // Took, even in a server that loads no model on this thread; not when
+         // it loads one whose `getModel` is not found (`hookMaterializer`).
+         hooks.getModel = true;
       } else {
          console.error("[mtr-probe] Runtime.loadModel not found");
       }
@@ -191,16 +194,17 @@ function install(): void {
          const getModel = proto?.getModel as
             | ((...a: unknown[]) => unknown)
             | undefined;
-         if (!proto || !getModel || (getModel as { __mtr?: true }).__mtr) {
+         if (!proto || !getModel) {
+            hooks.getModel = false;
             return;
          }
+         if ((getModel as { __mtr?: true }).__mtr) return;
          const wrapped = function (this: unknown, ...a: unknown[]): unknown {
             win.materializations++;
             return getModel.apply(this, a);
          };
          (wrapped as { __mtr?: true }).__mtr = true;
          proto.getModel = wrapped;
-         hooks.getModel = true;
       };
       // QueryModel builds: Malloy's whole-model pass (QueryStruct per source,
       // a UUID per field), which ms2data/service#7641's 0.12.1-0.12.5 ran on

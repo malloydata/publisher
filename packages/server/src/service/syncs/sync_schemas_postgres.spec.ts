@@ -393,8 +393,8 @@ describe.skipIf(!PG_URL)(
             expect(await current.syncs.list(ENV)).toEqual([]);
             const rows = await current.storageManager
                .getDuckDbConnection()
-               .all<{ n: number }>("SELECT count(*) AS n FROM syncs");
-            expect(Number(rows[0].n)).toBe(0);
+               .all("SELECT name FROM syncs WHERE source <> ''");
+            expect(rows).toEqual([]);
             const tables = await pg.query(
                `SELECT table_name FROM "${metadata}".ducklake_table WHERE end_snapshot IS NULL AND table_name = 'orders'`,
             );

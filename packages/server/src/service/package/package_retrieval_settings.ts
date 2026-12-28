@@ -535,11 +535,13 @@ export function assertRequiredStagesAvailable(
    llmConfigured: boolean,
 ): void {
    if (llmConfigured) return;
-   if (retrieval.sourceSummary?.enabled === true) {
-      fail(
-         `Invalid publisher.json retrieval.sourceSummary.enabled: true needs an LLM, and this server has none configured. ` +
-            `Fix: set retrieval.llm in publisher.config.json and PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment, ` +
-            `or set "enabled": "auto" (on only when an LLM is configured) or false.`,
-      );
-   }
+   if (requiresLlm(retrieval)) fail(LLM_REQUIRED);
 }
+
+export const requiresLlm = ({ sourceSummary }: PackageRetrievalSettings) =>
+   sourceSummary?.enabled === true;
+
+export const LLM_REQUIRED =
+   `Invalid publisher.json retrieval.sourceSummary.enabled: true needs an LLM, and this server has none configured. ` +
+   `Fix: set retrieval.llm in publisher.config.json and PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment, ` +
+   `or set "enabled": "auto" (on only when an LLM is configured) or false.`;

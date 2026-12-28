@@ -180,12 +180,16 @@ export function encodeObjectGraph(root: unknown): string {
    );
 }
 
+/** A few milliseconds of work. A model of 25 MiB of text has about 550,000. */
+export const OBJECTS_PER_STEP = 20_000;
+
 /**
- * The value {@link encodeObjectGraph} wrote. Each object used in several
- * places is one object again. Throws on any other text.
+ * The value {@link encodeObjectGraph} wrote, from its text as `JSON.parse` reads
+ * it. Each object used in several places is one object again. Stops after every
+ * {@link OBJECTS_PER_STEP} objects, so that others can run. Changes `table`, and
+ * throws on any other.
  */
-export function decodeObjectGraph(text: string): unknown {
-   const table: unknown = JSON.parse(text);
+export function* decodeObjectGraph(table: unknown): Generator<void, unknown> {
    if (!Array.isArray(table) || table.length === 0) {
       throw new CorruptObjectGraphError("it is no table");
    }
@@ -217,7 +221,9 @@ export function decodeObjectGraph(text: string): unknown {
    // Every entry first, so that a reference finds the object it names.
    const entries: unknown[] = [];
    for (const entry of table) entries.push(decodeValue(entry, true));
+   let done = 0;
    for (let next = pending.pop(); next; next = pending.pop()) {
+      if (++done % OBJECTS_PER_STEP === 0) yield;
       for (const key of Object.keys(next)) {
          const encoded = next[key];
          if (isObject(encoded)) setOwn(next, key, decodeValue(encoded, false));
@@ -236,35 +242,38 @@ export function graphDifference(
    right: unknown,
 ): string | undefined {
    const rightOf = new Map<Container, Container>();
-   const leftOf = new Map<Container, Container>();
-   const pending: { a: unknown; b: unknown; key: string }[] = [
-      { a: left, b: right, key: "" },
-   ];
-   for (let next = pending.pop(); next; next = pending.pop()) {
-      const { a, b, key } = next;
-      if (!isObject(a) || !isObject(b)) {
-         if (!Object.is(a, b)) return `another value at "${key}"`;
-         continue;
-      }
-      if (rightOf.has(a) || leftOf.has(b)) {
-         if (rightOf.get(a) !== b || leftOf.get(b) !== a) {
-            return `other sharing at "${key}"`;
-         }
-         continue;
-      }
-      rightOf.set(a, b);
-      leftOf.set(b, a);
+   const met = new Set<Container>();
+   // Pairs still to look into. What is no object is compared where it stands:
+   // most values are none, and a large model holds millions.
+   const pending: Container[] = [{ "": left }, { "": right }];
+   while (pending.length > 0) {
+      const b = pending.pop()!;
+      const a = pending.pop()!;
       const keys = Object.keys(a);
       const others = Object.keys(b);
-      if (
-         Array.isArray(a) !== Array.isArray(b) ||
-         keys.length !== others.length ||
-         keys.some((name, i) => name !== others[i])
-      ) {
-         return `other keys at "${key}"`;
+      if (keys.length !== others.length) {
+         return `${others.length} keys, not ${keys.length}`;
       }
-      for (const name of keys) {
-         pending.push({ a: a[name], b: b[name], key: name });
+      for (let i = 0; i < keys.length; i++) {
+         const key = keys[i];
+         if (key !== others[i]) return `another key than "${key}"`;
+         const one = a[key];
+         const other = b[key];
+         if (!isObject(one) || !isObject(other)) {
+            if (Object.is(one, other)) continue;
+            return `another value at "${key}"`;
+         }
+         const known = rightOf.get(one);
+         if (known !== undefined || met.has(other)) {
+            if (known === other) continue;
+            return `other sharing at "${key}"`;
+         }
+         if (Array.isArray(one) !== Array.isArray(other)) {
+            return `another kind at "${key}"`;
+         }
+         rightOf.set(one, other);
+         met.add(other);
+         pending.push(one, other);
       }
    }
    return undefined;

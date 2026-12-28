@@ -248,49 +248,7 @@ describe("a transitive import's serve verdict agrees with the route", () => {
          });
       });
    }
-
-   it("a path report names the table a gated source did not read", async () => {
-      for (const s of [SHAPES["a stored source with its own gate, database"]]) {
-         const { path } = await runWithPath(state.fixture, s);
-         expect(path?.servedBy?.kind).toBe("live");
-         expect(
-            (path?.considered ?? []).map((c) => ({
-               outcome: c.outcome as string,
-               reason: c.reason as string | undefined,
-               code: c.code,
-               declineCode: c.declineCode,
-            })),
-         ).toEqual([
-            {
-               outcome: "skipped",
-               reason: s.skipped?.reason,
-               code: s.skipped?.code,
-               declineCode: s.skipped?.declineCode,
-            },
-         ]);
-      }
-   });
 });
-
-/** One `top.malloy` query of `s`, with its path report. */
-async function runWithPath(fixture: LoadedFixture | undefined, s: Shape) {
-   const { unrecordedAudit } = await import(
-      "../../src/service/governance/access_record"
-   );
-   const { QueryPrivileges } = await import(
-      "../../src/service/query/model_query_request"
-   );
-   const model = fixture?.pkg.getModel("top.malloy");
-   if (!model) throw new Error("not loaded");
-   return model.runQuery(
-      unrecordedAudit(),
-      {
-         query: `run: v${s.over} ${s.query}`,
-         ...(s.givens ? { givens: s.givens } : {}),
-      } as never,
-      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-   );
-}
 
 // Beside other shapes in one model. A gated stored source read through a
 // `where:` names `inherited_gate`. And extensions of extensions over a stored

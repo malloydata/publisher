@@ -134,6 +134,28 @@ const CODELESS_CONNECTION_MESSAGES = [
    // certificate is excluded: that is a TLS verification failure, a fault in
    // the connection's config rather than a server that is down.
    /^Failed to connect to \S+( \(redirected from \S+\))?( in \d+ms| - (?!.*certificate).+)$/i,
+   // DuckDB on a DuckLake catalog whose Postgres it could not reach, as it
+   // attaches the catalog or, once attached, before it reads any table. libpq
+   // gives a reason for each address of the host, and the last one decides:
+   // an address that refuses is often followed by one that answers. A login
+   // that Postgres refused (`FATAL:`), an SSL failure and a host that does not
+   // resolve are faults in the connection's config, so only the reasons of a
+   // server that is away are listed.
+   new RegExp(
+      "^(Error: )?IO Error: (Failed to attach DuckLake MetaData |Failed to query most recent snapshot for DuckLake: |Unable to connect to Postgres at )" +
+         `[\\s\\S]*(${[
+            "failed: Connection refused",
+            "failed: Connection timed out",
+            "failed: Operation timed out",
+            "failed: timeout expired",
+            "failed: No route to host",
+            "failed: Network is unreachable",
+            "failed: Connection reset by peer",
+            "server closed the connection unexpectedly",
+            "FATAL: +the database system is (starting up|shutting down)",
+            "FATAL: +terminating connection due to administrator command",
+         ].join("|")})(?![\\s\\S]*failed: )`,
+   ),
 ];
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver

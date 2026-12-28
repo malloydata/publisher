@@ -7,14 +7,16 @@
  * reads, so they silently do nothing. `#(clasification) "phi"`, `# (doc) …`,
  * `#@persist`, `# persist`, `#(persist)`, `#@ persits`.
  *
- * Every finding is a coded publish warning (`annotation-near-miss`), never a
+ * Most findings are a coded publish warning (`annotation-near-miss`), not a
  * refusal: a route that merely looks like one of ours may be another app's,
  * and the outcome rule warns on what it cannot be sure of. A near miss of a
- * route that governs access or classification carries a second code
- * (`annotation-access-near-miss`), and so does a word that sounds like one
- * (`#(private)`, `accessWordAdvice`). The one exception
- * is a near miss of a materialization route or directive (`#(materialise)`,
- * `#(extrct)`, `#@ persits`), which fails the load (`materialization-near-miss`), as a
+ * route that governs classification carries a second code
+ * (`annotation-access-near-miss`), and so does a word that only says what
+ * class a field is (`#(pii)`, `accessWordAdvice`). Two kinds fail the load:
+ * a near miss of a route that governs access, or a word that sounds like one
+ * (`#(secures)`, `#(private)`: `annotation-access-near-miss`), and a near
+ * miss of a materialization route or directive (`#(materialise)`,
+ * `#(extrct)`, `#@ persits`: `materialization-near-miss`), as a
  * misspelled gate does. The gate spellings
  * the load refuses (`collectAuthorizeNearMisses`), including a misspelled
  * gate such as `#(authorise)` (`misspelledGateRoute`), are left to that
@@ -60,7 +62,6 @@ import {
    isSourceDef,
 } from "@malloydata/malloy";
 import {
-   ACCESS_NEAR_MISS_ENFORCED_IN,
    accessWordAdvice,
    deprecatedRouteCode,
    editDistance,
@@ -156,15 +157,23 @@ import { ruleInTextFindings } from "./rule_in_text";
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
 
 /**
- * The second code, after {@link ANNOTATION_NEAR_MISS_CODE} in `codes`, of a
- * near miss of a route that governs access or classification, or of a word
- * that sounds like one: its author may take the data for protected, so a scan
- * tells it from a harmless near miss.
+ * The code of a near miss an author may take for protection. A near miss of a
+ * route that governs access, such a route where nothing reads it, or a word
+ * that sounds like one fails the load, with this its `code`. The same of a
+ * route that governs classification warns, with this second in `codes`,
+ * after {@link ANNOTATION_NEAR_MISS_CODE}.
  */
 export const ANNOTATION_ACCESS_NEAR_MISS_CODE = "annotation-access-near-miss";
 
-/** The codes of a near miss an author may take for protection. */
-const ACCESS_NEAR_MISS = {
+/** How an access near miss is reported: it fails the load. */
+const ACCESS_REFUSED = {
+   outcome: "malformed",
+   code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+} as const;
+
+/** How a classification near miss is reported: it warns, with both codes. */
+const CLASSIFICATION_WARNED = {
+   outcome: "unservable" as const,
    code: ANNOTATION_NEAR_MISS_CODE,
    codes: [ANNOTATION_NEAR_MISS_CODE, ANNOTATION_ACCESS_NEAR_MISS_CODE],
 };
@@ -694,8 +703,9 @@ function misspelledGovernanceRoute(text: string): string | undefined {
 }
 
 /**
- * The warning for a note an author may take for protection and Publisher
- * does not read: a word that sounds like an access rule (`#(private)`), a
+ * The finding for a note an author may take for protection and Publisher
+ * does not read, which fails the load when it is about access and warns when
+ * it is about classification: a word that sounds like an access rule (`#(private)`), a
  * near miss of a route that governs access or classification, or such a
  * route spelled right where it is not read and no other check refuses it.
  * `unreadIn` says where a note on a `run:` is written, when nothing reads
@@ -710,14 +720,13 @@ function accessNearMiss(
       route: string,
       message: string,
       rewrite: string,
-      access = isAccessRoute(route),
+      refused = isAccessRoute(route),
    ): AnnotationFinding => ({
       route,
-      outcome: "unservable",
-      ...ACCESS_NEAR_MISS,
-      message: `${message}; ${everyLoadRefused(
-         access ? ACCESS_NEAR_MISS_ENFORCED_IN : NEAR_MISS_ENFORCED_IN,
-      )}`,
+      ...(refused ? ACCESS_REFUSED : CLASSIFICATION_WARNED),
+      message: refused
+         ? message
+         : `${message}; ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`,
       rewrite,
       ...(note.subject ? { subject: note.subject } : {}),
       ...(note.at ? { at: note.at } : {}),
@@ -740,7 +749,7 @@ function accessNearMiss(
             "",
             `\`${written}\` is not an annotation Publisher reads, so it protects nothing`,
             word.advice,
-            word.access,
+            word.refused,
          );
       }
    }
@@ -1200,9 +1209,9 @@ function stageNoteFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
  * ({@link authoredNotes}) already places (a view or named query a `run:`
  * reuses) is that walk's to report, so it is not reported again.
  *
- * A note an author may take for protection ({@link accessNearMiss}) warns
- * there, and on what the `run:` itself extends, as it does on what a model
- * declares.
+ * A note an author may take for protection ({@link accessNearMiss}) is
+ * judged there, and on what the `run:` itself extends, as it is on what a
+ * model declares.
  */
 function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
    const queries = Array.isArray(modelDef.queryList) ? modelDef.queryList : [];
@@ -1294,7 +1303,7 @@ function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
 /**
  * `findings`, of what a model declares, and those of its `run:` statements
  * ({@link gateBeforeRunFindings}). A note a `run:` is refused for has that
- * one finding, not a warning beside it.
+ * one finding, not a near miss beside it.
  */
 export function withRunFindings(
    findings: readonly AnnotationFinding[],
@@ -1306,7 +1315,8 @@ export function withRunFindings(
    return [
       ...findings.filter(
          (f) =>
-            f.outcome === "malformed" ||
+            (f.outcome === "malformed" &&
+               f.code !== ANNOTATION_ACCESS_NEAR_MISS_CODE) ||
             !f.at ||
             !refused.has(notePositionKey(f.at)),
       ),
@@ -1316,10 +1326,10 @@ export function withRunFindings(
 
 /**
  * The notes on `modelDef`'s `run:` statements an author may take for
- * protection ({@link accessNearMiss}, {@link ruleInTextFindings}), warnings only. A note on what a
+ * protection ({@link accessNearMiss}, {@link ruleInTextFindings}). A note on what a
  * `run:` reuses is its declaration's to report. `unrefused` is for a
  * `run:` {@link gateBeforeRunFindings} does not read, an earlier notebook
- * cell's: a route it would refuse warns.
+ * cell's: a route it would refuse is reported here.
  */
 export function runAccessFindings(
    modelDef: ModelDef,

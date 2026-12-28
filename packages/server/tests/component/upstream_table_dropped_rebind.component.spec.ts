@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * N-07: one file, two persist sources, each over its own upstream table.
- * Build both, then drop one upstream table. A worker that binds again after
- * the drop recompiles the file, and the compile cannot resolve the dropped
- * table. Before, that failure replaced the file's model with its compile
- * error, so every query on BOTH sources answered 424. Now the bind keeps
- * the file's last good model, and since 0.25.0 (docs/inputs.md, §5; inputs
- * PR 2b, I8) a stored table keeps serving within its freshness bound when
- * its upstream changes: `kept` and `gone` both serve their tables (`gone`
- * declares no window, so no bound), and a `model-recompile-failed` warning
- * names the file and its sources.
+ * N-07: one file, two stored sources, each over its own upstream table.
+ * Build both, drop one upstream table, and bind again. The bind compiles
+ * nothing that reads the dropped table, so the file keeps its model, and both
+ * sources answer from their tables: a stored table serves within its freshness
+ * bound when its upstream changes (docs/inputs.md, §5; `gone` declares no
+ * window, so no bound).
  *
  * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
@@ -26,10 +22,7 @@ import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import {
-   MODEL_RECOMPILE_FAILED,
-   type Package,
-} from "../../src/service/package/package";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -41,6 +34,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -66,7 +60,7 @@ const Q = (s: string) =>
 type Answer = { rows: unknown; kind?: string } | { error: string };
 
 describe.skipIf(!POSTGRES_URL)(
-   "N-07: an upstream table dropped, then a rebind that cannot recompile the file",
+   "N-07: an upstream table dropped, then a bind",
    () => {
       let restore: () => void;
       let root: string;
@@ -80,13 +74,11 @@ describe.skipIf(!POSTGRES_URL)(
 
       const ask = async (query: string): Promise<Answer> => {
          try {
-            const result = await pkg
-               .getModel("m.malloy")!
-               .runQuery(
-                  unrecordedAudit(),
-                  { query } as never,
-                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-               );
+            const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
             return {
                rows: result.compactResult,
                kind: result.path?.servedBy?.kind,
@@ -188,11 +180,10 @@ describe.skipIf(!POSTGRES_URL)(
          before.kept = await ask(Q("kept"));
 
          await warehouse.runSQL("DROP TABLE public.up_gone");
-         // A worker that binds after the drop holds no schema it read
-         // before (the load pool caches none here, and the connection's own
-         // cache is emptied), so the recompile reads the dropped table.
+         // No schema that was read before the drop is left to answer from.
          (warehouse as unknown as { schemaCache: object }).schemaCache = {};
-         await pkg.reloadAllModels(
+         await bindTables(
+            pkg,
             pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          pkg = await env.getPackage(parsePackageName(PKG), false);
@@ -218,9 +209,9 @@ describe.skipIf(!POSTGRES_URL)(
          expect(before.kept).toMatchObject({ kind: "materialized" });
       });
 
-      it("keeps the file's last good model: kept serves its table, no 424", () => {
+      it("keeps the file's last good model: kept serves its table, no 424", async () => {
          expect(
-            pkg.getModel("m.malloy")!.getCompilationError(),
+            (await heldModel(pkg, "m.malloy"))!.getCompilationError(),
          ).toBeUndefined();
          expect(after.kept).toEqual({
             rows: [
@@ -246,39 +237,6 @@ describe.skipIf(!POSTGRES_URL)(
                   v.incompatibility?.code === "upstream_altered",
             );
          expect(verdicts).toEqual([]);
-      });
-
-      it("warns model-recompile-failed, naming the file and its sources", () => {
-         const warnings = (pkg.getPackageMetadata().warnings ?? []).filter(
-            (w) => w.code === MODEL_RECOMPILE_FAILED,
-         );
-         expect(warnings).toHaveLength(1);
-         expect(warnings[0]).toMatchObject({
-            model: "m.malloy",
-            reason: "compile_failed",
-            severity: "warn",
-         });
-         expect(warnings[0].message).toContain("its sources (gone, kept)");
-         expect(warnings[0].message).not.toContain("answer live");
-      });
-
-      it("reports the package stale, as /status reads it, naming the file", () => {
-         const stale = env.getStaleCompileErrors().get(PKG);
-         expect(stale?.message).toContain("m.malloy did not recompile");
-         expect(stale?.failedAt).toBeString();
-      });
-
-      it("keeps gone serving from its table across a later plan derivation", async () => {
-         pkg.markBuildPlanStale();
-         await pkg.refreshBuildPlan();
-         const gone = await ask(Q("gone"));
-         expect(gone).toMatchObject({ kind: "materialized" });
-         expect(await ask(Q("kept"))).toMatchObject({
-            rows: [
-               { cat: "c", n_text: "1" },
-               { cat: "d", n_text: "2" },
-            ],
-         });
       });
    },
 );

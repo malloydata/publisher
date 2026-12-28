@@ -57,7 +57,8 @@ import {
    statementHead,
    statementStarts,
 } from "../../core/malloy_lexer_core";
-import { isName, offsetOf } from "../text/malloy_lexer";
+import { textSpan } from "../../core/text_span";
+import { isName } from "../text/malloy_lexer";
 import {
    dropJoinDefinition,
    inlinedJoinRenames,
@@ -719,14 +720,11 @@ export function buildServedCopy(
       }[] = [];
       let out = text;
       // Splice from the last declaration back, so earlier offsets stay valid.
-      const ordered = [...list].sort(
-         (a, b) =>
-            offsetOf(text, b.range.start) - offsetOf(text, a.range.start),
-      );
-      for (const r of ordered) {
-         const start = offsetOf(out, r.range.start);
-         const end = offsetOf(out, r.range.end);
-         if (start < 0 || end < 0 || end < start) {
+      const ordered = list
+         .map((r) => ({ r, span: textSpan(text, r.range) }))
+         .sort((a, b) => (b.span?.start ?? -1) - (a.span?.start ?? -1));
+      for (const { r, span } of ordered) {
+         if (!span) {
             refused.push({
                sourceName: r.sourceName,
                url,
@@ -734,6 +732,7 @@ export function buildServedCopy(
             });
             continue;
          }
+         const { start, end } = span;
          const declaration = out.slice(start, end);
          // Read as the re-root reads it: a run that keeps the author's
          // `include { … }` blocks walks back over them too, so a connection's

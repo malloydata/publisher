@@ -44,7 +44,6 @@ import {
    type QueryTransportOptions,
    QueryUseCase,
    REST_QUERY_OPTIONS,
-   resolveQueryTarget,
 } from "./query";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { PackageLookup } from "../service/server_root/environment_ports";
@@ -217,7 +216,7 @@ describe("QueryUseCase", () => {
       const thrownByGetModel = await placeholder
          .getModel()
          .catch((e: unknown) => e);
-      const resolved = await resolveQueryTarget(
+      const resolved = await new QueryUseCase(
          fakeOf<PackageLookup>({
             getEnvironment: async () =>
                ({
@@ -227,9 +226,10 @@ describe("QueryUseCase", () => {
                   }),
                }) as never,
          }),
-         COMMAND,
-         { ...REST, eagerCompile: true },
-      ).catch((e: unknown) => e);
+         slots,
+      )
+         .run(COMMAND, { ...REST, eagerCompile: true }, (o) => o)
+         .catch((e: unknown) => e);
       // The same object, so the same class, status and message reach the
       // transport.
       expect(resolved).toBe(thrownByGetModel);
@@ -485,15 +485,13 @@ describe("QueryUseCase", () => {
          await useCaseOver()
             .run({ ...malformed, modelPath: "made-up.malloy" }, REST, (o) => o)
             .catch(() => undefined);
-         await useCaseOver()
-            .run(
-               { ...malformed, packageName: "made-up" },
-               {
-                  ...REST,
-                  resolveModel: sinon.stub().rejects(new Error("no package")),
-               },
-               (o) => o,
-            )
+         const nowhere = fakeOf<PackageLookup>({
+            getEnvironment: async () => {
+               throw new Error("no package");
+            },
+         });
+         await new QueryUseCase(nowhere, slots)
+            .run({ ...malformed, packageName: "made-up" }, REST, (o) => o)
             .catch(() => undefined);
          expect(
             await metrics.collectAttributes("malloy_model_query_duration"),

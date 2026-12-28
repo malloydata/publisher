@@ -70,7 +70,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import {
    type Connection,
    FixedConnectionMap,
@@ -103,6 +102,10 @@ import type {
    FreshnessAwareManifestEntry,
    KeyUniqueness,
 } from "../../../src/service/materialization/domain/types";
+import {
+   COMPILE_ROOT,
+   compileURL,
+} from "../../../src/service/core/compile_root";
 import { Model } from "../../../src/service/package/model";
 import type { HydrationRuntime } from "../../../src/service/model/model_runtime";
 import {
@@ -463,11 +466,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    for (const [file, text] of Object.entries(scenario.files)) {
       fs.writeFileSync(path.join(dir, file), text);
    }
-   // pathToFileURL, not `file://${dir}`: on Windows `dir` is `D:\…`, and the
-   // in-memory reader's keys must match the URL Malloy normalizes to. Each
-   // file's own URL too, so a name needing escapes (`my model.malloy`) agrees.
-   const root = `${pathToFileURL(dir).href}/`;
-   const urlOf = (file: string) => pathToFileURL(path.join(dir, file)).href;
+   // The URLs a package's files compile under, wherever they are: the
+   // in-memory reader's keys must match the URL Malloy normalizes to.
+   const root = compileURL("./").href;
+   const urlOf = (file: string) => compileURL(file).href;
 
    const connections = new Map<string, Connection>([["duckdb", duckdb]]);
    if (warehouse) connections.set(warehouse.name, warehouse.connection);
@@ -502,7 +504,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    const materializeRefusals: R4Fixture["materializeRefusals"] = [];
    const companion = scenario.materialize
       ? await tryCompileMaterializeCompanion({
-           packagePath: dir,
+           packagePath: COMPILE_ROOT,
            modelPath: entry,
            contents: authorDef.contents,
            givens: authorDef.givens ?? {},
@@ -563,7 +565,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    // its build ids are the ones a served query looks up.
    const rollups = scenario.preaggregate
       ? await tryCompileRollupCompanion({
-           packagePath: dir,
+           packagePath: COMPILE_ROOT,
            modelPath: entry,
            modelDef: authorDef,
            getRuntime: async (overlay) =>
@@ -773,7 +775,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
    const viewBuildSourceIDs = new Set<string>();
    if (scenario.persistedViews) {
       const views = await tryCompilePersistedViewCompanion({
-         packagePath: dir,
+         packagePath: COMPILE_ROOT,
          modelPath: entry,
          modelDef: authorDef,
          materializer,

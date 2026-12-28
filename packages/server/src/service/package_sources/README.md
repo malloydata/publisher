@@ -97,7 +97,7 @@ and 100,000 entries, against zip bombs, and refuses an entry that escapes the
 root. [`local_names.ts`](./local_names.ts) probes whether the target volume
 folds case or Unicode normalization and refuses an object-store folder whose
 names would collide there. Cancellation is one `AbortSignal` throughout
-(`unlessAborted`, `settledOrThrow`).
+(`settledOrThrow`, and `unlessAborted` of `core/`).
 
 **Files.**
 

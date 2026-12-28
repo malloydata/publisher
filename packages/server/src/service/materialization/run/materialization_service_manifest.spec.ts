@@ -111,7 +111,7 @@ describe("autoLoadManifest", () => {
       });
       expect(calls).toHaveLength(1);
       // connectionName is carried alongside tableName so the bind step
-      // (Package.quoteBoundTableNames) can quote the path for its dialect.
+      // (bindDatabaseEntries) can quote the path for its dialect.
       expect(calls[0].packageName).toBe("pkg");
       expect(calls[0].database).toEqual({
          b1: { tableName: "orders_v1", connectionName: "duckdb" },
@@ -183,7 +183,7 @@ describe("autoLoadManifest", () => {
       },
    );
 
-   it("says a failed bind serves the database tables and not the extracts'", async () => {
+   it("says a failed bind serves none of the run's tables", async () => {
       const finished: Served[] = [];
       await manifestMethods(ctx.service).autoLoadManifest(
          loader({ loaded: false, step: "bind", error: "boom" }).env,
@@ -195,8 +195,8 @@ describe("autoLoadManifest", () => {
          },
       );
       expect(finished[0].error).toBe(
-         "Built, but not served (bind): boom; the run's database tables are " +
-            "served and its extracts' tables are not, until the package's " +
+         "Built, but not served (bind): boom; none of the run's tables are " +
+            "served, and what was served before still is, until the package's " +
             "next reload or restart binds this run's manifest",
       );
    });

@@ -20,7 +20,7 @@
 
 import { decodeContract } from "../../inputs/contract";
 import type {
-   CompileServedCopyResult,
+   MakeSavesResult,
    LoadPackageResult,
    SerializedModel,
 } from "./protocol";
@@ -281,27 +281,15 @@ function isAuthorSqlEntry(entry: unknown): boolean {
    );
 }
 
-/**
- * Check a served-copy compile's result envelope: its protocol version, and
- * exactly one of a `modelDef` object or an `error`.
- */
-export function checkCompileServedCopyResult(
-   raw: unknown,
-): CompileServedCopyResult {
-   if (!isRecord(raw)) {
+export function checkMakeSavesResult(raw: unknown): MakeSavesResult {
+   // A list, of a job that names what to write.
+   if (!isRecord(raw) || !(isRecord(raw.answer) || Array.isArray(raw.answer))) {
       throw new PackageLoadProtocolError(
-         `a compile-served-copy-result must be an object, got ${kindOf(raw)}`,
+         `a make-saves-result must hold an answer`,
       );
    }
    checkProtocolVersion(raw);
-   const compiled = isRecord(raw.modelDef);
-   const failed = isRecord(raw.error) && typeof raw.error.message === "string";
-   if (compiled === failed || typeof raw.compileDurationMs !== "number") {
-      throw new PackageLoadProtocolError(
-         `a compile-served-copy-result must carry exactly one of a modelDef or an error, and its compileDurationMs`,
-      );
-   }
-   return raw as unknown as CompileServedCopyResult;
+   return raw as unknown as MakeSavesResult;
 }
 
 export function checkLoadPackageResult(raw: unknown): LoadPackageResult {

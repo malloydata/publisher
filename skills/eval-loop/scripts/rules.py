@@ -183,7 +183,7 @@ def code_only(text: str) -> str:
 # A block annotation (`#|(doc) ... |#`) is kept whole, whatever it says.
 _BLOCK_OR_NOT_CODE = re.compile(r"(?P<block>(?:(?<=^)|(?<=\s))#+\|.*?(?:\|#+|\Z))|" + _NOT_CODE.pattern, re.S | re.M)
 # The annotations that say who reads what: a changed one is no table annotation.
-_ACCESS_TAG = re.compile(r"#+\|?\((?:access_filter|authorize|filter|secure|carries|classification)\)")
+_ACCESS_TAG = re.compile(r"#+\|?\s*[(\[{<]\s*(?:access_filter|authorize|filter|secure|carries|classification)\b", re.I)
 
 
 def code_words(text: str) -> list[str]:

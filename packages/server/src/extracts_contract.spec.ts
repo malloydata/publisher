@@ -688,7 +688,10 @@ describe("the extracts contract", () => {
                expect(schemas.ErrorReason.enum).not.toContain(gone);
             }
          } else {
-            expect(schemas.Error.properties).not.toHaveProperty("detail");
+            // It has one again, of a contract that cannot be read, not of an extract.
+            expect(
+               Object.keys(schemas.Error.properties?.detail?.properties ?? {}),
+            ).toEqual(["reason"]);
          }
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
@@ -2823,7 +2826,6 @@ source: orders is pg.table('public.orders') -> {
          "column-unknown-key",
          "column-unparseable",
          "extract-unparseable",
-         "extract-invalid",
       ]) {
          expect(v0.ExtractFindingCode.enum).not.toContain(code);
          expect(v1.ExtractFindingCode.enum).not.toContain(code);

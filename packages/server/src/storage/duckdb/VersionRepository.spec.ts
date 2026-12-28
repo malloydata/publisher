@@ -164,6 +164,43 @@ describe("DuckDBConnection.transaction", () => {
    });
 });
 
+describe("what a version is bound to", () => {
+   const row = {
+      contentHash: "hash-1.0.0",
+      manifestPath: null as string | null,
+      manifestDigest: null as string | null,
+      binding: "first",
+   };
+
+   it("is kept for the content its version has, and goes with it", async () => {
+      const { repo } = await freshRepo();
+      const put = (versionId: string, binding: typeof row) =>
+         repo.putVersionBinding!(ENV_ID, PKG, versionId, binding);
+      const get = () => repo.getVersionBinding!(ENV_ID, PKG, "1.0.0");
+      expect(await put("1.0.0", row)).toBe(false);
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      expect(await get()).toBeNull();
+      expect(await put("1.0.0", row)).toBe(true);
+      const second = {
+         ...row,
+         manifestPath: "s3://m.json",
+         manifestDigest: "d1",
+         binding: "second",
+      };
+      expect(await put("1.0.0", second)).toBe(true);
+      expect(await get()).toEqual(second);
+      // By a copy of other content, published under the same id before.
+      expect(await put("1.0.0", { ...row, contentHash: "other" })).toBe(false);
+      expect((await get())?.binding).toBe("second");
+      expect(await repo.listVersionBindings!()).toEqual([
+         { binding: "second" },
+      ]);
+      await repo.deleteVersion(ENV_ID, PKG, "1.0.0");
+      expect(await get()).toBeNull();
+      expect(await repo.listVersionBindings!()).toEqual([]);
+   });
+});
+
 describe("a version's last input check", () => {
    const contractsOf = (repo: ResourceRepository) =>
       repo as unknown as VersionContractStore;

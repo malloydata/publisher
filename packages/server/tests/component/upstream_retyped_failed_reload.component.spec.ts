@@ -4,17 +4,12 @@
 /**
  * An upstream column retyped under a failed reload. The reload refetches
  * the schemas and fails to compile another file, so the previous package
- * keeps serving. The author then fixes that file, and a re-derivation that
- * does not refresh (a connection edit's, a rebind's incompatibility, a
- * container replan) plans the package again from the columns this process
- * last recorded.
+ * keeps serving. The author then fixes that file, and the stored tables are
+ * bound again before any reload.
  *
- * Since 0.25.0 nothing reads the kept package's upstreams again after the
- * failed reload (the upstream-withdrawal re-read is gone), so the recorded
- * columns are still those the stored table was built from: `by_cat` keeps
- * its address and keeps serving its table within its bound (docs/inputs.md,
- * §5). Before, that re-read recorded the retyped column, the re-derivation
- * moved `by_cat`'s address, and it answered live.
+ * What the package reads is still as the serving copy recorded it, so `by_cat`
+ * keeps its address and keeps serving its table within its bound
+ * (docs/inputs.md, §5).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -38,6 +33,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -70,13 +66,11 @@ describe("an upstream column retyped under a failed reload", () => {
 
    const ask = async (query: string): Promise<Answer> => {
       try {
-         const result = await pkg
-            .getModel("m.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               { query } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
+         const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
          const report = result.path as
             | { servedBy?: { kind?: string } }
             | undefined;
@@ -207,9 +201,11 @@ describe("an upstream column retyped under a failed reload", () => {
       expect(reloadError).toContain("no_such_column");
    });
 
-   it("keeps by_cat's address and table across a re-derivation that does not refresh", async () => {
-      pkg.markBuildPlanStale();
-      await pkg.refreshBuildPlan();
+   it("keeps by_cat's address and table when its tables are bound again", async () => {
+      await bindTables(
+         pkg,
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
+      );
       expect(byCatAddress()).toBe(addressBefore);
       const answer = await ask(CAT("by_cat"));
       expect(answer).toMatchObject({ kind: "materialized" });

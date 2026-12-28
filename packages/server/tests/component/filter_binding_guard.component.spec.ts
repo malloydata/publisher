@@ -55,6 +55,7 @@ import {
    type TempModel,
 } from "../../src/test_helpers/temp_package";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ROOT = "file:///filter-binding-guard-tests/";
 
@@ -132,7 +133,7 @@ async function expectDeniedViaPackage(
    queryText: string,
    givens: Record<string, GivenValue> = {},
 ): Promise<void> {
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    expect(model).toBeDefined();
    await expect(
       model!.runQuery(
@@ -180,7 +181,7 @@ async function expectServesWithCountViaPackage(
    expected: number,
    givens: Record<string, GivenValue> = {},
 ): Promise<void> {
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    expect(model).toBeDefined();
    const result = await model!.runQuery(
       unrecordedAudit(),
@@ -1332,7 +1333,7 @@ run: child_src -> { aggregate: n is count() }
    it("denies a misbound derivation declared across an import, run directly from a notebook cell", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb.malloynb");
+         const model = await heldModel(pkg, "nb.malloynb");
          expect(model).toBeDefined();
          await expect(
             model!.runQuery(unrecordedAudit(), {
@@ -1348,7 +1349,7 @@ run: child_src -> { aggregate: n is count() }
    it("an unmodified cross-file inheritance still serves from a notebook cell (negative)", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb_unmodified.malloynb");
+         const model = await heldModel(pkg, "nb_unmodified.malloynb");
          expect(model).toBeDefined();
          const result = await model!.runQuery(unrecordedAudit(), {
             query: CELL,
@@ -1370,7 +1371,7 @@ run: child_src -> { aggregate: n is count() }
    it("denies a misbind that redeclares with dimension: instead of rename:, run from a notebook cell", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb_dimension_misbind.malloynb");
+         const model = await heldModel(pkg, "nb_dimension_misbind.malloynb");
          expect(model).toBeDefined();
          await expect(
             model!.runQuery(unrecordedAudit(), {

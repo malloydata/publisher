@@ -7,6 +7,7 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { RevisionedWrite } from "../revision";
 import { deleteEnvironmentSecrets } from "../secrets";
 import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
+import { VERSION_TABLES } from "./VersionRepository";
 
 export class EnvironmentRepository {
    constructor(private db: CatalogDriver) {}
@@ -133,8 +134,8 @@ export class EnvironmentRepository {
          await deleteEnvironmentSecrets(tx, "syncs", id);
          await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
-            "version_contracts",
-            "version_input_checks",
+            ...VERSION_TABLES,
+            "input_observations",
             "materialization_targets",
             "stored_generation_marks",
             "materializations",

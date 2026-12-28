@@ -99,6 +99,26 @@ describe("arrayQueryJoins", () => {
    });
 });
 
+describe("the walks over a whole model", () => {
+   it("follow every key that a compiled model has", () => {
+      const keys = new Set<string>();
+      JSON.stringify(modelDef, (key, value) => {
+         keys.add(key);
+         return value;
+      });
+      const governed = { notes: [{ text: "#(authorize) false" }] };
+      const missed = [...keys].filter(
+         (key) =>
+            !governsAccess({ [key]: governed }) ||
+            arrayQueryJoins({ [key]: fields.joined }).length !== 1 ||
+            arrayQueryJoins({ [key]: fields.joined, node: "arrayQuery" })
+               .length !== (key === "node" ? 0 : 1),
+      );
+      expect(keys.size).toBeGreaterThan(20);
+      expect(missed).toEqual([]);
+   });
+});
+
 /**
  * The walk as malloydata/publisher#1744 shipped it, memo and all (a fresh
  * memo per call, which is what a freshly hydrated ModelDef saw): the oracle

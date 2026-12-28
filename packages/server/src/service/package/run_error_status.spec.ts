@@ -20,7 +20,8 @@ import {
    seededDuckdb,
    writeTempPackage,
 } from "../../test_helpers/temp_package";
-import { Model, ModelPolicy } from "./model";
+import { type Model, ModelPolicy } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 const MODEL = `source: t is duckdb.sql("""select {'n': 1, 's': 'a'} as obj""")
 `;
@@ -45,21 +46,19 @@ describe("a classified database failure", () => {
       removeDir = written.cleanup;
       duckdb = await seededDuckdb();
       const open = (modelPath: string) =>
-         Model.create(
-            "cells-pkg",
-            written.dir,
+         modelFromFile({
+            packageName: "cells-pkg",
+            packagePath: written.dir,
             modelPath,
-            new Map<string, Connection>([["duckdb", duckdb]]),
-            {
-               policy: ModelPolicy.fixed({
-                  queryBoundary: {
-                     mode: "all",
-                     exploresDeclared: false,
-                     isQueryEntryPoint: true,
-                  },
-               }),
-            },
-         );
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+            policy: ModelPolicy.fixed({
+               queryBoundary: {
+                  mode: "all",
+                  exploresDeclared: false,
+                  isQueryEntryPoint: true,
+               },
+            }),
+         });
       model = await open("m.malloy");
       notebook = await open("nb.malloynb");
       expect(notebook.isNotebook()).toBe(true);

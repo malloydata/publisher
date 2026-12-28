@@ -236,6 +236,43 @@ describe("the store of saves", () => {
       expect(fs.readdirSync(folder)).toEqual([KEY]);
    });
 
+   it("has a save that this release can use, by its first line and size", async () => {
+      expect(await store.has(KEY)).toBe(false);
+      await store.put(KEY, MODEL);
+      expect(await store.has(KEY)).toBe(true);
+      const whole = fs.readFileSync(fileOf(KEY));
+
+      changeHeader({ format: 2 });
+      expect(await store.has(KEY)).toBe(false);
+      changeHeader({ format: 1, key: OTHER });
+      expect(await store.has(KEY)).toBe(false);
+      changeHeader({ key: KEY, packedBytes: undefined });
+      expect(await store.has(KEY)).toBe(false);
+      for (const bytes of [
+         whole.subarray(0, -1),
+         whole.subarray(0, 20),
+         Buffer.concat([whole, Buffer.from("x")]),
+         Buffer.alloc(0),
+         Buffer.from("null\n"),
+      ]) {
+         fs.writeFileSync(fileOf(KEY), bytes);
+         expect(await store.has(KEY)).toBe(false);
+      }
+      fs.writeFileSync(fileOf(KEY), whole);
+      expect(await store.has(KEY)).toBe(true);
+   });
+
+   it("does not say that a save is not there when it cannot look", async () => {
+      await store.put(KEY, MODEL);
+      const error = Object.assign(new Error("too many"), { code: "EMFILE" });
+      const opens = spyOn(fs.promises, "open").mockRejectedValue(error);
+      try {
+         await expect(store.has(KEY)).rejects.toBe(error);
+      } finally {
+         opens.mockRestore();
+      }
+   });
+
    it("lists the saves with their sizes, and nothing else", async () => {
       expect(await store.list()).toEqual(new Map());
       const one = await store.put(KEY, MODEL);

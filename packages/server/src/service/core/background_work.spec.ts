@@ -14,7 +14,6 @@ import {
 import { Environment } from "../environment/environment";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { PackageLoadTracker } from "../package/package_lifecycle";
-import { Package } from "../package/package";
 import { logger } from "../../logger";
 
 describe("trackBackgroundWorkAfter", () => {
@@ -104,31 +103,6 @@ describe("trackBackgroundWork", () => {
       expect(backgroundWorkInFlight()).toBe(before + 1);
       fail(new Error("boom"));
       await expect(bad).rejects.toThrow("boom");
-      expect(backgroundWorkInFlight()).toBe(before);
-   });
-
-   it("counts a package's container check until it settles, past a bounded request's wait", async () => {
-      const before = backgroundWorkInFlight();
-      let finish!: (derived: boolean) => void;
-      const seen: number[] = [];
-      const fakePackage = {
-         packageName: "pkg",
-         containerCheck: () =>
-            new Promise<boolean>((resolve) => {
-               seen.push(backgroundWorkInFlight());
-               finish = resolve;
-            }),
-      };
-      const answered = Package.prototype.replanIfContainersAppeared.call(
-         fakePackage as unknown as Package,
-         { waitMs: 1 },
-      );
-      await expect(answered).rejects.toThrow("is being re-derived");
-      // The request stopped waiting; the check runs on, still counted.
-      expect(seen).toEqual([before + 1]);
-      expect(backgroundWorkInFlight()).toBe(before + 1);
-      finish(false);
-      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(backgroundWorkInFlight()).toBe(before);
    });
 

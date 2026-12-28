@@ -30,6 +30,10 @@ export const labelOf = (struct: Obj): string => {
    return label.startsWith("sql://") ? INLINE_SQL : label;
 };
 
+/** Whether `node` is a `sql_select` with segments, which may be embeds. */
+export const isSqlWithSegments = (node: Obj): boolean =>
+   node.type === "sql_select" && Array.isArray(node.selectSegments);
+
 /** Every `sql_select` with embeds reachable from `root`, the root included. */
 export function sqlSelectsWithin(root: unknown): Obj[] {
    const found: Obj[] = [];
@@ -43,9 +47,7 @@ export function sqlSelectsWithin(root: unknown): Obj[] {
       }
       if (!isObj(node) || seen.has(node)) continue;
       seen.add(node);
-      if (node.type === "sql_select" && Array.isArray(node.selectSegments)) {
-         found.push(node);
-      }
+      if (isSqlWithSegments(node)) found.push(node);
       stack.push(...Object.values(node));
    }
    return found;

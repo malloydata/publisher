@@ -34,6 +34,7 @@ import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../model/ir/compiled_model";
 import { TablePath } from "../core/quoting";
 import { parseSourceID } from "../core/source_identity";
+import { nextRefreshTimestamp, readSqlSchema } from "../inputs/schema_reader";
 import {
    BINARY_COLLATION,
    type Collation,
@@ -332,9 +333,10 @@ async function describedFields(
    if (!capabilitiesOf(connection.dialectName).describesWithoutRunning) {
       return undefined;
    }
-   const read = await connection.fetchSchemaForSQLStruct(
+   const read = await readSqlSchema(
+      connection,
       { connection: connectionName, selectStr: sql },
-      { refreshTimestamp: Date.now() },
+      { refreshTimestamp: nextRefreshTimestamp() },
    );
    if ("error" in read && read.error) throw new Error(String(read.error));
    const fields = (read as { structDef?: { fields?: unknown[] } }).structDef
@@ -820,9 +822,10 @@ async function refusedBeforeRender(
  * its build SQL, address, physical name, predicted columns, predicted key
  * checks, facts, contract and manifest entry.
  *
- * Records no metric ({@link withoutMetrics}): its plan, renders and reads
- * reach code a run counts (an eligibility refusal, a key check, a contract
- * capture), and a simulated table is never built.
+ * Records no metric ({@link withoutMetrics}), but for the models it compiles
+ * (`publisher_model_compiles_total`), whose CPU is spent: its plan, renders
+ * and reads reach code a run counts (an eligibility refusal, a key check, a
+ * contract capture), and a simulated table is never built.
  */
 export function simulateBuild(
    request: SimulateBuildRequest,
