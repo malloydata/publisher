@@ -54,7 +54,7 @@ Write Malloy using only confirmed model names. Load `skill:malloy-queries` for s
 - **Dates:** Use `?` for date ranges (`order_date ? @2025`); `~` is for strings and fails on Malloy < 0.0.439.
 - **Strings:** Use `concat(a, '-', b)` (not `+`, `++`, `||`). Double-quote strings with apostrophes (`"Joe's Diner"`).
 - **Write what every database runs.** You often cannot tell which database a model is on, and SQL Server refuses four common forms:
-  - **Text match:** write `~ '%text%'`, not a regular expression (`~ r'text'`). `%` and `_` inside the text match anything, so escape them: `~ '%50\% off%'`. Case counts on some databases and not on others: when it should not, write `lower(field) ~ '%text%'` with the text in lower case.
+  - **Text match:** write `~ '%text%'`, not a regular expression (`~ r'text'`). `%` and `_` inside the text match anything, so escape them with two backslashes: `~ '%50\\% off%'` (one does nothing). Case counts on some databases and not on others: when it should not, write `lower(field) ~ '%text%'` with the text in lower case.
   - **Yes/no column:** write `pick 'yes' when <condition> else 'no'`, not the bare condition, in `aggregate:` too. "Did any row have it" is `pick 'yes' when count() { where: <condition> } > 0 else 'no'`. If the field can be null, put `pick 'unknown' when <field> is null` first, in `group_by:` only. SQL Server refuses that test on a true/false field, so test the column it is made from.
   - **Share of a total:** get the total first, in its own query with the same `where:` and no `group_by:`, then divide by that number: `share is order_count / 600.0`. This is right on every database, also when a record falls in several groups (an order in two categories) or `having:` drops some. For a share within each group, or a saved query whose total must stay current, use `all()` in `aggregate:`: `order_count / all(order_count, <group>)`. SQL Server refuses it ("does not support nesting"): there, use `sum_window(order_count) { partition_by: <group> }` in `calculate:`, but only for a sum or count where each record falls in one group, with no `having:`. It adds up the groups, so anywhere else it gives a **wrong share with no error**.
   - **Items under each parent:** prefer a flat list, one row per item with the parent's columns repeated, to `nest:` (unless a chart or dashboard tile needs the nest), and do not sum the repeated columns. When the parent must qualify as a whole (orders with at least one X and one Y), find its keys first with `group_by:` and `having:`, then list the items of those keys in a second query. Check that no row limit cut the key list short.
@@ -63,7 +63,7 @@ Write Malloy using only confirmed model names. Load `skill:malloy-queries` for s
 
 **Group by what the question asks for, nothing more.** Extra `group_by:` fields (a code or type alongside a policy, order, or customer) split one entity into multiple rows when multi-valued, breaking row counts. Add a detail column only if it cannot change row count, or run a separate query.
 
-**Compute denominators in the query, not by hand.** Derive day/week/month spans, population counts, and totals in Malloy; hand-counted spans are easy to miss by one (53 vs 54 months).
+**Compute denominators with a query, not by hand.** Derive day/week/month spans, population counts, and totals in Malloy; hand-counted spans are easy to miss by one (53 vs 54 months).
 
 **Ad-hoc calculated fields** are error-prone:
 - Announce them (what they compute and why the model lacks them).
