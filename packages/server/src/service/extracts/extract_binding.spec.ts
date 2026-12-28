@@ -280,7 +280,9 @@ async function tagged(
    generation: number,
    sql: string,
 ): Promise<number> {
-   const tag = JSON.stringify({ publisherExtract: { address, generation } });
+   const tag = JSON.stringify({
+      publisherExtract: { address, generation, place: "p" },
+   });
    await lakeSQL("BEGIN TRANSACTION");
    await lakeSQL(
       `CALL credible.set_commit_message('malloy-publisher', 'extract ${address}__g${generation}', extra_info => '${tag}')`,

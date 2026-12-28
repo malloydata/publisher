@@ -1162,7 +1162,9 @@ paths:
         want to roll back to it. A replica whose `/status` names no `snapshot`
         for an extract it has served (`awaiting_build` just after a rebind,
         `catalog_unreadable`, or `refused`) may still read one: expire none of
-        that extract's until it does. Deleting
+        that extract's until it does. After rewriting a manifest in place, wait
+        until every replica reports the bound-manifest digest of the new bytes:
+        one that restarts may bind what it last held. Deleting
         the newest materialization rolls a package back to the one before it,
         which reads nothing once its snapshot is expired.
 
