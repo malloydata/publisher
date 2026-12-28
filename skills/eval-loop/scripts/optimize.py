@@ -434,6 +434,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
     searching = False  # the last pass was in the search phase: said once when it ends
     refused = ""  # what R said when it last refused to open an edit
     running = 0  # the edits R refused to open since it last opened one
+    not_opened = 0  # every edit R refused to open
     last_refusal = ""  # the first line of the newest refusal, whatever came after it
     left = stuck = ""  # why the loop ended, when no conductor's reason ended the search phase; and refusals that did
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
@@ -538,7 +539,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             # One command takes one --why, and it must hold the reason for each gate it goes past.
             before, refused = refused, run.try_R("candidate", *argv, *(["--why", ". ".join(why)] if why else [])) or ""
             if refused:
-                running, last_refusal = running + 1, refused.splitlines()[0]
+                running, not_opened, last_refusal = running + 1, not_opened + 1, refused.splitlines()[0]
                 run.say(f"candidate not opened: {last_refusal[:200]}")
                 if refused == before or running >= loop_rules.MAX_REFUSED_RUNNING:
                     # The conductor was told each refusal: another call would be paid for and most likely refused too.
@@ -591,8 +592,9 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
     confirm(run, (ended or record.with_untried(left or "the loop ended", ph)) if ph["phase"] == "search" else "",
             origin_tree)
     if stuck or last_refusal and not st.cands():
-        raise Stop(EXIT_REFUSED, "refused", (stuck or f"R refused each edit the conductor made. It last said: {last_refusal}")
-                   + ("" if st.cands() else " This run opened no edit at all."))
+        raise Stop(EXIT_REFUSED, "refused", (stuck or f"R refused to open {not_opened} edit(s). It last said: {last_refusal}")
+                   + ("" if st.cands() else " This run opened no edit at all" + (
+                       f": {len(held)} more, held for the answer phase, had no candidate opened for them." if held else ".")))
 
 
 def left_by_cause(ph: dict) -> str:

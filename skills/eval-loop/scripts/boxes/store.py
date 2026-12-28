@@ -798,6 +798,19 @@ class Store:
         mid = m[-1].get("measurement_id") if m else None
         return measure_rules.run_scorecard(run_id, mid, self.rows("scorecard", measurement_id=mid) if mid else [])
 
+    def search_check_stands(self, run_id: str) -> bool:
+        """Did R take this search check, read from its rows: not when a call of it errored, the server changed release
+        during it, or too many tries were served unpicked. R measure --search stores such a check and refuses it, so
+        a resume must not make it the loop's base."""
+        m = self.rows("measurement", run_id=run_id)
+        if not m or " then " in (m[-1].get("server_release") or ""):
+            return False
+        if any(x.get("error") and not measure_rules.skipped(x) for x in self.rows("measurement_item", run_id=run_id)):
+            return False
+        t = json.loads((self.run_scorecard_row(run_id) or {}).get("totals_json") or "{}")
+        n, tries = t.get("unpicked_tries"), t.get("try_count")
+        return not (isinstance(n, int) and isinstance(tries, int) and measure_rules.too_unpicked(n, tries))
+
     def run_scorecard(self, run_id: str) -> values.Scorecard | None:
         """The Scorecard of `run_scorecard_row`, with its verdicts. None when the record holds none."""
         r = self.run_scorecard_row(run_id)

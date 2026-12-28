@@ -5041,6 +5041,8 @@ class SearchFirstTest(SearchFirstBase):
                       "its 20 tries (more than 5% and more than 2). It is not compared and decides nothing.", why)
         self.assertIn("R measure --search again", why)
         self.assertNotIn("search", self.state())
+        self.resume()
+        self.assertFalse((self.state().get("search") or {}).get("base"))
         self.assertEqual(self.R("measure", "--search")[0], 0)
         self.assertTrue(self.state()["search"]["base"])
         self.assertNotIn("served unpicked", self.err)
@@ -5085,6 +5087,8 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("They are not judged, and a check with an errored call is not compared and decides nothing", why)
         self.assertIn("R measure --search again: no answer run is paid for it, and it replaces this check", why)
         # Nothing took it as the loop's base, so the next check is the base's again.
+        self.assertFalse((self.state().get("search") or {}).get("base"))
+        self.resume()
         self.assertFalse((self.state().get("search") or {}).get("base"))
         run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response([self.TOTAL], args)
         self.assertEqual(self.R("measure", "--search")[0], 0)
@@ -6274,8 +6278,13 @@ class SearchFirstTest(SearchFirstBase):
             self.assertIn("the server changed release during s-", msg)
             self.assertIn("Fix: R measure --search again, on the release served now", msg)
             self.assertFalse((self.state().get("search") or {}).get("base"))
-            # The advice works, and the refused check holds the run to no release.
+            # The advice works, also after a resume, and the refused check holds the run to no release.
+            self.resume()
+            self.assertFalse((self.state().get("search") or {}).get("base"))
             self.R("measure", "--search")
+            base = self.state()["search"]["base"]
+            self.resume()
+            self.assertEqual(self.state()["search"]["base"], base)
             self.assertTrue(self.state()["search"]["base"])
             a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
             self.assertEqual(record.releases(a, record.State.load(self.out)), ["0.31.0"])

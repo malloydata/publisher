@@ -756,8 +756,15 @@ class SearchClimbOptimizeTest(SearchRetryBase):
         self.edits = [("bad", ["q1"], {})]
         with self.refusing(0):
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
-        self.assertIn("R refused each edit the conductor made. It last said: Refused: no more today. This run opened no "
-                      "edit at all.", self.err)
+        self.assertIn("R refused to open 1 edit(s). It last said: Refused: no more today. This run opened no edit at "
+                      "all.", self.err)
+
+    def test_an_edit_refused_and_another_only_held_are_told_apart(self):
+        self.edits = [("bad", ["q1"], {}), ("held", ["q3"], {"search": False, "why_no_search": "an answer decides it"})]
+        with self.refusing(0):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("R refused to open 1 edit(s). It last said: Refused: no more today. This run opened no edit at all: "
+                      "1 more, held for the answer phase, had no candidate opened for them.", self.err)
 
     def kept_and_checked(self, why):
         """The region's edit, kept at search, got its answer check past the search gate, for the reason `why`."""

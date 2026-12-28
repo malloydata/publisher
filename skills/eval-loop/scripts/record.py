@@ -3048,9 +3048,12 @@ def resume(a) -> int:
         from boxes import store as box_store
         bs = box_store.Store(rows_dir, target, workflow_run_id=wf)
         # Times compared to the second: a measurement's end in Z, a decision's in +00:00.
-        st["search_n"], since = len(base_runs), (base_runs[-1].get("started_at") or "")[:19]
+        # A check R refused is no base; its number stays used.
+        st["search_n"] = len(base_runs)
+        base = next((r for r in reversed(base_runs) if bs.search_check_stands(r["run_id"])), None)
+        since = ((base or base_runs[-1]).get("started_at") or "")[:19]
         # The check's Scorecard by its row: its id, its Workload and its Subject.
-        sc = bs.run_scorecard_row(base_runs[-1]["run_id"])
+        sc = bs.run_scorecard_row(base["run_id"]) if base else None
         done = sorted((d for d in bs.rows("decision", workflow_run_id=wf) if d.get("instrument") == "search"),
                       key=lambda d: ((d.get("at") or "")[:19], cand_n(d["candidate_id"]) or 0))
         for d in done:
