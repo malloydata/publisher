@@ -318,7 +318,8 @@ release tags by `generate_schema_history.ts` there.
    A backfill runs once, when its migration applies. Rows the previous release writes while rolled back are not
    backfilled when you roll forward again, so code that reads a backfilled column must accept the value an older
    release leaves there (usually NULL), or the backfill must also happen where rows are written. 0016 is the
-   example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
+   example: it filled `versions.host_owned` once, and an older release left NULL there afterwards, which readers of that
+   time had to accept.
 
    Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`store.backend=postgres`), so its
    SQL must be portable.
@@ -371,6 +372,8 @@ The embedded store's engine sets three limits worth knowing before writing the S
   `version_contracts.contracts_malloy` and `versions.git_commit_sha` are retired in 0.29.0 and
   dropped in 0.32.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)). `version_contracts.captured_at` was
   retired with them; 0.31.0 uses it again, so no release drops it.
+  `versions.host_owned` is retired in 0.31.2 and dropped in 0.32.0
+  ([#2852](https://github.com/malloydata/publisher/issues/2852)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.
