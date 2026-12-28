@@ -5088,7 +5088,14 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("R measure --search again: no answer run is paid for it, and it replaces this check", why)
         # Nothing took it as the loop's base, so the next check is the base's again.
         self.assertFalse((self.state().get("search") or {}).get("base"))
-        self.resume()
+        # Nor does a resume, which on another machine has only the tables it fetches: not measurement_item.
+        fetched = self.tmp / "fetched"
+        fetched.mkdir()
+        for t in record.RESUME_TABLES:
+            for f in record_io.table_files(self.out, t):
+                shutil.copy(f, fetched)
+        self.assertEqual(record_io.read_rows(fetched, "measurement_item"), [])
+        self.resume(fetched)
         self.assertFalse((self.state().get("search") or {}).get("base"))
         run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response([self.TOTAL], args)
         self.assertEqual(self.R("measure", "--search")[0], 0)

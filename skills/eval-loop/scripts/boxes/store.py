@@ -801,13 +801,16 @@ class Store:
     def search_check_stands(self, run_id: str) -> bool:
         """Did R take this search check, read from its rows: not when a call of it errored, the server changed release
         during it, or too many tries were served unpicked. R measure --search stores such a check and refuses it, so
-        a resume must not make it the loop's base."""
+        a resume must not make it the loop's base. It reads only what a resume on another machine fetches
+        (record_schema.RESUME_TABLES): the error of a failed call is on its question's verdict."""
         m = self.rows("measurement", run_id=run_id)
         if not m or " then " in (m[-1].get("server_release") or ""):
             return False
-        if any(x.get("error") and not measure_rules.skipped(x) for x in self.rows("measurement_item", run_id=run_id)):
+        sc = self.run_scorecard_row(run_id) or {}
+        if any(json.loads(v.get("detail_json") or "{}").get("error")
+               for v in (self.rows("verdict", scorecard_id=sc["scorecard_id"]) if sc else [])):
             return False
-        t = json.loads((self.run_scorecard_row(run_id) or {}).get("totals_json") or "{}")
+        t = json.loads(sc.get("totals_json") or "{}")
         n, tries = t.get("unpicked_tries"), t.get("try_count")
         return not (isinstance(n, int) and isinstance(tries, int) and measure_rules.too_unpicked(n, tries))
 

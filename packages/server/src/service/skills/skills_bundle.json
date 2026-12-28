@@ -606,8 +606,8 @@
                "size": 20953
             },
             "scripts/boxes/store.py": {
-               "digest": "sha256:4964a60fcbbf32afdc9dc9dbc45bf6b93f5ecfd1dbccd695e30fdc68d2ad190d",
-               "size": 61908
+               "digest": "sha256:e80487c7d89ae09b5648cf5055cfc1f89b4a014c6d1cfa559215751d302a5b9f",
+               "size": 62119
             },
             "scripts/boxes/trace_fixture.json": {
                "digest": "sha256:f8b53638685116e56af53a9e2dfa39ab51adc93458866e811e630a0a298dbea6",
