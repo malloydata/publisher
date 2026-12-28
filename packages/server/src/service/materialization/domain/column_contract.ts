@@ -58,6 +58,39 @@ type ContractCompare = "exact" | "equality" | "none";
  */
 type CompareFrom = "read" | "unread";
 
+/** A Postgres identity whose `collisdeterministic` is false (`PG_COLLATION_IDENTITY`). */
+const NONDETERMINISTIC_IDENTITY = /^\w+:coll\|[^|]*\|false\|/;
+
+/** Postgres's `citext`, wherever it is installed, and its unpadded `bpchar`. */
+const MERGING_POSTGRES_TYPE = /^((.*\.)?citext|bpchar)$/i;
+
+/** Postgres types Malloy reads as strings that have no collation and one spelling per value. */
+const EXACT_POSTGRES_TYPE = /^(bytea|inet|oid|xid|regtype|"char")$/i;
+
+/**
+ * Whether a Postgres or BigQuery table holds a string column that reads
+ * different spellings as equal, so that a `GROUP BY` keeps one of them: a
+ * Postgres collation that is not deterministic, any BigQuery collation, a
+ * Postgres type that does so itself, or a string its build recorded no
+ * collation for (a column of a Postgres domain over text).
+ */
+export function mergesSpellings({ dialect, columns }: ColumnContract): boolean {
+   const scope = capabilitiesOf(dialect).stringCollation;
+   const postgres = scope === "column";
+   if (!postgres && scope !== "dataset") return false;
+   return columns.some(({ nativeType, collation, compare, declaredType }) => {
+      if (collation !== null) {
+         return postgres
+            ? NONDETERMINISTIC_IDENTITY.test(collation)
+            : collation !== BINARY_COLLATION;
+      }
+      if (!postgres) return compare === "none";
+      if (MERGING_POSTGRES_TYPE.test(nativeType)) return true;
+      const string = compare === "none" || declaredType === "string";
+      return string && !EXACT_POSTGRES_TYPE.test(nativeType);
+   });
+}
+
 /** One column a build recorded. */
 type ContractColumn = {
    name: string;
