@@ -2,18 +2,21 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Which Mac jobs of a macOS and Windows run never ran because GitHub gave them
-// no machine. Such a job is unavailable, not failed: it holds no pull request,
-// landing or release, and is named wherever it is let through
-// (docs/release-process.md, "Mac failures that do not hold a release"). A Mac test that ran and
-// failed still counts, on later commits too until that job passes, and Windows
+// What the Mac jobs of the suite did, for the two rules about them
+// (docs/release-process.md, "Mac failures that do not hold a release"). Windows
 // must always run and pass.
 //
-//   unavailable-macs.mjs --sha <sha> --run <gate run id>
+// - A landing or a release waits for no Mac. The Mac tests of the final code run
+//   in release-macs.yml, and macTests names each job that has not passed there.
+// - A pull request into main goes without a Mac that GitHub gave no machine
+//   (macsToSkip), but not past a Mac test that ran and failed, on later commits
+//   too until that job passes.
 //
-// prints the unavailable Mac jobs of a run of release-gates.yml on <sha>, or
-// nothing. release-gates.yml's `mark` job reads it. Any error exits 1, and the
-// mark is then decided as if every Mac were needed.
+//   unavailable-macs.mjs --gate-run <id>
+//
+// prints what the Mac tests of the commit that run of release-gates.yml tested
+// have not passed yet, "Macs not passed: server (1/3) running", or nothing.
+// release-gates.yml's `mark` job puts it in the platform mark. Any error exits 1.
 
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -21,11 +24,47 @@ import { fileURLToPath } from "node:url";
 /** The macOS and Windows roll-up's name inside the workflow that calls it. */
 export const ROLLUP = "Platform: (macOS, Windows)";
 
-/** The job-name prefix of the release gates' macOS and Windows jobs. */
+/** The workflow of the final code's Mac tests, its name, which its one job shares, and its Mac jobs. */
+export const MAC_WORKFLOW = "release-macs.yml";
+export const MAC_TESTS = "Release Mac tests";
+export const MAC_JOBS = ["server (1/3)", "server (2/3)", "server (3/3)"];
+
+/** The job of release-gates.yml that starts that workflow. */
+export const MAC_START = "Start the Mac tests";
+
+/**
+ * The job-name prefix of a platform gate that also runs the Macs: that of a
+ * release branch whose release-gates.yml does not start release-macs.yml.
+ */
 export const GATE_PREFIX = "Gate (macOS, Windows) / ";
 
-/** What a gate mark's description says when it passed without every Mac. */
+/** What a merge into main says of the Macs it went without. */
 export const NOTE = "Macs unavailable";
+
+/** What a platform mark, a landing and a release say of Mac jobs that have not passed. */
+export const NOT_PASSED = "Macs not passed";
+
+/**
+ * Whether `names` hold every Windows job of the suite: the client suites and
+ * each server shard, `server (1/n)` to `server (n/n)`. A run still going, or a
+ * list cut short, can show fewer, and those say nothing of the rest.
+ * cross-platform-tests.yml's matrix is held to this by release-branch-ci.spec.ts.
+ */
+export function everyWindowsJob(names) {
+  const suites = [...names]
+    .map((n) => /Platform: \(windows-[^)]*\) (.+)$/.exec(n)?.[1])
+    .filter(Boolean);
+  const shards = suites
+    .map((s) => /^server \((\d+)\/(\d+)\)/.exec(s))
+    .filter(Boolean);
+  const of = Number(shards[0]?.[2] ?? 0);
+  return (
+    of > 0 &&
+    shards.every((m) => Number(m[2]) === of) &&
+    new Set(shards.map((m) => Number(m[1]))).size === of &&
+    suites.some((s) => s.includes("SDK"))
+  );
+}
 
 /** Job states in which no machine has been given yet. */
 const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
@@ -125,6 +164,80 @@ export function macNames(names) {
   return names
     .map((n) => n.replace(/^.*Platform: \([^)]*\) /, "").split(", ")[0])
     .join(", ");
+}
+
+/** What a Mac job is doing or did, short of a pass. */
+const macState = (j) =>
+  !j || j.conclusion === "skipped"
+    ? "missing"
+    : j.conclusion === "cancelled"
+      ? "cancelled"
+      : j.conclusion
+        ? "failed"
+        : j.status === "in_progress"
+          ? "running"
+          : "waiting";
+
+/**
+ * Each Mac job of `jobs`, a run's newest attempt, that has not passed:
+ * "Macs not passed: server (1/3) running, server (2/3) missing", or "" when all
+ * of MAC_JOBS passed.
+ */
+export function macsNotPassed(jobs) {
+  const by = new Map(
+    jobs
+      .filter((j) => /Platform: \(macos-/.test(j.name))
+      .map((j) => [macNames([j.name]), j]),
+  );
+  const open = MAC_JOBS.filter((n) => by.get(n)?.conclusion !== "success");
+  return open.length
+    ? `${NOT_PASSED}: ${open.map((n) => `${n} ${macState(by.get(n))}`).join(", ")}`
+    : "";
+}
+
+/**
+ * The newest run of release-macs.yml that tested `sha`: what has not passed in
+ * it (macsNotPassed; with no such run, every job is missing) and its link.
+ * Throws when GitHub cannot be read.
+ */
+export function macTests({ gh, sha, repo = "{owner}/{repo}" }) {
+  const run = lines(
+    gh([
+      "api",
+      `repos/${repo}/actions/workflows/${MAC_WORKFLOW}/runs?event=workflow_dispatch&per_page=100`,
+      "--jq",
+      ".workflow_runs[] | {id, title: .display_title, url: .html_url} | tojson",
+    ]),
+  )
+    .filter((r) => r.title === `${MAC_TESTS} on ${sha}`)
+    .sort((a, b) => b.id - a.id)[0];
+  const jobs = run
+    ? lines(
+        gh([
+          "api",
+          "--paginate",
+          `repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`,
+          "--jq",
+          ".jobs[] | {name, status, conclusion} | tojson",
+        ]),
+      )
+    : [];
+  return { note: macsNotPassed(jobs), url: run?.url ?? "" };
+}
+
+/** macTests of the commit that `run`, a run of release-gates.yml, says it tested. */
+export function macTestsOfGate({ gh, run, repo = "{owner}/{repo}" }) {
+  const title = gh([
+    "api",
+    `repos/${repo}/actions/runs/${run}`,
+    "--jq",
+    ".display_title",
+  ]);
+  const sha = /^Release gates on ([0-9a-f]{40})$/.exec(
+    String(title).trim(),
+  )?.[1];
+  if (!sha) throw new Error(`run ${run} names no commit it gated`);
+  return macTests({ gh, sha, repo });
 }
 
 /** A job's name without the workflow that calls it, so a gate run and a branch's own run compare. */
@@ -259,17 +372,16 @@ export function macsToSkip({
   return failures.every((f) => cleared(f.name, f.sha, f.at)) ? missing : [];
 }
 
+/** `gh` for a script that a workflow runs: its stdout, or a throw. */
+export const ghOut = (args) =>
+  execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20 });
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const option = (name) => process.argv[process.argv.indexOf(name) + 1];
-  const [sha, run] = [option("--sha"), option("--run")];
-  if (!/^[0-9a-f]{40}$/.test(sha ?? "") || !/^\d+$/.test(run ?? "")) {
-    console.error(
-      "usage: unavailable-macs.mjs --sha <full sha> --run <run id>",
-    );
+  const run = process.argv[process.argv.indexOf("--gate-run") + 1];
+  if (!/^\d+$/.test(run ?? "")) {
+    console.error("usage: unavailable-macs.mjs --gate-run <run id>");
     process.exit(1);
   }
-  const gh = (args) =>
-    execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20 });
-  const names = macsToSkip({ run, sha, prefix: GATE_PREFIX, gh });
-  if (names.length) console.log(macNames(names));
+  const { note } = macTestsOfGate({ gh: ghOut, run });
+  if (note) console.log(note);
 }
