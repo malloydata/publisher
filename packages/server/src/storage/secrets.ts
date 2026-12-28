@@ -306,7 +306,13 @@ export async function rebuildMissingSettings(
                continue;
             }
             try {
-               await writeSettings(tx, table, row.id, config, now);
+               // An encrypted `config` keeps its secret encrypted.
+               const ring = keyring();
+               const seals = configSecretState(config).keyIds.size > 0;
+               await writeSettings(tx, table, row.id, config, now, {
+                  ...ring,
+                  seals: ring.seals || seals,
+               });
             } catch (error) {
                if (!(error instanceof SecretKeyError)) throw error;
                // Thrown before anything is written. Left as it is, so the
@@ -413,6 +419,7 @@ export async function writeSecrets(
    table: SettingsTable,
    entries: readonly { id: string; secrets: Record<string, unknown> | null }[],
    now: string,
+   ring: Keyring = keyring(),
 ): Promise<void> {
    await deleteSecrets(
       q,
@@ -432,7 +439,7 @@ export async function writeSecrets(
          // Sealed under store.secretsKey once this release seals (key_id
          // names it), plaintext with key_id NULL otherwise.
          const ref = secretRef(table, e.id);
-         const sealed = sealSecretRow(JSON.stringify(e.secrets), ref);
+         const sealed = sealSecretRow(JSON.stringify(e.secrets), ref, ring);
          return [ref, sealed.ciphertext, sealed.keyId, now, now];
       }),
    );
@@ -532,14 +539,15 @@ export async function writeSettings(
    id: string,
    config: Record<string, unknown>,
    now: string,
+   ring: Keyring = keyring(),
 ): Promise<void> {
    // An envelope-shaped input is opened, as sealConfig opened it for the
    // config column, so the secrets row holds the same value.
    const { settings, secrets } = splitSettings(
-      openConfig(config, { table, rowId: id }, "the entry written"),
+      openConfig(config, { table, rowId: id }, "the entry written", ring),
    );
    const ref = secretRef(table, id);
-   await writeSecrets(q, table, [{ id, secrets }], now);
+   await writeSecrets(q, table, [{ id, secrets }], now, ring);
    const owned = await q.all(
       `UPDATE ${table} SET settings = ?, secret_ref = ? WHERE id = ? RETURNING id`,
       [

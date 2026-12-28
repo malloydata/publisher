@@ -264,7 +264,7 @@ export const storage = [
       secret: true,
       description:
          "A previous store secrets key, also read: secrets encrypted under it are read while store.secretsKey rotates.",
-      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release does not encrypt a value again under the new key, so keep the old one set while the boot warns that entries need it. Set alone, with no `store.secretsKey`, it turns encryption off: the boot writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release does not encrypt a value again under the new key, so keep the old one set until a release that encrypts has started once, and keep a copy of it for your backups. Set alone, with no `store.secretsKey`, it turns encryption off: the boot writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.postgresUrl",

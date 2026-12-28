@@ -1443,6 +1443,8 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
       expect(await db.all("SELECT ref FROM secrets")).toEqual([]);
       withKeys(KEY_A);
       expect(await rebuildMissingSettings(db)).toBe(1);
+      // Encrypted in `config`, so encrypted in the row it is split into.
+      expect(await storedText()).not.toContain(PASSWORD);
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
          warehouse(PASSWORD),
       );

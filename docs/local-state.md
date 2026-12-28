@@ -660,7 +660,10 @@ own entry fails, until its secret is sent again. A rename keeps a row's id, so i
 - **Rotating the key.** Set the new key as `store.secretsKey` and the old one as
   `store.secretsKeyPrevious`. This release reads with both and does not encrypt a value again, so what
   the old key encrypted still needs it: each start warns how many entries do. Keep the old key set
-  until that warning is gone. A release that encrypts writes them again under the new key at its start.
+  until a release that encrypts has started once: it writes them again under the new key. A start with no
+  warning is not proof by itself: the check may have failed, which is logged as "Could not check the store's
+  secrets at rest". Keep a copy of the old key for as long as you keep a backup, or a store set aside under
+  `.unusable/`, from before that start.
 - **A wrong or missing key.** A value no configured key opens is never read as text. Only its
   connection or storage destination fails: each package that uses the connection reports a
   `loadErrors` entry naming the connection, the field and `store.secretsKey`, never the value, and
