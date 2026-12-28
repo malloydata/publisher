@@ -719,6 +719,9 @@ describe("an extract a version has bound, after its destination moved", () => {
             `SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake') WHERE commit_message LIKE '%build-1'`,
          );
          snapshot = Number(rows[0].s);
+         // Closing alone keeps the catalog's file open, and Windows then
+         // refuses the next session that writes to it.
+         await duck.runSQL("DETACH lake");
       } finally {
          await duck.close();
       }
