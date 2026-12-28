@@ -3932,13 +3932,15 @@ class TakeOverTest(AuditFixtures, Base):
         with mock.patch.object(record, "releases", lambda a, st, **kw: ["0.30.0"]), \
                 mock.patch.object(record.publisher_rest, "server_version", lambda base: self.now):
             self.stopped()
+            st = self.state()
+            (self.out / "state.json").write_text(json.dumps({**st, "budget_usd": 40.0}))
             before = (self.out / "state.json").read_text()
             from boxes import pin
             with self.served(), mock.patch.object(pin, "server_of", lambda s: argparse.Namespace(publisher="http://p")):
                 self.now = "0.31.0"
                 msg = self.refused("begin", "--take-over")
                 self.assertIn("now runs release 0.31.0, and this run's base was measured on 0.30.0", msg)
-                self.assertIn("--new. Its base check is measured on 0.31.0 (two runs of 11 question(s), about $5.50)", msg)
+                self.assertIn("--new --objective first_search --budget-usd 40. Its base check is measured on 0.31.0 (two runs of 11 question(s), about $5.50)", msg)
                 self.assertIn("serve release 0.30.0 again, then R begin --take-over", msg)
                 self.assertEqual((self.out / "state.json").read_text(), before)
                 self.now = "0.30.0"
@@ -6255,11 +6257,28 @@ class SearchFirstTest(SearchFirstBase):
         self.R("begin", "--task", "improve-quality", "--target", TARGET, "--budget-usd", "9")
         line = next(x for x in self.err.splitlines() if x.startswith("# this run works for"))
         for words in ("goes on with search when every answer is already right", "at most 10 search changes",
-                      "about $5.00 (two runs of 10 questions)", "budget of $9.00", "--objective answer_quality"):
+                      "about $5.00 (two runs of 10 questions)", "base check, about the same again, and each answer "
+                      "edit cost extra", "budget is $9.00", "--objective answer_quality"):
             self.assertIn(words, line)
         self.R("begin", "--task", "improve-quality", "--target", TARGET, "--new", "--objective", "answer_quality")
-        self.assertIn("stops once every answer is right. To choose otherwise, begin the run with --objective "
+        self.assertIn("it stops once every answer is right. To choose otherwise, begin the run with --objective "
                       "first_search", self.err)
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+        self.assertNotIn("this run works for", self.err)
+
+    def test_a_search_check_the_server_changed_release_under_is_never_the_base(self):
+        said = iter(["0.30.0", "0.31.0"])
+        self.baseline()
+        with mock.patch.object(record.publisher_rest, "server_version", lambda base: next(said, "0.31.0")):
+            msg = self.refused("measure", "--search")
+            self.assertIn("the server changed release during s-", msg)
+            self.assertIn("Fix: R measure --search again, on the release served now", msg)
+            self.assertFalse((self.state().get("search") or {}).get("base"))
+            # The advice works, and the refused check holds the run to no release.
+            self.R("measure", "--search")
+            self.assertTrue(self.state()["search"]["base"])
+            a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+            self.assertEqual(record.releases(a, record.State.load(self.out)), ["0.31.0"])
 
     def waits(self):
         return json.loads(self.R("show", "--json")[1])["waiting_for"]

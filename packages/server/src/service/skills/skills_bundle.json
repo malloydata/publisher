@@ -534,8 +534,8 @@
                "size": 51191
             },
             "scripts/boxes/loop_rules.py": {
-               "digest": "sha256:00e0a410488fbe79da532a2ad403578d3f94a72f947c6cdadbed1266c5d8ff0d",
-               "size": 41251
+               "digest": "sha256:ac1d6115eb20655c0c3fef65e3359f9d4bada93c6f8c9cddd37beffc22276c4b",
+               "size": 42507
             },
             "scripts/boxes/measure_answer.py": {
                "digest": "sha256:4b590f47f46f8c57f24c3b812216c04edd75bc8060d1ca20e6b126f014f6be3d",
@@ -582,8 +582,8 @@
                "size": 26404
             },
             "scripts/boxes/score_rules.py": {
-               "digest": "sha256:6660fe6f51a370357952386f045cbe80421eb524141d6c637749e1e349833af2",
-               "size": 96420
+               "digest": "sha256:004c01af5efeda2a7ed3c2226c59cb2c725647c3326e3b51479f2403564f0902",
+               "size": 96773
             },
             "scripts/boxes/score_search.py": {
                "digest": "sha256:46e71793d2ebc6690fcd68e2cd9ec4de9490dd77a4a6320958043fd2272b3bc1",
@@ -742,8 +742,8 @@
                "size": 6078
             },
             "scripts/optimize.py": {
-               "digest": "sha256:3b008162843f540239537e215e0136444eb594e970513a599356873c1219c3f8",
-               "size": 64316
+               "digest": "sha256:c8c55dd751a8928c30426298e56a8c66169c9435f9fef5ae281ba8f1cc5375e4",
+               "size": 65175
             },
             "scripts/publish.py": {
                "digest": "sha256:b17d5cda92e2b81d997d00f64767a8a017f2b3b4f696d0ca1b65793ccd9c5c96",
@@ -774,8 +774,8 @@
                "size": 31493
             },
             "scripts/record.py": {
-               "digest": "sha256:5aefa82414a22ce639d3e60f6c8966452c2d8354dbbf31cfd7ae635367ca2644",
-               "size": 1044212
+               "digest": "sha256:82a2e928d6d7c35d403b2fbc454dcdef900c3e098ac99c96e7edfea6919ac210",
+               "size": 1044265
             },
             "scripts/record_io.py": {
                "digest": "sha256:57d55085744975015f5cbd4d93681de753dee44c9633f78f0c7110482b527c9e",

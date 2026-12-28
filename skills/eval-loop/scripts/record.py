@@ -2138,20 +2138,12 @@ def run_set(a) -> pathlib.Path:
 
 
 def say_objective(a, st: State) -> None:
-    """As a quality run begins, before anything is paid for: what it works for, whether it goes on once every answer
-    is right, about what that can cost, and how to choose otherwise."""
-    other = "To choose otherwise, begin the run with --objective"
-    if objective_of(st) == "first_search":
-        n = count_lines(a.set_dir / "cases.jsonl")
+    """What an improve-quality run works for, as its step begins and before anything is paid for."""
+    if a.task == "improve-quality":
         b = st.get("budget_usd")
-        said = (f"the first search before right answers: improve-quality goes on with search when every answer is already "
-                f"right, for at most {loop_rules.SEARCH['max_candidates']} search changes. A search check pays for no answer; "
-                f"each change costs the agent that writes it, and one answer check covers those kept, about "
-                f"${2 * n * answer_cost(a):.2f} (two runs of {n} questions)"
-                + (f", all within the budget of ${float(b):.2f}" if b else "") + f". {other} answer_quality")
-    else:
-        said = f"right answers: improve-quality stops once every answer is right. {other} first_search"
-    print(f"# this run works for {said}.", file=sys.stderr)
+        print("# this run works for " + loop_rules.objective_words(
+            objective_of(st), count_lines(a.set_dir / "cases.jsonl"), answer_cost(a), float(b) if b else None)
+              + ".", file=sys.stderr)
 
 
 def begin(a) -> int:
@@ -2197,8 +2189,7 @@ def begin(a) -> int:
         st.save()
         write_step(a, st, seq, "started", a.task)
         print(f"# workflow {st.wf}: step {seq} {a.task} started", file=sys.stderr)
-        if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
-            say_objective(a, st)
+        say_objective(a, st)
         audit_at_begin(a, st)
         issue_mark(st)
         return 0
@@ -2262,8 +2253,7 @@ def begin(a) -> int:
     take_lock(a, wf)
     print(f"# workflow {wf}: step {seq} {a.task} started; this run's own asks in the logs are "
           f"those since @{run_started(wf)} (UTC)", file=sys.stderr)
-    if quality:
-        say_objective(a, st)
+    say_objective(a, st)
     storage_note(a)
     audit_at_begin(a, st)
     issue_mark(st)
@@ -2599,6 +2589,9 @@ def take_over(a) -> int:
     wf = st.wf
     why = take_over_refusal(st)
     fresh = f"start a new run: R begin --task {st.get('last_task') or '<task>'} --target {st.get('target')} --new"
+    if TASK_KIND.get(st.get("last_task") or "") in QUALITY_TASK_KINDS:
+        # What the run began with goes on in the new one: neither is asked for again, nor silently changed.
+        fresh += f" --objective {objective_of(st)}" + (f" --budget-usd {st['budget_usd']:g}" if st.get("budget_usd") else "")
     if why:
         raise Refused(f"workflow run {wf} cannot be taken over: {why}.", fresh)
     objective_guard(a, wf, objective_of(st))
@@ -4833,12 +4826,14 @@ def release_guard(a, st: State, base: str) -> None:
 
 def releases(a, st: State, but: set[str] = frozenset(), only: set[str] | None = None) -> list[str]:
     """The server releases this run's measurements were made on, each once, oldest first: "A then B" for one the server
-    changed release under. A check that is not valid, or was abandoned, decides nothing, so its runs do not count.
+    changed release under. A check that is not valid, or was abandoned, decides nothing, so its runs do not count;
+    nor does a search check the server changed release under, which is refused.
     `but` leaves out these checks (by number); `only` reads these alone."""
     dead = {str(n) for n, ck in (st.get("checks") or {}).items() if ck.get("verdict") == "INVALID"} | set(but)
     return list(dict.fromkeys(
         r["server_release"] for r in stored_rows(a, "measurement")
         if r.get("workflow_run_id") == st.wf and r.get("server_release") and str(r.get("check_n") or "") not in dead
+        and (r.get("check_n") or " then " not in r["server_release"])
         and (only is None or str(r.get("check_n") or "") in only)))
 
 
@@ -8374,6 +8369,11 @@ def measure_search(a, st: State) -> int:
                       f"call is not compared and decides nothing.",
                       "see the error (the model server's log has more), then R measure --search again: no answer run is paid "
                       "for it, and it replaces this check")
+    if " then " in (m.settings.get("serverRelease") or ""):
+        # Part of it ran on each release, so no later check could be compared with it: never the loop's base.
+        raise Refused(f"the server changed release during {label} ({m.settings['serverRelease']}). It is not compared and "
+                      f"decides nothing.", release_ways(a, st) if releases(a, st) else
+                      "R measure --search" + (" --probe" if probing else "") + " again, on the release served now")
     if off and off["too_many"]:
         # Too many tries served unpicked: no measurement under its mode. Like a check with an errored call,
         # it is not the loop's base and is not compared, so it decides nothing.
@@ -8402,8 +8402,7 @@ def measure_search(a, st: State) -> int:
         c = compare_box.compare(current, sc)
     except compare_box.CompareRefused as exc:
         raise Refused(f"{str(exc).removeprefix('Refused: ')} Nothing is decided.",
-                      f"R measure --search again, on one release of the server from start to end: {release_ways(a, st)}"
-                      if len(releases(a, st)) > 1 else "R measure --search again") from None
+                      release_ways(a, st) if len(releases(a, st)) > 1 else "R measure --search again") from None
     store.write_comparison(c)
     cand = oc[1]
     # A held-out question that moved is counted in the decision's reason and never named in it: R prints the

@@ -254,8 +254,13 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(goes_with(count, "dimension", "order status", "dimension:orders:status",
                                    "run: orders -> { group_by: status aggregate: order_count }"), "")
         # Named whole, and read by the query without grouping by it, or with no query to read.
-        for query in ("run: orders -> { where: order_id > 5 aggregate: order_count }", None):
+        for query in ("run: orders -> { where: order_id > 5 aggregate: order_count }", None,
+                      "run: orders -> { group_by: big is order_id > 5 aggregate: order_count }",
+                      "run: orders -> { group_by: order_id is region aggregate: order_count }"):
             self.assertEqual(goes_with("dimension:orders:order_id", "measure", "order count", count, query), "")
+        for by in ("order_id", "region, order_id", "region order_id", "o is order_id", "`order_id`"):
+            query = f"run: orders -> {{ group_by: {by} aggregate: order_count }}"
+            self.assertEqual(goes_with("dimension:orders:order_id", "measure", "order count", count, query), count, by)
 
     def test_server_cut_is_a_pick_the_response_dropped_whatever_another_target_says(self):
         """Wrong rule: read the field's best row. Here its best row says "not picked" for one target, and

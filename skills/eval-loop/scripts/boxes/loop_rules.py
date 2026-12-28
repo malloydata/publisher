@@ -35,6 +35,8 @@ MAX_CANDIDATES = 3
 # bar: the share of working items search finds rose by at least five points and two items with no found
 # item lost. It is reported; it does not end the search phase (search_phase).
 SEARCH = {"max_candidates": 10, "no_gain_in_a_row": 2, "gain_points": 5.0, "gain_items": 2}
+# An unattended run stops once R refused to open this many edits running, whatever each refusal said (optimize.py).
+MAX_REFUSED_RUNNING = 4
 
 
 
@@ -292,6 +294,20 @@ RUN_OBJECTIVES = {
 DEFAULT_OBJECTIVE = "first_search"
 UNSTORED_OBJECTIVE = "answer_quality"
 RIGHT_ANSWERS_NEXT = ("go_on", "answer_check", "end")
+
+
+def objective_words(objective: str, questions: int, answer_usd: float, budget_usd: float | None) -> str:
+    """What R begin says of an improve-quality run before anything is paid for: what it works for, whether it goes on
+    once every answer is right, about what that can cost, and how to choose otherwise."""
+    other = "To choose otherwise, begin the run with --objective"
+    if objective != "first_search":
+        return f"right answers: it stops once every answer is right. {other} first_search"
+    usd = 2 * questions * answer_usd
+    return (f"the first search before right answers: it goes on with search when every answer is already right, for at "
+            f"most {SEARCH['max_candidates']} search changes. A search check pays for no answer; each change costs the "
+            f"agent that writes it, and one answer check covers those kept, about ${usd:.2f} (two runs of {questions} "
+            f"questions). The base check, about the same again, and each answer edit cost extra"
+            + (f". The run's budget is ${budget_usd:.2f}" if budget_usd else "") + f". {other} answer_quality")
 
 
 def right_answers_next(*, all_right: bool, phase: str, objective: str, waiting: Iterable[str]) -> str:

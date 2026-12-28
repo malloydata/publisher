@@ -432,7 +432,10 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
     ended = ""  # the conductor's reason to end the search phase with questions the first search did not find
     asked_wrong = False  # the conductor was asked once more about wrong answers no search change aimed at
     searching = False  # the last pass was in the search phase: said once when it ends
-    refused = stuck = ""  # what R said when it last refused to open an edit; and once it said the same twice running
+    refused = ""  # what R said when it last refused to open an edit
+    running = 0  # the edits R refused to open since it last opened one
+    last_refusal = ""  # the first line of the newest refusal, whatever came after it
+    left = stuck = ""  # why the loop ended, when no conductor's reason ended the search phase; and refusals that did
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
         st = run.st()
         ph = record.loop_phase(run.ns, st)
@@ -463,6 +466,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
                                          objective=rep["objective"], waiting=ph["waiting"]) != "go_on":
             # The edits kept at search get their answer check after the loop (confirm, below).
             run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}{record.first_search_left(run.ns, st)}")
+            left = loop_rules.STOP_WORDS["all_right"]
             break
         # An unstable question is a failure with a finding of its own (record.unstable_findings).
         waits = [] if phase == "search" else [h for h in record.held_edits(run.ns, st) if h["waits"]]
@@ -534,13 +538,16 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             # One command takes one --why, and it must hold the reason for each gate it goes past.
             before, refused = refused, run.try_R("candidate", *argv, *(["--why", ". ".join(why)] if why else [])) or ""
             if refused:
-                run.say(f"candidate not opened: {refused.splitlines()[0][:200]}")
-                if refused == before:
-                    # The conductor was told the refusal and its next edit met the same one: another call would be
-                    # paid for and say it again.
-                    stuck = refused.splitlines()[0]
+                running, last_refusal = running + 1, refused.splitlines()[0]
+                run.say(f"candidate not opened: {last_refusal[:200]}")
+                if refused == before or running >= loop_rules.MAX_REFUSED_RUNNING:
+                    # The conductor was told each refusal: another call would be paid for and most likely refused too.
+                    stuck = left = (f"R refused to open {running} edits running, so no more were asked for. It last "
+                                    f"said: {last_refusal}")
+                    run.say(f"stop: {stuck}")
                     break
                 continue
+            running = 0
             cid = edit.cid = run.st().open_candidate()[1]["id"]
             if phase == "search":
                 after_search(run, cid)
@@ -575,15 +582,17 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             c = next(x for x in st.cands().values() if x["id"] == cid)
             # Its answer check lost a question with the edits kept at search beneath it: back to the base.
             edit.to_origin = dropped_together(run, st, c.get("covers") or [])
+    else:
+        left = f"the run's limit was reached ({tried} candidate(s) with an answer check, {calls} calls to the conductor)"
     st = run.st()
     ph = record.loop_phase(run.ns, st)
-    # With no answer edit, the edits kept at search get their answer check alone. While the record still says
-    # search, the reason the conductor ended it goes past the gate and is stored.
-    confirm(run, ended if ph["phase"] == "search" else "", origin_tree)
-    if stuck:
-        raise Stop(EXIT_REFUSED, "refused", f"R refused to open two edits running, for the same reason, so no more were "
-                                            f"asked for" + ("" if st.cands() else ", and this run opened no edit at all")
-                                            + f". It said: {stuck}")
+    # With no answer edit, the edits kept at search get their answer check alone, however the loop ended. While
+    # the record still says search, R asks why the phase ends: the conductor's reason, or the loop's own.
+    confirm(run, (ended or record.with_untried(left or "the loop ended", ph)) if ph["phase"] == "search" else "",
+            origin_tree)
+    if stuck or last_refusal and not st.cands():
+        raise Stop(EXIT_REFUSED, "refused", (stuck or f"R refused each edit the conductor made. It last said: {last_refusal}")
+                   + ("" if st.cands() else " This run opened no edit at all."))
 
 
 def left_by_cause(ph: dict) -> str:
@@ -891,6 +900,8 @@ def optimize(a) -> int:
                "reason": reason or None,
                "spent_usd": record.spent_usd(run.ns, st),
                "candidates": {c["id"]: c.get("last") for c in st.cands().values()},
+               # Kept at search, and no answer check decided them before the run stopped: not in the model.
+               "unchecked": record.confirm_due(st),
                "standing": record.standing_now(run.ns, run.st()),
                # The two numbers the run is read by, at its start and at its end: right answers, and the
                # questions the first search found.
