@@ -342,12 +342,23 @@ export class PlanLifecycle {
       return this.extracts.failedFirst;
    }
 
-   /** Plan them again in the background (extract_plan_state.ts). */
+   /** Plan the undecided ones again before a run (extract_plan_state.ts). */
+   settleExtracts(
+      plan: () => Promise<readonly PlannedExtract[]>,
+      landed: () => Promise<void>,
+   ): Promise<void> {
+      return this.extracts.settle(plan, landed);
+   }
+
+   /** Plan them again in the background, where one is undecided or no plan is in force (extract_plan_state.ts). */
    replanExtracts(
+      isUndecided: boolean,
       plan: () => Promise<readonly PlannedExtract[]>,
       landed: () => Promise<void>,
    ): void {
-      this.extracts.again(plan, landed);
+      if (isUndecided || this.extracts.failedFirst) {
+         this.extracts.again(plan, landed);
+      }
    }
 
    /**

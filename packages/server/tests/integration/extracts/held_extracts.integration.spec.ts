@@ -10,7 +10,16 @@
  */
 
 import { unloadVersion } from "../../../src/test_helpers/unload_version";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
+import { BaseConnection } from "@malloydata/malloy/connection";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -20,7 +29,7 @@ import { runStoreBindingResolverFor } from "../../../src/service/materialization
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
 import { withModel } from "../../../src/service/package/load_package";
-import type { Package } from "../../../src/service/package/package";
+import { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
 import { HeldVersions } from "../../../src/service/start/held_versions";
@@ -36,6 +45,7 @@ import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { answerTo, plain } from "../../../src/test_helpers/every_query";
 import { checksOver, modelsIn } from "../../../src/test_helpers/held_checks";
 import { runToSettled } from "../../../src/test_helpers/materialization_service_harness";
+import type { InputContract } from "../../../src/service/inputs/contract";
 import { setInputCheckModeForTests } from "../../../src/service/inputs/binding_check";
 import { pollUntil } from "../../../src/test_helpers/poll";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
@@ -149,6 +159,13 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          { manifest: { name, version } },
       );
       return folder;
+   };
+   const dropSaves = () => {
+      for (const each of fs.readdirSync(directory)) {
+         if (!each.startsWith("files-")) {
+            fs.rmSync(path.join(directory, each), { recursive: true });
+         }
+      }
    };
    const publish = (
       model: string,
@@ -629,6 +646,35 @@ source: joined is a extend { join_one: b on id = b.id }`,
       });
    }, 300_000);
 
+   /** The contract of `name` in the store as `publisher` left it, which lacks what its extract reads. */
+   const asLeftBy = async (
+      publisher: string,
+      name: string,
+      isOrigin: (input: InputContract) => boolean,
+      says: object,
+   ) => {
+      const contract = (await now(name)).getInputContract()!;
+      expect(contract.inputs.some(isOrigin)).toBe(true);
+      const key = ["env-1", name, KEY[1]] as const;
+      const store = x.repository as unknown as VersionContractStore;
+      const { contentHash } = (await store.getVersionContract(...key))!;
+      await store.deleteVersionContract(...key);
+      await store.putCapturedVersionContract(...key, {
+         contentHash,
+         contract: JSON.stringify({
+            ...contract,
+            ...says,
+            needsTypes: undefined,
+            capturedBy: { ...contract.capturedBy, publisher },
+            inputs: contract.inputs.filter((input) => !isOrigin(input)),
+         }),
+      });
+      unloadVersion(x.environment, name, KEY[1]);
+      const upgraded = (await now(name)).getInputContract()!;
+      expect(upgraded.capturedBy).toMatchObject({ publisher });
+      expect(upgraded.inputs.some(isOrigin)).toBe(false);
+   };
+
    it.each([
       ["0.30.0", { holdsExtractInputs: undefined }],
       [
@@ -648,29 +694,12 @@ source: reader is copied extend { measure: revenue is amount.sum() }
 #(materialize)
 source: kept is pg.table('public.others') -> { aggregate: n is count() }`;
          await publish(model, KEY[1], NAME);
-         const isOrigin = ({ handle }: { handle: string }) =>
-            handle === "public.own";
-         const contract = (await now(NAME)).getInputContract()!;
-         expect(contract.inputs.some(isOrigin)).toBe(true);
-         // As that release left it in the store.
-         const key = ["env-1", NAME, KEY[1]] as const;
-         const store = x.repository as unknown as VersionContractStore;
-         const { contentHash } = (await store.getVersionContract(...key))!;
-         await store.deleteVersionContract(...key);
-         await store.putCapturedVersionContract(...key, {
-            contentHash,
-            contract: JSON.stringify({
-               ...contract,
-               ...says,
-               needsTypes: undefined,
-               capturedBy: { ...contract.capturedBy, publisher },
-               inputs: contract.inputs.filter((input) => !isOrigin(input)),
-            }),
-         });
-         unloadVersion(x.environment, NAME, KEY[1]);
-         const upgraded = (await now(NAME)).getInputContract()!;
-         expect(upgraded.capturedBy).toMatchObject({ publisher });
-         expect(upgraded.inputs.some(isOrigin)).toBe(false);
+         await asLeftBy(
+            publisher,
+            NAME,
+            ({ handle }) => handle === "public.own",
+            says,
+         );
          for (const isRestarted of [false, true]) {
             if (isRestarted) unloadVersion(x.environment, NAME, KEY[1]);
             expect(await build(NAME)).toEqual({
@@ -685,6 +714,89 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`;
       },
       300_000,
    );
+
+   it("keeps its copy through a run of everything while what its SQL reads is away, builds the others, and is built once it is back", async () => {
+      const AWAY = "away";
+      await x.origin("CREATE TABLE public.leaves AS SELECT 7::bigint AS id");
+      await publish(
+         `#(extract) into="credible.away_copy"
+query: copied is pg.sql("""SELECT id FROM public.leaves""") -> { select: id }
+source: reader is copied extend { measure: revenue is id.sum() }
+#(extract) into="credible.stays_copy"
+query: stays is pg.table('public.others') -> { select: id }
+#(materialize)
+source: kept is pg.table('public.others') -> { aggregate: n is count() }`,
+         KEY[1],
+         AWAY,
+      );
+      const both = { copied: "built", stays: "built", kept: "built" };
+      expect(await build(AWAY)).toEqual(both);
+      expect(await ask(BY_READER, AWAY)).toMatchObject(FROM_COPY);
+      const { physicalTableName: copy } = await entryOf(
+         "credible.away_copy",
+         AWAY,
+      );
+
+      // As a server that has just started, which remembers no read.
+      const read = BaseConnection.prototype.fetchSchemaForSQLStruct;
+      const reads = spyOn(
+         BaseConnection.prototype,
+         "fetchSchemaForSQLStruct",
+      ).mockImplementation(function (this: BaseConnection, text, options) {
+         return read.call(this, text, {
+            ...options,
+            refreshTimestamp: Date.now(),
+         });
+      });
+      // Away before the version is first loaded, which would add what it lacks.
+      await x.origin("ALTER TABLE public.leaves RENAME TO leaves_away");
+      await asLeftBy("0.30.0", AWAY, ({ kind }) => kind === "sql", {
+         holdsExtractInputs: undefined,
+      });
+      // No other release's saves are read.
+      dropSaves();
+      held.release({
+         environmentName: "e1",
+         packageName: AWAY,
+         versionId: KEY[1],
+      });
+      unloadVersion(x.environment, AWAY, KEY[1]);
+      const refusalOf = async (name: string) =>
+         (await now(AWAY)).getExtractPlan().find(({ table }) => table === name)
+            ?.refusal;
+      expect(await refusalOf("away_copy")).toMatchObject({
+         undecided: "build",
+      });
+      expect(await build(AWAY)).toEqual({
+         copied: "source_refused",
+         stays: "built",
+         kept: "built",
+      });
+      expect(await entryOf("credible.away_copy", AWAY)).toMatchObject({
+         physicalTableName: copy,
+      });
+
+      await x.origin("ALTER TABLE public.leaves_away RENAME TO leaves");
+      expect(await build(AWAY)).toEqual(both);
+      expect(await refusalOf("away_copy")).toBeUndefined();
+      reads.mockRestore();
+      expect(await entryOf("credible.away_copy", AWAY)).toMatchObject({
+         physicalTableName: copy!.replace(/__g1$/, "__g2"),
+      });
+
+      // One that the package does not declare is not carried.
+      const plan = (await now(AWAY)).getExtractPlan();
+      const planned = spyOn(
+         Package.prototype,
+         "getExtractPlan",
+      ).mockReturnValue(plan.filter(({ table }) => table === "stays_copy"));
+      try {
+         expect(await build(AWAY)).toEqual({ stays: "built", kept: "built" });
+      } finally {
+         planned.mockRestore();
+      }
+      expect(await entryOf("credible.away_copy", AWAY)).toBeUndefined();
+   }, 300_000);
 
    it("answers from no copy once its origin's connection leads elsewhere, until it is bound again", async () => {
       const SOLO = "solo";
@@ -773,11 +885,7 @@ source: reader is copied extend { measure: revenue is id.sum() }`,
 
          const folder = folderWith(refined, KEY[1]);
          told = { folderOf: async () => folder };
-         for (const each of fs.readdirSync(directory)) {
-            if (!each.startsWith("files-")) {
-               fs.rmSync(path.join(directory, each), { recursive: true });
-            }
-         }
+         dropSaves();
          held.release({
             environmentName: "e1",
             packageName: KEY[0],

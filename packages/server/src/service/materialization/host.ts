@@ -134,6 +134,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * a standalone run builds. Absent, or empty, it declares none.
     */
    getExtractPlan?(): readonly PlannedExtract[];
+   /** Plan the extracts again, where the plan left one undecided. It waits for a bounded time, and the plan stays in force until the next. */
+   planUndecidedExtracts?(): Promise<void>;
    /**
     * How an extract's origin describes its query now: a staged build's
     * column types (run/extract_staged_build.ts). Absent, no origin with no
@@ -169,6 +171,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * {@link buildRefusal}, of an extract's query: as `compiled` over stored
     * tables when it is built from them, else as its model compiled it. Its
     * author SQL is that of the model's own query in both (`readsOfBuild`).
+    * One that the plan leaves undecided is refused as that.
     */
    extractBuildRefusal?(
       planned: PlannedExtract,

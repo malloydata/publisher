@@ -38,6 +38,8 @@ export class ExtractPlanState {
    /** When {@link again} may next plan, and how long it then waits. */
    private againAt = 0;
    private againAfterMs = AGAIN_AFTER_MS;
+   /** The planning under way that leaves the plan in force until it lands. */
+   private underway: Promise<void> | undefined;
 
    constructor(
       private readonly packageName: () => string,
@@ -79,23 +81,46 @@ export class ExtractPlanState {
       plan: () => Promise<readonly PlannedExtract[]>,
       landed: () => Promise<void> = async () => {},
    ): void {
-      if (this.pending || Date.now() < this.againAt) return;
+      if (this.pending || this.underway || Date.now() < this.againAt) return;
       this.againAt = Infinity;
+      void this.start(plan, landed).finally(() => {
+         this.againAt = Date.now() + this.againAfterMs;
+         this.againAfterMs = Math.min(this.againAfterMs * 2, AGAIN_AT_MOST_MS);
+      });
+   }
+
+   /**
+    * What the plan leaves undecided, planned again before a run, which waits at
+    * most the bound. Past it the plan stays in force, so the run goes on without
+    * what is undecided. A planning that is under way is the one waited for.
+    */
+   async settle(
+      plan: () => Promise<readonly PlannedExtract[]>,
+      landed: () => Promise<void>,
+   ): Promise<void> {
+      if (this.pending) return;
+      if (this.landed && !this.plan.some((p) => p.refusal?.undecided)) return;
+      const planning = this.underway ?? this.start(plan, landed);
+      await within(planning, this.timeoutMs, () => undefined, { unref: true });
+   }
+
+   private start(
+      plan: () => Promise<readonly PlannedExtract[]>,
+      landed: () => Promise<void>,
+   ): Promise<void> {
       const seq = ++this.seq;
-      void outside(async () => {
+      const planning: Promise<void> = outside(async () => {
          const made = await plan();
          if (seq !== this.seq) return;
          this.land(made);
-         await landed();
+         void landed().catch(this.failed);
       })
          .catch(this.failed)
          .finally(() => {
-            this.againAt = Date.now() + this.againAfterMs;
-            this.againAfterMs = Math.min(
-               this.againAfterMs * 2,
-               AGAIN_AT_MOST_MS,
-            );
+            if (this.underway === planning) this.underway = undefined;
          });
+      this.underway = planning;
+      return planning;
    }
 
    private land(made: readonly PlannedExtract[]): void {
@@ -112,6 +137,8 @@ export class ExtractPlanState {
       plan: () => Promise<readonly PlannedExtract[]>,
    ): Promise<void> {
       const seq = ++this.seq;
+      // It is of the package as it was.
+      this.underway = undefined;
       const latest = () => seq === this.seq;
       let settled = false;
       const planned = Promise.resolve()
