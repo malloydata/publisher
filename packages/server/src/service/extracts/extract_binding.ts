@@ -3290,6 +3290,55 @@ const newSchemaWaits = () =>
          /\btimeout expired\b/.test(errMessage(error)),
    );
 
+/** An extract that a compile check could not check, since its database did not answer. */
+export interface UncheckedExtract {
+   modelPath: string;
+   message: string;
+}
+/** Those of one compile check, by file and extract. */
+const uncheckedExtracts = new AsyncLocalStorage<
+   Map<string, UncheckedExtract>
+>();
+/** `why`, a failure's text, is read for its limit alone: it can name a host. */
+function noteUnchecked(d: ExtractDeclaration, why: string): void {
+   const unchecked = uncheckedExtracts.getStore();
+   const key = `${d.modelPath}\0${d.queryName}`;
+   if (!unchecked || unchecked.has(key)) return;
+   const limit = Number(/ within the describe's (\d+) ms/.exec(why)?.[1] ?? 0);
+   // A read of a connection already waited for has less: no limit of the check's.
+   const within =
+      limit >= WHAT_IF_DESCRIBE_TIMEOUT_MS
+         ? ` within ${Math.round(limit / 1000)} s`
+         : "";
+   unchecked.set(key, {
+      modelPath: d.modelPath,
+      message: `The extract ${d.queryName} was not checked, because the database of ${d.readsConnections.join(", ")} did not answer${within}. Check again once it does`,
+   });
+}
+
+/**
+ * `config`'s connections for a compile check, each waited for no longer than a
+ * load waits: Malloy gives a schema read no limit, and a check may hold its
+ * package's lock.
+ */
+export function connectionsWaitedFor(
+   config: MalloyConfig,
+): LookupConnection<Connection> {
+   // The extracts of the same check may have waited for them already.
+   const waits = schemaWaits.getStore() ?? newSchemaWaits();
+   return {
+      lookupConnection: async (name) => {
+         const connection = await waits.ask(name ?? "duckdb", () =>
+            config.connections.lookupConnection(name),
+         );
+         // What it waits for, its binder's own compiles ask within their limit.
+         return connection instanceof ExtractBoundConnection
+            ? connection
+            : waits.reading(connection);
+      },
+   };
+}
+
 /** The translations one scan's compiles share ({@link translationScope}). */
 interface ScanTranslations {
    /** Each extract's own text, and the definitions extracts share, by text. */
@@ -5461,6 +5510,9 @@ export class ExtractBinder {
          const before = this.env.differed?.get(textKey(d));
          if (before) return before;
          if (building && again) this.meetsOutage = true;
+         if (notReached(error)) {
+            noteUnchecked(d, failureTextOf(error));
+         }
          return building
             ? {
                  code: notReached(error)
@@ -5809,16 +5861,20 @@ export class ExtractBinder {
       );
       const yielder = createEventLoopYielder();
       return runBounded(
-         declarations.map(
-            (declaration) => () =>
-               this.describeAtOrigin(
-                  declaration,
-                  scan,
-                  into,
-                  describes,
-                  yielder,
-               ),
-         ),
+         declarations.map((declaration) => async () => {
+            const described = await this.describeAtOrigin(
+               declaration,
+               scan,
+               into,
+               describes,
+               yielder,
+            );
+            const silent = described?.findings.find(
+               ({ code }) => code === "extract-origin-unreachable",
+            );
+            if (silent) noteUnchecked(declaration, silent.message);
+            return described;
+         }),
          LOAD_DESCRIBE_CONCURRENCY,
       );
    }
@@ -6473,15 +6529,20 @@ export class ExtractBinder {
     */
    async withWhatIf<T>(
       overlay: ReadonlyMap<string, string>,
-      fn: () => Promise<T>,
+      /** Told, once it is done, which extracts could not be checked. */
+      fn: (unchecked: () => UncheckedExtract[]) => Promise<T>,
    ): Promise<T> {
-      return checkOpens.run(new Map(), () =>
-         inOneOperation(() =>
-            schemaWaits.run(newSchemaWaits(), async () => {
-               const scan = await this.scan(overlay, true);
-               // A what-if's queries are checked against its own targets' copies.
-               await this.readShapes(scan);
-               return whatIf.run({ binder: this, scan }, fn);
+      const unchecked = new Map<string, UncheckedExtract>();
+      const check = () => fn(() => [...unchecked.values()]);
+      return uncheckedExtracts.run(unchecked, () =>
+         checkOpens.run(new Map(), () =>
+            inOneOperation(async () => {
+               return schemaWaits.run(newSchemaWaits(), async () => {
+                  const scan = await this.scan(overlay, true);
+                  // A what-if's queries are checked against its own targets' copies.
+                  await this.readShapes(scan);
+                  return whatIf.run({ binder: this, scan }, check);
+               });
             }),
          ),
       );

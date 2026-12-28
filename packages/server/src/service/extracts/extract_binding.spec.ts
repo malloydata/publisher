@@ -5365,6 +5365,39 @@ describe("what an extract keeps when compared with its live query", () => {
          }
       }
 
+      it("is told by a compile check as not checked, with its connection and the limit, beside one that is", async () => {
+         let isSilent = false;
+         const files = {
+            "a.malloy": over("s1", "pg2"),
+            "z.malloy": over("answers", "pg"),
+         };
+         const binder = await loaded(
+            files,
+            { pg: origin, pg2: stuckAt(second, () => isSilent) },
+            {
+               connections: () =>
+                  ["pg", "pg2", "credible"].map((name) => ({ name })),
+               describe: describeExtractColumns,
+            },
+         );
+         isSilent = true;
+         const edited = new Map(
+            Object.entries(files).map(([file, text]) => [
+               file,
+               text.replace("select: id", "select: again is id"),
+            ]),
+         );
+         expect(
+            await binder.withWhatIf(edited, async (unchecked) => unchecked()),
+         ).toEqual([
+            {
+               modelPath: "a.malloy",
+               message:
+                  "The extract s1 was not checked, because the database of pg2 did not answer within 30 s. Check again once it does",
+            },
+         ]);
+      }, 60_000);
+
       it("is waited for once by a check of its file, which reads a table there for the first time", async () => {
          const text = `source: d is pg.table('main.src_orders')\n#(extract) into="credible.s1"\nquery: s1 is d -> { select: id }\n`;
          const binder = await loaded(

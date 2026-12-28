@@ -126,8 +126,10 @@ import {
 } from "../reports/report";
 import { translatorMalloyError } from "../model/translator_error";
 import {
+   connectionsWaitedFor,
    ExtractRerootTextChangedError,
    extractBinderOf,
+   type UncheckedExtract,
 } from "../extracts/extract_binding";
 import { formatProblem, lastRunStatementText } from "../core/query_text";
 import { problemInText, problemsInText } from "../core/text_span";
@@ -386,9 +388,21 @@ async function compileSourceWork(
    // A refusal that lists the published sources lists only those the
    // caller's givens let discovery show, as on the query route.
    const compileIn = (versioned: Package | undefined) =>
-      withWhatIfExtracts(host, request, versioned, () =>
-         compileWith(versioned),
-      ).catch(async (error: unknown) => {
+      withWhatIfExtracts(host, request, versioned, async (unchecked) => {
+         const result = await compileWith(versioned);
+         // Text to append declares no extract, and is told of none.
+         if (scope === "append" || !unchecked) return result;
+         const warnings = unchecked().map(
+            ({ modelPath, message }) =>
+               ({
+                  severity: "warn",
+                  code: "extract-origin-unreachable",
+                  message,
+                  model: modelPath,
+               }) as TaggedLogMessage,
+         );
+         return { ...result, problems: [...result.problems, ...warnings] };
+      }).catch(async (error: unknown) => {
          throw await refusalForCaller(error, givens);
       });
    const compileWith = async (versioned: Package | undefined) => {
@@ -449,7 +463,7 @@ async function withWhatIfExtracts<T>(
    host: CompileSourceHost,
    request: CompileRequest,
    versioned: Package | undefined,
-   fn: () => Promise<T>,
+   fn: (unchecked?: () => UncheckedExtract[]) => Promise<T>,
 ): Promise<T> {
    const pkg = versioned ?? (await host.loadPackageLocked(request.packageName));
    const binder = extractBinderOf(pkg.getMalloyConfig());
@@ -762,7 +776,10 @@ async function openCompileContext(
       urlReader: interceptingReader,
       ...(versionModel
          ? { connections: schemasOfNoDatabase(pkg.getMalloyConfig()) }
-         : { config: pkg.getMalloyConfig() }),
+         : {
+              config: pkg.getMalloyConfig(),
+              connections: connectionsWaitedFor(pkg.getMalloyConfig()),
+           }),
       buildManifest: freshManifestEntries
          ? { entries: freshManifestEntries, strict: false }
          : undefined,
