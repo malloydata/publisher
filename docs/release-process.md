@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # The release process: plan, release branch, patch
 
 A minor release runs end to end from one reviewed plan. Agents build it on a release branch, test it
-in tiers, and roll it out. They ask people only in batched rounds. A serious problem found
+in tiers, and roll it out. They ask people when a question comes up. A serious problem found
 after a release ships as [a patch](#4-patch-releases), with the same pieces at a smaller scale.
 
 This page is the maintainers' process. [RELEASING.md](../RELEASING.md) covers the release machinery
@@ -26,7 +26,7 @@ At a glance:
 2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
    each after an independent agent review whose reviewer also ran the local checks clean, with no CI
    on the PR and no human approval, except for [what the maintainer is asked about](#what-the-agent-decides-and-what-it-asks). Branch CI is coalesced, so every merge is covered by a run, and
-   a watcher bisects, fixes or reverts whatever turns it red. `main` is synced into it after each patch.
+   a watcher bisects, fixes or reverts whatever turns it red. `main` is merged into it once, at the end.
 3. **Release.** One human review of the whole minor, from a generated surface report, the release
    notes and the upgrade guide, on a branch that is green at its tip, the release gates
    included. The release branch then lands on `main` as one merge commit under
@@ -141,8 +141,8 @@ required human action.
 
 ## 1. Plan the release
 
-The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
-minor completes with at most two rounds of questions.
+The plan decides how often the release stops to ask a person. The goal is a plan good enough that
+few questions are left.
 
 From 0.31.0 a plan is written only to an approved brief
 ([below](#the-brief-and-the-simplification-review)); 0.30.0 and earlier are grandfathered.
@@ -161,8 +161,13 @@ changes what the plan promises; an edit that only records does not
 directories it changes, its likely size, its real code dependencies, and the cells that say what it
 needs. A row is split when it crosses more than one domain directory of
 [design/server-structure.md](design/server-structure.md#2-target-tree), or is likely over 100
-files, CodeRabbit's limit. Each row becomes one ledger step, one tracking issue and one agent brief
+files, CodeRabbit's limit, or about 5,000 changed lines. Each row becomes one ledger step, one tracking issue and one agent brief
 when the plan merges.
+
+**A pull request changes at most about 5,000 lines**
+([decision of 2026-12-27](process-decisions/accepted/2026-12-27-smaller-steps-and-earlier-checks-in-a-minor.md)).
+A larger change is planned as several rows: the new code is built beside the old, a small row switches it on, and
+one or more rows delete the old code. The switch is temporary and never ships.
 
 **People do.** From 0.31.0 a plan starts with a "People do" table: every step only the maintainer
 can take, with when and what the agents wait on. Typical rows are the approval of annotation, API
@@ -174,8 +179,8 @@ the plan PR, or in a reviewed plan edit after kickoff.
 
 **A fixed date and a small scope** (from 0.31.0,
 [decision of 2026-12-25](process-decisions/accepted/2026-12-25-a-minor-keeps-its-date-and-closes-its-scope.md)).
-A minor holds its breaking changes, plus one big theme, and small API additions while its scope is open. An engine
-upgrade is a theme and gets its own release.
+A minor holds its breaking changes, plus one big theme, and small API additions while its scope is open. The theme is
+its only large change; a second one goes to the next minor. An engine upgrade is a theme and gets its own release.
 
 - **The plan sets a target date at the start.** A plan without one is not ready to start (`plan-check.mjs`
   only warns). When something is late, it moves to the next minor, not the date. Late means not landed when the scope
@@ -398,8 +403,9 @@ release (section 3).
 4. **Fix later problems the same way.** A fix to a merged PR is a new PR into the release branch,
    with its own review. A CI break the branch watcher reports is fixed forward, or its squash is
    reverted, the same way.
-5. **Stay in step with `main`.** After each patch release, or any merge to `main`, an agent syncs
-   `main` into every open release branch: a PR from a `sync/<minor>-<first 10 of main's sha>` branch
+5. **Merge `main` in once, at the end.** After the last large PR has merged and before the final test
+   runs, an agent syncs `main` into the release branch, not after each patch. If `main` moves again before the
+   landing, the sync is repeated, and so are the final test runs. It is a PR from a `sync/<minor>-<first 10 of main's sha>` branch
    (one per sync, so two never collide; `markers.mjs` defines the name) whose head merges that `main`
    commit into the release branch, resolving any conflicts, into `release/<minor>`, merged as a merge
    commit, never a squash, so `main`'s commits stay
@@ -415,7 +421,10 @@ release (section 3).
    `gh workflow run release-gates.yml --ref release/<minor>` and
    `gh workflow run hammer-nightly.yml --ref release/<minor>` (the hammer's scenario suite; the
    gates' upgrade check runs only its upgrade scenario).
-8. **Load test early, on what ships** (from 0.31.0). Publisher's own [load test](load-test.md) first
+8. **Load test early, on what ships** (from 0.31.0). The large change gets the main-thread check
+   (`main-thread-regression.yml`) and a short load test as soon as it works end to end, and at the latest
+   before the review of the pull request that switches it on.
+   This comes in addition to the full load test and the final runs. Publisher's own [load test](load-test.md) first
    runs in full when half of the plan's PR rows have merged, not at the end, so there is time to fix
    what it finds. The consumer's load test stays at the last heavy run.
    Every load test runs on the release image, or at least on that image's exact runtime version,
@@ -451,7 +460,7 @@ afterwards.
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
 rebase, if any. A patch-sized fix found while building a minor goes to `main` and arrives on the
-release branch by the next sync merge, never the other way round, except in the [days before the minor](#4-patch-releases), when it
+release branch by the sync merge at the end, never the other way round, except in the [days before the minor](#4-patch-releases), when it
 goes to the release branch. Once the scope is closed, any other change to shipped code merges to `main` after the
 minor lands: the last sync would carry it in.
 
@@ -898,7 +907,8 @@ Unchanged: independent review, changesets deciding the version, the release gate
 
 From 0.31.0, every heavy test job has an owner, a time limit and a priority, listed in part 8 of the
 plan (in the ledger, for a patch). A heavy job is a load test, an engine comparison, a run of the
-heavy tier, or a full suite run on a shared machine. The owner reads the result and stops the job
+heavy tier, or a full suite run on a shared machine. From a minor's first day, a full suite run is split over four
+runners; no script in this repository does the split yet. The owner reads the result and stops the job
 at its time limit. When two jobs want the same machine or runners, the higher priority goes first:
 
 1. the final checks of a release;
@@ -917,7 +927,7 @@ The script's header has the details.
 Every PR had its agent review, so a minor's second human review covers the release branch as a whole,
 once, as the review of the PR that lands it on `main`.
 
-1. **Open the landing PR**, `release/<minor>` into `main`, after a last sync merge of `main`, so
+1. **Open the landing PR**, `release/<minor>` into `main`, after [the sync merge of `main`](#2-build-the-release-branch), so
    it has no conflict. Its body links the three things the review reads. First, from 0.30.0, a PR
    into the release branch assembles the upgrade guide
    (`node scripts/release/upgrade-guide.mjs <minor> --write`). `merge-when-green.mjs` reads the guide
@@ -1085,8 +1095,7 @@ The rules that keep this safe:
 
 - `main` stays releasable as a patch until the minor ships.
 - Nothing reaches `main` from a release branch but the landing, after the release review.
-- Conflicts with `main` are resolved in sync merges, while the change is fresh, so the landing
-  itself has none.
+- Conflicts with `main` are resolved in the sync merge, so the landing itself has none.
 - No merges to `main` while a release runs: a merge during the run can abort it.
 - A release refuses a landing it cannot verify. The release readers (`scripts/release/git.mjs`)
   read a merge that names `release/<minor>` as the branch's PRs only when it comes from
@@ -1245,9 +1254,9 @@ the rules above allow one. Any other ships with the next release.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
-6. **Sync the release branch.** When a minor's release branch is open, the patch's last ledger
-   step, `sync-release-branch`, runs `node scripts/release/sync-release-branch.mjs <minor>` once the
-   patch is confirmed. It branches `sync/<minor>-<main's sha10>` from `release/<minor>`, merges
+6. **An open release branch gets the patch later,** with
+   [the sync merge at the end of the minor](#2-build-the-release-branch), a step of the minor's ledger.
+   That step, `sync-release-branch`, runs `node scripts/release/sync-release-branch.mjs <minor>`. It branches `sync/<minor>-<main's sha10>` from `release/<minor>`, merges
    `origin/main` into it with `git merge --no-ff` (never a rebase), runs
    `renumber-migrations.mjs` with that main commit as `--base`, `bun run test:drift` and `bun run typecheck`,
    pushes with an explicit refspec, and opens a PR into `release/<minor>` titled `chore(release):
@@ -1435,7 +1444,7 @@ that has not changed.
 few: the secondary rate limit stops every agent at once.
 
 **Report.** A coordinator's status names what blocks the critical path and what it started in
-parallel.
+parallel. When nothing has merged into the release branch for six hours, the coordinator tells the maintainer why.
 
 ### Decisions
 
@@ -1449,7 +1458,8 @@ stored state, secret or permission.
 **Everything in the asked list waits for an answer**
 ([What the agent decides, and what it asks](#what-the-agent-decides-and-what-it-asks)).
 
-**One daily digest.** Every pending decision goes into one digest a day, numbered, each with its
+**Ask when it comes up.** A question goes to the maintainer when it is found, not collected for the end
+of the release. What is still open goes into one digest a day, numbered, each with its
 options and a recommendation, answerable with "all recommended" or by number. The coordinator
 (`release-run`) posts it and applies the defaults. In the evening it also sends the maintainer every
 pending question as one list, so that a ready PR does not wait overnight. Before kickoff, planning decisions go into the
@@ -1533,7 +1543,7 @@ only in an unedited comment from the maintainer's account or the reviewer App.
 recommendation, and what was checked and what was not. It is never just a commit hash; the main session writes the approval comment, with the
 sha, after the yes. When the maintainer already agreed the behavior, as for an access or secrets change
 a plan covers, the PR's question is short: it says only what is new since then, or that nothing is. A
-question blocks only its own PR and goes into the daily digest
+question blocks only its own PR and is asked when it comes up
 ([Decisions](#decisions)). Answers are written back into the plan, so nothing is asked twice.
 
 **The status list.** Each status, and the request to publish each release, holds one line per PR merged
