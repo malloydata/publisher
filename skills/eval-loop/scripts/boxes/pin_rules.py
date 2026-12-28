@@ -14,6 +14,7 @@ instead of keeping a copy:
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -558,6 +559,22 @@ def served_pins(publisher: str | None, environment: str | None, package: str | N
     if model is not None:
         out["modelSha"] = hashlib.sha256(model).hexdigest()
     return out
+
+
+def release_said(before: str | None, after: str | None) -> str | None:
+    """A measurement's `serverRelease`: the release that answered, or both when the server changed release while
+    it ran ("0.30.1 then 0.31.0"), which matches neither. None when the server did not say."""
+    return f"{before} then {after}" if before and after and before != after else before or after
+
+
+def on_release(publisher: str | None, measure: Any) -> Any:
+    """`measure()`'s Measurement with the release of the server that answered it in its settings, as the server
+    itself says it (GET /api/v0/status) before and after. Left out when the server does not say."""
+    import publisher_rest  # noqa: E402
+    before = publisher_rest.server_version(publisher) if publisher else None
+    m = measure()
+    said = release_said(before, publisher_rest.server_version(publisher) if publisher else None)
+    return dataclasses.replace(m, settings={**m.settings, "serverRelease": said}) if said else m
 
 
 def write_pins(out: pathlib.Path, pins: dict[str, Any], indent: int = 1) -> dict[str, Any]:

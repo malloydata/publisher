@@ -5830,7 +5830,8 @@ class SearchFirstTest(SearchFirstBase):
         # 4 and 5: every working question right on every try, so the pull request, then R end.
         nxt = self.first_next()
         self.assertTrue(nxt.startswith("every working question is right on every try of check 2, the newest of the "
-                                       f"current model: a pull request of the kept edits ({wf}_c1, {wf}_c2, {wf}_c3)"),
+                                       "current model; the first search finds every working question that has a route: "
+                                       f"a pull request of the kept edits ({wf}_c1, {wf}_c2, {wf}_c3)"),
                         nxt)
         self.R("pr", "--url", "https://x/pull/9")
         self.assertTrue(self.first_next().endswith(": R end"))
@@ -6096,7 +6097,7 @@ class SearchFirstTest(SearchFirstBase):
                           self.err)
             # Every question was right on every try of the base check: nothing is left to fix.
             self.assertIn("Next: undo the edit, then every working question is right on every try of check 1, the "
-                          "newest of the current model: R end", self.err)
+                          "newest of the current model; the first search still does not find: q0 (no_trace, owner model)", self.err)
             # Questions are still not found, but the phase is stalled: an edit search cannot test opens with no reason.
             self.served = "base"
             self.R("candidate", "--targets", "q0", "--title", "t", "--skip-search", "built wrong")
@@ -6132,6 +6133,69 @@ class SearchFirstTest(SearchFirstBase):
         self.R("candidate", "--targets", "q0", "--title", "a definition")
         self.served = "good"
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_wrong_answer_s_missing_field_is_aimed_at_first_and_no_stall_or_reason_leaves_it_unsaid(self):
+        """A paid run spent its two search edits on fields of questions answered right, then ended the phase with a
+        reason that was not true of a wrong answer whose missing field nobody had aimed at."""
+        self.fake.default = {**self.fake.default, "q3": "no_match"}
+        self.baseline()
+        self.R("measure", "--search")
+        self.assertIn("R candidate --targets q3,q0,q1,q2 ", self.R("show")[1])
+        for n in (1, 2):
+            self.served = "base"
+            self.R("candidate", "--targets", "q0", "--title", f"bad {n}")
+            self.served = "bad"
+            self.R("measure", "--search")
+        # Two in a row gave no gain, and the phase goes on for q3 alone: R show says so, and so does a resume.
+        self.served = "base"
+        before = self.phase()
+        self.assertEqual((before["phase"], self.waits()[0].count("R candidate --targets q3,q1,q2,q0 ")), ("search", 1))
+        self.resume()
+        self.assertEqual((self.phase(), self.waits()[0].count("R candidate --targets q3,q1,q2,q0 ")), (before, 1))
+        end = ("candidate", "--targets", "q3", "--title", "x", "--skip-search", "answers decide", "--why")
+        said = self.refused(*end, "the misses left are not the model's to fix")
+        self.assertIn("Your reason does not name q3: answered wrongly, and no search change has aimed at", said)
+        self.assertEqual(len(self.rows("opt_candidate__")), 2)
+        # The change that aims at q3 is checked by search, and once it was tried the stall ends the phase.
+        self.R("candidate", "--targets", "q3", "--title", "the city")
+        self.served = "bad"
+        self.R("measure", "--search")
+        self.assertIn("phase: answer (stalled: 3 changes in a row gave no question a better search outcome", self.err)
+
+    def test_a_server_that_changed_release_since_the_run_began_is_measured_no_more_and_never_compared(self):
+        release = mock.patch.object(record.publisher_rest, "server_version", lambda base: self.release)
+        release.start(), self.addCleanup(release.stop)
+        self.release = "0.30.0"
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.fake.run_meta = {f"q-{self.state()['workflow']}-1{x}": {"serverRelease": "0.30.0"} for x in "ab"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("measure", "--search")
+        # On the row of each answer run and of the search check, as the server said it.
+        self.assertEqual([r["server_release"] for r in self.rows("opt_measurement__")], ["0.30.0"] * 3)
+        a, st = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None), \
+            record.State.load(self.out)
+        for self.release in ("0.30.0", None):  # the same one, and a server that does not say
+            record.release_guard(a, st, "http://p")
+        self.release = "0.31.0"
+        with self.assertRaisesRegex(record.Refused, "now runs release 0.31.0, and this run's measurements were made on 0.30.0"):
+            record.release_guard(a, st, "http://p")
+        # With that check passed by (it is stubbed here), the edit is still neither kept nor dropped.
+        self.R("candidate", "--targets", "q0", "--title", "region")
+        self.served = "good"
+        self.assertIn("not the model's alone", self.refused("measure", "--search"))
+        self.assertNotIn(self.state()["candidates"]["1"].get("last"), ("kept", "dropped"))
+
+    def test_a_reason_that_names_the_untried_wrong_answer_ends_the_phase(self):
+        self.fake.default = {**self.fake.default, "q3": "no_match"}
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "x", "--skip-search", "answers decide", "--why",
+               "q3 needs a field whose meaning a person must give")
+        self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "search_first")
+        self.assertEqual(self.phase()["phase"], "answer")
+
+    def waits(self):
+        return json.loads(self.R("show", "--json")[1])["waiting_for"]
 
     def test_r_show_lists_each_question_the_first_search_did_not_find_with_its_outcome_cause_and_state(self):
         self.baseline()

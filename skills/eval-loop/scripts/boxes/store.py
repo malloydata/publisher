@@ -456,7 +456,7 @@ class Store:
                "package": s.package, "environment": s.environment, "host": record_io.host_of(s.publisher),
                "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
-               "finishes": m.finishes,
+               "finishes": m.finishes, "server_release": m.settings.get("serverRelease") or "",
                # Who made the row, said when it is written (measure_rules.MADE_BY): the workflow that named
                # the run, or a box alone. A row a script stores later under a run's name says `run` too, and
                # is told apart by its start time (measure_rules.made_by, `after_run`).

@@ -214,6 +214,30 @@ class Boundaries(unittest.TestCase):
     def cause(self, need, targets, rows, **kw):
         return d.search_cause(need, targets=targets, candidates=rows, **{"picking": "judged", **kw})
 
+    def test_a_key_nobody_asked_for_goes_with_the_figure_grouped_by_it(self):
+        """"Average items per order": the search asks for the measure and gets it, and no search asks for the order's
+        id the answer groups by. A dimension is never a candidate of a measure target, so the trace holds no row of
+        the key; the shared word and the route tie the two. It is the model's to fix: a figure that already groups
+        by the order. Read as nobody's before, it was never offered to a search change."""
+        key, items = "dimension:orders:order_id", "measure:orders:item_count"
+        t = [target(0, "measure", "items per order"), target(1, "dimension", "order status")]
+        rows = [row(0, 1, items), row(1, 1, "dimension:orders:status")]
+        got = self.cause(key, t, rows, route={"needs": [items, key], "state": "reproduces"})
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", items))
+        self.assertIn('measure "items per order" returned measure:orders:item_count, which the route reads beside '
+                      "this field", got["said"])
+        owner = d.search_owner("never_asked", "run", got["with"])
+        self.assertEqual((owner, d.search_fixable("never_asked", owner)), ("model", ""))
+        # Not when the words share only "id", when the target returned nothing the route reads, or when what it
+        # returned is on another source.
+        got = self.cause(key, [target(0, "measure", "number of ids")], rows[:1], route={"needs": [items, key]})
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
+        got = self.cause(key, t, rows, route={"needs": [key]})
+        self.assertEqual(got["cause"], "asked_other_kind")
+        other = "measure:shipments:item_count"
+        got = self.cause(key, t, [row(0, 1, other)], route={"needs": [other, key]})
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
+
     def test_server_cut_is_a_pick_the_response_dropped_whatever_another_target_says(self):
         """Wrong rule: read the field's best row. Here its best row says "not picked" for one target, and
         another target picked it and the response left it out."""

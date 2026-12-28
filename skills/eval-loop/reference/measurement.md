@@ -212,7 +212,7 @@ python3 scripts/flip_table.py --a runs/aa-1 --b runs/aa-2 --calibration   >> <se
 Each block names the flip count and the pins it belongs to: `datasetVersion`,
 `datasetSha`, `judgeVersion`, `rubricSha`, `answererModel`, `judgeModel`,
 `answererManifest`, `retrievalMode`, `retrievalModel`, `retrievalJudgeModel`,
-`target`. A band is quotable only for a run whose pins all match a block. A
+`serverRelease`, `target`. A band is quotable only for a run whose pins all match a block. A
 set with no `CALIBRATION.md` has no band: say "unresolved" and measure one.
 
 ## Which retriever answered
@@ -235,6 +235,15 @@ targets, a run that does not report its mode or its retriever's models is
 refused: the difference could be the engine's. The record's Compare refuses the
 same pair of search Scorecards across two servers
 (`compare_rules.provenance_refusal`).
+
+Every run and search check also records `serverRelease`, the release the
+server says it runs (`version` in its status), read before and after. Search
+and ranking change between releases, so two results made on different
+releases are refused as a pair and nothing is kept or dropped on them. `R
+measure` refuses before it spends when the server's release is no longer the
+one the run began on. A server that does not say is recorded as unknown and
+refuses nothing. A server built from source says one constant version, so a
+change to its code does not show here.
 
 ## Timings
 

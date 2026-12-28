@@ -194,9 +194,9 @@ COMPARABLE = ("datasetVersion", "datasetSha", "judgeVersion", "rubricSha",
 
 # The retriever's own pins, besides `retrievalMode`: the embedding model and
 # width, the retrieval judge's model, and the target (which retrieval engine
-# answered: this repo's Publisher, or the hosted one). A pair that differs in
+# answered: this repo's Publisher, or the hosted one), and the server's release. A pair that differs in
 # any of them searched differently, so `retrieval_pins_gate` refuses it.
-RETRIEVAL_PINS = ("retrievalModel", "retrievalJudgeModel", "target")
+RETRIEVAL_PINS = ("retrievalModel", "retrievalJudgeModel", "target", "serverRelease")
 
 
 # The pins that say WHICH MODEL answered. An edit moves the git sha, and a

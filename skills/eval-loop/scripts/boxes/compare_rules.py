@@ -209,9 +209,13 @@ SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
     "answer": {
         "tally": ("refuse", "a verdict read off the first judge reply and one read off the majority are two "
                             "ways of scoring the same replies"),
+        "serverRelease": ("refuse", "another release of the server may search and rank differently, so the difference "
+                                    "is not the model's alone"),
         "veto": ("refuse", "with the `mustNotUse` veto off, an answer the veto fails on the other side passes"),
     },
     "search": {
+        "serverRelease": ("refuse", "another release of the server may search and rank differently, so the difference "
+                                    "is not the model's alone"),
         "joins": ("refuse", "Score counts a field on a joined source's own card only when it has the model's "
                             "joins, so the side read without them would show a gain or a loss no edit made"),
     },

@@ -2097,14 +2097,14 @@ def cmd_begin(a) -> int:
 
 
 def objective_of(st: State) -> str:
-    """What the run works for (loop_rules.RUN_OBJECTIVES); a run that stored none has the default."""
-    return st.get("objective") or loop_rules.DEFAULT_OBJECTIVE
+    """What the run works for (loop_rules.RUN_OBJECTIVES); a run that stored none reads UNSTORED_OBJECTIVE."""
+    return st.get("objective") or loop_rules.UNSTORED_OBJECTIVE
 
 
 def objective_guard(a, wf: str, stored: str) -> None:
     """A run keeps the objective it began with: going on with it under another name is refused."""
     asked = getattr(a, "objective", None)
-    stored = stored or loop_rules.DEFAULT_OBJECTIVE
+    stored = stored or loop_rules.UNSTORED_OBJECTIVE
     if asked and asked != stored:
         raise Refused(f"workflow run {wf} began with the objective {stored}, not {asked}, and a run's objective "
                       f"never changes.", f"leave --objective out, or begin another run: R begin --task <task> "
@@ -4785,6 +4785,21 @@ def refuse_draft(a, st: State, target: str, differ: list[str], published: tuple[
                    "for it (R candidate) and measure it as one"))
 
 
+def release_guard(a, st: State, base: str) -> None:
+    """One quality run is measured on one release of the server: on another, no difference is the model's
+    alone, and Compare refuses the pair (compare_rules.SETTING_RULES). Said before anything is paid for. A
+    release neither side says refuses nothing."""
+    if "quality" not in TASK_KIND.get(st.task(), ""):
+        return
+    began = next((r["server_release"] for r in stored_rows(a, "measurement")
+                  if r.get("workflow_run_id") == st.wf and r.get("server_release")), "")
+    now_ = publisher_rest.server_version(base) if began else ""
+    if now_ and now_ != began:
+        raise Refused(f"the model server now runs release {now_}, and this run's measurements were made on {began}: "
+                      f"a difference would not be the model's alone.",
+                      f"serve release {began} again; or end this run and begin another, whose baseline is measured on {now_}")
+
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -4829,6 +4844,7 @@ def served_guards(a, st: State, role: str) -> None:
     except (OSError, ValueError) as exc:
         raise Refused(f"cannot read what {base} serves in {env} ({exc}).",
                       "start or reload the model server, then measure")
+    release_guard(a, st, base)
     if others:
         raise Refused(f"the model server also serves {', '.join(sorted(others))}, with models: an answerer "
                       f"could reach them.", f"serve only {target} on the model server ({HISTORY_PACKAGE} belongs on the truth "
@@ -5420,7 +5436,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "set_sha": meta.get("datasetSha") if kind == "quality" else None,
         "workload_sha": meta.get("workloadSha") if kind == "latency" else None,
         "workload_path": workload if kind == "latency" else None,
-        "retrieval_mode": meta.get("retrievalMode"),
+        "retrieval_mode": meta.get("retrievalMode"), "server_release": meta.get("serverRelease") or "",
         "started_at": meta.get("started"), "status": meta.get("status"), "rerun": rerun,
         "selection": selection if kind == "quality" else "",
         "selection_params": json.dumps(params, sort_keys=True) if kind == "quality" and params else None,
@@ -6936,7 +6952,24 @@ def search_account(a, st: State, new: tuple | None = None, closed: bool = False)
     cards = {c.candidate_scorecard_id: made.get(c.candidate_scorecard_id) or store.scorecard(c.candidate_scorecard_id)
              for d, c in steps if d.result == "kept"}
     base = store.scorecard(sr["base"])
-    return search_loop.account(base, steps, cards, search_loop.working(store.workload(base.workload_id)))
+    acc = search_loop.account(base, steps, cards, search_loop.working(store.workload(base.workload_id)))
+    if new or not st.get("search") or acc["stops"] != ["no_gain"]:
+        return acc
+    return search_loop.go_past_stall(acc, untried_wrong(a, st, acc, questions_not_found_first(a, st, acc)))
+
+
+def wrong_now(a, st: State) -> set[str]:
+    """The working questions the newest answer check did not have right on every try; none before one."""
+    if not st.get("baseline_check"):
+        return set()
+    n, labels = current_check(st)
+    return {q for q, x in standing_report(a, st, labels, n)["questions"].items() if x["right"] < x["tries"]}
+
+
+def untried_wrong(a, st: State, acc: dict, listed: list[dict]) -> list[str]:
+    """The wrongly answered questions no search change has aimed at yet (loop_rules.untried_wrong)."""
+    from boxes import search_loop
+    return loop_rules.untried_wrong(listed, wrong_now(a, st), search_loop.aims_tried(acc))
 
 
 def actionable_search_findings(a, st: State, acc: dict) -> list:
@@ -7287,7 +7320,8 @@ def loop_phase(a, st: State) -> dict:
     sr = st.get("search") or {}
     # No search check yet, or one to be measured again (a run taken over: take_over).
     if not sr.get("base") and (not st.get("search_closed") or st.get("search_again")):
-        return {"phase": "", "why": "", "open": [], "not_found": [], "waiting": [], "reconfirm": [], "account": None}
+        return {"phase": "", "why": "", "open": [], "not_found": [], "untried_wrong": [], "waiting": [],
+                "reconfirm": [], "account": None}
     acc = search_account(a, st) if sr.get("base") else None
     due = set(confirm_due(st))
     waiting = [c["id"] for _, c in kept_quality(st) if c["id"] in due and c.get("selection") == "search"]
@@ -7303,6 +7337,7 @@ def loop_phase(a, st: State) -> dict:
     # The answer phase diagnoses the base's newest valid check once, until an edit is kept.
     undiagnosed = undiagnosed_check(a, st) if phase == "answer" else None
     return {"phase": phase, "why": why, "open": [x for x in listed if x["state"] == "open"], "not_found": listed,
+            "untried_wrong": untried_wrong(a, st, acc, listed) if phase == "search" else [],
             "waiting": waiting, "reconfirm": reconfirm, "account": acc,
             "diagnose": undiagnosed, "diagnose_words": diagnose_words(a, st, undiagnosed) if undiagnosed else ""}
 
@@ -7849,14 +7884,15 @@ END_SEARCH = ('--skip-search "<why an answer run decides it, not search>" --why 
 KIND_WORDS = "<" + "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values()) + ">"
 
 
-def tried_words(tried: list[dict]) -> str:
+def tried_words(tried: list[dict], untried: list[str]) -> str:
     """'. Already tried and dropped at the search check: c2 (a describe edit) ...': what the next search
     step adds when a change aimed at the same questions was dropped, so the step does not read as new."""
     if not tried:
         return ""
     named = ", ".join(f"{t['candidate']}" + (f" (a {t['kind']} edit)" if t["kind"] else "") for t in tried)
     return (f". Already tried for {'it' if len(tried) == 1 else 'them'} and dropped at the search check: {named}. "
-            f"Its notes say what it changed: try another way, or end the search phase (R candidate {END_SEARCH}) when none is left")
+            f"Its notes say what it changed: try another way"
+            + ("" if untried else f", or end the search phase (R candidate {END_SEARCH}) when none is left"))
 
 
 def phase_steps(a, st: State, ph: dict) -> list[str]:
@@ -7876,7 +7912,10 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
                        f"{nxt['cause']} ({nxt['words']}), {len(nxt['qids'])} question(s)"
                        f": R candidate --targets {','.join(nxt['qids'])} --title \"<what the edit does>\" "
                          f"--edit-kind {nxt['kinds']} (what moves it: {nxt['moves']}), edit, R measure --search"
-                       + tried_words(nxt.get("tried") or []))
+                       + tried_words(nxt.get("tried") or [], ph["untried_wrong"]))
+            if ph["untried_wrong"]:
+                out[-1] += (f". Answered wrongly, with a missing field no search change has aimed at: "
+                            f"{', '.join(ph['untried_wrong'])}")
         ended = ' --why "<why the search phase ends with questions the first search did not find>"' \
             if ph["open"] else ""
     lead = "or, to end the search phase now, " if out else ""
@@ -7968,10 +8007,11 @@ def cut_list(items: list[str], shown: int = LIST_SHOWN) -> str:
 
 
 def next_search_aim(a, st: State, ph: dict) -> dict | None:
-    """The next search change to try, by cause: of the open questions the first search did not find,
-    the cause a search change can act on that stands first in the order to aim at
-    (diagnose_rules.search_edit_order), with every open question that shares the cause and the kinds of
-    edit that move it. {"cause", "words", "qids", "kinds", "moves"}, or None when no open question has
+    """The next search change to try, by cause: of the open questions the first search did not find, the
+    question to aim at first (loop_rules.aim_order: never aimed at, then answered wrongly), and its cause that
+    stands first among those a search change can act on (diagnose_rules.search_edit_order), with every open
+    question that shares the cause and the kinds of edit that move it. {"cause", "words", "qids", "kinds",
+    "moves"}, or None when no open question has
     such a cause (each is aimed at by the change not decided yet, or none is left to aim at)."""
     pool = [x for x in ph.get("not_found") or [] if x["state"] == "open"]
     if not pool or not ph.get("account"):
@@ -7979,12 +8019,16 @@ def next_search_aim(a, st: State, ph: dict) -> dict | None:
     facts = need_facts(a, record_store(a, st, quiet=True),
                        ph["account"]["current_scorecard_id"])
     key = lambda c: (c["cause"], diagnose_rules.search_edit_kinds(c["cause"], *facts(c["need"])))  # noqa: E731
-    able = [(diagnose_rules.search_edit_order(c["cause"], *facts(c["need"])), c) for x in pool for c in x["causes"]
-            if not c["cannot"]]
+    from boxes import search_loop
+    wrong, times = wrong_now(a, st), search_loop.aims_tried(ph["account"])
+    place = {x["qid"]: loop_rules.aim_order(wrong=x["qid"] in wrong, tried=times.get(x["qid"], 0)) for x in pool}
+    able = [((place[x["qid"]], diagnose_rules.search_edit_order(c["cause"], *facts(c["need"]))), c) for x in pool
+            for c in x["causes"] if not c["cannot"]]
     if not able:
         return None
     first = min(able, key=lambda oc: oc[0])[1]
-    qids = [x["qid"] for x in pool if any(key(c) == key(first) and not c["cannot"] for c in x["causes"])]
+    qids = sorted((x["qid"] for x in pool if any(key(c) == key(first) and not c["cannot"] for c in x["causes"])),
+                  key=place.get)
     # The changes already aimed at these questions and dropped at the search check, oldest first, each with
     # its kind of edit: the same line must not read as a way nobody tried.
     kinds = {c["id"]: c.get("edit_kind") or "" for c in st.cands().values()}
@@ -8008,7 +8052,13 @@ def leave_search_phase(a, gate: str, ph: dict, said: str, fix: str) -> None:
     """Leaving the search phase while it is open: refused while a question the first search did not find
     is open, unless `--why`, which is stored on the row (past_gate). The phase is open only while such a
     question is open or aimed at by a change not decided yet, and nothing leaves it while a change is
-    open, so a question is open whenever this is asked."""
+    open, so a question is open whenever this is asked. A reason must name each wrongly answered question
+    no search change has aimed at: one reason for all of them hid a field nobody had tried to fix."""
+    unsaid = [q for q in ph["untried_wrong"] if not re.search(rf"(?<![\w-]){re.escape(q)}(?![\w-])", why_given(a))]
+    if why_given(a) and unsaid:
+        raise Refused(f"{said} Your reason does not name {', '.join(unsaid)}: answered wrongly, and no search change has "
+                      f"aimed at the field its first search misses. Nothing is recorded.",
+                      f"{fix}; or say in --why, by id, why no search change is worth trying for each")
     past_gate(a, gate, f"{said} {open_words(ph)}.", fix)
 
 
@@ -8277,7 +8327,10 @@ def measure_search(a, st: State) -> int:
         return 0
     acc0 = search_account(a, st)
     current = store.scorecard(acc0["current_scorecard_id"])
-    c = compare_box.compare(current, sc)
+    try:
+        c = compare_box.compare(current, sc)
+    except compare_box.CompareRefused as exc:
+        raise Refused(f"{str(exc).removeprefix('Refused: ')} Nothing is decided.", "R measure --search again") from None
     store.write_comparison(c)
     cand = oc[1]
     # A held-out question that moved is counted in the decision's reason and never named in it: R prints the

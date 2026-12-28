@@ -350,7 +350,9 @@ def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozen
         return {f"{prefix}tries": t[2], f"{prefix}passes": t[0], f"{prefix}fails": t[1],
                 f"{prefix}unsure": compare_rules.neither(t), f"{prefix}pass_rate": compare_rules.share(t)}
     sets = [s.totals.get("settings") for s in scs]
-    differ = sorted({k for x in sets for k in (x or {}) if any((y or {}).get(k) != x.get(k) for y in sets)})
+    # A release the server did not say is unknown, not another one: it moves nothing.
+    differ = sorted({k for x in sets for k in (x or {}) if any((y or {}).get(k) != x.get(k) for y in sets)
+                     and not (k == "serverRelease" and len({(y or {}).get(k) for y in sets} - {None}) < 2)})
     return {"measurements": len(scs), "scorecards": [s.id for s in scs], **rate(every, ""),
             **rate([v for v in every if (v.get("split") or "dev") == "dev"], "working_"),
             **rate([v for v in every if v.get("split") == "holdout"], "held_out_"),

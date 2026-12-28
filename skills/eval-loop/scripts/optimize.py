@@ -2,7 +2,7 @@
 """One command for a whole improve-quality run. Stdlib only.
 
   python3 eval.py optimize --set <set> --budget-usd 80 [--out <dir>] [--target <package>]
-                           [--max-candidates 3] [--objective answer_quality|first_search]
+                           [--max-candidates 3] [--objective first_search|answer_quality]
                            [--package <history copy>] [--recording]
 
 It runs, in order, every step of workflows/improve-quality.md that a script
@@ -22,7 +22,9 @@ can run:
    answer run. The
    phase ends when the first search finds every question that has a route,
    when it is stalled (two changes in a row gave no question a better search
-   outcome, or every question left has a cause no search change can act on),
+   outcome, or every question left has a cause no search change can act on;
+   two such changes do not end it while a wrongly answered question has a
+   missing field no change aimed at),
    or at the budget. Only then diagnose, and the edits that need an answer
    run, stacked on the ones kept at search, which R measures and `R decide`
    decides, running the reruns it needs and repairing doubted goldens
@@ -46,8 +48,8 @@ decision voids the run.
 
 It stops trying candidates when the first of these holds (the loop's stop
 rules, boxes/loop_rules.py): `--max-candidates` were tried; every working
-question passes (with `--objective first_search`, only once the search phase
-has ended too); no open failure cluster is owned by the model or a package
+question passes (with `--objective first_search`, the default, only once the
+search phase has ended too); no open failure cluster is owned by the model or a package
 skill; or the conductor says nothing is worth trying. It stops the whole run
 early for two reasons: the budget (`--budget-usd`, checked before every
 step that spends), or a safety stop: a refusal of R's whose reason code is
@@ -428,6 +430,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
     held: list[dict] = []
     pressed = False  # the conductor was asked once more about held edits no answer run measured
     ended = ""  # the conductor's reason to end the search phase with questions the first search did not find
+    asked_wrong = False  # the conductor was asked once more about wrong answers no search change aimed at
     searching = False  # the last pass was in the search phase: said once when it ends
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
         st = run.st()
@@ -478,7 +481,8 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             # In the search phase the conductor is handed its work by cause: the questions the first search
             # did not find that share the next cause to aim at, the kinds of edit that act on it and what
             # moves it (record.next_search_aim), and every such question with its cause and state.
-            work = {"aim": record.next_search_aim(run.ns, st, ph), "not_found_first": rep.get("not_found_first") or []} \
+            work = {"aim": record.next_search_aim(run.ns, st, ph), "not_found_first": rep.get("not_found_first") or [],
+                    "untried_wrong": ph["untried_wrong"]} \
                 if phase == "search" else {"untried": [h["id"] for h in due]} if pressed else {}
             got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
                                               "phase": phase or "answer", "held": [] if phase == "search" else held + [
@@ -487,7 +491,15 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
                                               "procedure": "workflows/improve-quality.md, step 2"}, f"c{calls}")
             if got.get("action") != "edit" or not got.get("targets"):
                 if phase == "search":
-                    ended = str(got.get("why") or "the conductor judged the search findings left not worth trying")
+                    said = str(got.get("why") or "the conductor judged the search findings left not worth trying")
+                    tries = [q for q in ph["untried_wrong"] if not any(q in (h.get("targets") or []) for h in held)]
+                    if tries and not asked_wrong:
+                        asked_wrong = True
+                        run.say(f"asked once more: {', '.join(tries)} answered wrongly, and no search change has aimed "
+                                f"at the field the first search misses (it said: {said})")
+                        continue
+                    ended = said + (f". Answered wrongly and left with no search change tried: {', '.join(ph['untried_wrong'])}"
+                                    if ph["untried_wrong"] else "")
                     run.say(f"the conductor ends the search phase: {ended}")
                     continue
                 run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
@@ -955,7 +967,8 @@ PROMPTS = {
         'In the search phase the goal is that the first search finds every working question. The request\'s '
         '`aim` names the questions to aim at now: they share one cause, and it names that cause, the kinds of '
         'edit that act on it and what moves it; `not_found_first` lists every question the first search did not '
-        'find, with its cause, the row of the server\'s trace that shows it, and its state. Make the generic '
+        'find, with its cause, the row of the server\'s trace that shows it, and its state; `untried_wrong` names those '
+        'answered wrongly that no search change has aimed at: try each, or say in "why" for each, by id, why not. Make the generic '
         'fix for that cause ({skill}/../eval-improve/SKILL.md, "The fix for each cause of a search miss"), with '
         'those questions as targets. The loop does not invent a business meaning: a fix that needs one nobody '
         'wrote down is a define edit, which needs a convention of the set; with none, leave the question and say why. A '

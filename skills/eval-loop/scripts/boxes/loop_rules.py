@@ -152,6 +152,34 @@ def no_gain_in_a_row(gains: Iterable[int | None]) -> int:
     return n
 
 
+# ---- Which question the search phase aims at next, and what keeps it going past a stall ----
+# An answer needs its fields first, so a question answered wrongly comes before one answered right. A
+# question already aimed at waits behind those nobody tried: two dropped edits on one question must not use up
+# the phase while a wrong answer's missing field was never aimed at.
+def aim_order(*, wrong: bool, tried: int) -> tuple[bool, bool, int]:
+    """Where a question the first search did not find stands in the order to aim at, smallest first: never
+    aimed at, then answered wrongly, then aimed at the fewest times. `wrong` says the newest answer check
+    did not have it right on every try; `tried` how many decided search changes aimed at it."""
+    return tried > 0, not wrong, tried
+
+
+def untried_wrong(questions: Iterable[dict[str, Any]], wrong: Iterable[str], tried: dict[str, int]) -> list[str]:
+    """The questions the search phase must still try, in order: not left (not_found_first_state), answered wrongly,
+    with a cause a search change can act on, and aimed at by no decided search change. One an open change aims
+    at is still listed until that change is decided, so opening it does not end the phase. `questions` are
+    {"qid", "state", "causes": [{"cannot"}]}; `tried` is qid -> decided search changes that aimed at it."""
+    bad = set(wrong)
+    return [x["qid"] for x in questions if x["state"] != "left" and x["qid"] in bad and not tried.get(x["qid"])
+            and any(not c["cannot"] for c in x["causes"])]
+
+
+def past_stall(codes: Iterable[str], untried: Iterable[str]) -> bool:
+    """Whether the search phase goes on though too many changes in a row gave no gain: that is the only stop
+    that holds, and a wrong answer has a cause nobody tried (untried_wrong). The phase still ends: each change
+    takes the questions it aims at off that list, and `max_candidates` and the budget hold whatever is on it."""
+    return list(codes) == ["no_gain"] and bool(list(untried))
+
+
 # The version of the rule below (which phase a quality run is in, and why the search phase ended), to be
 # stored beside each fact it makes.
 SEARCH_PHASE_VERSION = 1
@@ -254,13 +282,15 @@ def too_easy_words(right: int, of: int) -> str:
 
 # ---- What an improve-quality run works for ----
 # Set once, when the run begins, by a person or by the workflow's inputs (R begin --objective, eval.py
-# optimize --objective), and kept on the run's row. A run that stored none reads as the default.
+# optimize --objective), and kept on the run's row. A new run that names none works for DEFAULT_OBJECTIVE; a run
+# whose row holds none reads as UNSTORED_OBJECTIVE, what every run worked for before the default changed.
 RUN_OBJECTIVES = {
     "answer_quality": "right answers: the run may stop once every working question is right on every try",
     "first_search": "right answers, and the first search: once every answer is right, the run still goes on while "
                     "the search phase is open",
 }
-DEFAULT_OBJECTIVE = "answer_quality"
+DEFAULT_OBJECTIVE = "first_search"
+UNSTORED_OBJECTIVE = "answer_quality"
 RIGHT_ANSWERS_NEXT = ("go_on", "answer_check", "end")
 
 

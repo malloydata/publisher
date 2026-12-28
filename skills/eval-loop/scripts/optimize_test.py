@@ -455,7 +455,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
 
     def test_right_answers_do_not_end_a_first_search_run_and_both_paths_propose_the_same_edit(self):
         self.two_listed()
-        show, resumed, calls = self.both_paths("--objective", "first_search")
+        show, resumed, calls = self.both_paths()  # first_search is the default: search is fixed before answers
         (call,) = calls
         self.assertTrue(call["show"]["standing"]["all_right"])
         self.assertEqual([(x["qid"], x["outcome"]) for x in call["not_found_first"]],
@@ -475,7 +475,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
 
     def test_right_answers_end_an_answer_quality_run_as_before(self):
         self.two_listed()
-        show, resumed, calls = self.both_paths()
+        show, resumed, calls = self.both_paths("--objective", "answer_quality")
         self.assertEqual((calls, self.state()["candidates"]), ([], {}))
         self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}\n", self.err)
         # R show names the search edit first, then the way to end, as it did.
@@ -675,7 +675,9 @@ class SearchClimbOptimizeTest(SearchRetryBase):
                          [("q1", "never", "open"), ("q2", "never", "open"), ("q3", "never", "open")])
         self.assertEqual(first["not_found_first"][0]["causes"][0]["cause"], "no_trace")
         # After the region's edit was kept, only the city's question is left to aim at.
-        self.assertEqual([r["aim"]["qids"] for r in calls[:4]], [["q1", "q2", "q3"]] * 2 + [["q3"]] * 2)
+        # The second call puts q1, which the dropped edit aimed at, behind the two nobody tried.
+        self.assertEqual([r["aim"]["qids"] for r in calls[:4]],
+                         [["q1", "q2", "q3"], ["q2", "q3", "q1"], ["q3"], ["q3"]])
         # The answer phase's call names no search aim.
         self.assertIsNone(calls[4].get("aim"))
         # The run's summary holds both headline numbers, at the start and at the end.
@@ -684,8 +686,28 @@ class SearchClimbOptimizeTest(SearchRetryBase):
                           got["headline"]["search"]["now"]["of"]), (7, 10, 10))
         self.assertEqual(got["headline"]["answers"]["start"]["of"], 10)
 
+    def test_a_wrong_answer_no_change_aimed_at_goes_past_the_stall_and_is_aimed_at_first(self):
+        # Two edits at q3 (right on every try), dropped: q1 and q2 are wrong, and nobody tried their field.
+        self.edits = [("bad", ["q3"], {}), ("bad", ["q3"], {}), ("region", ["q1", "q2"], {})]
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual([r["phase"] for r in calls][:3], ["search"] * 3)
+        self.assertEqual([r["untried_wrong"] for r in calls[:3]], [["q1", "q2"]] * 3)
+        self.assertEqual(calls[2]["aim"]["qids"], ["q1", "q2", "q3"])
+        self.assertEqual([c["last"] for c in self.state()["candidates"].values()], ["dropped", "dropped", "kept"])
+
+    def test_a_conductor_that_ends_it_with_a_wrong_answer_untried_is_asked_once_more_and_the_reason_names_it(self):
+        self.edits = [("bad", ["q3"], {})]  # q1 and q2 are answered wrongly
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual([(r["phase"], r["untried_wrong"]) for r in calls[:3]], [("search", ["q1", "q2"])] * 3)
+        self.assertEqual([r["phase"] for r in calls[3:]], ["answer"])
+        self.assertIn("the conductor ends the search phase: nothing else. Answered wrongly and left with no search "
+                      "change tried: q1, q2", self.err)
+
     def test_two_changes_in_a_row_that_helped_no_question_stall_the_phase_and_the_answer_phase_starts(self):
-        self.edits = [("bad", ["q1"], {}), ("bad", ["q3"], {})]
+        # Between them they aim at both wrong answers (q1 and q2).
+        self.edits = [("bad", ["q1"], {}), ("bad", ["q2", "q3"], {})]
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
         self.assertEqual([r["phase"] for r in calls], ["search", "search", "answer"])

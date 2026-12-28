@@ -242,7 +242,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # golden audit reads. Both empty when not set. A resume reads them.
         ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
         # What a quality run works for (loop_rules.RUN_OBJECTIVES), set once at R begin. A resume reads it back.
-        # Empty on another kind of run, and on a row written before it was stored: loop_rules.DEFAULT_OBJECTIVE.
+        # Empty on another kind of run, and on a row written before it was stored: loop_rules.UNSTORED_OBJECTIVE.
         ("objective", "varchar", (*loop_rules.RUN_OBJECTIVES, "")),
         # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
         # stores rows this loop never reads, so a resume refuses it.
@@ -272,6 +272,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # What it measured: a quality run's set (set_version.set_sha,
         # ledger.dataset_sha) or a latency replay's workload file, hashed.
         ("set_sha", "varchar", V), ("workload_sha", "varchar", V), ("retrieval_mode", "varchar", V),
+        # The release of the server that answered, as the server says it (GET /api/v0/status); empty when it
+        # did not say.
+        ("server_release", "varchar", V),
         ("started_at", "timestamp", V), ("status", "varchar", V),
         # The workload file a latency replay ran (R measure --workload, else
         # the set's own), as R was given it: a confirm after a resume replays

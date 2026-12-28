@@ -115,7 +115,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `host_build` | `run_id` and `build_id` | 23 |  |
 | `host_build_unit` | `run_id` and `build_id` and `unit_kind` and `name` | 9 |  |
 | `log_sample` | `sample_id` | 19 |  |
-| `measurement` | `run_id` | 63 |  |
+| `measurement` | `run_id` | 64 |  |
 | `measurement_item` | `run_id` and `qid` | 43 |  |
 | `message` | `run_id` and `qid` and `attempt` and `seq` and `part` | 14 |  |
 | `model_edit` | `edit_id` | 20 |  |
