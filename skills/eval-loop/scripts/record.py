@@ -12990,7 +12990,9 @@ def ask_reload(st: State, base: str, env: str, tree: str | None) -> str | None:
     RELOAD_WAIT_S for the reply. With none, the reload is kept in the state (`reload_open`) and is not sent
     again while it may still run: a load the server made since is that reload's, so its hash is the one of
     the files, when they are the same tree. A connection that drops says nothing of the reload, so the server
-    is asked how it stands: a load under way is waited for, and with none the reload is sent once more. Raises
+    is asked how it stands: a load under way is waited for, and with none the reload is sent once more. From
+    0.31.0 a reload that changed nothing leaves the served revision as it was, so it is asked for once more
+    too, which costs a load and changes nothing. Raises
     ReloadUnanswered while there is no such load, and what urllib raises when the server refused the reload
     (an HTTPError: a model that does not compile, say) or could not be reached."""
     target = st.get("target")

@@ -77,8 +77,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f"
+            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f",
+            "viewCount": 0
           }
         ],
         "notConsidered": [
@@ -178,9 +180,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "TIME_ZONE",
             "sourceName": "orders",
-            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f"
+            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f",
+            "viewCount": 0
           }
         ],
         "notConsidered": [
@@ -276,9 +280,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "TIME_ZONE",
             "sourceName": "orders",
-            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f"
+            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f",
+            "viewCount": 0
           }
         ],
         "notConsidered": [
@@ -360,7 +366,17 @@
       "equalToLive": true,
       "malloy": "run: zoned -> { group_by: m; aggregate: total }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "zoned"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,
@@ -458,9 +474,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "extension",
             "reason": "TIME_ZONE",
             "sourceName": "orders",
-            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f"
+            "tableId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f",
+            "viewCount": 0
           }
         ],
         "notConsidered": [

@@ -4,12 +4,14 @@
 /**
  * `one` and `two` are stored in tables of their own and have the same SQL, so
  * Malloy has one key for both. A build that reads one of them reads that
- * source's table. A build that reads both reads one table for both, the first
- * by source that has one.
+ * source's table. A build that reads both reads neither's table: it reads what
+ * they are built from. The table built is no newer than those it reads.
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as path from "path";
+import { logger } from "../../../logger";
+import type { Materialization } from "../../../storage/DatabaseInterface";
 import { withNativeSchema } from "../../../test_helpers/host_manifest";
 import {
    runToSettled,
@@ -26,7 +28,8 @@ import { parsePackageName } from "../../core/identity";
 import { Environment } from "../../environment/environment";
 import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 
-const AS_OF = "2026-01-01T00:00:00.000Z";
+const ONE_AS_OF = "2026-01-01T00:00:00.000Z";
+const TWO_AS_OF = "2026-01-02T00:00:00.000Z";
 const SAME = "orders -> { group_by: region; aggregate: t is count() }";
 const WINDOW = " freshness.window=2s freshness.fallback=live";
 /** More of the model, declared before `reader` or after it. */
@@ -79,10 +82,7 @@ const SHAPES: Record<string, { reader: string; reads: ("one" | "two")[] }> = {
 const HOST_ROWS = { one: 111, two: 222 };
 
 interface Warehouse {
-   runSQL(
-      sql: string,
-      ...rest: unknown[]
-   ): Promise<{ rows: Record<string, unknown>[] }>;
+   runSQL(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
 let storage: TempStorage;
@@ -139,17 +139,27 @@ async function open(reader: string, window?: string, beside?: Beside) {
 
 /** Runs the package's build with `options`, and says what `reader`'s read. */
 async function built(warehouse: Warehouse, options: object = {}) {
-   const run = await runToSettled(
-      serviceOverEnvironment(
-         () => storage.repo,
-         () => environment,
-      ),
-      storage.repo,
-      "e1",
-      "pkg",
-      60_000,
-      options as never,
-   );
+   const warned = spyOn(logger, "warn");
+   let run: Materialization;
+   let live: boolean;
+   try {
+      run = await runToSettled(
+         serviceOverEnvironment(
+            () => storage.repo,
+            () => environment,
+         ),
+         storage.repo,
+         "e1",
+         "pkg",
+         60_000,
+         options as never,
+      );
+      live = warned.mock.calls.some(([said]) =>
+         String(said).includes("cannot tell which source it reads"),
+      );
+   } finally {
+      warned.mockRestore();
+   }
    const entries = Object.values(run.manifest?.entries ?? {});
    const failures = Object.values(run.manifest?.failures ?? {});
    const entry = entries.find(({ sourceName }) => sourceName === "reader");
@@ -160,10 +170,17 @@ async function built(warehouse: Warehouse, options: object = {}) {
       `SELECT * FROM ${entry.physicalTableName}`,
    );
    return {
+      live,
       read: {
          tables: (entry.builtFrom ?? []).map((t) => t.physicalTableName).sort(),
          values: rows.flatMap((row) => Object.values(row).map(Number)),
       } satisfies Read as Read,
+      reuse: entry.upstreamReuse,
+      dataAsOf: entry.dataAsOf,
+      agesRead: (entry.builtFrom ?? []).map(
+         ({ sourceEntityId }) =>
+            run.manifest!.entries![sourceEntityId].dataAsOf,
+      ),
    };
 }
 
@@ -191,19 +208,26 @@ const hostBuild =
                { name: "t", type: "BIGINT" },
             ],
          ),
-         dataAsOf: AS_OF,
+         dataAsOf: source === "one" ? ONE_AS_OF : TWO_AS_OF,
       })),
    });
 
 for (const [label, { reader, reads }] of Object.entries(SHAPES)) {
    describe(`a stored source ${label} of two with the same SQL`, () => {
+      const [source] = reads;
+      const both = reads.length === 2;
+
       it("is built from the table of the source it names", async () => {
          const { warehouse } = await open(reader);
          const run = await built(warehouse);
-         expect(run.read).toEqual({
-            tables: [reads[0]],
-            values: reads.map(() => 3),
+         expect(run).toMatchObject({
+            live: both,
+            reuse: both ? undefined : "reused",
+            read: both
+               ? { tables: [], values: [3, 3] }
+               : { tables: [source], values: [3] },
          });
+         if (!both) expect(run.agesRead).toEqual([run.dataAsOf]);
       }, 60_000);
 
       for (const given of [
@@ -215,13 +239,23 @@ for (const [label, { reader, reads }] of Object.entries(SHAPES)) {
          it(`is built from that source's where a host names a table for ${given.join(" and ")}`, async () => {
             const { warehouse, addressOf } = await open(reader);
             const run = await built(warehouse, hostBuild(given)(addressOf));
-            const source = reads.find((read) => given.includes(read));
-            if (source) {
+            if (both) {
+               expect(run).toMatchObject({
+                  live: true,
+                  read: { tables: [], values: [3, 3] },
+                  // As old as the oldest that it could have read.
+                  dataAsOf: given.includes("one") ? ONE_AS_OF : TWO_AS_OF,
+               });
+            } else if (given.includes(source)) {
                expect(run).toEqual({
+                  live: false,
+                  reuse: "reused",
                   read: {
                      tables: [`host_${source}`],
-                     values: reads.map(() => HOST_ROWS[source]),
+                     values: [HOST_ROWS[source]],
                   },
+                  dataAsOf: source === "one" ? ONE_AS_OF : TWO_AS_OF,
+                  agesRead: [source === "one" ? ONE_AS_OF : TWO_AS_OF],
                });
             } else {
                expect(run.failed).toHaveLength(1);
@@ -249,7 +283,41 @@ describe("a stored source over the second of two with the same SQL, with a fresh
       const again = await built(warehouse);
       expect([await total("one"), await total("two")]).toEqual([3, 5]);
       expect(again.read).toEqual({ tables: ["two"], values: [5] });
+      expect(again.agesRead).toEqual([again.dataAsOf]);
    }, 60_000);
+});
+
+describe("a stored source that joins both of two with the same SQL", () => {
+   it("is built with the current rows for both, where a run names the second alone", async () => {
+      const { warehouse } = await open(SHAPES["joining both"].reader);
+      await built(warehouse);
+      await warehouse.runSQL("INSERT INTO orders VALUES ('east'), ('east')");
+      const again = await built(warehouse, {
+         sourceNames: ["two", "reader"],
+         forceRefresh: true,
+      });
+      expect(again).toMatchObject({
+         live: true,
+         read: { tables: [], values: [5, 5] },
+      });
+   }, 60_000);
+});
+
+describe("a stored source that reads another whose table has a column of another type since", () => {
+   for (const label of ["over the second", "joining the second"]) {
+      it(`is refused by its author's name, ${label}`, async () => {
+         const { warehouse, addressOf } = await open(SHAPES[label].reader);
+         await warehouse.runSQL("ALTER TABLE host_two ALTER t TYPE VARCHAR");
+         const { failed } = await built(
+            warehouse,
+            hostBuild(["two"])(addressOf),
+         );
+         expect(failed).toHaveLength(1);
+         expect(failed![0]).toContain(
+            "persisted upstream 'two' was not read from its table, since its column 't' was built as BIGINT and is now VARCHAR",
+         );
+      }, 60_000);
+   }
 });
 
 describe("a stored source that reads the second of two with the same SQL, beside another one that does", () => {
@@ -258,12 +326,11 @@ source: other is two -> { aggregate: m is t.max() }
 `;
    for (const label of ["over the second", "joining the second"]) {
       for (const where of ["before", "after"] as const) {
+         const beside = { [where]: OTHER };
+         const { reader } = SHAPES[label];
+
          it(`reads the second's table, ${label}, with the other declared ${where} it`, async () => {
-            const { warehouse, addressOf } = await open(
-               SHAPES[label].reader,
-               "",
-               { [where]: OTHER },
-            );
+            const { warehouse, addressOf } = await open(reader, "", beside);
             expect((await built(warehouse)).read).toEqual({
                tables: ["two"],
                values: [3],
@@ -272,34 +339,24 @@ source: other is two -> { aggregate: m is t.max() }
                warehouse,
                hostBuild(["one", "two"])(addressOf),
             );
-            expect(run.read).toEqual({
-               tables: ["host_two"],
-               values: [HOST_ROWS.two],
+            expect(run).toMatchObject({
+               live: false,
+               read: { tables: ["host_two"], values: [HOST_ROWS.two] },
             });
+         }, 60_000);
+
+         it(`is refused for the second's changed column, ${label}, with the other declared ${where} it`, async () => {
+            const { warehouse, addressOf } = await open(reader, "", beside);
+            await warehouse.runSQL("ALTER TABLE host_two ALTER t TYPE HUGEINT");
+            const { failed } = await built(
+               warehouse,
+               hostBuild(["one", "two"])(addressOf),
+            );
+            expect(failed).toHaveLength(1);
+            expect(failed![0]).toContain(
+               "persisted upstream 'two' was not read from its table, since its column 't' was built as BIGINT and is now HUGEINT",
+            );
          }, 60_000);
       }
    }
-});
-
-describe("a stored source that joins another whose table has changed, or cannot be checked", () => {
-   it("is built from that table as it is", async () => {
-      const { warehouse, addressOf } = await open(
-         SHAPES["joining the second"].reader,
-      );
-      const from = hostBuild(["two"])(addressOf);
-      const read = { tables: ["host_two"], values: [HOST_ROWS.two] };
-      await warehouse.runSQL("ALTER TABLE host_two ALTER t TYPE HUGEINT");
-      expect((await built(warehouse, from)).read).toEqual(read);
-
-      const { runSQL } = warehouse;
-      const away = spyOn(warehouse, "runSQL").mockImplementation(
-         async function (this: Warehouse, sql: string, ...rest: unknown[]) {
-            if (/^DESCRIBE "?host_/.test(sql)) throw new Error("away");
-            return runSQL.call(this, sql, ...rest);
-         },
-      );
-      const run = await built(warehouse, from);
-      away.mockRestore();
-      expect(run.read).toEqual(read);
-   }, 60_000);
 });

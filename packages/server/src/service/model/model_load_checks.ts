@@ -43,6 +43,7 @@ import {
    type MalloyGiven,
    type MalloyGivenApi,
 } from "../governance/given";
+import { walkForLoadChecks } from "../governance/load_walk";
 import { assertNoSqlEmbedsOfGatedSources } from "../governance/sql_embed_gates";
 import {
    collectSourceInfos,
@@ -105,12 +106,21 @@ export async function extractCheckedModel(
    compiled: MalloyModel,
    onFilterParseError?: (sourceName: string, err: unknown) => void,
    /** `false` for a check that loads nothing (a compile), so the load's gate metrics count loads only. */
-   { recordMetrics = true }: { recordMetrics?: boolean } = {},
+   {
+      recordMetrics = true,
+      throwWhenRanOut = false,
+   }: {
+      recordMetrics?: boolean;
+      /** See {@link validateAuthorizeProbes} and {@link parseFilterNotes}. */
+      throwWhenRanOut?: boolean;
+   } = {},
 ): Promise<CheckedModel> {
    const rejected = recordMetrics ? recordRowLevelGateRejected : () => {};
    const admitAll = recordMetrics ? recordAuthorizeAdmitAllGate : () => {};
    const modelDef = compiled._modelDef;
-   assertModelTagCopies(modelDef, compiled.modelAnnotations);
+   // What the checks that read the whole model have to look at.
+   const walk = walkForLoadChecks(modelDef);
+   assertModelTagCopies(compiled.modelAnnotations, walk.referring);
    // Malloy's `Model.givens` already collapses import inheritance.
    const malloyGivens = Array.from(compiled.givens.values());
    const givens =
@@ -125,6 +135,7 @@ export async function extractCheckedModel(
       givens,
       onFilterParseError,
       modelNotes,
+      throwWhenRanOut,
    );
    const { sources, authorizeMap, authorizeOwnNotes } = extracted;
    // Now that each source's EFFECTIVE gate is known, say which givens each
@@ -141,9 +152,11 @@ export async function extractCheckedModel(
       extractQueriesFromModelDef(modelDef);
 
    // A retired route marker (e.g. `#(partition)`) is enforced by nothing.
-   assertNoRetiredRouteMarkers(
-      collectRetiredRouteMarkers(modelDef, modelNotes),
-   );
+   if (walk.retiredRoute) {
+      assertNoRetiredRouteMarkers(
+         collectRetiredRouteMarkers(modelDef, modelNotes),
+      );
+   }
    // A misplaced `#(authorize)` (on a `query:` or a field) is enforced by
    // nothing and would fail OPEN.
    assertNoMisplacedAuthorizeAnnotations([
@@ -165,7 +178,7 @@ export async function extractCheckedModel(
    );
    // A `sql()` that embeds a gated source reads it with no gate enforced.
    // After the grammar check, so a malformed gate gets its own message.
-   assertNoSqlEmbedsOfGatedSources(modelDef);
+   if (walk.sqlEmbed) assertNoSqlEmbedsOfGatedSources(modelDef);
 
    const warnings: CheckedModel["warnings"] = [];
    const gateUsage: CheckedModel["gateUsage"] = new Map();
@@ -176,6 +189,7 @@ export async function extractCheckedModel(
       authorizeMap,
       authorizeOwnNotes: extracted.attributedAuthorizeOwnNotes,
       onRowLevelGateRejected: rejected,
+      throwWhenRanOut,
       onRowLevelGateUnexpressible: (sourceName, detail) => {
          warnings.push({
             sourceName,

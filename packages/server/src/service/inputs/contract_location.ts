@@ -28,6 +28,7 @@ import {
    readLocationBounded,
 } from "../materialization";
 import { errorCodeOf } from "../../error_code";
+import { sha256Hex } from "../address/digest";
 import {
    classifyFetchFailure,
    isNotFoundRead,
@@ -66,15 +67,10 @@ function isReadableLocation(value: string): boolean {
  * a location this server can read, or a 400. An empty string or a null is a
  * 400, never read as absent, on every carrier (the publish body, a reload's
  * query parameter, the manifest bind body): omit the field to name none.
- * This release reads no `https://` link: one sent with a `contractHash`
- * (`hash`, never checked here) is read as absent, and one without is refused
- * (424 `CONTRACT_LOCATION_NOT_ALLOWED`). Neither names the link, which may
- * hold a signature.
+ * An `https://` link is refused (424 `CONTRACT_LOCATION_NOT_ALLOWED`), and not
+ * named, since it may hold a signature; `requestNamedContract` takes one with its hash.
  */
-export function requestContractLocation(
-   value: unknown,
-   hash?: unknown,
-): string | undefined {
+export function requestContractLocation(value: unknown): string | undefined {
    if (value === undefined) return undefined;
    if (value === null || value === "") {
       throw new BadRequestError(
@@ -83,16 +79,10 @@ export function requestContractLocation(
    }
    if (typeof value === "string" && isReadableLocation(value)) return value;
    if (typeof value === "string" && /^https:\/\/[^/]/i.test(value)) {
-      if (hash === undefined || hash === null || hash === "") {
-         throw new ContractLocationNotAllowedError(
-            "`contractLocation` is an https:// link this server does not read. Name " +
-               `${CONTRACT_LOCATION_FORMS}.`,
-         );
-      }
-      logger.warn(
-         "Ignored a contractLocation that is an https:// link: this release does not read one, so the request names no contract",
+      throw new ContractLocationNotAllowedError(
+         "`contractLocation` is an https:// link this server does not read. Name " +
+            `${CONTRACT_LOCATION_FORMS}.`,
       );
-      return undefined;
    }
    throw new BadRequestError(
       `\`contractLocation\` must be ${CONTRACT_LOCATION_FORMS}.`,
@@ -319,13 +309,17 @@ export async function assertContractLocationAllowed(
 
 /**
  * What a host's contract location held: the contract decoded input by input
- * (`skipped` names each input this release could not read, which compiles
- * live), or, for a contract in a later format than this release reads, why,
- * and the version compiles live, unchecked, with a warning (docs/inputs.md,
- * §2).
+ * (`skipped` names each input this release could not read, which stops the
+ * version), or, for a contract in a later format than this release reads, why:
+ * the version is held to what its tables hold now, with a warning
+ * (docs/inputs.md, §2).
  */
 export type LocationContract =
-   | (DecodedContract & { undecodable?: undefined })
+   | (DecodedContract & {
+        undecodable?: undefined;
+        /** The hash of the file's bytes. */
+        hash: string;
+     })
    | { undecodable: string; contract?: undefined };
 
 /**
@@ -341,11 +335,12 @@ export async function readContractLocation(
 ): Promise<LocationContract> {
    let bytes: Uint8Array;
    try {
-      bytes = await readRetryingTransient(location);
+      bytes = await contractBytesAt(location);
    } catch (error) {
       if (error instanceof LocationTooLargeError) {
          throw new ContractLocationUnreadableError(
             `The contract at ${redactLocation(location)} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
+            "format_unsupported",
          );
       }
       // A directory (refused at its open on Windows, at its stat elsewhere)
@@ -365,6 +360,7 @@ export async function readContractLocation(
       if (isNotFoundRead(error)) {
          throw new ContractLocationUnreadableError(
             `No contract at ${redactLocation(location)}.`,
+            "not_found",
          );
       }
       throw new Error(
@@ -380,13 +376,14 @@ export async function readContractLocation(
    } catch {
       throw new ContractLocationUnreadableError(
          `The contract at ${redactLocation(location)} is unusable: it is not UTF-8 JSON`,
+         "format_unsupported",
       );
    }
    try {
-      return decodeContractForms(parsed);
+      return { ...decodeContractForms(parsed), hash: sha256Hex(bytes) };
    } catch (error) {
       // A contract in a later format (a format change, a rollback across
-      // one): the version compiles live and says so, on every worker alike,
+      // one): the version is held to what its tables hold now and says so,
       // never refused.
       if (error instanceof ContractFormatNewerError) {
          return {
@@ -404,6 +401,7 @@ export async function readContractLocation(
       throw Object.assign(
          new ContractLocationUnreadableError(
             `The contract at ${redactLocation(location)} is unusable: ${why}`,
+            "format_unsupported",
          ),
          { cause: error },
       );
@@ -412,9 +410,8 @@ export async function readContractLocation(
 
 /**
  * What a load is told of a host's contract: the inputs that decoded, each
- * one left out named (it compiles live, with `load-contract-unreadable`),
- * or, for a contract in a later format, nothing to load with, and the
- * version compiles live, unchecked, with the same warning. Never a capture:
+ * one left out named (`load-contract-unreadable`), or, for a contract in a
+ * later format, nothing to load with and why. Never a capture:
  * a worker never infers a host's contract.
  */
 export function contractLoadInputs(read: LocationContract): PackageLoadInputs {
@@ -450,7 +447,7 @@ export function setContractReadRetryDelaysForTests(
  * read could. Anything else (nothing there, over the size limit, a
  * permission denial) is thrown at once.
  */
-async function readRetryingTransient(location: string): Promise<Uint8Array> {
+export async function contractBytesAt(location: string): Promise<Uint8Array> {
    const deadline = Date.now() + CONTRACT_READ_TIMEOUT_MS;
    for (let attempt = 0; ; attempt++) {
       try {
@@ -478,6 +475,23 @@ async function readRetryingTransient(location: string): Promise<Uint8Array> {
    }
 }
 
+/** The failure of a read whose file is over the size limit. */
+export const overSizeLimit = (location: string): Error =>
+   new LocationTooLargeError(location, CONTRACT_MAX_BYTES);
+
+export const isOverSizeLimit = (error: unknown): boolean =>
+   error instanceof LocationTooLargeError;
+
+/** Whether a read failed since no file a contract may be is there: nothing, a directory, or one over the size limit. */
+export function holdsNoFile(error: unknown): boolean {
+   return (
+      error instanceof LocationNotAFileError ||
+      error instanceof LocationTooLargeError ||
+      (error as { code?: unknown } | null)?.code === "EISDIR" ||
+      isNotFoundRead(error)
+   );
+}
+
 /**
  * Whether a failed read may succeed if tried again: what the one classifier
  * (classifyFetchFailure) reads as unreachable, whatever the store.
@@ -493,4 +507,4 @@ export function isTransientRead(error: unknown): boolean {
 const CONTRACT_READ_TIMEOUT_MS = 30_000;
 
 /** The largest contract read; a contract is a few columns per table. */
-const CONTRACT_MAX_BYTES = 64 * 1024 * 1024;
+export const CONTRACT_MAX_BYTES = 64 * 1024 * 1024;

@@ -28,6 +28,9 @@
  * Pure.
  */
 
+import { logger } from "../../logger";
+import { moveTableReferences } from "../connections/managed_catalog_scope";
+import { mayNameSavedTarget, SAVED_TARGETS } from "../core/saved_target";
 import type { ModelDef } from "@malloydata/malloy";
 import { ParseUtil } from "@malloydata/malloy-tag";
 import {
@@ -81,6 +84,8 @@ export interface ExtractQueryTarget {
    connection: string;
    /** Its table name there, lower case. */
    table: string;
+   /** The path that its readers' SQL reads; undefined when nothing binds it. */
+   address?: string;
    kind: "query" | "view" | "source";
    /** What its copy holds; undefined when it could not be read. */
    shape?: ExtractQueryShape;
@@ -89,6 +94,56 @@ export interface ExtractQueryTarget {
     * (extract_result_metadata.ts); undefined when it could not be read.
     */
    liveCall?: LiveCall;
+}
+
+/**
+ * `sql` with the address of each extract target in place of the name that a saved
+ * model has for it (saved_target.ts). Undefined for SQL that cannot be read.
+ */
+export async function atAddresses(
+   sql: string,
+   addressOf: (table: string) => string | undefined,
+): Promise<string | undefined> {
+   if (!mayNameSavedTarget(sql)) return sql;
+   const moved = await moveTableReferences(sql, (parts) => {
+      const address =
+         parts.length === 2 && parts[0] === SAVED_TARGETS
+            ? addressOf(parts[1])
+            : undefined;
+      return address ? { to: address } : { keep: true };
+   });
+   return "sql" in moved ? moved.sql : undefined;
+}
+
+/**
+ * SQL for connection `connectionName`, as a person is shown it: see
+ * {@link atAddresses}. Undefined, and logged, where it cannot be made: it is told
+ * beside an answer that must not fail for it, and never with a save's name in it.
+ */
+export async function shownSQL(
+   { sql, connectionName }: { sql: string; connectionName: string },
+   targets: readonly ExtractQueryTarget[],
+): Promise<string | undefined> {
+   let why = "it cannot be read";
+   try {
+      let unbound: string | undefined;
+      const shown = await atAddresses(sql, (table) => {
+         const target = targets.find(
+            (t) => t.connection === connectionName && t.table === table,
+         );
+         if (target && !target.address) unbound = table;
+         return target?.address;
+      });
+      if (shown !== undefined && !unbound) return shown;
+      if (unbound) why = `${unbound} has no address`;
+   } catch (error) {
+      why = error instanceof Error ? error.message : String(error);
+   }
+   logger.warn("A query's SQL is left out of its answer", {
+      connectionName,
+      why,
+   });
+   return undefined;
 }
 
 /** The target a filter marks as its re-root's projection stage, lower case, when it is that marker. */

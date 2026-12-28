@@ -33,6 +33,7 @@ import {
    claimGeneration,
    type GenerationWriter,
    confirmedApart,
+   isHere,
    settleCommit,
    quoted,
    boundaryOf,
@@ -53,6 +54,7 @@ import {
    refuseOnFindings,
    type ExtractOriginRead,
 } from "./extract_origin_read";
+import { commitNonce, readSnapshotTag } from "../domain/extract_snapshots";
 import {
    isMergeKeyGuardFailure,
    isMergeKeyNullFailure,
@@ -152,8 +154,17 @@ export async function previousMark(
 
 /**
  * The snapshot an incremental build extends: the base entry's, which must
- * exist and be its table's head. One it cannot extend is
+ * exist, be its table's head, and be the bound build where it was built: a
+ * delta elsewhere would leave one table's files in two places, and its commit
+ * would name the new one for all of them. One it cannot extend is
  * {@link ExtractReseedError}.
+ *
+ * A base whose commit does not say where its files are, as every one an earlier
+ * release built, is extended unless its binding says it is elsewhere
+ * (`Site.places`), and the delta's commit then names the place of this build
+ * for the whole table. That is wrong where the destination moved
+ * between the two builds. It is accepted, so that no table needs a full build
+ * for it and every later move is seen.
  */
 async function baseSnapshotOf(
    session: DuckDBConnection,
@@ -164,12 +175,23 @@ async function baseSnapshotOf(
    const baseSnapshot = base.snapshot;
    const exists = await rowsOf(
       session,
-      `SELECT 1 FROM ducklake_snapshots(${duckdbString(site.destinationName)}) WHERE snapshot_id = ${baseSnapshot}`,
+      `SELECT commit_extra_info, commit_message FROM ducklake_snapshots(${duckdbString(site.destinationName)}) WHERE snapshot_id = ${baseSnapshot}`,
    );
    if (exists.length === 0) {
       throw new ExtractReseedError(
          `base generation ${base.generation}'s snapshot ${baseSnapshot} does not exist on ${order.table}: reseed with a full generation`,
          "base_snapshot_missing",
+      );
+   }
+   const tag = readSnapshotTag(exists[0].commit_extra_info);
+   const nonce = commitNonce(exists[0].commit_message);
+   // A commit with no tag of ours is judged too: it is not the bound build's
+   // where that one's id is known.
+   const commit = { ...(tag ?? base), ...(nonce && { nonce }) };
+   if (!isHere(site, base, commit)) {
+      throw new ExtractReseedError(
+         `base generation ${base.generation} of ${order.table} is not where storage destination ${site.destinationName} is now, or its catalog there holds another build: reseed with a full generation`,
+         "base_moved",
       );
    }
    const head = await tableHead(session, site, order.table);

@@ -101,8 +101,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -188,8 +190,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -264,8 +268,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -343,8 +349,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -426,8 +434,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -515,8 +525,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -600,8 +612,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -681,8 +695,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -762,8 +778,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -854,8 +872,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439"
+            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -942,8 +962,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1031,8 +1053,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "query_measure",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1113,8 +1137,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529"
+            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1194,8 +1220,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee"
+            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1280,8 +1308,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5"
+            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1364,9 +1394,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974"
+            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1378,9 +1410,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1392,9 +1426,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529"
+            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1406,9 +1442,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5"
+            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1420,9 +1458,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee"
+            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1435,9 +1475,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439"
+            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1510,8 +1552,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "orders",
-            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974"
+            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1593,9 +1637,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974"
+            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1607,9 +1653,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1621,9 +1669,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529"
+            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1635,9 +1685,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5"
+            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1649,9 +1701,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee"
+            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1664,9 +1718,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439"
+            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1741,9 +1797,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "query_measure",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974"
+            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1755,9 +1813,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "query_measure",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1769,9 +1829,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "query_measure",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529"
+            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1783,9 +1845,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "query_measure",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5"
+            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1797,9 +1861,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "query_measure",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee"
+            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1812,9 +1878,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "query_measure",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439"
+            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -1891,9 +1959,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974"
+            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1905,9 +1975,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -1919,9 +1991,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529"
+            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1933,9 +2007,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5"
+            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1947,9 +2023,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee"
+            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -1962,9 +2040,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439"
+            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -2041,9 +2121,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974"
+            "tableId": "425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -2055,9 +2137,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e"
+            "tableId": "9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -2069,9 +2153,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529"
+            "tableId": "c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -2083,9 +2169,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5"
+            "tableId": "c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_grain_too_coarse",
@@ -2097,9 +2185,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
-            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee"
+            "tableId": "b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee",
+            "viewCount": 0
           },
           {
             "declineCode": "rollup_missing_field",
@@ -2112,9 +2202,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
-            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439"
+            "tableId": "989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -2181,8 +2273,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "edges",
-            "tableId": "88d8b84d701b9ee4d5fdcf8b2afa9ecda8361e0f5cd2d4e4f111412ba3edcb32"
+            "tableId": "88d8b84d701b9ee4d5fdcf8b2afa9ecda8361e0f5cd2d4e4f111412ba3edcb32",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -2254,8 +2348,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "edges",
-            "tableId": "f40dc118b9097fb0aa2b4a074bf3a49ce87f4dd8f0fd9ccee5e7b5e563b09845"
+            "tableId": "f40dc118b9097fb0aa2b4a074bf3a49ce87f4dd8f0fd9ccee5e7b5e563b09845",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -2329,9 +2425,11 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
+            "queryKind": "no_view",
             "reason": "COMPARISON_SEMANTICS",
             "sourceName": "edges_nocase",
-            "tableId": "537dec20017665c75e4d15c8ce6d1766e238bdf5dbad2078879f5108cc128c34"
+            "tableId": "537dec20017665c75e4d15c8ce6d1766e238bdf5dbad2078879f5108cc128c34",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -2396,8 +2494,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "no_orders",
-            "tableId": "c105409f4726e906a024a085537d898f72360473a06f016b9dce98e2490719b0"
+            "tableId": "c105409f4726e906a024a085537d898f72360473a06f016b9dce98e2490719b0",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],

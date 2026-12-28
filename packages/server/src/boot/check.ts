@@ -27,12 +27,12 @@
  */
 
 import path from "path";
-import { fileURLToPath } from "url";
 import type { components } from "../api";
 import { CHECK_COULD_NOT_RUN, checkErrorLine } from "./check_signals";
 import { type TemporaryLoadMode, withTemporaryLoad } from "./load_and_exit";
 import { logger } from "../logger";
 import { redactSecrets } from "../redaction";
+import { diskFile, inPackageFolder } from "../service/core/compile_root";
 import { externalEnv, Settings } from "../settings";
 import type { EnvironmentStore } from "../service/server_root/environment_store";
 import type { MaterializationSummary } from "../service/materialization";
@@ -244,7 +244,7 @@ export function problemFinding(
    let absolute = path.join(where.packageDir, where.modelPath);
    if (url?.startsWith("file:")) {
       try {
-         absolute = fileURLToPath(url);
+         absolute = diskFile(where.packageDir, new URL(url));
       } catch {
          // An unparseable url: the model the problem was reported on stands.
       }
@@ -259,7 +259,10 @@ export function problemFinding(
       ...(typeof start?.character === "number"
          ? { column: start.character + 1 }
          : {}),
-      message: problem.message ?? "The model did not compile.",
+      message: inPackageFolder(
+         problem.message ?? "The model did not compile.",
+         where.packageDir,
+      ),
       ...(problem.code !== undefined ? { code: problem.code } : {}),
    };
 }
@@ -280,7 +283,8 @@ function dedupe(findings: CheckFinding[]): CheckFinding[] {
  * local directory, every model there is compiled, so each error is reported
  * at its file, line and column rather than only the first the load stopped
  * at. Otherwise, or when that compile finds nothing (the load failed for
- * another reason, such as its publisher.json), the load error itself.
+ * another reason, such as its publisher.json), the load error itself. A
+ * publish refused for what it reads is reported both ways.
  */
 async function failedPackageFindings(
    store: EnvironmentStore,
@@ -335,7 +339,9 @@ async function failedPackageFindings(
             }),
          ),
       );
-      return findings.some((f) => f.severity === "error")
+      // A publish's refusal has a code, which no compile error here has.
+      return findings.some((f) => f.severity === "error") &&
+         !/\(load-[a-z-]+\)/.test(fallback.message)
          ? findings
          : [fallback, ...findings];
    } catch (error) {

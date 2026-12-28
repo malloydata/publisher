@@ -21,6 +21,7 @@ import { Environment } from "../../environment/environment";
 import { parsePackageName } from "../../core/identity";
 import { MaterializationService } from "./materialization_service";
 import { KEPT_TABLES_KEY } from "./reclaimer";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * A persisted named query's table reads as the query (`<pkg>__<file>__<query>
@@ -133,9 +134,10 @@ describe("a persisted named query's table name", () => {
    /** What `run: top` answers, and whether a stored table answered it. */
    async function top(): Promise<{ who: string; stored: boolean }> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = (await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), { query: "run: top" })) as unknown as {
+      const result = (await (await heldModel(pkg, "model.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: "run: top" },
+      )) as unknown as {
          compactResult: { who: string }[];
          path?: { servedBy?: { kind?: string } };
       };

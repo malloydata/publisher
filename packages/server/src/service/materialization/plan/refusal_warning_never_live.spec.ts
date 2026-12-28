@@ -24,7 +24,10 @@ import {
    persistRefusalWarnings,
 } from "../package_warnings";
 import { derivePackagePlan } from "./build_plan";
-import { compilePackageBuildPlan } from "./build_plan_compile";
+import {
+   compilePackageBuildPlan,
+   computePackageBuildPlan,
+} from "./build_plan_compile";
 import { collectPlanDiagnostics } from "./plan_diagnostics";
 import * as refusedFreshness from "./refused_freshness";
 
@@ -95,11 +98,14 @@ ${model}`,
               }
             : {}),
          extractReaderStored: async () => extractReaderStored,
+         getMaterializationConfig: () => materialization,
          ...ports,
       },
    );
    const duckdb = await pkg.getMalloyConnection("duckdb");
    await duckdb.runSQL(`CREATE OR REPLACE TABLE ${table} AS SELECT 'a' AS cat`);
+   // A run does not ask for the containers of its tables; a load does.
+   if (ports.readTargetContainers) return computePackageBuildPlan(pkg);
    return derivePackagePlan(
       await compilePackageBuildPlan(pkg),
       materialization,

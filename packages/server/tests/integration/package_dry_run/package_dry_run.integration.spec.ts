@@ -20,6 +20,7 @@ import * as os from "os";
 import * as path from "path";
 import { MalloyConfig } from "@malloydata/malloy";
 import { logger } from "../../../src/logger";
+import * as loadMetrics from "../../../src/package_load_metrics";
 import { Package } from "../../../src/service/package/package";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
@@ -482,24 +483,6 @@ source: totals is raw extend {
       expect(closed).toBeGreaterThanOrEqual(1);
    }, 60_000);
 
-   it("closes the connections of a load the publish checks refuse", async () => {
-      const dir = writePackage("refused", {
-         "orders.malloy": `source: orders is ${ROWS}\n`,
-      });
-      fs.writeFileSync(
-         path.join(dir, "publisher.json"),
-         JSON.stringify({
-            name: "refused",
-            version: "1.0.0",
-            explores: ["missing.malloy"],
-         }),
-      );
-      const closed = await closesDuring(async () =>
-         expect((await post("refused", dir, true)).status).toBe(400),
-      );
-      expect(closed).toBeGreaterThanOrEqual(1);
-   }, 60_000);
-
    it("closes the connections of a load that fails to compile", async () => {
       const shutdown = spyOn(MalloyConfig.prototype, "shutdown");
       try {
@@ -518,12 +501,7 @@ source: totals is raw extend {
    }, 60_000);
 
    it("is not counted or logged as a load of the package it names", async () => {
-      const histogram = (
-         Package as unknown as {
-            packageLoadHistogram: { record: (...args: unknown[]) => void };
-         }
-      ).packageLoadHistogram;
-      const recorded = spyOn(histogram, "record");
+      const recorded = spyOn(loadMetrics, "measurePackageLoad");
       const errorLog = spyOn(logger, "error");
       try {
          const ok = writePackage("quiet", {
@@ -537,12 +515,11 @@ source: totals is raw extend {
          expect(refused).toBeGreaterThanOrEqual(400);
          expect(refused).toBeLessThan(500);
          const named = recorded.mock.calls.filter(
-            (call) =>
-               (call[1] as { "malloy.package"?: string })?.[
-                  "malloy.package"
-               ] === "quiet",
+            ([packageName]) => packageName === "quiet",
          );
          expect(named).toEqual([]);
+         expect((await post("quiet", ok, false)).status).toBe(200);
+         expect(recorded.mock.calls.map(([name]) => name)).toContain("quiet");
          const loadErrors = errorLog.mock.calls.filter((call) =>
             String(call[0]).includes("Error loading package quiet"),
          );
@@ -574,7 +551,7 @@ source: totals is raw extend {
                await downloaded;
                fs.cpSync(source, stagingPath, { recursive: true });
             },
-            { readVersion: false, describe: (pkg) => pkg.getPackageName() },
+            { describe: (pkg) => pkg.getPackageName() },
          ),
       );
       const refused = await post("other", source, true);

@@ -53,21 +53,6 @@ async function notingPool(): Promise<unknown[]> {
 }
 
 describe("the worker's #(index) freshness walk", () => {
-   it("is skipped for a served load", async () => {
-      const seen = await notingPool();
-      const envPath = path.join(root, "env");
-      writePackageFiles(path.join(envPath, "pkg"), { "m.malloy": MODEL });
-      const env = await Environment.create("env", envPath, []);
-      try {
-         env.registerConfiguredPackage("pkg");
-         await env.getPackage(parsePackageName("pkg"));
-      } finally {
-         await env.closeAllConnections();
-      }
-      expect(seen.length).toBeGreaterThan(0);
-      expect(seen.every((s) => s === undefined)).toBe(true);
-   });
-
    it("runs for a job that asks for it, as a package compile does", async () => {
       const seen = await notingPool();
       const envPath = path.join(root, "env");

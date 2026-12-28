@@ -11,7 +11,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { unrecordedAudit } from "./access_record";
-import { Model } from "../package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 const MODEL = `##! experimental.access_modifiers
 source: coupons is duckdb.sql("""
@@ -52,12 +52,12 @@ describe("a served result's drill metadata", () => {
    ];
    for (const [name, query] of cases) {
       it(`${name}: names a computed dimension, and carries no definition`, async () => {
-         const model = await Model.create(
-            "pkg",
-            dir,
-            "model.malloy",
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "pkg",
+            packagePath: dir,
+            modelPath: "model.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          const { result } = await model.runQuery(unrecordedAudit(), {
             query,
             responseShape: "full",

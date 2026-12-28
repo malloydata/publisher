@@ -78,6 +78,10 @@ bun install
 echo "Re-vendoring @malloydata/malloy-filter for the storefront example..."
 node scripts/vendor-malloy-filter.mjs
 
+echo
+echo "Saved models: run packages/server/src/service/address/compiler_output.spec.ts"
+echo "and write the values it shows into compiler_output.json beside it."
+
 # Every place Publisher keeps its own copy of compiler knowledge carries a
 # MALLOY-GAP marker. List them, so the upgrade can delete any whose Malloy API
 # has now landed.

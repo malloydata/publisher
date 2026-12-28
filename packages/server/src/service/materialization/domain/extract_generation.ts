@@ -166,6 +166,17 @@ export interface PlannedExtract {
       within: { modelPath: string; source: string }[];
    }[];
    /**
+    * The tables its compiled query reads, with the columns of each and, for one
+    * read whole, all of its columns (`tableColumnsOf`): what decides whether a
+    * database types them all. Never on the wire.
+    */
+   tableReads?: {
+      connectionName: string;
+      table: string;
+      columns: readonly string[] | "all";
+      tableColumns?: string[];
+   }[];
+   /**
     * Its query passes an argument and does not compile, so which rows it asks
     * for is not known: for the query itself, or only because its origin does
     * not answer now. It is planned only to be refused: when it reads a stored
@@ -217,6 +228,10 @@ export interface PlannedExtract {
       code: string;
       message: string;
       why?: string;
+      /** For the author and the operator: what the message leaves out. */
+      detail?: string;
+      /** Who can repair it, for the 409 of its readers, where that is known. */
+      fixedBy?: components["schemas"]["LoadFinding"]["fixedBy"];
       fix?: ExtractFinding["fix"];
       /**
        * Set while it is not decided, and planned again until it is: its
@@ -604,6 +619,7 @@ export function extractFindingOf(
       },
       message: refusal.message,
       why: refusal.why ?? "",
+      ...(refusal.detail !== undefined ? { detail: refusal.detail } : {}),
       fix: refusal.fix ?? [],
       into: extractIntoOf(planned),
    };

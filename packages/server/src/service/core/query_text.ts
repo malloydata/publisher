@@ -24,6 +24,7 @@
 import { ParseUtil } from "@malloydata/malloy-tag";
 import { type LogMessage, malloyToQuery } from "@malloydata/malloy";
 import { queryToMalloy } from "@malloydata/malloy-interfaces";
+import { problemInText, textAt, type TextRange } from "./text_span";
 import {
    isNameCode,
    isSpaceCode,
@@ -467,12 +468,6 @@ export function plainCall(
    }
 }
 
-/** A compiled object's location in its file: zero-based lines and UTF-16 columns. */
-export interface TextRange {
-   start: { line: number; character: number };
-   end: { line: number; character: number };
-}
-
 /**
  * The text of the definition `name is …` that `range` spans in `fileText`, as
  * written, or undefined unless it reads as exactly that: the name (backticked
@@ -485,19 +480,8 @@ export function definitionTextAt(
    range: TextRange,
    name: string,
 ): string | undefined {
-   const offsetOf = (at: { line: number; character: number }) => {
-      let offset = 0;
-      for (let line = 0; line < at.line; line++) {
-         const next = fileText.indexOf("\n", offset);
-         if (next < 0) return -1;
-         offset = next + 1;
-      }
-      return offset + at.character;
-   };
-   const from = offsetOf(range.start);
-   const to = offsetOf(range.end);
-   if (from < 0 || to <= from || to > fileText.length) return undefined;
-   const text = fileText.slice(from, to);
+   const text = textAt(fileText, range);
+   if (text === undefined) return undefined;
    const tokens = tokenize(stripMalloyCommentsAndLiterals(text));
    if (
       tokens.count < 3 ||
@@ -1041,7 +1025,9 @@ export function locateProblemsInCallerText(
    prefixLines: number,
 ): LogMessage[] {
    const callerLines = callerText.split("\n").length;
-   return problems.map((problem) => {
+   const inText = problemInText("\n".repeat(prefixLines) + callerText);
+   return problems.map((compiled) => {
+      const problem = inText(compiled);
       const at = problem.at;
       if (!at) return problem;
       const start = at.range.start.line - prefixLines;

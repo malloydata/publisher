@@ -18,6 +18,7 @@
  * `ADMISSION_DUMP=<file>` writes the observed table instead of comparing it.
  */
 
+import { ModelFacts } from "../model/version_facts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,6 +114,8 @@ const GATED = (shape: Shape) => !shape.startsWith("no gate");
 /** An author compile per collation of the author's instance. */
 const authors: Record<"binary" | "nocase", SingleConnectionRuntime> =
    {} as never;
+/** What a bind records of the model over each author instance. */
+const kept = { binary: new ModelFacts(), nocase: new ModelFacts() };
 const connections: DuckDBConnection[] = [];
 // Each author instance in a database file of its own: `:memory:` instances
 // are shared across the process, so a `default_collation` set on one would
@@ -133,7 +136,7 @@ beforeAll(async () => {
       // admission).
       const materializer = authors[collation].loadModel(MODEL);
       recordStringCapabilities(
-         authors[collation],
+         kept[collation],
          await readStringCapabilities({
             modelDef: (await materializer.getModel())._modelDef,
             load: (q) => materializer.loadQuery(q),
@@ -354,6 +357,7 @@ async function routed(args: {
             : `run: ${SHAPES[args.shape]} -> v`,
          givens: undefined,
          authorRunnable,
+         kept: kept[args.authorCollation ?? "binary"],
       },
       pinned,
       {
@@ -1376,6 +1380,7 @@ describe("the admission shell gathers the facts admitRead is held to", () => {
                         queryString: `run: ${SHAPES[shape]} -> v`,
                         givens: undefined,
                         authorRunnable,
+                        kept: kept.binary,
                      };
                      const [made] = makeLegs(
                         pinned,

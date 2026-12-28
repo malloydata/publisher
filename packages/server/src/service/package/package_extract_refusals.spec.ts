@@ -38,7 +38,7 @@ function packageOver(said: {
    const pkg = Object.create(Package.prototype) as Package;
    Object.assign(pkg, {
       malloyConfig: config,
-      mz: {
+      allMaterialization: {
          plan: {
             lastExtractPlan: said.last,
             extractPlan: said.last ?? [],

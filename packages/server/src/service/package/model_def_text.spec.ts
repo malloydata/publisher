@@ -9,7 +9,8 @@ import request from "supertest";
 import { ModelController } from "../../controller/model.controller";
 import { API_PREFIX, buildRouteApp } from "../../test_helpers/route_app";
 import { isTooLargeToSerialize } from "../query/model_limits";
-import { Model, stringifyOrUndefined } from "./model";
+import { stringifyOrUndefined } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 describe("stringifyOrUndefined", () => {
    it("is JSON.stringify for a value the runtime can write", () => {
@@ -55,12 +56,12 @@ describe("a model whose modelDef is too large to write", () => {
 
    /** A real compiled model whose served definition cannot be written. */
    const unwritableModel = async () => {
-      const model = await Model.create(
-         "pkg",
-         dir,
-         "m.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "m.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       // The definition the GET serves, as a layered model's comes out: one
       // the runtime cannot turn into a string.
       const built = sinon

@@ -38,6 +38,7 @@ import {
    Checks,
    Client,
    freshGauge,
+   growth,
    held,
    latenciesOf,
    LIMITED,
@@ -63,7 +64,6 @@ import {
    type CheckId,
    type LoadContext,
 } from "./lib/load-context.ts";
-import { slope } from "./lib/m0.ts";
 import { promSum } from "./lib/sampler.ts";
 import { serverEntry, type ServerKind } from "./lib/server.ts";
 
@@ -248,29 +248,6 @@ const copied = (rows: number, data: number): Answer => ({
    malloy: "run: copied -> { aggregate: n, total }",
    rows: [{ n: rows, total: total(rows, data) }],
 });
-
-// ── Growth over a long run (D10) ──────────────────────────────────────────
-
-/** How much a figure rose over the last half of a run, and as a share a minute. */
-function growth(
-   samples: Memory[],
-   read: (m: Memory) => number | undefined,
-): { rise: number; perMinute: number } | undefined {
-   const half = samples.slice(Math.floor(samples.length / 2));
-   const values = half
-      .map(read)
-      .filter((v): v is number => v !== undefined && Number.isFinite(v));
-   const perSecond = slope(
-      half.map((m) => m.s),
-      half.map(read),
-   );
-   if (perSecond === undefined || values.length === 0) return undefined;
-   const mean = values.reduce((a, b) => a + b, 0) / values.length;
-   return {
-      rise: perSecond * (half.at(-1)!.s - half[0]!.s),
-      perMinute: (perSecond * 60) / mean,
-   };
-}
 
 /** The spill package's facts, read through a connection of the environment. */
 const ROOMY_SOURCE = `source: roomy is roomy_db.table('fact')
@@ -795,6 +772,8 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
       });
 
       await phase("D8", async () => {
+         // A sandbox opens at the first query, so open what the load will use anyway.
+         for (const job of [...mix, latestJob(client)]) await job.run();
          await freshGauge();
          const before = await sampleMemory(server, await client.metrics());
          const r = await load(

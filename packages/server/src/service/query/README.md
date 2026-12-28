@@ -91,6 +91,8 @@ A query moves through six stages, each a method of `ModelServing`:
   own and has none ready.
   [`model_query_compile.ts`](./model_query_compile.ts) locates compile errors
   in the caller's text and refuses more than one `run:`.
+- **Refusals**: [`refused_source_name.ts`](./refused_source_name.ts) picks the
+  source name that the answer to a refused query gives.
 - **Execution**: [`query_execution.ts`](./query_execution.ts) prepares, caps
   rows, runs and serializes within the caps, and maps a run failure to the
   status the caller sees. [`model_limits.ts`](./model_limits.ts) holds the row

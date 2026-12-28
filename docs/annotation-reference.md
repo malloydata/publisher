@@ -105,8 +105,8 @@ Each key's value type, and which keys a later check refuses, are listed under it
 
 ### `#(access_filter)`
 
-- **Governs:** access. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `access-filter-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.31.0 fails the load on it, versions already published included.
+- **Governs:** access. A near miss of it fails the load: `annotation-access-near-miss`, unless a check of its own names it first.
+- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `access-filter-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, `annotation-access-near-miss`, which fails the load too.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `access-filter-invalid`, which fails the load.
@@ -120,8 +120,8 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 
 ### `#(authorize)`
 
-- **Governs:** access. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `authorize-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.31.0 fails the load on it, versions already published included.
+- **Governs:** access. A near miss of it fails the load: `annotation-access-near-miss`, unless a check of its own names it first.
+- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `authorize-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, `annotation-access-near-miss`, which fails the load too.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `authorize-invalid`, which fails the load.
@@ -316,8 +316,8 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 
 ### `#(secure)`
 
-- **Governs:** access. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A given. Anywhere else: `secure-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.31.0 fails the load on it, versions already published included.
+- **Governs:** access. A near miss of it fails the load: `annotation-access-near-miss`, unless a check of its own names it first.
+- **Attaches to:** A given. Anywhere else: `secure-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, `annotation-access-near-miss`, which fails the load too.
 - **Payload:** None: the route alone marks the given secure.
 - **Keys:** None: the payload is not a tag.
 - **A payload** (`#(secure) false`): `secure-bad-value`, which fails the load: the route takes none.

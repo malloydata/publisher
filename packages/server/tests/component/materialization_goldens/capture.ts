@@ -16,12 +16,13 @@
  *    findings.
  */
 
+import { runSavesJob } from "../../../src/service/compile/saves/whole_saves";
 import { spyOn } from "bun:test";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import * as fs from "fs";
-import { fileURLToPath } from "url";
 import { type CompiledBuildPlan } from "../../../src/service/materialization/plan/build_plan";
 import { materializePlansOf } from "../../../src/service/materialization/domain/compiled_build_plan";
+import { diskFile } from "../../../src/service/core/compile_root";
 import * as modelRuntime from "../../../src/service/model/model_runtime";
 import type { Normalizer } from "./normalize";
 import {
@@ -44,15 +45,21 @@ export {
 export class GeneratedFiles {
    private readonly files = new Map<string, string[]>();
 
-   add(url: string, text: string): void {
-      if (onDisk(url) === text) return;
+   add(url: string, text: string, packagePath?: string): void {
+      if (packagePath && onDisk(packagePath, url) === text) return;
       const texts = this.files.get(url) ?? [];
       if (!texts.includes(text)) texts.push(text);
       this.files.set(url, texts);
    }
 
-   addAll(overlay: ReadonlyMap<string, string> | undefined): void {
-      for (const [url, text] of overlay ?? []) this.add(url, text);
+   /** `packagePath` is the package's folder, when its files are on disk. */
+   addAll(
+      overlay: ReadonlyMap<string, string> | undefined,
+      packagePath?: string,
+   ): void {
+      for (const [url, text] of overlay ?? []) {
+         this.add(url, text, packagePath);
+      }
    }
 
    get size(): number {
@@ -87,9 +94,9 @@ export class GeneratedFiles {
    }
 }
 
-function onDisk(url: string): string | undefined {
+function onDisk(packagePath: string, url: string): string | undefined {
    try {
-      return fs.readFileSync(fileURLToPath(url), "utf8");
+      return fs.readFileSync(diskFile(packagePath, url), "utf8");
    } catch {
       return undefined;
    }
@@ -98,8 +105,7 @@ function onDisk(url: string): string | undefined {
 /**
  * Record every overlay handed to `createModelRuntime` while `run` runs: the
  * build plan's companions and build copies, and the served copy's and the
- * variants' generated files; and the files of each served-copy pass a load
- * worker takes instead. Calls run sequentially in these specs, so what `run`
+ * variants' generated files. Calls run sequentially in these specs, so what `run`
  * triggers is what is recorded.
  */
 export async function recordingOverlays<T>(
@@ -109,27 +115,25 @@ export async function recordingOverlays<T>(
    const original = modelRuntime.createModelRuntime;
    const spy = spyOn(modelRuntime, "createModelRuntime").mockImplementation(
       (...args: Parameters<typeof original>) => {
-         into.addAll(args[3]?.overlay);
+         into.addAll(args[3]?.overlay, args[0]);
          return original(...args);
       },
    );
-   const offered = PackageLoadPool.prototype.compileServedCopy;
-   const offThread = spyOn(
+   // Of the models over the stored tables, which a worker saves: here, on this thread.
+   const saves = PackageLoadPool.prototype.makeSaves;
+   const saving = spyOn(
       PackageLoadPool.prototype,
-      "compileServedCopy",
-   ).mockImplementation(function (
-      this: PackageLoadPool,
-      ...args: Parameters<typeof offered>
-   ) {
-      const taken = offered.apply(this, args);
-      if (taken) into.addAll(args[0].files);
-      return taken;
+      "makeSaves",
+   ).mockImplementation(function (this: PackageLoadPool, request) {
+      return (request.job as { written?: unknown }).written
+         ? runSavesJob(request.job, request.read)
+         : saves.call(this, request);
    });
    try {
       return await run();
    } finally {
+      saving.mockRestore();
       spy.mockRestore();
-      offThread.mockRestore();
    }
 }
 

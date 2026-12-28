@@ -63,13 +63,6 @@ export const ALLOWED = [
     reason: "a key computed from a resolved path; nothing is created",
   },
   {
-    file: "packages/server/src/service/entities/model_text.ts",
-    rule: "split-newline",
-    text: 'const lines = text.split("\\n");',
-    reason:
-      "lines looked up by number; a CRLF file keeps its numbering and only the text keeps a trailing \\r",
-  },
-  {
     file: "packages/server/src/service/entities/source_extraction.spec.ts",
     rule: "tmp",
     text: 'const TMP_URL = `${pathToFileURL(path.resolve("/tmp")).href}/`;',

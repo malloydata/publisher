@@ -57,13 +57,8 @@ export class ContractSchemas {
    /** The handles held for a path another than the handle, by the path asked. */
    private readonly readElsewhere = new Map<string, string[]>();
    private readonly sql = new Map<string, unknown>();
-   /** The connections of the inputs the contract could not store. */
-   private readonly incomplete: ReadonlySet<string>;
 
    constructor(contract: VersionContract) {
-      this.incomplete = new Set(
-         contract.unstorable?.map((u) => u.connectionName),
-      );
       for (const input of contract.inputs) {
          if (input.schema === undefined) continue;
          if (input.kind === "table") {
@@ -73,15 +68,13 @@ export class ContractSchemas {
             );
             const name = (input.schema as { name?: unknown } | null)?.name;
             const prefix = `${input.connectionName}:`;
-            if (
-               typeof name === "string" &&
-               name.startsWith(prefix) &&
-               name !== prefix + input.handle
-            ) {
-               const asked = inputKey(
-                  input.connectionName,
-                  name.slice(prefix.length),
-               );
+            const paths = [...(input.alsoAskedAs ?? [])];
+            if (typeof name === "string" && name.startsWith(prefix)) {
+               paths.push(name.slice(prefix.length));
+            }
+            for (const path of paths) {
+               if (path === input.handle) continue;
+               const asked = inputKey(input.connectionName, path);
                this.readElsewhere.set(asked, [
                   ...(this.readElsewhere.get(asked) ?? []),
                   input.handle,
@@ -94,11 +87,6 @@ export class ContractSchemas {
             );
          }
       }
-   }
-
-   /** Whether an input of `connectionName` was left out because a contract cannot store it. */
-   leavesOutOn(connectionName: string): boolean {
-      return this.incomplete.has(connectionName);
    }
 
    /** Whether the contract holds table `tablePath` on `connectionName`. */
@@ -159,8 +147,17 @@ export class ContractSchemas {
       tablePath: string,
       handle: string = tablePath,
    ): { schema: TableSourceDef } | { refused: string } | undefined {
-      const schema = this.tables.get(inputKey(connectionName, handle));
-      if (schema === undefined) return undefined;
+      const held = this.tables.get(inputKey(connectionName, handle));
+      if (held === undefined) return undefined;
+      // A table has one schema, named as Malloy names the read of each path
+      // that the contract holds it for.
+      const readAs = this.readElsewhere.get(
+         inputKey(connectionName, tablePath),
+      );
+      const schema =
+         tablePath === handle || readAs?.includes(handle)
+            ? { ...(held as object), name: `${connectionName}:${tablePath}` }
+            : held;
       const refused = refusedAnswer(schema, {
          type: "table",
          connectionName,

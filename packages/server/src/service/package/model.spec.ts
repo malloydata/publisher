@@ -28,6 +28,7 @@ import {
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
 import { Model, ModelType, NO_MODEL_READ_PARTS } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { ModelServing } from "../query/model_serving";
 import { logger } from "../../logger";
 import { ServedCopyServe } from "../materialization/serve/served_copy_serve";
@@ -84,12 +85,12 @@ describe("service/package/model", () => {
          runnableNotebookCells: undefined,
       });
 
-      const model = await Model.create(
-         mockPackageName,
-         mockPackagePath,
-         mockModelPath,
-         new Map(),
-      );
+      const model = await modelFromFile({
+         packageName: mockPackageName,
+         packagePath: mockPackagePath,
+         modelPath: mockModelPath,
+         connections: new Map(),
+      });
       expect(model).toBeInstanceOf(Model);
       expect(model.getPath()).toBe(mockModelPath);
 
@@ -98,12 +99,12 @@ describe("service/package/model", () => {
 
    it("should handle ModelNotFoundError correctly", async () => {
       await expect(async () => {
-         await Model.create(
-            mockPackageName,
-            mockPackagePath,
-            mockModelPath,
-            new Map(),
-         );
+         await modelFromFile({
+            packageName: mockPackageName,
+            packagePath: mockPackagePath,
+            modelPath: mockModelPath,
+            connections: new Map(),
+         });
       }).toThrowError(`${mockModelPath} does not exist.`);
 
       sinon.restore();

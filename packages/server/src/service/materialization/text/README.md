@@ -33,16 +33,18 @@ the one exception is `SourceMap` and `sourceChain` from
 | `package_files.ts`     | `packageFiles`, `servedPackageFiles`                                                                          | `plan/build_plan_compile.ts`; `serve/` (`declaring_file_variant.ts`, `rollup_variants.ts`, `served_copy_serve.ts`)     |
 | `read_text.ts`         | persisted-view and rollup companion files and URLs, `rollupBuildCopyText`, `emitMeasureExpr`, `viewNoteTexts` | plan, run, serve, the facade                                                                                           |
 | `declaration_text.ts`  | `declarationSpans`, `TextEdit`, `applyEdits`, the dimension, rename and `except:` rewrites                    | `plan/` (materialize build copy, compile, read time, stored base copy); `serve/` (served copy, declaring-file variant) |
-| `malloy_lexer.ts`      | `isName`, `offsetOf`, a bracket-aware layer over `core/malloy_lexer_core.ts`                                  | every text reader here; `plan/materialize_build_copy.ts`, `plan/materialize_read_time.ts`; the served copy in `serve/` |
+| `malloy_lexer.ts`      | `isName`, over `core/malloy_lexer_core.ts`                                                                    | every text reader here; the served copy in `serve/`                                                                    |
 | `key_check_text.ts`    | `keyCheckPipeline`, `keyTypeProbePipeline`                                                                    | `plan/build_file_generator.ts`, `plan/rollup_plan.ts`, `plan/rollup_compile.ts`                                        |
 | `inlined_join_text.ts` | the text that stands an inlined join_one's stored columns in for the join                                     | `plan/materialize_build_copy.ts`, `serve/served_copy.ts`, `serve/rollup_variant_text.ts`                               |
 | `kept_ancestors.ts`    | `keptAncestorChain`, `confirmedAncestors`: the bases whose trailing `extend` runs a re-root keeps             | `serve/served_copy_serve.ts`                                                                                           |
+| `refined_sources.ts`   | `sourcesBuiltOn`: every source that what a query reads is built on                                            | `serve/served_copy_serve.ts`                                                                                           |
 | `pair_reroot.ts`       | `pairRerootJoins`, `pairRerootBase`: a pair's source re-rooted over its stored table                          | `plan/materialize_build_copy.ts`                                                                                       |
 | `field_notes.ts`       | `fieldNotes`, `noteSource`: a compiled field's annotations, written again on a generated field                | `plan/rollup_plan.ts`; serve's served copy, rollup and view variants                                                   |
 | `persist_blanking.ts`  | the author's files with every source-level `#@` note blanked                                                  | `generated_files.ts`, `plan/materialize_compile.ts`                                                                    |
 | `persist_build_ids.ts` | `buildIdOf`, `persistentStructs`, `scanStruct`                                                                | `plan/index_upstreams.ts`, `serve/admission_lookup.ts`                                                                 |
 | `author_model.ts`      | a compiled author model read for its text: sources by name, declaration and file text                         | `run/source_build.ts`, `serve/bindings.ts`, `serve/served_copy_serve.ts`                                               |
 | `definition_cut.ts`    | `definitionCutAt`: where one definition lies in a file, with its annotations                                  | `inlined_join_text.ts`                                                                                                 |
+| `string_probes.ts`     | `probeQueries`: the queries that select a source's string fields, to be described and never run               | `plan/string_reads.ts`, `serve/source_capability.ts`                                                                   |
 
 ## Domain model
 
@@ -93,7 +95,8 @@ The only state is `SourceMap`'s per-model memo (a `WeakMap`). No locks, no
 persistence, no settings (rule H6), no logging (rule H5).
 
 Imports (rule R6): itself, `domain/`, `model/ir`, `core/malloy_text.ts`,
-`core/overlay_key.ts`, `core/annotations/annotation_reader.ts`,
+`core/overlay_key.ts`, `core/compile_root.ts`,
+`core/annotations/annotation_reader.ts`,
 `core/annotations/annotations.ts`, `model/model_runtime.ts`,
 `core/malloy_lexer_core.ts`, `core/source_identity.ts` and
 `model/compile_facts.ts`. It reads the compiled IR only through `model/ir`.

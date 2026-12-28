@@ -98,8 +98,10 @@ import {
    type StorageFile,
    type StorageNote,
    type StorageRewriteContext,
+   type StorageSourceFile,
 } from "./storage_rewrite";
 import { sha256Hex } from "../address/digest";
+import { compileURL, diskFile, isCompileFile } from "../core/compile_root";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -475,6 +477,28 @@ export function declaresExtract(text: string): boolean {
    const notes = noteOpenersIn(text);
    return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
 }
+
+/**
+ * What `text` imports, as it writes them: read from its plain quoted strings,
+ * never parsed. Undefined where only a parse can say, as for a `"""` path.
+ */
+export function importedIn(text: string): string[] | undefined {
+   const plain = [...text.matchAll(IMPORT_STRING)];
+   if ((text.match(IMPORT_KEYWORD) ?? []).length > plain.length) {
+      return undefined;
+   }
+   return plain.flatMap(([, quoted]) => {
+      try {
+         return [stringValue(quoted)];
+      } catch {
+         return [];
+      }
+   });
+}
+
+/** {@link declaresExtract}, or perhaps the retired `storage=`, which a scan refuses. */
+export const mayDeclareExtract = (text: string): boolean =>
+   declaresExtract(text) || MAY_DECLARE_STORAGE.test(text);
 
 /**
  * The opening text of every note Malloy reads in `text` (a line note whole,
@@ -1269,7 +1293,7 @@ function importedPathsOf(root: string, url: string, text: string): string[] {
    const paths = new Set<string>();
    for (const imported of urls) {
       try {
-         const abs = path.resolve(fileURLToPath(imported));
+         const abs = path.resolve(diskFile(root, imported));
          if (abs.startsWith(root + path.sep)) paths.add(abs);
       } catch {
          // Not a package file: its compile reports it.
@@ -1289,6 +1313,22 @@ function notebookCells(text: string, file: string): string[] {
    }
 }
 
+/** What the scan asks of the environment for `storage=` declarations and copied sources. */
+export interface StorageScanContext extends StorageRewriteContext {
+   /**
+    * Each listed source's root in its file's compiled model, the files read
+    * as they are before the rewrite through `read`; for a file that does
+    * not compile, why. A declaration whose file is not compiled fails the
+    * load: whether it converts is never decided from its text. `written` is
+    * what the package declares as it is before the rewrite.
+    */
+   sourceRoots?(
+      files: readonly StorageSourceFile[],
+      read: (url: string) => Promise<string | undefined>,
+      written: ExtractScan,
+   ): Promise<SourceRoots>;
+}
+
 /** What the scan reads: the package's files, with any in-memory replacements. */
 interface ExtractScanInput {
    packagePath: string;
@@ -1302,7 +1342,7 @@ interface ExtractScanInput {
     * write over the managed connections it names, and copy each hand-written
     * `#(extract)` source as a query (storage_rewrite.ts).
     */
-   storage?: StorageRewriteContext;
+   storage?: StorageScanContext;
 }
 
 /**
@@ -1340,7 +1380,7 @@ export async function scanExtracts(
          parsed.set(
             abs,
             statementsOfText(
-               pathToFileURL(abs).toString(),
+               compileURL(path.relative(root, abs)).href,
                path.relative(root, abs).replace(/\\/g, "/"),
                text,
             ) ?? null,
@@ -1357,7 +1397,7 @@ export async function scanExtracts(
       reached.add(abs);
       const text = await read(abs);
       if (text === undefined) return;
-      const url = pathToFileURL(abs).toString();
+      const url = compileURL(path.relative(root, abs)).href;
       for (const imported of importedPathsOf(root, url, text)) {
          await reach(imported);
       }
@@ -1369,7 +1409,7 @@ export async function scanExtracts(
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
-      const url = pathToFileURL(path.resolve(file)).toString();
+      const url = compileURL(path.relative(root, file)).href;
       const modelPath = path.relative(root, file).replace(/\\/g, "/");
       const cells = notebookCells(text, file);
       if (cells.some(declaresExtract)) {
@@ -1409,6 +1449,13 @@ export async function scanExtracts(
       if (text !== undefined) statementsAt(abs, text);
    }
 
+   const packageWindow = await packageWindowOf(root);
+   const declared = () =>
+      declarationsOf(
+         [...parsed.values()].filter((s): s is FileStatements => !!s),
+         packageWindow,
+      );
+
    // The retired storage= declarations, each refused with its rewrite. A
    // hand-written #(extract) source not written as a query is copied as one
    // when the compiler roots it on a query or a .sql() read.
@@ -1429,16 +1476,20 @@ export async function scanExtracts(
       // are before the copy.
       const roots: SourceRoots =
          declaring.length > 0 && input.storage.sourceRoots
-            ? await input.storage.sourceRoots(declaring, async (url) => {
-                 try {
-                    const abs = path.resolve(fileURLToPath(url));
-                    return abs.startsWith(root + path.sep)
-                       ? await read(abs)
-                       : undefined;
-                 } catch {
-                    return undefined;
-                 }
-              })
+            ? await input.storage.sourceRoots(
+                 declaring,
+                 async (url) => {
+                    try {
+                       const abs = path.resolve(diskFile(root, url));
+                       return abs.startsWith(root + path.sep)
+                          ? await read(abs)
+                          : undefined;
+                    } catch {
+                       return undefined;
+                    }
+                 },
+                 declared(),
+              )
             : new Map();
       storage = retiredStorageFindings(
          files.map((f) => f.storage),
@@ -1464,10 +1515,7 @@ export async function scanExtracts(
       originals.set(modelPath, before.file.text);
       parsed.set(abs, statementsOf(file));
    }
-   const scan = declarationsOf(
-      [...parsed.values()].filter((s): s is FileStatements => !!s),
-      await packageWindowOf(root),
-   );
+   const scan = declared();
    for (const u of queryRooted?.undecided ?? []) {
       const d = scan.declarations.find(
          (x) =>
@@ -1480,6 +1528,7 @@ export async function scanExtracts(
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
    const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
+   const refused = new Set(filesRefused(files).map((f) => f.file.modelPath));
    const findings = [
       ...notebooks,
       ...(storage ?? []),
@@ -1487,6 +1536,7 @@ export async function scanExtracts(
       // One finding per source: its query-shape pass already said why.
       ...scan.findings.filter(
          (f) =>
+            !(refused.has(f.modelPath) && f.code === "extract-refined") &&
             !queryRooted?.findings.some(
                (q) => q.modelPath === f.modelPath && q.line === f.line,
             ),
@@ -1728,6 +1778,31 @@ async function readIfPresent(
 
 /** A package's files by URL. */
 type StatementsByUrl = Pick<ReadonlyMap<string, FileStatements>, "get">;
+
+/**
+ * The files that no compile accepts, because their import statements, or those
+ * of a file they import, lead out of the compile folder: the package's reader
+ * refuses that import and says why, so a target one of them does not find is
+ * left to that message. A file nothing compiles counts for itself alone.
+ */
+function filesRefused(files: readonly FileStatements[]): FileStatements[] {
+   const byUrl = new Map(files.map((f) => [f.file.url, f]));
+   const leadsOut = (url: string) => {
+      try {
+         return !isCompileFile(fileURLToPath(url));
+      } catch {
+         return false;
+      }
+   };
+   const refused = (file: FileStatements, seen: Set<FileStatements>): boolean =>
+      !seen.has(file) &&
+      !!seen.add(file) &&
+      file.imports.some(({ url }) => {
+         const imported = byUrl.get(url);
+         return leadsOut(url) || (!!imported && refused(imported, seen));
+      });
+   return files.filter((file) => refused(file, new Set()));
+}
 
 /** The definitions a file names, by the name it reads each by. */
 type Scope = Map<string, { file: FileStatements; def: Definition }>;
@@ -2320,14 +2395,36 @@ export function withGeneratedNamesMapped(
    scan: Pick<ExtractScan, "declarations">,
    text: string,
 ): string {
+   return withViewsNamed(viewsReRooted(scan), text);
+}
+
+/** A generated query, and the view its author wrote, `<source>.<view>`. */
+export interface ReRootedView {
+   generated: string;
+   view: string;
+}
+
+export function viewsReRooted({
+   declarations,
+}: Pick<ExtractScan, "declarations">): ReRootedView[] {
+   return declarations.flatMap(({ generatedQuery, sourceName, viewName }) =>
+      generatedQuery && sourceName && viewName
+         ? [{ generated: generatedQuery, view: `${sourceName}.${viewName}` }]
+         : [],
+   );
+}
+
+/** `text` with each generated query of `views` named as its author names the view. */
+export function withViewsNamed(
+   views: readonly ReRootedView[],
+   text: string,
+): string {
    if (!text.includes(GENERATED_PREFIX)) return text;
    let out = text;
-   const views = scan.declarations
-      .filter((d) => d.generatedQuery && d.sourceName && d.viewName)
-      .sort((a, b) => b.generatedQuery!.length - a.generatedQuery!.length);
-   for (const d of views) {
-      const name = d.generatedQuery!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const view = `${d.sourceName}.${d.viewName}`;
+   for (const { generated, view } of views.toSorted(
+      (a, b) => b.generated.length - a.generated.length,
+   )) {
+      const name = generated.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       // A replacer function, so a name holding `$&` or `$1` is written as is.
       out = out.replace(
          new RegExp(`\`?(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])\`?`, "g"),
@@ -3952,7 +4049,7 @@ export async function storedDeclarationTexts(
       reached.add(abs);
       const text = overlay.get(abs) ?? (await readIfPresent(root, abs));
       if (text === undefined) return;
-      const url = pathToFileURL(abs).toString();
+      const url = compileURL(path.relative(root, abs)).href;
       texts.set(url, {
          modelPath: path.relative(root, abs).replace(/\\/g, "/"),
          text,
@@ -3978,11 +4075,7 @@ export async function storedDeclarationTexts(
       },
    };
    const yielder = createEventLoopYielder();
-   const ahead = new Set(
-      (input.models ?? []).map((m) =>
-         pathToFileURL(path.resolve(root, m)).toString(),
-      ),
-   );
+   const ahead = new Set((input.models ?? []).map((m) => compileURL(m).href));
    // The set grows as it is walked: each file's imports follow it.
    for (const url of ahead) {
       for (const imported of byUrl.get(url)?.imports ?? []) {

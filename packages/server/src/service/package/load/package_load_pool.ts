@@ -9,7 +9,7 @@
  * This pool runs the CPU-bound bulk of `Package.create` in `worker_threads`
  * workers instead. The pool is REQUIRED: there is no in-process fallback, and
  * `PACKAGE_LOAD_WORKERS=0` throws at boot. Pool failures reject `loadPackage()`,
- * which `Package.loadViaWorker` rewraps as a 503.
+ * which `loadOutcomeOrThrow` rewraps as a 503.
  *
  * - Workers spawn lazily, up to `PACKAGE_LOAD_WORKERS`, and take jobs only
  *   after their `ready` handshake.
@@ -21,11 +21,14 @@
  *   pruned; the next dispatch respawns.
  * - A job past its limit terminates its worker rather than leave a zombie
  *   compile burning CPU, and the worker is retired so no queued load goes to it
- *   while it exits. * - A served copy's pass (`compileServedCopy`) takes only a worker that is
- *   ready and idle now, with nothing queued, and never queues or waits for one: a
- *   query may be waiting on it, and its caller compiles inline instead.
+ *   while it exits.
  */
 import { trackBackgroundWork } from "../../core/background_work";
+import {
+   nextRefreshTimestamp,
+   readSqlSchema,
+   readTableSchemas,
+} from "../../inputs/schema_reader";
 import { errorCodeOf } from "../../../error_code";
 import {
    upstreamTableKey,
@@ -41,6 +44,7 @@ import type {
    LookupConnection,
    MalloyConfig,
    ModelDef,
+   SQLSchemaRequest,
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
@@ -62,12 +66,19 @@ import {
 import { logger } from "../../../logger";
 import { UnknownConnectionKeys } from "../../address/stored_identity";
 import { connectionStoredIdentity } from "../stored_address_port";
+import { packageLoadTimes } from "../../../package_load_metrics";
 import { recordUnhandledRejection } from "../../../process_safety";
 import {
    databaseFailureClass,
    isTransientDatabaseMessage,
 } from "../../../transient_database_errors";
 import { withMetrics } from "../../../telemetry";
+import {
+   currentCompileReason,
+   recordModelCompile,
+   UNNAMED_COMPILE,
+   type CountedCompileReason,
+} from "../../../model_compiles";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "../../materialization/domain/unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../../../utils";
@@ -81,8 +92,8 @@ import type { PackageRetrievalSettings } from "../package_retrieval_settings";
 import type { ApiPackageWarning } from "../../governance/classification";
 import type { DeprecatedManifestKey } from "../../deprecated/manifest_keys";
 import type {
-   CompileServedCopyRequest,
-   CompileServedCopyResult,
+   MakeSavesRequest,
+   MakeSavesResult,
    ConnectionMetadataRequest,
    ConnectionMetadataResponse,
    LoadPackageError,
@@ -90,6 +101,8 @@ import type {
    LoadPackageResult,
    ForgetSchemasMessage,
    MainToWorkerMessage,
+   ReadInputsRequest,
+   ReadInputsResponse,
    ReadUrlRequest,
    ReadUrlResponse,
    RpcErrorResponse,
@@ -106,17 +119,17 @@ import type {
    WorkflowsRead,
    WorkerToMainMessage,
 } from "./protocol";
+import type { WalkedWorkflows, WorkflowsJob } from "./package_metadata";
 import {
-   checkCompileServedCopyResult,
+   checkMakeSavesResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
 import {
    destinationMoveOf,
    extractAddressesOf,
    extractBinderOf,
-   extractInputQueriesOf,
 } from "../../extracts/extract_binding";
-import { unlessAborted } from "../../package_sources/types";
+import { unlessAborted } from "../../core/unless_aborted";
 import {
    boundExtractFiles,
    withGeneratedNamesMapped,
@@ -124,7 +137,7 @@ import {
 import {
    catalogConnection,
    connectionAsConfigured,
-   isExtractBound,
+   extractBoundView,
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
@@ -237,10 +250,12 @@ interface JobContext {
    asConfigured?: (name: string) => Promise<InfoConnection | undefined>;
    urlReader: PackageLoadUrlReader;
    /** Settles the job with its result message, checked by kind. */
-   resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
+   resolve: (result: JobResult) => void;
    reject: (err: Error) => void;
-   /** A package load, or a served copy's pass (which a busy database never stops early). */
-   kind: "load" | "served-copy";
+   /** A package load, or saves to make. */
+   kind: "load" | "saves";
+   /** What the job's model compiles are counted under. */
+   compileReason: CountedCompileReason;
    /**
     * Set once a lookup or schema read for a load was refused (its database
     * busy, or its DuckDB instance being replaced or lost): every later request
@@ -260,15 +275,6 @@ interface JobContext {
     * DuckDB is not rerun elsewhere as a transient outage.
     */
    killedInstance?: boolean;
-   /**
-    * A served copy's pass only: each connection a schema read found busy,
-    * with the database's words. A later read on it is answered with those
-    * words as its error, as the database would answer it, without opening a
-    * session; the pass fails as a compile error and is never rejected, since
-    * a rejected pass is compiled again on this thread against the same
-    * database.
-    */
-   busyConnections?: Map<string, string>;
    /** Stops the job's limit timer. */
    clearTimer: () => void;
    /**
@@ -286,6 +292,8 @@ interface JobContext {
    upstreamSchemas?: UpstreamSchemaReader;
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
+   /** See {@link MakeSavesJob.read}. */
+   readInputs?: MakeSavesJob["read"];
    /**
     * The job's signal, its load's joined with {@link cancel}: its worker
     * requests are answered under it, so a schema read the job sent is
@@ -334,7 +342,8 @@ export function nextQueuedJobIndex(
    return foreground >= 0 ? foreground : 0;
 }
 
-type QueuedJob =
+/** `compileReason`: why it was asked for, which its worker cannot tell. */
+type QueuedJob = { compileReason: CountedCompileReason } & (
    | {
         kind: "load";
         request: LoadPackageJob;
@@ -360,18 +369,34 @@ type QueuedJob =
         jobId?: string;
      }
    | {
-        kind: "served-copy";
-        request: CompileServedCopyJob;
+        kind: "saves";
+        request: MakeSavesJob;
         enqueuedAt?: number;
-        resolve: (result: CompileServedCopyResult) => void;
+        resolve: (answer: unknown) => void;
         reject: (err: Error) => void;
-     };
+        /** See {@link MakeSavesJob.signal}. */
+        signal?: AbortSignal;
+        /** These two as for a load. */
+        onDispatched?: () => number | undefined;
+        jobId?: string;
+     }
+);
+
+type CancellableJob = QueuedJob & { kind: "load" | "saves" };
+
+type JobResult = LoadPackageResult | MakeSavesResult;
 
 /**
  * A worker's exit comes before its heap is unmapped: on Linux with Bun 1.4.4
  * RSS had barely moved at the exit and fell within half a second of it.
  */
 const STOPPED_WORKER_SETTLE_MS = 500;
+
+/** For a job that is given every schema it reads. */
+const NO_CONNECTIONS: LookupConnection<InfoConnection> = {
+   lookupConnection: () =>
+      Promise.reject(new Error("a job that makes saves reads no database")),
+};
 
 interface PoolWorker {
    id: number;
@@ -447,8 +472,6 @@ export interface LoadPackageJob {
    extractReaderStored?: LoadPackageRequest["extractReaderStored"];
    /** See {@link LoadPackageRequest.extractBound}. */
    extractBound?: LoadPackageRequest["extractBound"];
-   /** See {@link LoadPackageRequest.extractQueries}. */
-   extractQueries?: LoadPackageRequest["extractQueries"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -487,28 +510,18 @@ export interface LoadPackageJob {
    signal?: AbortSignal;
 }
 
-/** One pass of a model's served copy to compile (see CompileServedCopyRequest). */
-export interface CompileServedCopyJob {
+/** Saves to make on a worker: a job of the maker (compile/saves/make_saves.ts). */
+export interface MakeSavesJob {
+   /** The package's folder. */
    packagePath: string;
-   /** See {@link CompileServedCopyRequest.environmentName}. */
-   environmentName: string;
-   modelPath: string;
-   /**
-    * The served copy's connections. They stay on this thread, which answers
-    * the worker's proxy RPCs against them.
-    */
-   malloyConfig: MalloyConfig;
-   defaultConnectionName: string | null;
-   /** The re-rooted files, by overlay key. */
-   files: ReadonlyMap<string, string>;
-   /** See {@link CompileServedCopyRequest.virtualMap}. */
-   virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
-   /** See {@link CompileServedCopyRequest.contract}. */
-   contract?: CompileServedCopyRequest["contract"];
-   /** See {@link LoadPackageRequest.extractBound}. */
-   extractBound?: LoadPackageRequest["extractBound"];
-   /** Never background work: a query may be waiting on it. */
-   background?: undefined;
+   packageName: string;
+   job: unknown;
+   /** Reads the inputs the job lacks, here, where the connections are. */
+   read(missing: unknown): Promise<unknown>;
+   /** Nobody waits for it: a load that somebody waits for goes first. */
+   background?: boolean;
+   /** Cancels the job, as {@link LoadPackageJob.signal} does a load. */
+   signal?: AbortSignal;
 }
 
 /**
@@ -573,7 +586,7 @@ export interface LoadPackageOutcome {
 
 /**
  * Locate the worker entrypoint: the bundled `package_load_worker.mjs` in a
- * build, or the `.ts` source under Bun (dev and `bun test`). `pathToFileURL`,
+ * build, or its source in boot/ under Bun (dev and `bun test`). `pathToFileURL`,
  * not a `file://` template, so a Windows `D:\` path is not parsed as a host.
  */
 function resolveWorkerScript(): URL {
@@ -583,7 +596,7 @@ function resolveWorkerScript(): URL {
    if (thisFile.endsWith(".mjs") || thisFile.endsWith(".js")) {
       return pathToFileURL(distCandidate);
    }
-   const tsCandidate = join(thisDir, "package_load_worker.ts");
+   const tsCandidate = join(thisDir, "../../../boot/package_load_worker.ts");
    return pathToFileURL(tsCandidate);
 }
 
@@ -646,16 +659,18 @@ export function noteJobReadings(
    }
 }
 
+/** The worker exited while it ran the job: out of memory, or a crash. */
+export class PackageLoadWorkerExitedError extends Error {}
+
 export class PackageLoadPool {
    private readonly workers: PoolWorker[] = [];
    private readonly queue: QueuedJob[] = [];
    private readonly jobs = new Map<string, JobContext>();
-   private readonly maxWorkers: number;
+   /** How many jobs run at once, each on a worker of its own. */
+   private maxWorkers: number;
    private nextWorkerId = 0;
    private nextJobId = 0;
    private shuttingDown = false;
-   /** {@link stopIdleWorkers} has stopped a worker: a pool left with none may owe it to that. */
-   private stoppedForMemory = false;
    private readonly workerScript: URL;
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
@@ -788,6 +803,7 @@ export class PackageLoadPool {
          (resolve, reject) => {
             const queued: QueuedJob & { kind: "load" } = {
                kind: "load",
+               compileReason: currentCompileReason(),
                request,
                connections,
                extractConnections,
@@ -803,7 +819,7 @@ export class PackageLoadPool {
                ...(dispatched ? { onDispatched: dispatched } : {}),
             };
             if (signal) {
-               onAbort = () => this.cancelLoad(queued, signal.reason);
+               onAbort = () => this.cancelJob(queued, signal.reason);
                signal.addEventListener("abort", onAbort, { once: true });
             }
             this.queue.push(queued);
@@ -827,46 +843,61 @@ export class PackageLoadPool {
    }
 
    /**
-    * Compile one pass of a served copy on a worker that is ready and idle
-    * now, or undefined when none is (every worker busy or starting, or a job
-    * already queued): the caller then compiles it on this thread, so a query
-    * waiting on it never waits behind a package load or a worker's start.
-    * The compile's own failure comes back in-band; the Promise rejects only
-    * for a failure of the job (a timeout, a worker exit, a malformed result).
+    * Makes saves on the next free worker: compiled, encoded and written there,
+    * from the files on disk, the schemas in the job and those `read` answers. The
+    * worker does nothing else meanwhile. Rejects when the whole
+    * job failed; one file that gives no save says so in the answer, which
+    * `savesAnswerOf` (compile/saves/whole_saves.ts) reads. Inside a package load
+    * the job has that load's signal and deadline.
     */
-   compileServedCopy(
-      request: CompileServedCopyJob,
-   ): Promise<CompileServedCopyResult> | undefined {
-      if (this.shuttingDown || this.queue.length > 0) return undefined;
-      const idle = this.workers.find(
-         (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
-      );
-      if (!idle) {
-         // None is left after a stop, whichever way the last one went: start
-         // one for the passes after this one, or each would hold this thread
-         // until the next package load.
-         if (this.stoppedForMemory && this.workers.length === 0) {
-            // Only a later pass needs it: a start that throws (no thread or
-            // memory left) must not fail this one, which compiles inline.
-            try {
-               this.workers.push(this.spawnWorker());
-            } catch (error) {
-               logger.warn(
-                  "PackageLoadPool: could not start a worker for served copies; they compile on the main thread",
-                  { code: errorCodeOf(error) },
-               );
-            }
-         }
-         return undefined;
+   makeSaves(request: MakeSavesJob): Promise<unknown> {
+      const make = () => this.queueSaves(request);
+      return packageLoadTimes()?.time("worker", make) ?? make();
+   }
+
+   /**
+    * Reads the skill sets and workflows that a package declares, on a worker: the
+    * walk is synchronous, and takes seconds for a package at the limits.
+    */
+   walkWorkflows(
+      { packageName, signal }: Pick<MakeSavesJob, "packageName" | "signal">,
+      workflows: WorkflowsJob,
+   ): Promise<WalkedWorkflows> {
+      return this.queueSaves({
+         packagePath: workflows.packagePath,
+         packageName,
+         job: { workflows },
+         read: async () => {
+            throw new Error("A walk of workflows reads no inputs.");
+         },
+         signal,
+      }) as Promise<WalkedWorkflows>;
+   }
+
+   private queueSaves(request: MakeSavesJob): Promise<unknown> {
+      if (this.shuttingDown) {
+         return Promise.reject(new Error("PackageLoadPool is shutting down"));
       }
-      return new Promise<CompileServedCopyResult>((resolve, reject) => {
-         void this.dispatchToWorker(idle, {
-            kind: "served-copy",
+      const signal = request.signal ?? packageLoadSignal();
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      loadPhaseSetter()?.("waiting for a package-load worker");
+      let onAbort = () => {};
+      return new Promise((resolve, reject) => {
+         const queued: CancellableJob = {
+            kind: "saves",
             request,
+            compileReason: currentCompileReason(),
+            enqueuedAt: Date.now(),
             resolve,
             reject,
-         });
-      });
+            signal,
+            onDispatched: loadDispatchHandle(),
+         };
+         onAbort = () => this.cancelJob(queued, signal!.reason);
+         signal?.addEventListener("abort", onAbort, { once: true });
+         this.queue.push(queued);
+         this.tryDispatch();
+      }).finally(() => signal?.removeEventListener("abort", onAbort));
    }
 
    /**
@@ -885,16 +916,7 @@ export class PackageLoadPool {
          (w) => w.isReady && !w.exited && !w.retiring && w.inFlight.size === 0,
       );
       if (idle.length === 0) return 0;
-      const exits = idle.map((pw) => {
-         pw.retiring = true;
-         pw.stopped = true;
-         const exited = new Promise<void>((resolve) =>
-            pw.worker.once("exit", () => resolve()),
-         );
-         void pw.worker.terminate();
-         return exited;
-      });
-      this.stoppedForMemory = true;
+      const exits = idle.map((pw) => this.stopIdle(pw));
       logger.info(
          `PackageLoadPool: stopped ${idle.length} idle package-load worker(s) to give back memory; the next load starts one again`,
          { stoppedWorkers: idle.length },
@@ -911,6 +933,44 @@ export class PackageLoadPool {
          setTimeout(resolve, STOPPED_WORKER_SETTLE_MS),
       );
       return idle.length;
+   }
+
+   /**
+    * From now on one job runs at a time, for the server is ready and the other
+    * cores are for queries. Jobs that run go on to their end, and the next one
+    * waits for all of them. Every worker but one stops once it has no job.
+    */
+   oneJobAtATime(): void {
+      this.maxWorkers = 1;
+      this.stopSurplusWorkers();
+   }
+
+   /** Whether as many jobs run as may. */
+   private get saturated(): boolean {
+      const busy = this.workers.filter((w) => !w.exited && w.inFlight.size > 0);
+      return busy.length >= this.maxWorkers;
+   }
+
+   private stopSurplusWorkers(): void {
+      if (this.shuttingDown) return;
+      const staying = this.workers.filter((w) => !w.exited && !w.retiring);
+      const surplus = staying.length - this.maxWorkers;
+      if (surplus <= 0) return;
+      staying
+         .filter((w) => w.isReady && w.inFlight.size === 0)
+         .slice(0, surplus)
+         .forEach((w) => void this.stopIdle(w));
+   }
+
+   /** Stops a worker that has no job. Resolves once it has exited. */
+   private stopIdle(pw: PoolWorker): Promise<void> {
+      pw.retiring = true;
+      pw.stopped = true;
+      const exited = new Promise<void>((resolve) =>
+         pw.worker.once("exit", () => resolve()),
+      );
+      void pw.worker.terminate();
+      return exited;
    }
 
    /**
@@ -950,15 +1010,12 @@ export class PackageLoadPool {
    }
 
    /**
-    * A load's signal aborted: a job still queued leaves the queue, and one
+    * A job's signal aborted: a job still queued leaves the queue, and one
     * running has its worker terminated as a timed-out job's is, so no
-    * compile keeps burning CPU for a load nobody waits on. Either way the
-    * load rejects with `reason`.
+    * compile keeps burning CPU for work nobody waits on. Either way the
+    * job rejects with `reason`.
     */
-   private cancelLoad(
-      queued: QueuedJob & { kind: "load" },
-      reason: unknown,
-   ): void {
+   private cancelJob(queued: CancellableJob, reason: unknown): void {
       const error =
          reason instanceof Error ? reason : new Error(String(reason));
       const index = this.queue.indexOf(queued);
@@ -985,6 +1042,7 @@ export class PackageLoadPool {
    /** Drain the queue while there is both a queued job and an available worker. */
    private tryDispatch(): void {
       if (this.shuttingDown) return;
+      this.stopSurplusWorkers();
       while (this.queue.length > 0) {
          const worker = this.findIdleOrSpawnable();
          if (!worker) return; // saturated; wait for a job to finish
@@ -997,6 +1055,7 @@ export class PackageLoadPool {
    /** An idle worker, a newly spawned one below `maxWorkers`, or null when saturated. */
    private findIdleOrSpawnable(): PoolWorker | null {
       const alive = this.workers.filter((w) => !w.exited);
+      if (this.saturated) return null;
       const idle = alive.find((w) => !w.retiring && w.inFlight.size === 0);
       if (idle) return idle;
       if (alive.length < this.maxWorkers) {
@@ -1018,7 +1077,7 @@ export class PackageLoadPool {
       this.nextJobId += 1;
       const jobId = `job-${this.nextJobId}`;
       pw.inFlight.add(jobId);
-      if (qj.kind === "load") qj.jobId = jobId;
+      qj.jobId = jobId;
       try {
          await pw.ready;
       } catch (err) {
@@ -1029,14 +1088,14 @@ export class PackageLoadPool {
          this.tryDispatch();
          return;
       }
-      if (qj.kind === "load" && qj.signal?.aborted) {
+      if (qj.signal?.aborted) {
          // Cancelled while its worker started: it was rejected then.
          pw.inFlight.delete(jobId);
          this.tryDispatch();
          return;
       }
-      const deadlineAt = qj.kind === "load" ? qj.onDispatched?.() : undefined;
-      if (qj.kind === "load" && qj.signal?.aborted) {
+      const deadlineAt = qj.onDispatched?.();
+      if (qj.signal?.aborted) {
          // Its load's deadline passed while it waited for this worker: it
          // was rejected as it expired, and the worker takes the next job.
          pw.inFlight.delete(jobId);
@@ -1063,57 +1122,37 @@ export class PackageLoadPool {
       // Stopped with its worker: the statements its reads sent are
       // cancelled on the database, whichever bound stopped it.
       const cancel = new AbortController();
-      const signal =
-         qj.kind === "load" && qj.signal
-            ? AbortSignal.any([qj.signal, cancel.signal])
-            : cancel.signal;
+      const signal = qj.signal
+         ? AbortSignal.any([qj.signal, cancel.signal])
+         : cancel.signal;
 
-      if (qj.kind === "served-copy") {
+      if (qj.kind === "saves") {
          this.jobs.set(jobId, {
             jobId,
             pw,
             cutoffAt: cutoff.at,
             signal,
             cancel,
-            connections: qj.request.malloyConfig.connections,
-            ...(qj.request.contract
-               ? { asConfigured: asConfiguredOf(qj.request.malloyConfig) }
-               : {}),
+            connections: NO_CONNECTIONS,
             urlReader: defaultUrlReader,
             resolve: (result) => {
                clearJobTimer();
-               qj.resolve(checkCompileServedCopyResult(result));
+               qj.resolve(checkMakeSavesResult(result).answer);
             },
             reject: (err) => {
                clearJobTimer();
                qj.reject(err);
             },
-            kind: "served-copy",
+            kind: "saves",
+            compileReason: qj.compileReason,
+            readInputs: (missing) => qj.request.read(missing),
             clearTimer: clearJobTimer,
          });
-         const message: CompileServedCopyRequest = {
-            type: "compile-served-copy",
+         const message: MakeSavesRequest = {
+            type: "make-saves",
             requestId: jobId,
             packagePath: qj.request.packagePath,
-            environmentName: qj.request.environmentName,
-            modelPath: qj.request.modelPath,
-            defaultConnectionName: qj.request.defaultConnectionName,
-            files: [...qj.request.files],
-            ...(qj.request.contract ? { contract: qj.request.contract } : {}),
-            ...(qj.request.extractBound
-               ? { extractBound: qj.request.extractBound }
-               : {}),
-            ...(qj.request.virtualMap
-               ? {
-                    virtualMap: [...qj.request.virtualMap].map(
-                       ([connection, handles]) =>
-                          [connection, [...handles]] as [
-                             string,
-                             [string, string][],
-                          ],
-                    ),
-                 }
-               : {}),
+            job: qj.request.job,
          };
          pw.worker.postMessage(message);
          return;
@@ -1151,6 +1190,7 @@ export class PackageLoadPool {
             qj.reject(err);
          },
          kind: "load",
+         compileReason: qj.compileReason,
          packageName: qj.request.packageName,
          clearTimer: clearJobTimer,
          ...(deadlineAt !== undefined ? { deadlineAt } : {}),
@@ -1176,9 +1216,6 @@ export class PackageLoadPool {
          ...(qj.request.extractBound
             ? { extractBound: qj.request.extractBound }
             : {}),
-         ...(qj.request.extractQueries
-            ? { extractQueries: qj.request.extractQueries }
-            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.refuseInvalidAnnotations
@@ -1201,7 +1238,9 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
          ...(qj.request.inputs ? { inputs: qj.request.inputs } : {}),
          ...(qj.request.refreshSchemas
-            ? { refreshTimestamp: nextRefreshTimestamp() }
+            ? // Not what forces the refetch: SchemaRefetches drops the entry
+              // first. It decides only where there is no cache to drop from.
+              { refreshTimestamp: nextRefreshTimestamp() }
             : {}),
       };
       pw.worker.postMessage(message);
@@ -1225,6 +1264,17 @@ export class PackageLoadPool {
       }
    }
 
+   /**
+    * Tell every worker to drop the schemas it keeps, once a capture has read
+    * tables again: a compile check would go on seeing their columns from
+    * before. Waits for no worker: one that runs a job drops them when that
+    * job ends, before it takes another.
+    */
+   forgetSchemas(): void {
+      const message: ForgetSchemasMessage = { type: "forget-schemas" };
+      for (const pw of this.workers) this.postToWorker(pw, message);
+   }
+
    /** A job past its limit: terminate its worker and reject the caller. */
    private handleJobTimeout(
       pw: PoolWorker,
@@ -1242,34 +1292,27 @@ export class PackageLoadPool {
    /**
     * Why a job past its limit failed. A load's is a 504 naming the setting
     * that ran out: its load's deadline when that came first (the load's
-    * signal says so too), else twice the compile budget. A served copy's
-    * pass is compiled again inline, so its failure stays a plain error.
+    * signal says so too), else twice the compile budget. So is a job's that
+    * makes saves, of which those already written stay.
     */
    private timeoutError(
       qj: QueuedJob,
       setting: PackageLoadTimeoutSetting,
    ): Error {
-      if (qj.kind !== "load") {
-         return new Error(
-            `Package-load worker timed out after ${this.jobLimitMs}ms (package=${qj.request.packagePath})`,
-         );
-      }
       if (qj.signal?.aborted && qj.signal.reason instanceof Error) {
          return qj.signal.reason;
       }
-      return setting === "packageLoad.timeoutMs"
-         ? new PackageLoadTimeoutError(
-              qj.request.packageName,
-              "compiling",
-              "packageLoad.timeoutMs",
-              settings.get("packageLoad.timeoutMs"),
-           )
-         : new PackageLoadTimeoutError(
-              qj.request.packageName,
-              "compiling",
-              "packageLoad.jobTimeoutMs",
-              this.jobLimitMs,
-           );
+      return new PackageLoadTimeoutError(
+         qj.request.packageName,
+         "compiling",
+         setting,
+         setting === "packageLoad.timeoutMs"
+            ? settings.get("packageLoad.timeoutMs")
+            : this.jobLimitMs,
+         qj.kind === "saves"
+            ? "the compiled models saved before that stay"
+            : undefined,
+      );
    }
 
    /**
@@ -1374,6 +1417,7 @@ export class PackageLoadPool {
       void ready.then(
          () => {
             pw.isReady = true;
+            this.stopSurplusWorkers();
          },
          () => {},
       );
@@ -1409,7 +1453,7 @@ export class PackageLoadPool {
          for (const jobId of Array.from(pw.inFlight)) {
             this.failJob(
                jobId,
-               new Error(
+               new PackageLoadWorkerExitedError(
                   `Package-load worker #${id} exited unexpectedly (code=${code})`,
                ),
             );
@@ -1439,7 +1483,7 @@ export class PackageLoadPool {
             markReady();
             return;
          case "load-package-result":
-         case "compile-served-copy-result":
+         case "make-saves-result":
             this.completeJob(pw, msg);
             return;
          case "load-package-error":
@@ -1521,6 +1565,19 @@ export class PackageLoadPool {
          case "read-url":
             this.answerWorker(pw, msg, this.handleReadUrl(pw, msg));
             return;
+         case "read-inputs":
+            this.answerWorker(
+               pw,
+               msg,
+               this.inJobScope(msg.jobId, () =>
+                  withPackageSandboxUse({ upkeep: true }, () =>
+                     inMetadataLane("load", () =>
+                        this.handleReadInputs(pw, msg),
+                     ),
+                  ),
+               ),
+            );
+            return;
          case "log":
             handleWorkerLog(msg);
             return;
@@ -1529,6 +1586,13 @@ export class PackageLoadPool {
             if (ctx?.kind === "load") {
                (ctx.planFindings ??= []).push(...msg.diagnostics);
             }
+            return;
+         }
+         case "model-compiled": {
+            // A job given up (timed out, cancelled) is gone; its CPU is spent all the same.
+            recordModelCompile(
+               this.jobs.get(msg.jobId)?.compileReason ?? UNNAMED_COMPILE,
+            );
             return;
          }
          case "unhandled-rejection":
@@ -1570,10 +1634,7 @@ export class PackageLoadPool {
       );
    }
 
-   private completeJob(
-      pw: PoolWorker,
-      msg: LoadPackageResult | CompileServedCopyResult,
-   ): void {
+   private completeJob(pw: PoolWorker, msg: JobResult): void {
       const ctx = this.jobs.get(msg.requestId);
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
@@ -1685,10 +1746,7 @@ export class PackageLoadPool {
     * ({@link databaseFailureClass} is the order). Without this the compile
     * waits on each of the package's tables in turn (each up to a session
     * wait, then a compile error), holding the worker for many minutes, and the
-    * load ends as a compile error that reads as a broken package. A served
-    * copy's pass is never marked, since a rejected pass is compiled again on
-    * this thread against the same database: it records a busy connection
-    * instead ({@link JobContext.busyConnections}). Returns whether the job is
+    * load ends as a compile error that reads as a broken package. Returns whether the job is
     * (now) marked.
     */
    private noteRefusal(
@@ -1743,12 +1801,6 @@ export class PackageLoadPool {
          messages.find((m) => databaseBusyMarker(m) !== undefined) ??
          messages.find((m) => isTransientDatabaseMessage(m));
       if (detail === undefined) return false;
-      if (ctx.kind !== "load") {
-         if (!ctx.busyConnections?.has(connectionName)) {
-            (ctx.busyConnections ??= new Map()).set(connectionName, detail);
-         }
-         return false;
-      }
       ctx.refusal = new DatabaseBusyError(connectionName, detail);
       logger.warn(
          "PackageLoadPool: stopping a load early, its database is busy",
@@ -1776,8 +1828,7 @@ export class PackageLoadPool {
     * `read` of `tables` on `connectionName`, with each table the database
     * refused at once ({@link databaseRefusedRead}) read again under
     * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
-    * each retry logged. Only a load retries: a served copy's pass reads
-    * once. Stops early when the job ends or another read already found its
+    * each retry logged. Stops early when the job ends or another read already found its
     * database busy. At most 4 reads per table, and none once one table has
     * had its 4: a refusal left after them calls the load busy, so reading
     * the others is wasted. A table `read` answered without reading it
@@ -1821,9 +1872,6 @@ export class PackageLoadPool {
       };
       const first = counted(tables, await read(tables));
       const result = { schemas: first.schemas, errors: first.errors };
-      // A served copy's pass reads once, as the inline pass it stands in for
-      // does, so its answer never depends on whether a worker was idle.
-      if (ctx.kind !== "load") return result;
       const running = () =>
          this.jobs.get(ctx.jobId) === ctx && ctx.refusal === undefined;
       const policy = this.refusedReadRetry;
@@ -1874,8 +1922,7 @@ export class PackageLoadPool {
     * table, not its last, stops it (#2162). Each table's failures go to
     * {@link noteRefusal} as it answers, save a refusal
     * at once, which {@link retryingRefusedReads} reads again first. Once the
-    * job has ended, is marked, or (a served copy's pass) has found the
-    * connection busy, the tables not yet read are answered with that reason
+    * job has ended or is marked, the tables not yet read are answered with that reason
     * and never read; those already read keep their answers. A refusal at
     * once stops the pass too: the database has no session for the next
     * table either. The tables after it carry that refusal, `unread`, so the
@@ -1905,7 +1952,7 @@ export class PackageLoadPool {
          }
       };
       for (const [i, key] of keys.entries()) {
-         const stop = this.stoppedReading(ctx, connectionName);
+         const stop = this.stoppedReading(ctx);
          if (stop !== undefined) {
             stopAt(i, stop);
             break;
@@ -1931,19 +1978,15 @@ export class PackageLoadPool {
    }
 
    /**
-    * Why a job's schema read on `connectionName` stops before its next
-    * table, or undefined to go on: the job ended, was marked
-    * ({@link noteRefusal}), or found the connection busy.
+    * Why a job's schema read stops before its next table, or undefined to go
+    * on: the job ended, or was marked ({@link noteRefusal}).
     */
-   private stoppedReading(
-      ctx: JobContext,
-      connectionName: string,
-   ): string | undefined {
+   private stoppedReading(ctx: JobContext): string | undefined {
       if (this.jobs.get(ctx.jobId) !== ctx) {
          return "The load ended before this table was read";
       }
       if (ctx.refusal) return errMessage(ctx.refusal);
-      return ctx.busyConnections?.get(connectionName);
+      return undefined;
    }
 
    /**
@@ -2163,10 +2206,11 @@ export class PackageLoadPool {
                   name,
                ) as unknown as Promise<Connection>,
             );
-         // An extract's address is skipped only on a package's extract-bound
-         // view, whose readers compile to it.
+         // An extract's address is skipped, and a table named at the storage
+         // destination's name moved back, only on a package's extract-bound
+         // view, whose readers compile to them.
          const extractBound = async (name: string) =>
-            isExtractBound(
+            extractBoundView(
                (await ctx.connections.lookupConnection(name)) as object,
             );
          // A plan's ask for a table a capture read unrecorded: the reading
@@ -2285,22 +2329,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      const busyTables = (detail: string): SchemaForTablesResponse => ({
-         type: "schema-for-tables-response",
-         requestId: msg.requestId,
-         ok: true,
-         schemas: {},
-         errors: Object.fromEntries(
-            Object.keys(msg.tables).map((key) => [key, detail]),
-         ),
-      });
       if (ctx.refusal) {
          reply(this.refusalReply(ctx, msg.requestId));
-         return;
-      }
-      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
-      if (knownBusy !== undefined) {
-         reply(busyTables(knownBusy));
          return;
       }
       try {
@@ -2310,11 +2340,6 @@ export class PackageLoadPool {
          // Marked busy while the lookup was pending: do not open a session.
          if (ctx.refusal) {
             reply(this.refusalReply(ctx, msg.requestId));
-            return;
-         }
-         const busyNow = ctx.busyConnections?.get(msg.connectionName);
-         if (busyNow !== undefined) {
-            reply(busyTables(busyNow));
             return;
          }
          const options = buildFetchOptions(msg.options);
@@ -2339,7 +2364,7 @@ export class PackageLoadPool {
                                 options,
                                 retryRequestedAt ?? ctx.refreshRequestedAt,
                              )
-                           : conn.fetchSchemaForTables(table, options),
+                           : readTableSchemas(conn, table, options),
                   ),
             ),
          );
@@ -2389,7 +2414,8 @@ export class PackageLoadPool {
             const asked = Object.entries(tables).filter(([, p]) =>
                wanted.has(p),
             );
-            const read = await conn.fetchSchemaForTables(
+            const read = await readTableSchemas(
+               conn,
                Object.fromEntries(asked),
                options,
             );
@@ -2436,19 +2462,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      const busySql = (detail: string): SchemaForSqlResponse => ({
-         type: "schema-for-sql-response",
-         requestId: msg.requestId,
-         ok: true,
-         error: detail,
-      });
       if (ctx.refusal) {
          reply(this.refusalReply(ctx, msg.requestId));
-         return;
-      }
-      const knownBusy = ctx.busyConnections?.get(msg.connectionName);
-      if (knownBusy !== undefined) {
-         reply(busySql(knownBusy));
          return;
       }
       try {
@@ -2460,14 +2475,7 @@ export class PackageLoadPool {
             reply(this.refusalReply(ctx, msg.requestId));
             return;
          }
-         const busyNow = ctx.busyConnections?.get(msg.connectionName);
-         if (busyNow !== undefined) {
-            reply(busySql(busyNow));
-            return;
-         }
-         const sentence = msg.sentence as Parameters<
-            InfoConnection["fetchSchemaForSQLStruct"]
-         >[0];
+         const sentence = msg.sentence as SQLSchemaRequest;
          const options = buildFetchOptions(msg.options);
          const requestedAt = ctx.refreshRequestedAt;
          const readSql = async (
@@ -2490,10 +2498,7 @@ export class PackageLoadPool {
                      new Map([
                         [
                            key,
-                           (await conn.fetchSchemaForSQLStruct(
-                              sentence,
-                              options,
-                           )) as {
+                           (await readSqlSchema(conn, sentence, options)) as {
                               structDef?: SQLSourceDef;
                               error?: string;
                            },
@@ -2504,7 +2509,7 @@ export class PackageLoadPool {
                   error: "No schema returned for the SQL",
                };
             } else {
-               result = await conn.fetchSchemaForSQLStruct(sentence, options);
+               result = await readSqlSchema(conn, sentence, options);
             }
             return result;
          };
@@ -2553,6 +2558,27 @@ export class PackageLoadPool {
       }
    }
 
+   private async handleReadInputs(
+      pw: PoolWorker,
+      { jobId, requestId, missing }: ReadInputsRequest,
+   ): Promise<void> {
+      const reply = (response: ReadInputsResponse | RpcErrorResponse) =>
+         this.postToWorker(pw, response);
+      try {
+         const read = this.jobs.get(jobId)?.readInputs;
+         if (!read) throw new Error(`Unknown jobId ${jobId}`);
+         const found = await read(missing);
+         reply({ type: "read-inputs-response", requestId, ok: true, found });
+      } catch (error) {
+         reply({
+            type: "rpc-error",
+            requestId,
+            ok: false,
+            error: serializeError(error),
+         });
+      }
+   }
+
    private async handleReadUrl(
       pw: PoolWorker,
       msg: ReadUrlRequest,
@@ -2594,20 +2620,6 @@ export class PackageLoadPool {
    }
 }
 
-let lastRefreshTimestamp = 0;
-
-/**
- * A refreshing load's stamp, strictly increasing: a connection refetches an
- * entry only when the stamp is greater than the entry's own. It is not what
- * forces the refetch, since SchemaRefetches drops the entry first; it decides
- * only for a connection with no cache to drop from, where an entry stored
- * under a clock later stepped back could still be judged current.
- */
-function nextRefreshTimestamp(): number {
-   lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
-   return lastRefreshTimestamp;
-}
-
 /** How a load reads again a schema read the database refused at once. */
 export type RefusedReadRetry = Pick<
    RetryPolicy,
@@ -2642,18 +2654,6 @@ function buildFetchOptions(options: {
  * that asked `adoptExtracts`), until its caller accepts the models.
  */
 const pendingExtractAdoptions = new WeakMap<LoadPackageOutcome, () => void>();
-
-/**
- * Serve the extract binding `outcome` compiled under, once: its caller calls
- * it when it accepts the outcome's models (installs them), so a load
- * cancelled, refused or failed before that leaves the binding the served
- * models were compiled under. A no-op for an outcome of any other load.
- */
-export function adoptOutcomeExtracts(outcome: LoadPackageOutcome): void {
-   const adopt = pendingExtractAdoptions.get(outcome);
-   pendingExtractAdoptions.delete(outcome);
-   adopt?.();
-}
 
 /**
  * The connections a load compiles against: the package's own, with the
@@ -2708,9 +2708,6 @@ async function compileConnections(request: LoadPackageJob): Promise<{
          ...request,
          ...(rewrites.length > 0 ? { rewrites } : {}),
          extractBound: boundExtractFiles(scan),
-         ...(request.inputs && scan.declarations.length > 0
-            ? { extractQueries: extractInputQueriesOf(scan) }
-            : {}),
          ...(readerStored.length > 0
             ? { extractReaderStored: readerStored }
             : {}),
@@ -2885,8 +2882,7 @@ let singleton: PackageLoadPool | null = null;
 let poolFactoryForTests: (() => PackageLoadPool) | undefined;
 
 /**
- * The pool, when one is running; never makes one. For work that uses a
- * worker only when one is already free (a served copy's compile).
+ * The pool, when one is running; never makes one.
  */
 export function currentPackageLoadPool(): PackageLoadPool | null {
    return singleton;

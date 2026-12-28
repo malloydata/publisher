@@ -40,4 +40,7 @@ a run's `report.md`, and `bun run clean` deletes `results/`.
 the report, and [docs/performance-profile.md](../../../docs/performance-profile.md) for profiling a
 load with the tools in [`perf/profile/`](perf/profile/).
 
+[`perf/storage/`](perf/storage/) compares starts, cold loads and compiles between two servers; see
+[docs/load-test.md](../../../docs/load-test.md#cold-loads-starts-and-compiles).
+
 `utils/logger.ts` is the one shared helper; `perf/lib/k6.ts` imports it.

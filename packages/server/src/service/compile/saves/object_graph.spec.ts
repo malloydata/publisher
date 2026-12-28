@@ -8,10 +8,19 @@ import {
    encodeObjectGraph,
    graphDifference,
    NotEncodableError,
+   OBJECTS_PER_STEP,
 } from "./object_graph";
 
+const decode = (text: string): { value: unknown; stops: number } => {
+   const steps = decodeObjectGraph(JSON.parse(text));
+   for (let stops = 0; ; stops++) {
+      const step = steps.next();
+      if (step.done) return { value: step.value, stops };
+   }
+};
+
 const roundTrip = (value: unknown): unknown =>
-   decodeObjectGraph(encodeObjectGraph(value));
+   decode(encodeObjectGraph(value)).value;
 
 const expectSameGraph = (value: unknown): void =>
    expect(graphDifference(value, roundTrip(value))).toBeUndefined();
@@ -149,9 +158,21 @@ describe("an object graph as text", () => {
          '[{"a": {"$": ["object"]}}]',
          '[{"a": {"$": null}}]',
       ]) {
-         expect(() => decodeObjectGraph(text)).toThrow(CorruptObjectGraphError);
+         expect(() => decode(text)).toThrow(CorruptObjectGraphError);
       }
-      expect(() => decodeObjectGraph("[")).toThrow(SyntaxError);
+   });
+
+   it("stops on the way through many objects, and gives back the same", () => {
+      const shared = { note: "one object" };
+      // Each has one object of its own, and the array is one more.
+      const large = Array.from({ length: 3 * OBJECTS_PER_STEP }, (_, id) => ({
+         id,
+         shared,
+      }));
+      const { value, stops } = decode(encodeObjectGraph(large));
+      expect(stops).toBe(3);
+      expect(graphDifference(large, value)).toBeUndefined();
+      expect(decode(encodeObjectGraph(large.slice(0, 10))).stops).toBe(0);
    });
 });
 

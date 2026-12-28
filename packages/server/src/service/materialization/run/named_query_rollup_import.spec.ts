@@ -32,6 +32,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const WAREHOUSE = {
@@ -174,9 +175,10 @@ describe("a rollup read by a named query declared in an importing file", () => {
       body: Record<string, unknown>,
    ): Promise<{ rows: Record<string, unknown>[]; servedBy?: string }> {
       const pkg = await env.getPackage(parsePackageName(pkgName), false);
-      const r = await pkg
-         .getModel(model)!
-         .runQuery(unrecordedAudit(), body as never);
+      const r = await (await heldModel(pkg, model))!.runQuery(
+         unrecordedAudit(),
+         body as never,
+      );
       return {
          rows: (r as unknown as { compactResult: Record<string, unknown>[] })
             .compactResult,

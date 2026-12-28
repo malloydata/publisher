@@ -22,15 +22,33 @@
  */
 
 import { inputKey } from "../model/ir/column_reads";
+import { isObj, isSqlWithSegments, type Obj } from "../model/ir/sql_embeds";
 import type { InputContract, VersionContract } from "./contract";
-import {
-   statusFinding,
-   type CheckRead,
-   type LoadFinding,
-} from "./binding_check";
+import { statusFinding, type LoadFinding } from "./binding_check";
 import { awaitsCheck, type InputVerdict } from "./verdict";
 
 export type { BindingReason, InputVerdict } from "./verdict";
+
+/** A compiled query, and the contents of the model it was compiled in. */
+export interface CompiledQuery {
+   query: unknown;
+   contents: Readonly<Record<string, unknown>> | undefined;
+   /** The model's givens: a default may hold SQL. */
+   givens?: unknown;
+   /**
+    * It fills a table, compiled with a strict manifest: each stored source it
+    * reads is read from its table, never from what that table was built from.
+    */
+   build?: boolean;
+   /**
+    * The same query over the author's own model, where `query` reads stored
+    * tables. There an SQL text with a stored source inside it, `%{ … }`, is
+    * another text, which no contract holds: it is judged as its author wrote it.
+    */
+   asWritten?: Pick<CompiledQuery, "query" | "contents">;
+   /** By `inputKey`, what it reads beside what `query` shows: an extract's shows its target. */
+   inputs?: readonly string[];
+}
 
 /** The finding codes that never decide a verdict. */
 const UNDECIDED = new Set(["load-check-incomplete"]);
@@ -119,63 +137,8 @@ export function verdictsOf(
    return verdicts;
 }
 
-/** The findings that are about the columns they name, and nothing else. */
-const COLUMN_CODES = new Set([
-   "load-type-field-missing",
-   "load-type-field-mismatch",
-]);
-
-/**
- * `verdicts` as a model's own sources meet them, a live query's or a stored
- * table's: without a refusal that is only about columns no model reads,
- * which an extract's own query alone put in the contract
- * ({@link CheckRead.extractOnlyColumns}). A finding of another code, one
- * that names no column, and a handle two inputs share keep the refusal.
- */
-export function refusedToModels(
-   verdicts: ReadonlyMap<string, InputVerdict>,
-   reads: readonly CheckRead[],
-): ReadonlyMap<string, InputVerdict> {
-   if (![...verdicts.values()].some((v) => v.verdict === "refused")) {
-      return verdicts;
-   }
-   const extractOnly = new Map<string, ReadonlySet<string>>();
-   for (const read of reads) {
-      const key = inputKey(read.connectionName, read.handle);
-      extractOnly.set(
-         key,
-         new Set(extractOnly.has(key) ? [] : read.extractOnlyColumns),
-      );
-   }
-   const met = new Map(verdicts);
-   for (const [key, { verdict, findings }] of verdicts) {
-      const columns = extractOnly.get(key);
-      if (verdict !== "refused" || !columns?.size || !findings.length) continue;
-      const spares = findings.every((finding) => {
-         const named = finding.detail?.tableColumns;
-         return (
-            COLUMN_CODES.has(finding.code) &&
-            Array.isArray(named) &&
-            named.length > 0 &&
-            named.every((c) => typeof c === "string" && columns.has(c))
-         );
-      });
-      if (spares) met.delete(key);
-   }
-   return met;
-}
-
-type Obj = Record<string, unknown>;
-
-function isObj(value: unknown): value is Obj {
-   return value !== null && typeof value === "object";
-}
-
-/** Deep enough for any real model; a backstop against a shape the walk does not expect. */
-const MAX_DEPTH = 200;
-
 /** The handle key of a relation struct, or undefined for anything else. */
-function relationKey(struct: Obj): string | undefined {
+export function relationKey(struct: Obj): string | undefined {
    const connection = struct.connection;
    if (typeof connection !== "string") return undefined;
    switch (struct.type) {
@@ -218,34 +181,64 @@ export function sourceIDsReached(
    return reached;
 }
 
+/** Every compiled source `root` reaches, by the walk of {@link sourceIDsReached}. */
+export function sourcesReached(
+   root: unknown,
+   contents: Readonly<Record<string, unknown>> | undefined,
+): unknown[] {
+   const reached: unknown[] = [];
+   walkStructs(root, contents, (struct) => {
+      if (Array.isArray(struct.fields) && isObj(struct.location)) {
+         reached.push(struct);
+      }
+   });
+   return reached;
+}
+
 /** Visit every object `root` reaches, and each source a `structRef` in it names. */
 function walkStructs(
    root: unknown,
    contents: Readonly<Record<string, unknown>> | undefined,
    visitStruct: (struct: Obj) => void,
+   /** Whether a struct is read from its table: only what it adds is walked. */
+   isTable: (struct: Obj) => boolean = () => false,
 ): void {
    const seen = new WeakSet<object>();
-   const named = new Set<string>();
-   const visit = (value: unknown, depth: number): void => {
-      if (!isObj(value) || depth > MAX_DEPTH) return;
-      if (seen.has(value)) return;
+   // A stack, not recursion: an expression can nest deeper than a call stack
+   // should, and none of it may go unread.
+   const stack: unknown[] = [root];
+   while (stack.length > 0) {
+      const value = stack.pop();
+      if (!isObj(value) || seen.has(value)) continue;
       seen.add(value);
       if (Array.isArray(value)) {
-         for (const item of value) visit(item, depth + 1);
-         return;
+         for (const item of value) stack.push(item);
+         continue;
       }
-      visitStruct(value);
+      const table = isTable(value);
+      if (!table) visitStruct(value);
       const ref = value.structRef;
-      if (typeof ref === "string" && contents && !named.has(ref)) {
-         named.add(ref);
-         visit(contents[ref], depth + 1);
-      }
+      if (typeof ref === "string" && contents) stack.push(contents[ref]);
       for (const [field, child] of Object.entries(value)) {
          if (field === "location" || field === "annotation") continue;
-         if (isObj(child)) visit(child, depth + 1);
+         if (table && (field === "query" || field === "selectSegments")) {
+            continue;
+         }
+         if (isObj(child)) stack.push(child);
       }
-   };
-   visit(root, 0);
+   }
+}
+
+/** The name in `contents` of every source `root` reaches by a `structRef`. */
+export function sourcesNamed(
+   root: unknown,
+   contents: Readonly<Record<string, unknown>> | undefined,
+): Set<string> {
+   const named = new Set<string>();
+   walkStructs(root, contents, ({ structRef }) => {
+      if (typeof structRef === "string") named.add(structRef);
+   });
+   return named;
 }
 
 /**
@@ -254,17 +247,88 @@ function walkStructs(
  * query), and of each source it names by a `structRef` in `contents` (a named
  * query's, a nest's). Over-approximates: a relation a struct names is
  * reached whether or not a query uses it, as whole-source refusal requires.
+ * Of a stored source that a `build` reads, only what its `extend` joins.
+ * An SQL text that holds a stored table counts as what it is `asWritten`, and
+ * as itself where nothing there has its words.
  */
 export function relationsReached(
    root: unknown,
    contents: Readonly<Record<string, unknown>> | undefined,
+   {
+      build = false,
+      asWritten,
+   }: Pick<CompiledQuery, "build" | "asWritten"> = {},
 ): Set<string> {
    const reached = new Set<string>();
-   walkStructs(root, contents, (struct) => {
-      const key = relationKey(struct);
-      if (key) reached.add(key);
-   });
+   const written = asWritten && textsWithEmbeds(asWritten);
+   walkStructs(
+      root,
+      contents,
+      (struct) => {
+         const key = relationKey(struct);
+         if (!key) return;
+         const words = written && wordsAroundEmbeds(struct);
+         const own = words === undefined ? undefined : written?.get(words);
+         for (const one of own ?? [key]) reached.add(one);
+      },
+      build ? (struct) => isStoredUpstream(struct, root) : undefined,
+   );
    return reached;
+}
+
+/**
+ * The handle keys of the SQL texts with something inside them that a query
+ * reaches, by {@link wordsAroundEmbeds}. Texts with the same words share an
+ * entry, so that what reads one of them is judged by all.
+ */
+function textsWithEmbeds({
+   query,
+   contents,
+}: Pick<CompiledQuery, "query" | "contents">): Map<string, Set<string>> {
+   const texts = new Map<string, Set<string>>();
+   walkStructs(query, contents, (struct) => {
+      const words = wordsAroundEmbeds(struct);
+      const key = words && relationKey(struct);
+      if (!words || !key) return;
+      const keys = texts.get(words) ?? new Set();
+      texts.set(words, keys.add(key));
+   });
+   return texts;
+}
+
+/**
+ * What the author of an SQL text wrote around each `%{ … }` in it, with its
+ * connection: a stored table in its place changes neither. Undefined for
+ * anything else, and for a text with none.
+ */
+function wordsAroundEmbeds(struct: Obj): string | undefined {
+   if (!isSqlWithSegments(struct)) return undefined;
+   const words = [""];
+   for (const segment of struct.selectSegments as Obj[]) {
+      if (typeof segment.sql === "string" && !("type" in segment)) {
+         words[words.length - 1] += segment.sql;
+      } else {
+         words.push("");
+      }
+   }
+   return words.length === 1
+      ? undefined
+      : JSON.stringify([struct.connection, ...words]);
+}
+
+/**
+ * Whether a build of `root` reads `struct` from its table. The test that
+ * Malloy makes as it writes the SQL: a source that is marked persistent, other
+ * than the one being built, is looked up in the manifest, and a strict one
+ * throws when it holds no table for it.
+ */
+function isStoredUpstream(struct: Obj, root: unknown): boolean {
+   return (
+      struct.persistent === true &&
+      (struct.type === "query_source" || struct.type === "sql_select") &&
+      struct !== root &&
+      struct.sourceID !== (root as Obj | undefined)?.sourceID
+   );
 }
 
 /**
@@ -276,11 +340,12 @@ export function refusalOf(
    query: unknown,
    contents: Readonly<Record<string, unknown>> | undefined,
    verdicts: ReadonlyMap<string, InputVerdict>,
+   how?: Pick<CompiledQuery, "build" | "asWritten">,
 ): { verdict: InputVerdict; finding: LoadFinding } | undefined {
    if (![...verdicts.values()].some((v) => v.verdict === "refused")) {
       return undefined;
    }
-   const reached = [...relationsReached(query, contents)].sort();
+   const reached = [...relationsReached(query, contents, how)].sort();
    for (const key of reached) {
       const verdict = verdicts.get(key);
       if (verdict?.verdict === "refused" && verdict.findings[0]) {

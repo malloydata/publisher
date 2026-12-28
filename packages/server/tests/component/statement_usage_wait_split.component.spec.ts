@@ -88,6 +88,7 @@ describe.skipIf(process.platform === "win32")(
                abortSignal: undefined,
                maxRows: 10,
                queryMetadata: () => undefined,
+               shown: async ({ sql }: { sql: string }) => sql,
                usage: {
                   // Metered as a managed connection is (query_metadata.ts,
                   // meteringReaders), the one an extract's copy is read on.

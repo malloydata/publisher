@@ -20,15 +20,15 @@ const GET_STATUS_DESCRIPTION = `Report the server's health: its state and every 
 
 ## Response
 A JSON object with:
-- operationalState: "initializing" | "serving" | "throttled" | "draining".
+- operationalState: "initializing" | "serving" | "throttled" | "draining". While "initializing", other tools answer SERVER_STARTING; startup {versions, done}: how far it is.
 - initialized: whether startup finished.
 - version: this server's release version.
 - bootId: new on each restart.
-- environments: each environment's packages, each with a status of {serving, loading} (both while a reload serves). A package loading for the first time is not listed (REST: includeLoading=true).
+- environments: each environment's packages, each with a status of {serving, loading} (both while a reload serves). One loading for the first time is not listed (REST: includeLoading=true).
 - environments[].materialization: per materializing package, { package, mode, counts by state, notServed }.
-- emptyReason (only when no config was found at startup or the --config path was missing): why, and the path checked; the server still reports serving.
-- initError (only when startup failed): why. The server stays "initializing" and never serves; usually an unwritable server root (publisher.db) or an unset \${VAR} in the config's environments. A load failure is under loadErrors instead.
-- loadErrors (only present when something failed): entries of {environment, package?, message, stale?, transient?}. WITHOUT stale: the package (or whole environment, when package is absent) did not load and is missing from environments, a failed package add included. WITH stale: true: the package IS serving, but not from its current state; the message says why (often a reload that failed to compile: fix the file and reload_package). transient: true: the database refused (or a DuckDB instance is being replaced, or a DuckLake catalog is lost), not a model fault.
+- emptyReason (only when no config was found at startup or the --config path was missing): why, and the path checked.
+- initError (only when startup failed): why. The server stays "initializing" and never serves; usually an unwritable server root (publisher.db) or an unset \${VAR} in the config's environments.
+- loadErrors (only present when something failed): entries of {environment, package?, message, stale?, transient?}. WITHOUT stale: the package (or whole environment, when package is absent) did not load and is missing from environments, a failed package add included. WITH stale: true: the package IS serving, but not from its current state; the message says why (often a failed compile: fix the file and reload_package). transient: true: the database refused (or a DuckDB instance is being replaced, or a DuckLake catalog is lost), not a model fault.
 - unrecoverable (only when something is down): {environment, kind: "connection" | "destination" | "package", name, versionId?} entries that answer 503 CONNECTION_UNRECOVERABLE until a restart. Do not retry; ask the user to restart a local server.
 
 No loadErrors key means everything configured loaded and nothing is stale; no unrecoverable key means nothing is held down.`;
@@ -118,6 +118,7 @@ export function registerGetStatusTool(
          const payload = {
             operationalState: status.operationalState,
             initialized: status.initialized,
+            ...(status.startup !== undefined && { startup: status.startup }),
             version: status.version,
             bootId: status.bootId,
             environments: status.environments

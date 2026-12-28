@@ -8,7 +8,7 @@
  * `reason` and whether a retry may build it.
  */
 
-import { FenceStaleError, SourceRefusedError } from "../../../errors";
+import { FenceStaleError } from "../../../errors";
 import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
@@ -19,7 +19,7 @@ import {
    type ExtractBuildOrder,
 } from "../domain/extract_generation";
 import type { SourceFailure } from "../domain/types";
-import { classifyBuildError } from "./build_failure_class";
+import { classifyBuildError, refusedInputFields } from "./build_failure_class";
 import { brokerRefusalFields } from "./build_failure_class";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -34,7 +34,8 @@ export class ExtractBuildRefusedError extends Error {
 
 /**
  * An incremental build that cannot extend its base: the table's head is not
- * the snapshot it extends, that snapshot is gone or unknown, or the delta's
+ * the snapshot it extends, that snapshot is gone or unknown, its files are in
+ * another place than the destination's now, or the delta's
  * merge keys are NULL (`extract-merge-key-null`) or repeated
  * (`extract-merge-key-not-unique`). A
  * standalone run builds a full generation instead, in the same run; a
@@ -47,6 +48,7 @@ export class ExtractReseedError extends ExtractBuildRefusedError {
       readonly reason:
          | "head_mismatch"
          | "base_snapshot_missing"
+         | "base_moved"
          | "merge_key_invalid"
          | "shape_mismatch",
       override readonly code?: string,
@@ -136,15 +138,15 @@ export function extractFailureOf(
    const { planned } = order;
    // A newer owner wrote the address: its own code, never retried.
    // An input it reads is refused: said as the source's refusal says it.
-   if (
-      error instanceof FenceStaleError ||
-      error instanceof SourceRefusedError
-   ) {
+   const refused =
+      error instanceof FenceStaleError
+         ? { code: error.code, reason: error.message }
+         : refusedInputFields(error, planned.queryName);
+   if (refused) {
       return {
          sourceEntityId: planned.sourceEntityId,
          sourceName: planned.queryName,
-         reason: error.message,
-         code: error instanceof FenceStaleError ? error.code : error.kind,
+         ...refused,
          materializedTableId: order.instruction.materializedTableId,
          physicalTableName: order.table,
          connectionName: planned.originConnection,

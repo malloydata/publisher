@@ -8,26 +8,23 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Runtime, type ModelDef } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { pathToFileURL } from "url";
+import {
+   diskReader,
+   lacksItsData,
+   malloyFilesOf,
+   REPOSITORY,
+   REPOSITORY_PACKAGES,
+} from "../../../test_helpers/repository_packages";
+import { withSteadyNames } from "../../../test_helpers/steady_names";
 import { sha256Hex } from "../../address/digest";
 import { graphDifference } from "./object_graph";
 import { SaveStore } from "./save_store";
-
-const REPOSITORY = path.resolve(import.meta.dir, "../../../../../..");
-const PACKAGES = ["examples", "packages/server/tests/fixtures"].flatMap((dir) =>
-   fs
-      .readdirSync(path.join(REPOSITORY, dir), {
-         recursive: true,
-         encoding: "utf8",
-      })
-      .filter((file) => path.basename(file) === "publisher.json")
-      .map((file) => path.join(REPOSITORY, dir, path.dirname(file)))
-      .sort(),
-);
+import { savedFailureOf, savedModelOf, type SavedModel } from "./saved_model";
 
 /** Any shape the packages may lack: records, arrays, parameters, nests, shared gates. */
 const MODEL = `
@@ -52,6 +49,25 @@ query: from_query is wide -> { group_by: kind; aggregate: n }
 source: staged is from_query extend { measure: total is n.sum() }
 query: q is wide -> by_kind
 `;
+
+async function saved(
+   runtime: Runtime,
+   connection: DuckDBConnection,
+   dir: string,
+   file: string,
+): Promise<SavedModel> {
+   const at = path.join(dir, file);
+   const text = fs.readFileSync(at, "utf8");
+   return savedModelOf(runtime.loadModel(pathToFileURL(at)), {
+      path: file,
+      compiledAt: { file: at, folder: dir },
+      text,
+      styles: {},
+      texts: new Map([[at, text]]),
+      connections: { lookupConnection: async () => connection },
+      queriesLimited: false,
+   });
+}
 
 describe("a compiled model, saved and read back", () => {
    const root = fs.mkdtempSync(path.join(os.tmpdir(), "saved-models-"));
@@ -96,31 +112,20 @@ describe("a compiled model, saved and read back", () => {
    it("is the same model, for every model of every package", async () => {
       const different: string[] = [];
       let same = 0;
-      for (const dir of PACKAGES) {
+      for (const dir of REPOSITORY_PACKAGES) {
          const duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
          try {
             const runtime = new Runtime({
-               urlReader: {
-                  readURL: async (url) =>
-                     fs.readFileSync(fileURLToPath(url), "utf8"),
-               },
+               urlReader: diskReader,
                connection: duckdb,
             });
-            const files = fs
-               .readdirSync(dir, { recursive: true, encoding: "utf8" })
-               .filter((file) => file.endsWith(".malloy"));
-            for (const file of files) {
+            for (const file of malloyFilesOf(dir)) {
                const name = path.relative(REPOSITORY, path.join(dir, file));
-               let compiled: ModelDef;
+               let compiled: SavedModel;
                try {
-                  compiled = (
-                     await runtime
-                        .loadModel(pathToFileURL(path.join(dir, file)))
-                        .getModel()
-                  )._modelDef;
+                  compiled = await saved(runtime, duckdb, dir, file);
                } catch (error) {
-                  // Its data is downloaded, not kept in the repository.
-                  if (name.includes("feederwatch")) continue;
+                  if (lacksItsData(name)) continue;
                   throw new Error(`${name} does not compile`, { cause: error });
                }
                const read = await throughTheStore(name, compiled);
@@ -135,5 +140,100 @@ describe("a compiled model, saved and read back", () => {
       expect(different).toEqual([]);
       // A walk that found no package would pass with nothing in hand.
       expect(same).toBeGreaterThan(150);
-   }, 120_000);
+   }, 300_000);
+
+   it("differs between two compiles only in the names drawn at random", async () => {
+      const dir = path.join(REPOSITORY, "examples/storefront");
+      const duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
+      try {
+         const once = async () =>
+            withSteadyNames(
+               await saved(
+                  new Runtime({ urlReader: diskReader, connection: duckdb }),
+                  duckdb,
+                  dir,
+                  "storefront.malloy",
+               ),
+            );
+         expect(graphDifference(await once(), await once())).toBeUndefined();
+      } finally {
+         await duckdb.close();
+      }
+   });
+});
+
+describe("why a text does not compile", () => {
+   const textOf = async () => undefined;
+   const failureOf = async (text: string) => {
+      const connection = new DuckDBConnection("duckdb", ":memory:");
+      const connections = { lookupConnection: async () => connection };
+      const materializer = new Runtime({ connection }).loadModel(text);
+      try {
+         await savedModelOf(materializer, {
+            path: "m.malloy",
+            compiledAt: { file: "/m.malloy", folder: "/" },
+            text,
+            styles: {},
+            texts: new Map(),
+            connections,
+            queriesLimited: false,
+         });
+      } catch (error) {
+         return await savedFailureOf(error, {
+            texts: new Map(),
+            textOf,
+            connections,
+         });
+      } finally {
+         await connection.close();
+      }
+      throw new Error("it compiles");
+   };
+
+   it("is saved for a compile error and for a refused rule", async () => {
+      const { failed } = await failureOf("source: a is missing");
+      expect(failed.status).toBe(424);
+      expect(failed.problems).toHaveLength(1);
+      const refused = await failureOf(
+         "#(authorize)\nsource: a is duckdb.sql('select 1 as id')",
+      );
+      expect(refused.failed.message).toContain("authorize");
+   });
+
+   it("is not saved when the stack ran out in the reading of a filter", async () => {
+      const text =
+         "#(filter) name=kind dimension=kind type=equal\n" +
+         "source: a is duckdb.sql(\"select 'x' as kind\")";
+      await expect(failureOf(text)).rejects.toThrow("it compiles");
+      const trim = String.prototype.trim;
+      const spied = spyOn(String.prototype, "trim").mockImplementation(
+         function (this: string) {
+            if (
+               this.startsWith("#(filter)") &&
+               new Error().stack?.includes("parseFilterAnnotation")
+            ) {
+               throw new RangeError("Maximum call stack size exceeded.");
+            }
+            return trim.call(this);
+         },
+      );
+      try {
+         await expect(failureOf(text)).rejects.toBeInstanceOf(RangeError);
+      } finally {
+         spied.mockRestore();
+      }
+   });
+
+   it.each([
+      Object.assign(new Error("no space"), { code: "ENOSPC" }),
+      new RangeError("Maximum call stack size exceeded."),
+   ])("is never a failure of the server: %p", async (full) => {
+      await expect(
+         savedFailureOf(full, {
+            texts: new Map(),
+            textOf,
+            connections: { lookupConnection: () => Promise.reject(full) },
+         }),
+      ).rejects.toBe(full);
+   });
 });

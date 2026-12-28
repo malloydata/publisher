@@ -27,8 +27,8 @@ import {
    UpstreamConnectionUnprovenError,
    CutSwapUnsettledError,
    FenceStaleError,
-   SourceRefusedError,
 } from "../../../errors";
+import type { MaterializationPackage } from "../host";
 import { logger } from "../../../logger";
 import type {
    BuildKind,
@@ -57,6 +57,7 @@ import {
    failedUpstreamsOf,
    type FailedUpstream,
    brokerRefusalFields,
+   refusedInputFields,
 } from "./build_failure_class";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { managedWriteConfigs } from "./managed_build";
@@ -77,6 +78,7 @@ import {
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { reportSourceFailed } from "./run_telemetry";
 import type { MechanismBuilder } from "./run_walk";
+import type { BuildRefusal } from "../host";
 
 /** One instructed run: what `InstructedBuild.run` reads. */
 export interface InstructedBuildOptions {
@@ -120,7 +122,9 @@ export interface InstructedBuildOptions {
     */
    refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
    /** Why the source's inputs are refused, as the run found them (`MaterializationPackage.buildRefusal`). */
-   buildRefusal?: (source: PersistSource) => SourceRefusedError | undefined;
+   buildRefusal?: (source: PersistSource) => BuildRefusal;
+   /** `MaterializationPackage.buildRefusal`, asked before a built table replaces the served one. */
+   buildRefusalNow?: MaterializationPackage["buildRefusal"];
    /**
     * The host instructed this run (orchestrated): a host-supplied upstream
     * entry the build cannot use is refused, not recomputed (see
@@ -203,6 +207,8 @@ export interface StoredSoFar {
    entries(): Readonly<Record<string, ManifestEntry>>;
    /** See {@link InstructedRun.readFrom}. */
    readFrom(): ReadonlyMap<string, readonly string[]> | undefined;
+   /** {@link InstructedRun.inputRefusals}, of the tables this run has not built. */
+   inputRefusals(): ReadonlyMap<string, Error>;
 }
 
 /** The eligibility gate a source was cleared by. */
@@ -232,6 +238,7 @@ export interface InstructedRun
       | "resumed"
       | "recordResumeMove"
       | "buildRefusal"
+      | "buildRefusalNow"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
@@ -247,6 +254,8 @@ export interface InstructedRun
    // The sources that failed (or were refused) so far, by sourceID, so a
    // dependent refused for want of one inherits its classification.
    failedBySourceID: Map<string, FailedUpstream>;
+   /** The refusal of an input that stopped a table's build, its own or of a table it reads, by content address. */
+   inputRefusals: Map<string, Error>;
    // sourceID -> the sourceIDs on the tables it reads, across every build.
    upstreamsBySourceID: Map<string, string[]>;
    failedReasons: string[];
@@ -637,18 +646,21 @@ export function recordInstructedBuildFailure(
    // A DuckDB INTERNAL or FATAL error is recorded as fixed words, as a load
    // records it: the build session keeps its instance alive past one, so the
    // hard close never rewrites it, and its text can quote a value or a path.
-   let reason = withheldFatalMessage(buildErr) ?? redactedReason();
-   function redactedReason(): string {
+   const refusedInput = refusedInputFields(buildErr, persistSource.name);
+   let reason =
+      withheldFatalMessage(buildErr) ??
+      redactedReason(refusedInput?.reason ?? errMessage(buildErr));
+   function redactedReason(text: string): string {
       try {
          return redactConnectionSecrets(
-            errMessage(buildErr),
+            text,
             ...managedWriteConfigs(
                run.environment.getApiConnection(persistSource.connectionName),
                run.environment.listStorageDestinations?.() ?? [],
             ),
          );
       } catch {
-         return redactSecrets(errMessage(buildErr));
+         return redactSecrets(text);
       }
    }
    // Classified against the upstreams that already failed in this run: a
@@ -676,10 +688,20 @@ export function recordInstructedBuildFailure(
    );
    if (missReason !== undefined) reason = missReason;
    else if (upstreamDetail) reason = `${reason}; ${upstreamDetail}`;
+   // A dependent of sources that an input stopped is stopped by it too.
+   const inputRefusal =
+      refusedInput !== undefined
+         ? (buildErr as Error)
+         : upstreamDetail !== undefined &&
+             failedUpstreams.every((u) => u.inputRefusal)
+           ? failedUpstreams[0]?.inputRefusal
+           : undefined;
+   if (inputRefusal) run.inputRefusals.set(sourceEntityId, inputRefusal);
    run.failedBySourceID.set(persistSource.sourceID, {
       name: persistSource.name,
       reason,
       retryable,
+      ...(inputRefusal ? { inputRefusal } : {}),
    });
    // A build that lost a source does not throw, so without this event the
    // failure is invisible in the server's own output. The reason stays on the
@@ -723,8 +745,8 @@ export function recordInstructedBuildFailure(
       buildErr instanceof CutSwapUnsettledError ||
       buildErr instanceof FenceStaleError
          ? { code: buildErr.code }
-         : buildErr instanceof SourceRefusedError
-           ? { code: buildErr.kind }
+         : inputRefusal
+           ? { code: "source_refused" as const }
            : {}),
       // The session broker refused one of its statements: when to try again,
       // and why, as the 503 says it.

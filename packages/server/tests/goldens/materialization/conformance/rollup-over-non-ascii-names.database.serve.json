@@ -64,8 +64,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "bestellungen",
-            "tableId": "f51a0e0bed775d1b4e17532525846c071be0a0aa6b64d7cab30266441d0f3868"
+            "tableId": "f51a0e0bed775d1b4e17532525846c071be0a0aa6b64d7cab30266441d0f3868",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],

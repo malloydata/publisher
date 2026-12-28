@@ -1,0 +1,167 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/** Each dialect that stores tables, with no warehouse asked, and a model of every kind of table. */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   getDialect,
+   sqlKey,
+   type SQLSourceDef,
+   type SQLSourceRequest,
+   type TableSourceDef,
+} from "@malloydata/malloy";
+import type { ClassedConnectionType } from "../service/address/connection_classes";
+import type { DialectName } from "../service/materialization/domain/dialect";
+
+/** DuckDB compiling as `dialectName`, as `config`'s connection. */
+export class DialectConnection extends DuckDBConnection {
+   constructor(
+      private readonly compilesAs: StoredDialect,
+      dir: string,
+   ) {
+      super("wh", ":memory:", dir);
+   }
+   get dialectName(): string {
+      return this.compilesAs;
+   }
+   /** The columns {@link WAREHOUSES} gives a table or a query, as its driver would answer. */
+   private columns(names: readonly string[]) {
+      const { decimal, text } = WAREHOUSES[this.compilesAs];
+      return names.map((name) => ({
+         ...(name.endsWith("id")
+            ? { type: "number", numberType: "integer" }
+            : getDialect(this.compilesAs).sqlTypeToMalloyType(
+                 name === "category" ? text : decimal,
+              )),
+         name,
+      })) as TableSourceDef["fields"];
+   }
+   override async fetchTableSchema(
+      name: string,
+      tablePath: string,
+   ): Promise<TableSourceDef> {
+      return {
+         type: "table",
+         name,
+         tablePath,
+         dialect: this.dialectName,
+         connection: this.name,
+         fields: this.columns(
+            tablePath.includes("items")
+               ? ["item_id", "order_id", "price"]
+               : ["id", "amount", "category"],
+         ),
+      };
+   }
+   override async fetchSelectSchema(
+      ref: SQLSourceRequest,
+   ): Promise<SQLSourceDef> {
+      return {
+         type: "sql_select",
+         ...ref,
+         dialect: this.dialectName,
+         name: sqlKey(ref.connection, ref.selectStr),
+         fields: this.columns(["id", "category"]),
+      };
+   }
+}
+
+/** The dialects a table is stored on: a SQL Server connection is read-only. */
+export type StoredDialect = Exclude<DialectName, "sqlserver">;
+
+/** Each dialect's connection type, the setting that says where it is, and a column type of its own. */
+export const WAREHOUSES: Record<
+   StoredDialect,
+   { type: ClassedConnectionType; at: string; decimal: string; text: string }
+> = {
+   duckdb: {
+      type: "duckdb",
+      at: "",
+      decimal: "DECIMAL(12,4)",
+      text: "VARCHAR",
+   },
+   postgres: {
+      type: "postgres",
+      at: "host",
+      decimal: "numeric(12,4)",
+      text: "character varying",
+   },
+   standardsql: {
+      type: "bigquery",
+      at: "defaultProjectId",
+      decimal: "NUMERIC(12, 4)",
+      text: "STRING",
+   },
+   snowflake: {
+      type: "snowflake",
+      at: "account",
+      decimal: "NUMBER(12,4)",
+      text: "TEXT",
+   },
+   databricks: {
+      type: "databricks",
+      at: "host",
+      decimal: "decimal(12,4)",
+      text: "string",
+   },
+   trino: {
+      type: "trino",
+      at: "server",
+      decimal: "decimal(12,4)",
+      text: "varchar",
+   },
+   presto: {
+      type: "trino",
+      at: "server",
+      decimal: "decimal(12,4)",
+      text: "varchar",
+   },
+   mysql: {
+      type: "mysql",
+      at: "host",
+      decimal: "decimal(12,4)",
+      text: "varchar(20)",
+   },
+};
+
+/** Every kind of stored table, over a table and over SQL. */
+export const EVERY_KIND = `##! experimental.givens
+given: LEAST :: number is 1
+source: items is wh.table('s.items') extend { primary_key: item_id }
+source: orders is wh.table('s.orders') extend {
+  primary_key: id
+  join_many: items on items.order_id = id
+  measure: total is amount.sum(), n is count()
+  dimension: twice is amount * 2
+}
+#(materialize) name="s.plain"
+source: plain is orders -> { group_by: category; aggregate: total }
+#(materialize) name="s.over_plain"
+source: over_plain is plain -> { group_by: category }
+#(materialize) name="s.pair" inline=["items"]
+source: pair is orders extend { }
+#(materialize) name="s.from_sql"
+source: from_sql is wh.sql("SELECT 1 AS id, 'a' AS category")
+source: viewed is orders extend {
+  #(materialize) name="s.by_day"
+  view: by_category is { group_by: category; aggregate: n }
+  #(rollup) name="s.rolled" grain=["category"]
+  measure: rolled is amount.sum()
+}
+#(materialize) name="s.asked"
+query: asked is orders -> { group_by: twice; aggregate: n }
+`;
+
+/** The types a dialect's catalog names for the columns of {@link EVERY_KIND}'s tables. */
+export function nativeTypesOf(dialect: StoredDialect): Record<string, string> {
+   const { decimal, text } = WAREHOUSES[dialect];
+   return {
+      id: decimal,
+      amount: decimal,
+      category: text,
+      item_id: decimal,
+      order_id: decimal,
+      price: decimal,
+   };
+}

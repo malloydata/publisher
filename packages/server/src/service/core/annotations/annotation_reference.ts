@@ -11,7 +11,6 @@
  */
 
 import {
-   ACCESS_NEAR_MISS_ENFORCED_IN,
    everyLoadRefused,
    EVERY_PLACEMENT,
    type KeySpec,
@@ -105,7 +104,9 @@ function attachesLine(route: string, spec: RouteSpec): string {
               `Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}` +
                  (spec.governs === "none"
                     ? ""
-                    : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, if the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(spec.governs === "access" ? ACCESS_NEAR_MISS_ENFORCED_IN : NEAR_MISS_ENFORCED_IN)}`),
+                    : spec.governs === "access"
+                      ? `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, ${code("annotation-access-near-miss")}, which fails the load too`
+                      : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, if the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`),
            ]
          : []),
    ];
@@ -383,7 +384,9 @@ function routeSection(route: string, spec: RouteSpec): string {
    }
    if (spec.governs !== "none") {
       lines.push(
-         `- **Governs:** ${spec.governs}. A near miss of it that is not refused warns as ${code("annotation-near-miss")}, with ${code("annotation-access-near-miss")} after it in ${code("codes")}.`,
+         spec.governs === "access"
+            ? `- **Governs:** access. A near miss of it fails the load: ${code("annotation-access-near-miss")}, unless a check of its own names it first.`
+            : `- **Governs:** ${spec.governs}. A near miss of it that is not refused warns as ${code("annotation-near-miss")}, with ${code("annotation-access-near-miss")} after it in ${code("codes")}.`,
       );
    }
    lines.push(

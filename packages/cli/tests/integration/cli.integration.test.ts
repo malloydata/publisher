@@ -240,7 +240,7 @@ describe("CLI integration (real server)", () => {
     expect(r.output).toMatch(
       /materialization\\*": \{ \\*"schedule\\*": \\*"<cron>\\*" \}/,
     );
-    expect(r.output).toContain("keep the package's scope");
+    expect(r.output).toContain("leave the scope as it is");
     expect(r.output).not.toMatch(/\\*"scope\\*": \\*"version/);
 
     const view = await runCli(["schedule", "view", ...SCOPE], baseUrl);

@@ -35,6 +35,7 @@ import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { Package } from "../../src/service/package/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -113,10 +114,12 @@ const simulated = (p: Package) =>
       .map((t) => t.sourceName)
       .sort();
 
-const ask = (p: Package, query: string) =>
-   p
-      .getModel("model.malloy")!
-      .runQuery(unrecordedAudit(), { query }, QueryPrivileges.of({}));
+const ask = async (p: Package, query: string) =>
+   (await heldModel(p, "model.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query },
+      QueryPrivileges.of({}),
+   );
 
 const VIEW_QUERY =
    "run: s -> by_id -> { select: id, n, price_sum; order_by: id }";

@@ -15,6 +15,7 @@
 import { parseSourceID } from "../../core/source_identity";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../model/ir/compiled_model";
+import { versionFact } from "../../model/version_facts";
 import type {
    Connection as MalloyConnection,
    Manifest,
@@ -22,6 +23,7 @@ import type {
 } from "@malloydata/malloy";
 import {
    ChainedUpstreamMissingError,
+   ConnectionError,
    SchemaIncompatibleError,
 } from "../../../errors";
 import { logger } from "../../../logger";
@@ -66,7 +68,11 @@ import {
    refuseUnprovenUpstreams,
    upstreamReuseFromManifest,
 } from "./build_upstreams";
-import { pinBuild, type BuildPin } from "../domain/build_resolution";
+import {
+   pinBuild,
+   refusedForConnection,
+   type BuildPin,
+} from "../domain/build_resolution";
 import {
    BuildQueryMetadata,
    connectionMetadataLayers,
@@ -75,74 +81,96 @@ import {
 import { compiledTextReader } from "../../../utils";
 import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
 
+type LiftContext = ReturnType<typeof authorModelLiftContext>;
+const LIFT_CONTEXT = versionFact<LiftContext>("lift context");
+
 /**
  * The persisted sources `persistSource` reads, from the author's model
  * (`reachPersisted`), with the lift context the walk used: `reached`, the
  * stored tables a build stacks on or reports, and `reachedIds`, those and
  * every persisted source below them, which alone may fill a compiler key
- * they map to (`BuildPin.compilerManifest`). `checkedIds` are the same, from
- * the author's name for the source: those whose tables the build checks for a
- * change since their build ({@link driftCheckedSourceIds}).
+ * they map to (`BuildPin.compilerManifest`).
  */
 export function persistedReach(
    persistSource: PersistSource,
-   environment: Pick<BuildEnvironment, "getPackagePath">,
-   planFacts: Pick<ChainedPlanFacts, "persistSourceIds" | "originalsSourceIds">,
+   environment: Pick<BuildEnvironment, "getPackagePath" | "modelFacts">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      | "persistSourceIds"
+      | "originalsSourceIds"
+      | "compilerKeyBySourceId"
+      | "materializePlans"
+   >,
 ): {
-   lift: ReturnType<typeof authorModelLiftContext>;
+   lift: LiftContext;
    reached: ReturnType<typeof reachPersisted>;
    reachedIds: ReadonlySet<string>;
-   checkedIds: ReadonlySet<string>;
 } {
    const plannedDef = plannedModelDefOf(persistSource);
-   const lift = authorModelLiftContext(
-      plannedDef,
-      compiledTextReader(plannedDef, environment.getPackagePath?.()),
-   );
+   const build = () =>
+      authorModelLiftContext(
+         plannedDef,
+         compiledTextReader(plannedDef, environment.getPackagePath?.()),
+      );
+   // Once for the run, so each author file is read once.
+   const facts = plannedDef
+      ? environment.modelFacts?.of(plannedDef)
+      : undefined;
+   const lift = facts ? facts.getOrMake(LIFT_CONTEXT, build) : build();
    // Which stored tables this source reads, and whether the substituted
    // manifest holds each, decided once. It drives the refusal of a missing
    // upstream and the entry's `upstreamReuse`.
    const isPersisted = (_name: string, sourceID: string) =>
       planFacts.persistSourceIds.has(sourceID);
-   const walked = reachPersisted(lift, persistSource.name, isPersisted);
+   // The model of a `#(materialize)` source's build declares it under a
+   // generated name.
+   const every = withEverySource(lift, plannedDef);
+   const declared = every.sourceNameById.get(
+      compiledSourceIDOf(persistSource) ?? persistSource.sourceID,
+   );
+   const walked = reachPersisted(
+      every,
+      declared ?? persistSource.name,
+      isPersisted,
+   );
    const reached = planFacts.originalsSourceIds?.has(persistSource.sourceID)
       ? { ...walked, persisted: [] }
       : walked;
    // An upstream the render inlines (its table absent) is compiled through to
    // what it reads, so the compiler can look up any persisted source below
-   // it: those keys belong to this source's reach too.
-   const throughAll = (
-      context: Parameters<typeof reachPersisted>[0],
-      first: typeof reached.persisted,
-   ) => {
-      const ids = new Set<string>();
-      const pending = [...first];
-      for (let next = pending.pop(); next; next = pending.pop()) {
-         if (ids.has(next.sourceID)) continue;
-         ids.add(next.sourceID);
-         pending.push(
-            ...reachPersisted(context, next.name, isPersisted).persisted,
-         );
+   // it: those keys belong to this source's reach too, except a key that a
+   // source nearer to this one has, whose table is read before them.
+   const reachedIds = new Set<string>();
+   const keys = new Set<string | undefined>();
+   const parent = extensionParentChecked(persistSource.sourceID, planFacts);
+   let level = reached.persisted;
+   if (level.length === 0 && parent)
+      level = [{ ...parent, name: parent.sourceName }];
+   while (level.length > 0) {
+      const next = level.filter(
+         ({ sourceID }) =>
+            !reachedIds.has(sourceID) &&
+            !keys.has(planFacts.compilerKeyBySourceId[sourceID]),
+      );
+      for (const { sourceID } of next) {
+         reachedIds.add(sourceID);
+         const key = planFacts.compilerKeyBySourceId[sourceID];
+         if (key !== undefined) keys.add(key);
       }
-      return ids;
-   };
-   const checkedIds = throughAll(lift, reached.persisted);
-   // The model of a `#(materialize)` source's build declares it under a
-   // generated name, which is the one that reaches what the compiler reads.
-   const every = withEverySource(lift, plannedDef);
-   const declared = every.sourceNameById.get(
-      compiledSourceIDOf(persistSource) ?? persistSource.sourceID,
-   );
-   const reachedIds =
-      declared === undefined ||
-      declared === persistSource.name ||
-      planFacts.originalsSourceIds?.has(persistSource.sourceID)
-         ? checkedIds
-         : throughAll(
-              every,
-              reachPersisted(every, declared, isPersisted).persisted,
-           );
-   return { lift, reached, reachedIds, checkedIds };
+      level = next.flatMap(
+         ({ name }) => reachPersisted(every, name, isPersisted).persisted,
+      );
+   }
+   // A reason names an upstream by its author's name.
+   const persisted = reached.persisted.map((upstream) => ({
+      ...upstream,
+      name: presentedSourceName(
+         // A name only its sourceID gives is that ID.
+         parseSourceID(upstream.name)?.name ?? upstream.name,
+         planFacts,
+      ),
+   }));
+   return { lift, reached: { ...reached, persisted }, reachedIds };
 }
 
 /**
@@ -190,6 +218,10 @@ function extensionParentChecked(
  * database table on the build's own connection, which is the one its SQL
  * reads them through. An entry in a storage destination is never read by a
  * warehouse build (`manifestExcludingStorage`), so it is not checked.
+ *
+ * A table whose build recorded no column types cannot be checked. One that a
+ * `#(materialize)` source is built over counts as moved; one that it only
+ * joins is read, with a warning.
  */
 async function movedUpstreams(args: {
    reach: ReturnType<typeof persistedReach>;
@@ -211,10 +243,15 @@ async function movedUpstreams(args: {
    rollup?: boolean;
 }): Promise<MovedUpstreams> {
    const { reach, manifest, builtEntries, planFacts } = args;
-   const tables = new Map<string, { name: string; entry: ManifestEntry }>();
+   const tables = new Map<
+      string,
+      { name: string; entry: ManifestEntry; joined: boolean }
+   >();
    const parent = extensionParentChecked(args.sourceID, planFacts);
+   const parentAddress = parent && planFacts.addressBySourceId[parent.sourceID];
+   const materialized = planFacts.materializePlans?.[args.sourceID];
    for (const sourceID of driftCheckedSourceIds(
-      reach.checkedIds,
+      reach.reachedIds,
       args.sourceID,
       planFacts,
    )) {
@@ -235,6 +272,7 @@ async function movedUpstreams(args: {
             rollup: args.rollup === true,
          }),
          entry,
+         joined: materialized !== undefined && address !== parentAddress,
       });
    }
    if (tables.size === 0) return new Map();
@@ -244,9 +282,17 @@ async function movedUpstreams(args: {
    );
    const moved = new Map<string, { name: string } & UpstreamMove>();
    for (const [address, move] of reasons) {
-      const { name } = tables.get(address)!;
+      const { name, joined } = tables.get(address)!;
       if (move.kind === "types_unrecorded" && planFacts.hostInstructed) {
          noteUntypedReference(args.sourceName, name, "chained");
+         continue;
+      }
+      if (move.kind === "types_unrecorded" && joined) {
+         logger.warn(
+            "A build joins a stored source's table unchecked: the table's own build recorded no column types, so a column altered since cannot be seen; build that source again to record them",
+            { sourceName: args.sourceName, upstream: name },
+         );
+         recordUpstreamReadUnchecked("chained");
          continue;
       }
       moved.set(address, { name, ...move });
@@ -268,7 +314,7 @@ export function driftCheckedUpstreamName(args: {
    entry: Pick<ManifestEntry, "sourceName">;
    lifted: string | undefined;
    parent: { sourceID: string; sourceName: string } | undefined;
-   planFacts: Pick<ChainedPlanFacts, "namesByAddress">;
+   planFacts: Pick<ChainedPlanFacts, "namesByAddress" | "materializePlans">;
    rollup: boolean;
 }): string {
    const { sourceID, address, entry, parent } = args;
@@ -276,7 +322,7 @@ export function driftCheckedUpstreamName(args: {
       entry.sourceName ?? args.planFacts.namesByAddress?.[address]?.[0];
    return (
       (args.rollup ? recorded : undefined) ??
-      args.lifted ??
+      (args.lifted && presentedSourceName(args.lifted, args.planFacts)) ??
       (sourceID === parent?.sourceID ? parent.sourceName : undefined) ??
       entry.sourceName ??
       address
@@ -313,6 +359,44 @@ function movedDetail(name: string, reason: string): string {
 }
 
 /**
+ * The build SQL, rendered strictly, so that a missing upstream is refused;
+ * the manifest it was rendered over; and `readable`, the upstreams whose
+ * tables it may read. A build that reads two upstreams with one compiler key
+ * is rendered with neither's table, over what they are built from.
+ */
+function renderStrict(
+   persistSource: PersistSource,
+   quoted: Manifest["buildManifest"],
+   planFacts: Pick<ChainedPlanFacts, "compilerKeyBySourceId">,
+   { reached, reachedIds }: ReturnType<typeof persistedReach>,
+   pin: BuildPin,
+) {
+   const buildManifest = pin.compilerManifest(quoted, reachedIds);
+   const filled = pin.compilerManifest(quoted, reachedIds, { twins: "any" });
+   const buildSQL = buildSQLOf(persistSource, filled);
+   const withheld =
+      Object.keys(filled.entries).length !==
+      Object.keys(buildManifest.entries).length;
+   const live = { ...buildManifest, strict: false };
+   const liveSQL = withheld ? buildSQLOf(persistSource, live) : buildSQL;
+   if (liveSQL === buildSQL) {
+      return { buildSQL, buildManifest, readable: reached.persisted };
+   }
+   logger.warn(
+      "A build reads a table that stored sources with the same SQL share a key for, and cannot tell which source it reads: it reads what they are built from instead",
+      { sourceName: persistSource.name },
+   );
+   return {
+      buildSQL: liveSQL,
+      buildManifest: live,
+      readable: reached.persisted.filter(({ sourceID }) => {
+         const key = planFacts.compilerKeyBySourceId[sourceID];
+         return key !== undefined && key in live.entries;
+      }),
+   };
+}
+
+/**
  * Render a source's build SQL over the run's manifest, refusing an upstream a
  * host supplied that the build cannot use and naming a strict miss by the
  * author's source; with what the later stages read from the render.
@@ -334,11 +418,11 @@ function renderBuildSQL(
    // `reducedManifest` is keyed by address only, as the ledger is; the
    // compiler looks an upstream up by its own key, which differs from the
    // address of a source whose address folds in a `name=` or projection. So
-   // the render reads `buildManifest`, the pin's compiler manifest, which
+   // the render reads the pin's compiler manifest, which
    // also files each bound entry under that key: for an upstream this
    // source reads, only that upstream's own entry, never a same-SQL
-   // sibling's. Every counterfactual render below is the same pin with an
-   // address resolved otherwise.
+   // sibling's, and none where it reads both. Every counterfactual render
+   // below is the same pin with an address resolved otherwise.
    //
    // `_model._modelDef` is compiler-internal. If a compiler bump removes it,
    // the walk below finds nothing and the entry carries no
@@ -357,7 +441,6 @@ function renderBuildSQL(
       entries: manifest.buildManifest.entries,
       strict: manifest.strict,
    };
-   const buildManifest = pin.compilerManifest(quoted, reachedIds);
    // Warehouse entries the pin refuses for their connection or tier, by
    // address.
    const wrongTier = Object.entries(builtEntries).filter(([address]) =>
@@ -447,7 +530,7 @@ function renderBuildSQL(
       }
       return undefined;
    };
-   const movedRead = movedUpstreamsRead(
+   const movedRead = upstreamsRead(
       persistSource,
       quoted,
       pin,
@@ -455,9 +538,9 @@ function renderBuildSQL(
       moved,
    );
    refuseMovedRead(persistSource.name, movedRead);
-   let buildSQL: string;
+   let strict: ReturnType<typeof renderStrict>;
    try {
-      buildSQL = buildSQLOf(persistSource, buildManifest);
+      strict = renderStrict(persistSource, quoted, planFacts, reach, pin);
    } catch (err) {
       // A strict render misses an upstream whose entry was supplied but is
       // not current: say that, not Malloy's generic miss.
@@ -498,11 +581,10 @@ function renderBuildSQL(
    return {
       pin,
       reducedManifest,
-      buildManifest,
+      ...strict,
       wrongTier,
       reached,
       reachedIds,
-      buildSQL,
       moved,
       movedRead,
    };
@@ -511,13 +593,27 @@ function renderBuildSQL(
 /**
  * A build that reads an upstream whose table moved since its build is
  * refused, naming each and why ({@link SchemaIncompatibleError}, for the
- * drift handler): it is never recomputed from raw.
+ * drift handler): it is never recomputed from raw. Where the only reason is
+ * that a read got no answer, nothing says that a table moved: the build
+ * fails as one whose database did not answer, for a later one to read again.
  */
 function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
    if (movedRead.size === 0) return;
-   const details = [...movedRead.values()].map(({ name, reason }) =>
-      movedDetail(name, reason),
-   );
+   const read = [...movedRead.values()];
+   if (read.every(({ kind }) => kind === "unanswered")) {
+      throw new ConnectionError(
+         `Failed to materialize source '${sourceName}': ` +
+            read
+               .map(
+                  ({ name, reason }) =>
+                     `the table of persisted upstream '${name}' was not checked, since ${reason}`,
+               )
+               .join("; ") +
+            `. Nothing was built. Build again once the database answers.`,
+         { callerSafe: true },
+      );
+   }
+   const details = read.map(({ name, reason }) => movedDetail(name, reason));
    throw new SchemaIncompatibleError(
       `Failed to materialize source '${sourceName}': ` +
          details.join("; ") +
@@ -528,19 +624,20 @@ function refuseMovedRead(sourceName: string, movedRead: MovedUpstreams): void {
 }
 
 /**
- * The moved upstreams the build actually reads, by address: those whose
- * entry, put back, changes the permissive render (its table would replace
- * the SQL inlined for it). A moved upstream the source does not read (a join
- * the query never uses) changes nothing, and is not refused.
+ * The upstreams of `refused`, which the pin leaves out, that the build
+ * actually reads, by address: those whose entry, put back, changes the
+ * permissive render (its table would replace the SQL inlined for it). An
+ * upstream the source does not read (a join the query never uses) changes
+ * nothing, and refuses no build.
  */
-export function movedUpstreamsRead(
+export function upstreamsRead<T>(
    persistSource: PersistSource,
    quoted: Manifest["buildManifest"],
    pin: BuildPin,
    reachedIds: ReadonlySet<string>,
-   moved: MovedUpstreams,
-): MovedUpstreams {
-   if (moved.size === 0) return moved;
+   refused: ReadonlyMap<string, T>,
+): ReadonlyMap<string, T> {
+   if (refused.size === 0) return refused;
    const render = (bind: string[]) =>
       buildSQLOf(
          persistSource,
@@ -552,10 +649,10 @@ export function movedUpstreamsRead(
    try {
       base = render([]);
    } catch {
-      // Unrenderable: every moved upstream counts as read (fail safe).
+      // Unrenderable: every one counts as read (fail safe).
    }
-   const read = new Map<string, { name: string } & UpstreamMove>();
-   for (const [address, upstream] of moved) {
+   const read = new Map<string, T>();
+   for (const [address, upstream] of refused) {
       let withEntry: string | undefined;
       try {
          withEntry = base === undefined ? undefined : render([address]);
@@ -567,6 +664,41 @@ export function movedUpstreamsRead(
       }
    }
    return read;
+}
+
+/**
+ * The nearest stored upstreams the build actually reads
+ * ({@link upstreamsRead}) whose entry does not prove its connection. The
+ * run's manifest holds no table for one, so it is put in to compare renders.
+ */
+function unprovenUpstreamsRead(
+   persistSource: PersistSource,
+   quoted: Manifest["buildManifest"],
+   builtEntries: Readonly<Record<string, ManifestEntry>>,
+   planFacts: ChainedPlanFacts,
+   { reached, reachedIds }: ReturnType<typeof persistedReach>,
+   pin: BuildPin,
+) {
+   const unproven = new Map<string, (typeof reached.persisted)[number]>();
+   const entries = { ...quoted.entries };
+   for (const upstream of reached.persisted) {
+      const address = planFacts.addressBySourceId[upstream.sourceID];
+      const resolved = address === undefined ? undefined : pin.resolve(address);
+      if (!resolved || !refusedForConnection(resolved)) continue;
+      unproven.set(address!, upstream);
+      entries[address!] = {
+         tableName: builtEntries[address!].physicalTableName ?? address!,
+      };
+   }
+   return [
+      ...upstreamsRead(
+         persistSource,
+         { ...quoted, entries },
+         pin,
+         reachedIds,
+         unproven,
+      ).values(),
+   ];
 }
 
 /**
@@ -589,7 +721,7 @@ function classifyStoredUpstreams(
       reducedManifest,
       buildManifest,
       wrongTier,
-      reached,
+      readable,
       reachedIds,
       buildSQL,
       moved,
@@ -634,7 +766,7 @@ function classifyStoredUpstreams(
    }
    const reuse = classified
       ? upstreamReuseFromManifest({
-           reached: reached.persisted,
+           reached: readable,
            addressBySourceId: planFacts.addressBySourceId,
            substituted: buildManifest.entries,
            full: manifest.buildManifest.entries,
@@ -661,7 +793,7 @@ function classifyStoredUpstreams(
    if (planFacts.hostInstructed && wrongTier.length > 0) {
       const wrongTierAddresses = new Map(wrongTier);
       const refused: { name: string; detail: string }[] = [];
-      for (const { name, sourceID } of reached.persisted) {
+      for (const { name, sourceID } of readable) {
          const address = planFacts.addressBySourceId[sourceID];
          const entry =
             address === undefined ? undefined : wrongTierAddresses.get(address);
@@ -765,6 +897,8 @@ export interface SourceBuildOptions {
    builtThisRun?: ReadonlySet<string>;
    /** The run's record of this table, written as its build moves (tier.ts). */
    checkpoint?: TargetCheckpoint;
+   /** Asked before the built table replaces the served one (tier.ts). */
+   assertInputsHold?: DatabaseBuildRequest["assertInputsHold"];
    /** Who the built table is stamped as built by (tier.ts). */
    stampAs?: DatabaseBuildRequest["stampAs"];
 }
@@ -818,7 +952,14 @@ export async function buildSource(
    // connection is never read: the build is refused, typed, for the host.
    refuseUnprovenUpstreams(
       persistSource.name,
-      reach.reached.persisted,
+      unprovenUpstreamsRead(
+         persistSource,
+         manifest.buildManifest,
+         builtEntries,
+         planFacts,
+         reach,
+         pin,
+      ),
       builtEntries,
       planFacts,
    );
@@ -879,6 +1020,9 @@ export async function buildSource(
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
       ...(signal ? { signal } : {}),
+      ...(options.assertInputsHold
+         ? { assertInputsHold: options.assertInputsHold }
+         : {}),
       ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
       ...(options.stampAs ? { stampAs: options.stampAs } : {}),
    };

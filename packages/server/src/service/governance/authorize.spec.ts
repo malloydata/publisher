@@ -12,6 +12,7 @@ import {
    gateGrammarRefusalsInText,
    parseAuthorizeAnnotation,
    referencedGivenNames,
+   validateAuthorizeProbes,
 } from "./authorize";
 import {
    RECOGNIZED_AUTHORIZE_SPELLINGS,
@@ -532,5 +533,36 @@ describe("gateGrammarRefusalsInText", () => {
             "#(access_filter) n = $ROLE\nsource: alpha is duckdb.table('x')",
          ),
       ).toEqual([]);
+   });
+});
+
+describe("a rule whose probe runs out of stack", () => {
+   const outOfStack = {
+      loadQuery: () => ({
+         getPreparedQuery: () => Promise.reject(new RangeError("stack")),
+      }),
+   };
+   const authorizeMap = new Map([
+      ["orders", [{ route: "access_filter", exprs: ["id = 1"] }]],
+   ]);
+
+   it("counts in a load as one that does not compile, and denies every query", async () => {
+      const denied: string[] = [];
+      await validateAuthorizeProbes(outOfStack, {
+         authorizeMap,
+         onRowLevelGateUnexpressible: (source) => denied.push(source),
+      });
+      expect(denied).toEqual(["orders"]);
+   });
+
+   it("is told apart where the answer is saved", async () => {
+      const checked = validateAuthorizeProbes(outOfStack, {
+         authorizeMap,
+         throwWhenRanOut: true,
+      });
+      await expect(checked).rejects.toBeInstanceOf(RangeError);
+      await expect(checked).rejects.toThrow(
+         '#(access_filter) rule on source "orders"',
+      );
    });
 });

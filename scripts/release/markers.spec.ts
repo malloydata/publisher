@@ -12,13 +12,20 @@ import {
   approvesQuarantine,
   exceptionLogged,
   formatBatchRecord,
+  formatGroupMarker,
+  formatGroupMarkers,
   formatMarker,
+  formatMarkers,
   maintainerLine,
+  maintainerMarker,
   maintainerSaid,
   maintainerStatement,
   markerAtHead,
+  MARKER_LIMIT,
   newestBatchRecord,
+  newestGroupMarker,
   newestMarker,
+  newestMarkerAnywhere,
   quarantineReviewerTrusted,
   releaseMinor,
   SHORT_SHA,
@@ -132,6 +139,137 @@ describe("gate markers", () => {
     for (const edited of [{ lastEditedAt: "2026-12-20T10:00:00Z" }, { editor: { login: "mallory" } }]) {
       const c = member(text, { author: bot, authorAssociation: "NONE", ...edited });
       expect(markerAtHead({ kind: "review", head: HEAD, comments: [c], env: APPS })).toBe(false);
+    }
+  });
+});
+
+describe("a marker in parts", () => {
+  type Comment = Record<string, unknown> & { body: string };
+  const me = { login: "kylenesbit" };
+  const by = (body: string, extra: Record<string, unknown> = {}): Comment => ({ author: me, authorAssociation: "MEMBER", body, ...extra });
+  const names = Array.from({ length: 1100 }, (_, i) => `spec:packages/server/src/service/materialization/a_module_${i}.spec.ts`);
+  const other = "f".repeat(40);
+  const review = { kind: "review", sha: HEAD, tier: "high", checks: names };
+  const group = {
+    verdict: "pass", branch: "release/0.31", base: other, prs: [{ pr: 7, head: HEAD }], tree: other,
+    results: Object.fromEntries(names.map((c) => [c, "pass"])),
+  };
+  // The same rules for both markers: the parts as printed, one that differs in a field, and the reader.
+  const kinds = [
+    {
+      name: "review",
+      parts: formatMarkers(review),
+      whole: formatMarker({ ...review, checks: ["drift"] }),
+      fail: `<!-- review: fail @${HEAD} -->`,
+      differ: [["tier: high", "tier: medium"], [" -->", " plan: records-only -->"], [" -->", " design: 9 -->"], ["pass @", "fail @"]],
+      read: (comments: Comment[], env: object = OFF) => newestMarker({ kind: "review", head: HEAD, comments, env }),
+    },
+    {
+      name: "group-checks",
+      parts: formatGroupMarkers(group),
+      whole: formatGroupMarker({ ...group, results: { drift: "pass" } }),
+      fail: formatGroupMarker({ ...group, verdict: "fail", results: { drift: "fail" } }),
+      differ: [["checks: pass", "checks: fail"], ["release/0.31", "release/0.32"], [`@${other} prs`, `@${HEAD} prs`], [`#7@${HEAD}`, `#8@${HEAD}`], [`tree: ${other}`, `tree: ${HEAD}`]],
+      read: (comments: Comment[], env: object = OFF) => newestGroupMarker({ comments, env }),
+    },
+  ];
+  for (const { name, parts, whole, fail, differ, read } of kinds) {
+    const [one, two] = parts;
+    const c = (...texts: string[]) => texts.map((t) => by(t));
+    const why = (comments: Comment[]) => {
+      const got = read(comments);
+      expect(got?.verdict).not.toBe("pass");
+      return got?.why;
+    };
+    describe(name, () => {
+      it("is written in parts only when one comment cannot hold it, and counts as one marker", () => {
+        expect(parts.length).toBe(2);
+        parts.forEach((p, i) => {
+          expect(p.length).toBeLessThanOrEqual(MARKER_LIMIT);
+          expect(p).toContain(` part: ${i + 1}/2 checks: `);
+          expect(p).toContain(HEAD);
+        });
+        const got = read([by(`Reviewed.\n${one}\nMore below.`), by(two)]);
+        expect(got?.verdict).toBe("pass");
+        expect(Object.keys(got!.results)).toEqual(names);
+      });
+      it("is a fail while a part is missing, and leaves no older pass standing", () => {
+        expect(why(c(whole, one))).toContain("only 1 of its 2 parts");
+        expect(why(c(whole, two))).toContain("does not follow");
+        expect(why(c(one, two, one))).toContain("only 1 of its 2 parts");
+        expect(why(c(one.replace("part: 1/2", "part: 1/3"), two.replace("part: 2/2", "part: 3/3")))).toContain("does not follow");
+      });
+      it("is a fail when a part is repeated or out of order, until all are posted again", () => {
+        expect(why(c(one, two, two))).toContain("does not follow");
+        expect(why(c(two, one))).toContain("only 1 of its 2 parts");
+        expect(read(c(two, one, one, two))?.verdict).toBe("pass");
+      });
+      it("is a fail when its parts differ in any field, the number of parts or the author", () => {
+        for (const [from, to] of [...differ, ["part: 2/2", "part: 2/3"]]) {
+          const mixed = two.replace(from, to);
+          expect(mixed).not.toBe(two);
+          expect([to, read(c(whole, one, mixed))?.verdict]).not.toEqual([to, "pass"]);
+          // Nor is it one the other way round: a failing or different first part is no part 1 of this one.
+          expect([to, read(c(whole, one.replace(from, to), from === "part: 2/2" ? mixed : two))?.verdict]).not.toEqual([to, "pass"]);
+        }
+        expect(why(c(whole, one.replace("part: 1/2", "part: 1/3"), two))).toContain("does not follow");
+        const bot = { author: { __typename: "Bot", login: "publisher-agent-reviewer" } };
+        expect(why([by(whole), by(one), by(two, bot)])).toContain("does not follow");
+      });
+      it("is voided whole by a later fail, and by any marker between its parts", () => {
+        expect(read(c(one, two, fail))?.verdict).toBe("fail");
+        expect(why(c(one, whole, two))).toContain("does not follow");
+        expect(why(c(one, fail, two))).toContain("does not follow");
+        expect(read(c(one, two, whole))?.verdict).toBe("pass");
+      });
+      it("is a fail when two parts name one check", () => {
+        const again = two.replace("checks: ", `checks: ${names[0]}=pass,`);
+        expect(why(c(one, again))).toContain("names a check twice");
+      });
+      it("with the Apps on, takes no part that is edited or by someone else", () => {
+        const id = { author: { __typename: "Bot", login: "publisher-agent-reviewer" }, authorAssociation: "NONE" };
+        const app = [by(one, id), by(two, id)];
+        expect(read(app, APPS)?.verdict).toBe("pass");
+        for (const extra of [{ ...id, lastEditedAt: "2026-12-26T10:00:00Z" }, { author: { login: "mallory" } }]) {
+          for (const at of [0, 1]) {
+            const list = app.map((x, i) => (i === at ? { ...x, ...extra } : x));
+            expect(read([by(whole, id), ...list], APPS)?.verdict).not.toBe("pass");
+          }
+        }
+      });
+    });
+  }
+  it("for the maintainer's own marker, takes no part that is edited or by someone else", () => {
+    const [one, two] = formatMarkers(review);
+    const read = (comments: Comment[]) => maintainerMarker({ kind: "review", head: HEAD, comments, env: OFF })?.verdict;
+    expect(read([by(one), by(two)])).toBe("pass");
+    const whole = by(formatMarker(review));
+    expect(read([whole, by(one, { includesCreatedEdit: true }), by(two)])).toBe("fail");
+    expect(read([whole, by(one), by(two, { includesCreatedEdit: true })])).toBe("fail");
+    const colleague = { author: { login: "ada" } };
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [by(one, colleague), by(two, colleague)], env: OFF })?.verdict).toBe("pass");
+    expect(read([by(one, colleague), by(two, colleague)])).toBeUndefined();
+  });
+  it("for a group, takes no part that is edited or by someone else", () => {
+    const [one, two] = formatGroupMarkers(group);
+    const read = (comments: Comment[]) => newestGroupMarker({ comments, env: OFF });
+    for (const extra of [{ includesCreatedEdit: true }, { author: { login: "ada" } }]) {
+      expect(read([by(one, extra), by(two)])?.why).toContain("does not follow");
+      expect(read([by(one), by(two, extra)])?.why).toContain("the newest one is");
+    }
+  });
+  it("is one marker at one head", () => {
+    const [one, two] = formatMarkers(review);
+    const read = (...texts: string[]) => newestMarkerAnywhere({ kind: "review", comments: texts.map((t) => by(t)), env: OFF });
+    expect(read(one, two)).toMatchObject({ verdict: "pass", head: HEAD });
+    expect(read(one, two.replace(HEAD, other))).toMatchObject({ verdict: "fail", head: other });
+    const short = one.replace(HEAD, SHORT);
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [one, short, two].map((t) => by(t)), env: OFF })?.verdict).toBe("fail");
+  });
+  it("reads no part number that is not i/n", () => {
+    for (const part of ["1", "0/2", "3/2", "1/0", "a/b", "1/2/3"]) {
+      const text = formatMarker({ ...review, checks: ["drift"], part });
+      expect([part, newestMarker({ kind: "review", head: HEAD, comments: [by(text)], env: OFF })?.verdict]).toEqual([part, "fail"]);
     }
   });
 });

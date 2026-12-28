@@ -13,6 +13,7 @@ import {
    type Origin,
    type Row,
 } from "./answers.ts";
+import { slope } from "./m0.ts";
 import { procSample, type ProcSample } from "./proc.ts";
 import { promSum } from "./sampler.ts";
 import type { Server } from "./server.ts";
@@ -25,7 +26,6 @@ export const MIB = 2 ** 20;
 // ── Checks ────────────────────────────────────────────────────────────────
 
 /**
- * `pending`: needs work that has not landed; the detail names it.
  * `not judged`: this run or this machine cannot answer it.
  * `not measured`: a reading it needs did not come.
  */
@@ -34,8 +34,7 @@ export type Outcome =
    | "FAILS"
    | "reported"
    | "not judged"
-   | "not measured"
-   | "pending";
+   | "not measured";
 
 export interface Check {
    scenario: "duckdb" | "storage";
@@ -172,15 +171,6 @@ export class Checks {
          ]
             .filter((s) => s)
             .join("; ") || "none is",
-      );
-   }
-
-   pending(id: string, claim: string, waitsFor: string): void {
-      this.add(
-         id,
-         claim,
-         "pending",
-         `waits for ${waitsFor}, planned for 0.31.0`,
       );
    }
 
@@ -592,6 +582,8 @@ export interface Memory extends ProcSample {
    duckdbBytes?: number;
    sandboxes?: number;
    instances?: number;
+   /** Compiled models in memory, by the server's own estimate. */
+   modelCacheBytes?: number;
    /** Private memory less the three above: what none of them explains. */
    unexplainedBytes?: number;
 }
@@ -618,6 +610,7 @@ export async function sampleMemory(
       duckdbBytes,
       sandboxes: promSum(metrics, "publisher_duckdb_package_sandboxes"),
       instances: promSum(metrics, "publisher_duckdb_instances"),
+      modelCacheBytes: promSum(metrics, "publisher_model_cache_bytes"),
       unexplainedBytes:
          proc.anonBytes === undefined || heap === undefined
             ? undefined
@@ -687,6 +680,27 @@ export class Watch {
       await this.running;
       return this.samples;
    }
+}
+
+/** How much a figure rose over the last half of a run, and as a share a minute. */
+export function growth(
+   samples: Memory[],
+   read: (m: Memory) => number | undefined,
+): { rise: number; perMinute: number } | undefined {
+   const half = samples.slice(Math.floor(samples.length / 2));
+   const values = half
+      .map(read)
+      .filter((v): v is number => v !== undefined && Number.isFinite(v));
+   const perSecond = slope(
+      half.map((m) => m.s),
+      half.map(read),
+   );
+   if (perSecond === undefined || values.length === 0) return undefined;
+   const mean = values.reduce((a, b) => a + b, 0) / values.length;
+   return {
+      rise: perSecond * (half.at(-1)!.s - half[0]!.s),
+      perMinute: (perSecond * 60) / mean,
+   };
 }
 
 /** The server reads its sandboxes at most once in 10 s, so a gauge can be that old. */

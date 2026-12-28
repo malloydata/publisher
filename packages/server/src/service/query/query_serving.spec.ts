@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ModelFacts } from "../model/version_facts";
 import { binaryCollationRuntime } from "../../test_helpers/binary_collation_runtime";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
@@ -406,11 +407,12 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
 });
 
 describe("the served copy past an entry-point gate under G3 (gated sources off)", () => {
+   const kept = new ModelFacts();
    // What a bind records for the lookups: the author model's capabilities,
    // and each stored table's contract, its strings byte-wise.
    beforeAll(async () => {
       recordStringCapabilities(
-         (authorModel as unknown as { runtime: object }).runtime,
+         kept,
          await readStringCapabilities({
             modelDef: (await authorModel.getModel())._modelDef,
             load: (q) => authorModel.loadQuery(q),
@@ -448,6 +450,7 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
             queryString: "run: gated -> { aggregate: n }",
             givens: undefined,
             authorRunnable,
+            kept,
          },
          pinned,
          { modelPath: "m.malloy" },

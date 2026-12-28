@@ -39,6 +39,7 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 setDefaultTimeout(120_000);
 
@@ -177,13 +178,11 @@ describe("a build over a joined #(materialize) source", () => {
 
    async function answer(query: string) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: JSON.parse(
             JSON.stringify(result.compactResult, (_k, v) =>

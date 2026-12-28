@@ -4,9 +4,8 @@
 /**
  * End to end, through the real package and environment: a database table
  * built by a real run, then altered in its warehouse (`ALTER TABLE`), is read
- * with the type it holds once the package binds again
- * (`Package.reloadAllModels`, the path a run's commit, a manifest bind and a
- * restart take). A number altered to text answers live's `10`, never the
+ * with the type it holds once the package binds again, as
+ * a run's commit, a manifest bind and a restart do. A number altered to text answers live's `10`, never the
  * text maximum `"9.0"`. The production wiring is what is held: a bind that
  * did not read the warehouse (`observed` undefined) answers `"9.0"` and
  * fails here.
@@ -38,6 +37,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -147,13 +147,11 @@ async function ask(
    f: Fixture,
    query: string,
 ): Promise<{ rows: Record<string, unknown>[]; kind?: string }> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    return {
       rows: result.compactResult as Record<string, unknown>[],
       kind: result.path?.servedBy?.kind,
@@ -278,7 +276,8 @@ for (const tier of tiers) {
             await warehouse.runSQL(tier.alter(physicalTableName, column!));
          }
          // The bind every run, manifest and restart takes.
-         await f.pkg.reloadAllModels(
+         await bindTables(
+            f.pkg,
             f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 180_000);

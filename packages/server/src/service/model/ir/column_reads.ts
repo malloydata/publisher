@@ -34,6 +34,7 @@
  * Pure: reads only what it is handed.
  */
 
+import type { EventLoopYielder } from "../../core/event_loop_yield";
 import { publisherRouteOf } from "../../core/annotations/annotation_reader";
 import { holdsRawSqlExpression } from "./source_reads";
 import { annotationTexts } from "./source_root";
@@ -127,6 +128,15 @@ export function inputKey(connectionName: string, handle: string): string {
    return JSON.stringify([connectionName, handle]);
 }
 
+/** What {@link inputKey} made `key` of. */
+export function inputOfKey(key: string): {
+   connectionName: string;
+   handle: string;
+} {
+   const [connectionName, handle] = JSON.parse(key) as [string, string];
+   return { connectionName, handle };
+}
+
 /**
  * The key of one read in {@link ColumnReads.inputs}: per connection, kind
  * and handle, so a `conn.table('t')` and a `conn.virtual('t')::T` of the same
@@ -162,10 +172,30 @@ export class ColumnReads {
 
    /** Add the reads of one compiled model. */
    addModel(modelDef: unknown, options: ColumnReadOptions): void {
+      for (const _ of this.addingModel(modelDef, options));
+   }
+
+   /** {@link addModel}, which lets others run after each definition that needs it. */
+   async addModelInTurns(
+      modelDef: unknown,
+      options: ColumnReadOptions,
+      yielder: EventLoopYielder,
+   ): Promise<void> {
+      for (const _ of this.addingModel(modelDef, options)) {
+         await yielder.maybeYield();
+      }
+   }
+
+   /** Stops after each definition. */
+   private *addingModel(
+      modelDef: unknown,
+      options: ColumnReadOptions,
+   ): Generator<void> {
       if (!isObj(modelDef) || !isObj(modelDef.contents)) return;
       const contents = modelDef.contents as Record<string, unknown>;
       const surface = options.surface;
       for (const [name, entry] of Object.entries(contents)) {
+         yield;
          if (!isObj(entry)) continue;
          if (entry.type === "query") {
             this.walkQuery(entry, contents, name, 0);
@@ -184,6 +214,7 @@ export class ColumnReads {
       for (const query of Array.isArray(modelDef.queryList)
          ? (modelDef.queryList as unknown[]).filter(isObj)
          : []) {
+         yield;
          const ref = query.structRef;
          const name =
             typeof ref === "string"
@@ -204,21 +235,20 @@ export class ColumnReads {
     * Add the reads of one source of a compiled model, by name: its own
     * reads (its filters, joins, key, views and query) and every field of
     * it, as a build of it stores. A named query adds its query's reads.
-    * Nothing else of the model is walked. `readBy` is the source the reads
-    * are reported under, when it is not `name`.
+    * Nothing else of the model is walked.
     */
-   addSource(modelDef: unknown, name: string, readBy: string = name): void {
+   addSource(modelDef: unknown, name: string): void {
       if (!isObj(modelDef) || !isObj(modelDef.contents)) return;
       const contents = modelDef.contents as Record<string, unknown>;
       const entry = contents[name];
       if (!isObj(entry)) return;
       if (entry.type === "query") {
-         this.walkQuery(entry, contents, readBy, 0);
+         this.walkQuery(entry, contents, name, 0);
          return;
       }
       if (!isSourceStruct(entry)) return;
-      this.walkStruct(entry, contents, readBy, 0);
-      this.surface(entry, contents, readBy, 0);
+      this.walkStruct(entry, contents, name, 0);
+      this.surface(entry, contents, name, 0);
    }
 
    /** The input a relation struct is, created on first sight; undefined for a non-relation. */

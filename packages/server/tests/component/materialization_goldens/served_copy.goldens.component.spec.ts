@@ -19,6 +19,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { COMPILE_ROOT } from "../../../src/service/core/compile_root";
 import {
    buildScenario,
    disposeScenarios,
@@ -265,7 +266,9 @@ describe("served-copy goldens", () => {
          }, 180_000);
 
          it("matches its golden", async () => {
-            const normalizer = new Normalizer().addRoot(fixture.packagePath);
+            const normalizer = new Normalizer()
+               .addRoot(fixture.packagePath)
+               .addRoot(COMPILE_ROOT);
             // A database table's handle is its source's address in this
             // run's scratch package: named by the first source it binds.
             const handles = new Map<string, string>();

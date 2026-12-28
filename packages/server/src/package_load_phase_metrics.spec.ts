@@ -7,6 +7,8 @@ import * as os from "os";
 import * as path from "path";
 
 import {
+   measurePackageLoad,
+   packageLoadTimes,
    recordPackageLoadPhaseDurations,
    resetPackageLoadMetricsForTesting,
    type PackageLoadPhase,
@@ -19,13 +21,12 @@ import {
 import { writePackageFiles } from "./test_helpers/temp_package";
 
 const METRIC = "publisher_package_load_phase_duration_ms";
+const LOAD = "malloy_package_load_duration";
 const PHASES: PackageLoadPhase[] = [
    "worker",
-   "hydrate",
-   "render_validation",
    "discovery",
    "lint",
-   "build_plan",
+   "entities",
    "total",
 ];
 
@@ -68,6 +69,25 @@ describe("publisher_package_load_phase_duration_ms", () => {
       expect(worker.boundaries[worker.boundaries.length - 1]).toBe(300_000);
    });
 
+   it("ends the load's own metric where its models are ready, but for a failed load", async () => {
+      const load = (fails: boolean) =>
+         measurePackageLoad(
+            "pkg",
+            () => "compilation_error",
+            async () => {
+               packageLoadTimes()!.modelsReady();
+               await Bun.sleep(60);
+               if (fails) throw new Error("no");
+            },
+         );
+      await load(false);
+      await load(true).catch(() => {});
+      const msOf = async (status: string) =>
+         (await harness.collectHistogram(LOAD, { status })).sum;
+      expect(await msOf("success")).toBeLessThan(50);
+      expect(await msOf("compilation_error")).toBeGreaterThan(50);
+   });
+
    it(
       "records every phase once per successful load, inside the total",
       async () => {
@@ -102,6 +122,16 @@ describe("publisher_package_load_phase_duration_ms", () => {
             0,
          );
          expect(stages).toBeLessThanOrEqual(sums.total!);
+         // The older metric ends where the reports are looked for.
+         const load = await harness.collectHistogram(LOAD, {
+            "malloy.package": "pkg",
+            status: "success",
+         });
+         expect(load.count).toBe(1);
+         const { discovery, lint, entities, total } = sums;
+         expect(load.sum + discovery! + lint! + entities!).toBeLessThanOrEqual(
+            total!,
+         );
       },
       { timeout: 60000 },
    );

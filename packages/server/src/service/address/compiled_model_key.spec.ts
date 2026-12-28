@@ -16,32 +16,31 @@ import {
    type WrittenModelInput,
 } from "./compiled_model_key";
 import { sha256Hex } from "./digest";
+import { testFileURL } from "../../test_helpers/test_file_url";
 
 const HASH = sha256Hex("a");
 const OTHER = sha256Hex("b");
 
+const ID = { name: "id", type: "number", numberType: "bigint" };
+const AMT = { name: "amt", type: "number", numberType: "float" };
 const table: CompileInput = {
    kind: "table",
    connection: "wh",
    dialect: "postgres",
    name: "sales.orders",
-   schema: [
-      { name: "id", type: "number", numberType: "bigint" },
-      { name: "amt", type: "number", numberType: "float" },
-   ],
+   schema: { tablePath: "sales.orders", fields: [ID, AMT] },
 };
 const sql: CompileInput = {
    kind: "sql",
    connection: "wh",
    dialect: "postgres",
    sql: "SELECT 1 AS one",
-   schema: [{ name: "one", type: "number" }],
+   schema: { fields: [{ name: "one", type: "number" }] },
 };
 const author: AuthorModelInput = {
    kind: "author",
    path: "reports/orders.malloy",
    textHash: HASH,
-   over: null,
    imports: [
       { path: "base.malloy", key: HASH },
       { path: "dates.malloy", key: OTHER },
@@ -53,7 +52,7 @@ const author: AuthorModelInput = {
       { path: "b.styles.json", hash: OTHER },
    ],
    queriesLimited: false,
-   outputNumber: 1,
+   compilerOutput: "one",
 };
 const binding: Binding = {
    kind: "persist",
@@ -70,7 +69,7 @@ const written: WrittenModelInput = {
    baseKey: HASH,
    storedTables: [binding, { ...binding, sourceName: "weekly" }],
    block: 0,
-   outputNumber: 1,
+   compilerOutput: "one",
 };
 
 /** For each field of T, values other than the one the spec starts from. */
@@ -104,11 +103,14 @@ const inputChanges = {
    name: ["sales.orders2"],
    schema: [
       null,
-      [],
-      [...table.schema!].reverse(),
-      [{ name: "id", type: "string" }, table.schema![1]],
-      [{ name: "key", type: "number", numberType: "bigint" }, table.schema![1]],
-      [{ name: "id", type: "number" }, table.schema![1]],
+      { ...table.schema, fields: [] },
+      { ...table.schema, fields: [AMT, ID] },
+      { ...table.schema, fields: [{ ...ID, type: "string" }, AMT] },
+      { ...table.schema, fields: [{ ...ID, name: "key" }, AMT] },
+      { ...table.schema, fields: [{ name: "id", type: "number" }, AMT] },
+      // Another default project, and another description of the table.
+      { ...table.schema, tablePath: "project.sales.orders" },
+      { ...table.schema, annotations: { notes: [{ text: "Orders" }] } },
    ],
 } satisfies Changes<Extract<CompileInput, { kind: "table" }>>;
 
@@ -119,7 +121,6 @@ describe("the key of a compiled model", () => {
          {
             path: ["orders.malloy"],
             textHash: [OTHER],
-            over: [HASH, OTHER],
             imports: [
                [],
                [author.imports[0]],
@@ -129,6 +130,10 @@ describe("the key of a compiled model", () => {
             ],
             inputs: [[], [table], [sql], [table, { ...sql, sql: "SELECT 2" }]],
             connections: [[], ["duckdb"], ["duckdb", "wh2"]],
+            dialects: [
+               [{ name: "wh", dialect: "postgres" }],
+               [{ name: "wh", dialect: "duckdb" }],
+            ],
             styles: [
                [],
                [author.styles[0]],
@@ -137,7 +142,8 @@ describe("the key of a compiled model", () => {
                [author.styles[0], { path: "c.styles.json", hash: OTHER }],
             ],
             queriesLimited: [true],
-            outputNumber: [2],
+            unboundExtract: [true],
+            compilerOutput: ["other"],
          } satisfies Changes<Omit<AuthorModelInput, "kind">>,
          compiledModelKey,
       );
@@ -149,6 +155,58 @@ describe("the key of a compiled model", () => {
       );
    });
 
+   it("stays where a schema holds the places that an earlier compile wrote into it", () => {
+      const at = {
+         url: testFileURL("m.malloy"),
+         range: {
+            start: { line: 1, character: 0 },
+            end: { line: 1, character: 9 },
+         },
+      };
+      const compiled: CompileInput = {
+         ...table,
+         schema: {
+            ...table.schema,
+            location: at,
+            fields: [ID, AMT].map((field) => ({ ...field, location: at })),
+         },
+      };
+      expect(compiledModelKey({ ...author, inputs: [compiled, sql] })).toBe(
+         compiledModelKey(author),
+      );
+      expect(compileInputsHash([compiled, sql], [])).toBe(
+         compileInputsHash([table, sql], []),
+      );
+   });
+
+   it("is one key for a SQL text asked for as written, or as its connection names its tables", () => {
+      const schema = {
+         ...sql.schema,
+         selectStr: "SELECT one FROM lake.main.t",
+      };
+      const written = { ...sql, sql: "SELECT one FROM t", schema };
+      const inFull = { ...sql, sql: schema.selectStr, schema };
+      const inputs = [table, written];
+      const other = {
+         ...written,
+         schema: { ...schema, selectStr: "SELECT 2" },
+      };
+      for (const same of [
+         [table, inFull],
+         [inFull, table, written],
+      ]) {
+         expect(compiledModelKey({ ...author, inputs: same })).toBe(
+            compiledModelKey({ ...author, inputs }),
+         );
+         expect(compileInputsHash(same, [])).toBe(
+            compileInputsHash(inputs, []),
+         );
+      }
+      expect(compiledModelKey({ ...author, inputs: [table, other] })).not.toBe(
+         compiledModelKey({ ...author, inputs }),
+      );
+   });
+
    it("moves with each part of a text Publisher writes", () => {
       expectEachMoves(
          written,
@@ -157,7 +215,7 @@ describe("the key of a compiled model", () => {
             baseKey: [OTHER],
             storedTables: [[], [binding]],
             block: [1],
-            outputNumber: [2],
+            compilerOutput: ["other"],
          } satisfies Changes<WrittenModelInput>,
          compiledModelKey,
       );
@@ -262,15 +320,19 @@ describe("a stored table in the key", () => {
 });
 
 describe("the keys of a version", () => {
-   const version = { contentHash: HASH, inputsHash: OTHER, outputNumber: 1 };
+   const version = {
+      contentHash: HASH,
+      inputsHash: OTHER,
+      compilerOutput: "one",
+   };
 
-   it("moves with the content, the inputs and the output number", () => {
+   it("moves with the content, the inputs and what the compiler makes of them", () => {
       expectEachMoves(
          version,
          {
             contentHash: [OTHER],
             inputsHash: [HASH],
-            outputNumber: [2],
+            compilerOutput: ["other"],
          } satisfies Changes<typeof version>,
          compiledVersionKey,
       );
@@ -278,14 +340,21 @@ describe("the keys of a version", () => {
 
    it("has an inputs hash that moves with each part of each input", () => {
       expectEachMoves(table, inputChanges, (input) =>
-         compileInputsHash([sql, input]),
+         compileInputsHash([sql, input], []),
       );
-      expect(compileInputsHash([table])).not.toBe(
-         compileInputsHash([table, sql]),
+      expect(compileInputsHash([table], [])).not.toBe(
+         compileInputsHash([table, sql], []),
       );
-      expect(compileInputsHash([sql, table])).toBe(
-         compileInputsHash([table, sql]),
+      expect(compileInputsHash([sql, table], [])).toBe(
+         compileInputsHash([table, sql], []),
       );
+      const one = { path: "a.malloy", hash: HASH };
+      const two = { path: "b.malloy", hash: OTHER };
+      const hashes = [[], [one], [{ ...one, hash: OTHER }], [one, two]].map(
+         (rewritten) => compileInputsHash([table], rewritten),
+      );
+      expect(new Set(hashes).size).toBe(hashes.length);
+      expect(compileInputsHash([table], [two, one])).toBe(hashes[3]);
    });
 
    it("has a served revision that moves with the version and what is bound", () => {
@@ -307,22 +376,22 @@ describe("the keys that name files on disk", () => {
       expect({
          author: compiledModelKey(author),
          written: compiledModelKey(written),
-         inputs: compileInputsHash([table, sql]),
+         inputs: compileInputsHash([table, sql], []),
          version: compiledVersionKey({
             contentHash: HASH,
             inputsHash: OTHER,
-            outputNumber: 1,
+            compilerOutput: "one",
          }),
          revision: servedRevisionKey(HASH, { manifestDigest: OTHER }),
       }).toEqual({
          author:
-            "860d23b2226b4e869aae85b1d73014a6f7a5eb336934703ea94f2687316999e1",
+            "ef6a6a67ffdcd00b2e417fb60e1140be438742180a9882d592f896a092693c55",
          written:
-            "4de5b62e3ac2eae890a43da1171a5a6433b13ecd2d70025f2622ecef94a3aea6",
+            "b2a088530ec2194713ee36485ed1ea09a25784ce301a421fdc5bfaffe19dcb6c",
          inputs:
-            "49a153e4e65e98c7a996a30d92564b4aefb14e1daac67012bb280e72c3583082",
+            "8470f9c7469000e3f4ddc3ddf745043c65f04638af28f3978932c95b9892cd3b",
          version:
-            "bb472a59ed48431244eefc727c9175d7c6e995dc3543c06d4137d5774495c1f5",
+            "481b6d3c8c416213e7d12fac7b0b868d7228b1b75db7a684ee8abf3e91c96d3d",
          revision:
             "0335dc35bf7f85eeae6feae95a7b24cd14cf3b6debc0e234d5e40abc55859312",
       });

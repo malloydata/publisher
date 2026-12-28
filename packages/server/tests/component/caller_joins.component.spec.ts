@@ -17,7 +17,8 @@ import {
    internalErrorToHttpError,
    NotQueryableError,
 } from "../../src/errors";
-import { Model, ModelPolicy } from "../../src/service/package/model";
+import { type Model, ModelPolicy } from "../../src/service/package/model";
+import { modelFromFile } from "../../src/test_helpers/model_from_file";
 import { governorOf } from "../../src/test_helpers/governor";
 import {
    seededDuckdb,
@@ -116,25 +117,25 @@ let plainModel: Model;
 let boundaryModel: Model;
 
 async function loadModel(boundary: boolean): Promise<Model> {
-   return Model.create(
-      "test-pkg",
-      PKG_DIR,
-      "m.malloy",
-      new Map<string, Connection>([["duckdb", duck as Connection]]),
-      {
-         policy: boundary
-            ? // What `Package` decides for a curated package (a root index.malloy).
-              ModelPolicy.fixed({
-                 discoveryCuration: true,
-                 queryBoundary: {
-                    mode: "declared",
-                    exploresDeclared: true,
-                    isQueryEntryPoint: true,
-                 },
-              })
-            : ModelPolicy.standalone(),
-      },
-   );
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: PKG_DIR,
+      modelPath: "m.malloy",
+      connections: new Map<string, Connection>([
+         ["duckdb", duck as Connection],
+      ]),
+      policy: boundary
+         ? // What `Package` decides for a curated package (a root index.malloy).
+           ModelPolicy.fixed({
+              discoveryCuration: true,
+              queryBoundary: {
+                 mode: "declared",
+                 exploresDeclared: true,
+                 isQueryEntryPoint: true,
+              },
+           })
+         : ModelPolicy.standalone(),
+   });
 }
 
 async function run(
@@ -937,12 +938,14 @@ source: plain is duckdb.table('t')
 source: helper is duckdb.table('t')
 `,
       );
-      const ungated = await Model.create(
-         "test-pkg",
-         PKG_DIR,
-         "ungated.malloy",
-         new Map<string, Connection>([["duckdb", duck as Connection]]),
-      );
+      const ungated = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: PKG_DIR,
+         modelPath: "ungated.malloy",
+         connections: new Map<string, Connection>([
+            ["duckdb", duck as Connection],
+         ]),
+      });
       const { rows } = await run(
          ungated,
          "source: mine is compose(plain, helper)\nrun: plain extend { join_one: m is mine on id = m.id } -> { group_by: m.name }",
@@ -1095,12 +1098,14 @@ source: nq2_author is duckdb.table('t') extend {
 }
 `,
       );
-      const imported = await Model.create(
-         "test-pkg",
-         PKG_DIR,
-         "imported.malloy",
-         new Map<string, Connection>([["duckdb", duck as Connection]]),
-      );
+      const imported = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: PKG_DIR,
+         modelPath: "imported.malloy",
+         connections: new Map<string, Connection>([
+            ["duckdb", duck as Connection],
+         ]),
+      });
       const alone = await run(
          imported,
          "run: nq2_author -> { group_by: id, qr is q.region }",

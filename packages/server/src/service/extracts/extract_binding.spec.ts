@@ -10,6 +10,7 @@
  * tests/integration/extracts/extracts_binding.integration.spec.ts.
  */
 
+import { shownSQL, type ExtractQueryTarget } from "./extract_query_checks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    Annotations,
@@ -27,6 +28,8 @@ import {
    setSystemTime,
    spyOn,
 } from "bun:test";
+import { savedTargetPath } from "../core/saved_target";
+import { authorSqlRefusals } from "../duckdb/duckdb_lockdown";
 import { withPinnedExtracts } from "./extract_pin";
 import { makeSnapshot, pin } from "../materialization/domain/binding";
 import type { ManifestEntry } from "../materialization/domain/types";
@@ -57,6 +60,7 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
+import { compileURL } from "../core/compile_root";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../core/variant_copy";
 import {
    BadRequestError,
@@ -89,6 +93,7 @@ import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    ExtractBinder,
    ExtractBoundConnection,
+   movedTextOf,
    ExtractRerootTextChangedError,
    ExtractUnboundError,
    ExtractDeclarationError,
@@ -465,6 +470,7 @@ describe("a package's extract-bound connection", () => {
          schemas: new Set(["main"]),
          extractSchema: "extracts",
          extracts: new Set([address]),
+         targets: new Set(["orders"]),
       });
       expect(extractScopeOf(managed)).toBeUndefined();
       expect(address).toMatch(/^orders__x[0-9a-f]{16}$/);
@@ -561,6 +567,148 @@ describe("a package's extract-bound connection", () => {
       );
    });
 
+   it("gives the text that it makes of a .sql() source, which leaves what a WITH names and what is quoted", async () => {
+      const WITH =
+         "WITH customers AS (SELECT 1 AS id) SELECT id, 'customers' FROM customers";
+      expect(await movedTextOf(bound, WITH)).toBe(WITH);
+      expect(await movedTextOf(bound, "SELECT * FROM customers")).toBe(
+         "SELECT * FROM credible.main.customers",
+      );
+      expect(
+         await movedTextOf(bound, "SELECT * FROM main.orders"),
+      ).toBeUndefined();
+      expect(movedTextOf(managed, "SELECT * FROM customers")).toBeUndefined();
+   });
+
+   it("gives a target's columns the same after a compile wrote to those it gave", async () => {
+      const columns = async () => {
+         const { schemas } = await bound.fetchSchemaForTables(
+            { k: "orders" },
+            {},
+         );
+         return schemas.k.fields;
+      };
+      const given = await columns();
+      const before = structuredClone(given);
+      for (const field of given) {
+         field.location = { url: testFileURL("m.malloy") } as never;
+      }
+      expect(await columns()).toEqual(before);
+   });
+
+   it("shows a saved model's SQL with the address of its target", async () => {
+      const shown = (sql: string, connectionName = "credible") =>
+         shownSQL({ sql, connectionName }, sales.queryTargets());
+      const saved = `SELECT 'x' FROM "extract target".orders as base`;
+      expect(await shown(saved)).toBe(
+         `SELECT 'x' FROM ${bound.qualifiedAddresses.get("orders")} as base`,
+      );
+      // Another connection may have a schema of that name.
+      expect(await shown(saved, "pg")).toBe(saved);
+   });
+
+   it("leaves out SQL that it cannot show, rather than fail or tell a save's name", async () => {
+      const saved = `SELECT 1 FROM "extract target".orders as base`;
+      const [target] = sales.queryTargets();
+      const broken = {
+         ...target,
+         get address(): string {
+            throw new Error("no address now");
+         },
+      };
+      const of = (sql: string, targets: ExtractQueryTarget[]) =>
+         shownSQL({ sql, connectionName: "credible" }, targets);
+      expect(await of(saved, [broken])).toBeUndefined();
+      expect(
+         await of(saved, [{ ...target, address: undefined }]),
+      ).toBeUndefined();
+      expect(await of(`${saved} ORDER BY (`, [target])).toBeUndefined();
+   });
+
+   it("takes a .sql() source with another source written into it, whatever the destination's name", async () => {
+      const store = session("store_dest");
+      const at = path.join(tmp, "store");
+      fs.mkdirSync(at);
+      try {
+         await store.runSQL(
+            `ATTACH 'ducklake:${path.join(at, "meta.ducklake").replaceAll("\\", "/")}' AS store (DATA_PATH '${path.join(at, "data").replaceAll("\\", "/")}/')`,
+         );
+         await store.runSQL("CREATE SCHEMA store.extracts");
+         // One that the destination holds and the connection may not read.
+         await store.runSQL("CREATE SCHEMA store.crm");
+         await store.runSQL("CREATE TABLE store.crm.secret AS SELECT 1 AS id");
+         for (const table of ["customers", "orders"]) {
+            await store.runSQL(
+               `CREATE TABLE store.main.${table} AS SELECT 1::BIGINT AS id`,
+            );
+         }
+         const config = new MalloyConfig({ connections: {} });
+         config.wrapConnections(() => ({
+            lookupConnection: async () => store,
+         }));
+         const binder = new ExtractBinder(
+            {
+               packageName: "stored",
+               packagePath: writePackage("stored", { "s.malloy": SALES }),
+            },
+            {
+               ...env,
+               destinations: () => [
+                  { ...destinationConfig, name: "store" } as never,
+               ],
+               destinationConfig: () => config,
+            },
+            async (n) => (n === "credible" ? managed : origin),
+         );
+         const own = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const model = await new Runtime({
+            urlReader: { readURL: async () => "" },
+            connections: { lookupConnection: async () => own },
+         })
+            .loadModel(
+               `source: by_name is credible.table('customers')
+source: given_in is credible.sql("""SELECT id FROM (%{ by_name -> { select: id } })""")`,
+            )
+            .getModel();
+         const givenIn = model._modelDef.contents.given_in as {
+            selectStr?: string;
+            connection?: string;
+         };
+         expect(givenIn.selectStr).toContain("store.main.customers");
+         expect(givenIn.connection).toBe("credible");
+
+         // Held to what the managed connection's own name for them is held to.
+         const errorOf = async (table: string) =>
+            (
+               await own.fetchSchemaForSQLStruct(
+                  {
+                     connection: "credible",
+                     selectStr: `SELECT * FROM ${table}`,
+                  },
+                  {},
+               )
+            ).error;
+         expect(await errorOf("store.main.customers")).toBeUndefined();
+         expect(await errorOf("store.main.orders")).toContain(
+            "the extract target credible.orders",
+         );
+         expect(await errorOf("store.crm.secret")).toContain(
+            "names 'store.crm.secret', which it may not",
+         );
+         const [stored] = own.addresses;
+         expect(await errorOf(`store.extracts.${stored}`)).toBe(
+            (await errorOf(`credible.extracts.${stored}`))!.replace(
+               `credible.extracts.${stored}`,
+               `store.extracts.${stored}`,
+            ),
+         );
+      } finally {
+         await store.close();
+      }
+   });
+
    it("fails a read with no generation bound EXTRACT_AWAITING_BUILD, a typed 409, never reading main or the bare address", async () => {
       await lakeSQL(
          "CREATE OR REPLACE TABLE credible.main.orders AS SELECT 666::BIGINT AS id, 'DECOY' AS name",
@@ -650,6 +798,71 @@ describe("a package's extract-bound connection", () => {
       // Its bound generation's columns now answer the schema, at its address.
       const { schemas } = await bound.fetchSchemaForTables({ k: "orders" }, {});
       expect(schemas.k.tablePath).toBe(`credible.extracts.${address}`);
+   });
+
+   it("reads a target as a saved model names it, and takes no other name for one", async () => {
+      const saved = savedTargetPath("orders");
+      expect(
+         (
+            await bound.runSQL(
+               `SELECT '${saved}' AS said, name FROM ${saved} AS b`,
+            )
+         ).rows,
+      ).toEqual([{ said: saved, name: "Acme" }]);
+      for (const other of ["orders", savedTargetPath("customers")]) {
+         expect(
+            await failureOf(bound.runSQL(`SELECT name FROM ${other}`)),
+         ).toBeInstanceOf(BadRequestError);
+      }
+      // An author's SQL may not name it so.
+      const authored = await bound.fetchSchemaForSQLStruct(
+         { connection: "credible", selectStr: `SELECT * FROM ${saved}` },
+         {},
+      );
+      expect(authored.error).toContain("which it may not");
+      const { errors } = await bound.fetchSchemaForTables({ k: saved }, {});
+      expect(errors.k).toContain("which it may not");
+      expect(
+         await failureOf(bound.runSQL(`SELECT name FROM ${saved}.orders`)),
+      ).toBeInstanceOf(BadRequestError);
+   });
+
+   it("loads no author's SQL that names a target as a save does, and holds a save to the declared ones", async () => {
+      const scope = extractScopeOf(bound)!;
+      const refusals = (what: string, sql: string) =>
+         authorSqlRefusals(
+            "m.malloy",
+            {
+               sqlSources: [],
+               tablePaths: [],
+               expressions: [],
+               byConnection: [{ connection: "credible", what, sql }],
+            },
+            { extractScope: async () => scope },
+         );
+      const table = (name: string) =>
+         refusals("A .table() source", `SELECT * FROM ${name}`);
+      expect(await table(savedTargetPath("orders"))).toEqual([]);
+      for (const other of [
+         savedTargetPath("customers"),
+         `${savedTargetPath("orders")}.orders`,
+         `credible.${savedTargetPath("orders")}`,
+      ]) {
+         expect(await table(other)).toHaveLength(1);
+      }
+      const expression = (sql: string) =>
+         refusals("A raw SQL expression", `SELECT ${sql}`);
+      for (const path of [
+         savedTargetPath("orders"),
+         '"EXTRACT Target"."Orders"',
+         '"extract target".orders.orders',
+         'credible."extract target".orders',
+      ]) {
+         const sql = `(SELECT max(name) FROM ${path})`;
+         expect((await expression(sql)).join()).toContain("which it may not");
+      }
+      // Words, not a name.
+      expect(await expression("'the extract target'")).toEqual([]);
    });
 
    it("keeps serving the generation it has until the destination holds a newer one its manifest names", async () => {
@@ -1241,6 +1454,36 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       } finally {
          setSystemTime();
       }
+   });
+
+   it("an extract with no generation waits for a manifest that could not be read, and is not called unbuilt", async () => {
+      const { read, late } = await pinnedSetUp("pinned_unread");
+      const none = pinnedOver([]);
+      const unread = {
+         ...none,
+         snapshot: { ...none.snapshot, manifestUnread: true as const },
+      };
+      const error = await withPinnedExtracts(unread, () =>
+         failureOf(read(late)),
+      );
+      const { status, json, headers } = internalErrorToHttpError(
+         error as Error,
+         { log: false },
+      );
+      expect([status, json.reason, json.retry, json.scope, headers]).toEqual([
+         503,
+         "PACKAGE_MANIFEST_UNAVAILABLE",
+         "other_replica",
+         "copy",
+         { "Retry-After": "60" },
+      ]);
+      expect(
+         findingOf(
+            await withPinnedExtracts(pinnedOver([]), () =>
+               failureOf(read(late)),
+            ),
+         ),
+      ).toBe("load-table-unbuilt");
    });
 
    it("K-D: every statement of one query reads the generation its first statement read, though the last-served fallback flips mid-query", async () => {
@@ -2214,9 +2457,13 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          const error = await failureOf(
             bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
          );
+         expect(error).toBeInstanceOf(ExtractCatalogUnreadableError);
          const text = `${(error as Error).message}\n${(error as Error).stack ?? ""}`;
-         expect(text).toContain("the check failed");
          expect(/__x|__g[0-9]/.test(text)).toBe(false);
+         // `/status` has the check's own text.
+         const [{ problem }] = await bound.statuses();
+         expect(problem).toContain("the check failed");
+         expect(/__x|__g[0-9]/.test(problem!)).toBe(false);
       } finally {
          destinations = previous;
       }
@@ -3605,7 +3852,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);
 
       // A variant's overlay of the declaring file is refused, never live.
-      const declaring = pathToFileURL(path.join(dir, "s.malloy")).href;
+      const declaring = compileURL("s.malloy").href;
       const variant = await createModelRuntime(dir, "s.malloy", config, {
          overlay: new Map([[declaring, edited]]),
       });
@@ -3629,9 +3876,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       // A variant's copy of it, holding the text the scan read, re-roots.
       const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
       const copy = await createModelRuntime(dir, copyPath, config, {
-         overlay: new Map([
-            [pathToFileURL(path.join(dir, copyPath)).href, text],
-         ]),
+         overlay: new Map([[compileURL(copyPath).href, text]]),
       });
       await copy.runtime
          .loadModel(copy.modelURL)
@@ -4311,15 +4556,41 @@ query: a_ci is pg.table('main.src_ci') -> { select: id, name }
             };
          },
       }) as Connection;
-      const { binder, status, check } = await accepted(() => pg);
+      const { status, check } = await accepted(() => pg);
       expect(await status()).toEqual(["awaiting_build", undefined]);
       expect(asked).toEqual([]);
-      expect(binder.originsUnchecked()).toBe(true);
       await check();
       expect(asked).not.toEqual([]);
-      expect(binder.originsUnchecked()).toBe(false);
       expect(await status()).toEqual(["refused", UNACKNOWLEDGED]);
    });
+
+   it.each(["snowflake", "databricks"])(
+      "keep what is held of one on %s, whose describe could start a warehouse, in a check that may start none",
+      async (dialectName) => {
+         const first = await accepted(() => origin);
+         await first.check();
+         let reads = 0;
+         const pg = new Proxy(origin, {
+            get(target, prop) {
+               if (prop === "dialectName") return dialectName;
+               if (/^(runSQL|fetchSchema)/.test(String(prop))) reads++;
+               const value = Reflect.get(target, prop, target) as unknown;
+               return typeof value === "function" ? value.bind(target) : value;
+            },
+         }) as Connection;
+         const { binder, status } = await accepted(
+            () => pg,
+            first.binder.originFindingsByAddress(),
+         );
+         const found = await binder.describeOrigins(undefined, {
+            startsNoWarehouse: true,
+         });
+         expect(found!.findings.size).toBe(0);
+         expect(reads).toBe(0);
+         binder.holdOriginFindings(found!);
+         expect(await status()).toEqual(["refused", UNACKNOWLEDGED]);
+      },
+   );
 
    it("start from what the last check found: refused with nothing bound, warned over a bound generation", async () => {
       const first = await accepted(() => origin);
@@ -4374,30 +4645,22 @@ query: a_ci is pg.table('main.src_ci') -> { select: id, name }
       }
    });
 
-   it("answer the check with the generation bound to a target, and nothing before its build", async () => {
-      const unbuilt = await accepted(() => refusesReads);
-      expect(
-         await unbuilt.binder.boundGenerationSchema("credible", "a_ci"),
-      ).toBeUndefined();
+   it("give their readers the columns of the generation bound to a target, and the same before its build", async () => {
+      const read = async ({ binder }: Awaited<ReturnType<typeof accepted>>) => {
+         const { schemas } = await (
+            (await binder.lookup("credible")) as ExtractBoundConnection
+         ).fetchSchemaForTables({ a_ci: "a_ci" }, {});
+         return schemas.a_ci.fields.map((f) => [f.name, f.type]);
+      };
+      const columns = [
+         ["id", "number"],
+         ["name", "string"],
+      ];
+      expect(await read(await accepted(() => refusesReads))).toEqual(columns);
       const built = await accepted(() => refusesReads, {}, [
          entryOf("credible.a_ci", address, 1),
       ]);
-      const schema = await built.binder.boundGenerationSchema(
-         "credible",
-         "a_ci",
-      );
-      expect(schema?.fields.map((f) => [f.name, f.type])).toEqual([
-         ["id", "number"],
-         ["name", "string"],
-      ]);
-      // What its readers compiled against before the build says the same.
-      const { schemas } = await (
-         (await unbuilt.binder.lookup("credible")) as ExtractBoundConnection
-      ).fetchSchemaForTables({ a_ci: "a_ci" }, {});
-      expect(schemas.a_ci.fields.map((f) => [f.name, f.type])).toEqual([
-         ["id", "number"],
-         ["name", "string"],
-      ]);
+      expect(await read(built)).toEqual(columns);
    });
 });
 
@@ -5221,6 +5484,33 @@ it("ends a plan whose origin never answers, undecided, and plans it once that on
    expect(await refusalsOf(binder)).toEqual({ t: undefined });
 }, 20_000);
 
+it("finds the connection of a copy by its name as written", async () => {
+   const refusal = new Error("differs");
+   const bound = Object.assign(
+      Object.create(ExtractBoundConnection.prototype) as ExtractBoundConnection,
+      { servedCopyRefusal: async () => refusal },
+   );
+   const binder = Object.create(ExtractBinder.prototype) as ExtractBinder;
+   Object.assign(binder, {
+      current: async () => ({
+         declarations: [{ connection: "Lake", target: "Orders" }],
+      }),
+      lookup: async (name: string) => (name === "Lake" ? bound : undefined),
+   });
+   // A version's listing names its copies in lower case.
+   expect(await binder.servedCopyRefusal("lake.orders")).toBe(refusal as never);
+   expect(await binder.servedCopyRefusal("lake.other")).toBeUndefined();
+   // Its declarations cannot be read while its catalog is down.
+   Object.assign(binder, {
+      current: async () => {
+         throw new Error("connect ECONNREFUSED");
+      },
+   });
+   await expect(binder.servedCopyRefusal("lake.orders")).rejects.toBeInstanceOf(
+      ExtractCatalogUnreadableError,
+   );
+});
+
 describe("an extract compared with its live query", () => {
    it("is not built while it could not be compared, and its copy is still read", async () => {
       // Its file does not compile: nothing says whether the two match.
@@ -5456,6 +5746,35 @@ ${Object.entries(OWN)
          ).toEqual(REFUSED.map((name) => `credible.${name}`));
       });
    }
+
+   it("tells its reader who can repair it, where the refusal says so", async () => {
+      const { binder, planned } = await load("fixed_by", {
+         "b.malloy": STORED,
+         "m.malloy": `##! experimental { parameters }\nimport "b.malloy"\n${extracts(true)}`,
+      });
+      const address = planned.find((p) => p.refusal)!.address;
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const findingOf = async () =>
+         errorDetailFields(
+            await failureOf(
+               bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+            ),
+         )?.finding;
+      expect(await findingOf()).not.toHaveProperty("fixedBy");
+
+      const refusal = {
+         code: EXTRACT_UPSTREAM_REFUSED,
+         message: "m",
+         detail: "for the author",
+         fixedBy: "author" as const,
+      };
+      binder.setUpstreamRefusals(() => refusal);
+      expect(await findingOf()).toMatchObject({
+         code: EXTRACT_UPSTREAM_REFUSED,
+         fixedBy: "author",
+      });
+      expect(await findingOf()).not.toHaveProperty("detail");
+   });
 });
 
 describe("an extract over a source that declares its base's parameter again", () => {
