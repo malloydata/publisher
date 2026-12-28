@@ -21,7 +21,7 @@
  * crosses the package-load worker.
  */
 
-import { redactSecrets } from "../../redaction";
+import { redactSecrets, redactSecretsDeep } from "../../redaction";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { escapeControl, identifier, stringLiteral } from "../core/malloy_text";
 import {
@@ -1176,6 +1176,14 @@ export function inputRowsOf(contract: VersionContract): InputRowWire[] {
       reason: "runtime-default",
       contractOrigin: i.origin,
    }));
+}
+
+/**
+ * `row` as an answer shows it to the operator, its findings too. The last
+ * step, as verdicts and findings are looked up by the exact handle.
+ */
+export function shownInputRow<Row extends InputRowWire>(row: Row): Row {
+   return redactSecretsDeep(row, "operator");
 }
 
 /** What a load is handed, or told, about a published version's contract. */

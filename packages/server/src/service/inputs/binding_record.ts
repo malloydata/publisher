@@ -18,9 +18,10 @@
  */
 
 import { BadRequestError } from "../../errors";
+import { redactSecrets } from "../../redaction";
 import { inputKey } from "../model/ir/column_reads";
 import type { LoadFinding } from "./binding_check";
-import type { VersionContract } from "./contract";
+import type { InputContract, VersionContract } from "./contract";
 import type { InputVerdict } from "./refusal";
 import { markRecorded } from "./verdict";
 
@@ -266,6 +267,25 @@ function parseFinding(
    } as LoadFinding;
 }
 
+/** A handle as `GET …/inputs` lists it ({@link shownInputRow}). */
+const shown = (handle: string): string => redactSecrets(handle, "operator");
+
+/** The input that `GET …/inputs` lists under the masked handle `h` names. */
+function listedAs(
+   { inputs }: VersionContract,
+   { connectionName, handle }: BindingRecordHandle,
+): InputContract | undefined {
+   const same = inputs.filter(
+      (i) => i.connectionName === connectionName && shown(i.handle) === handle,
+   );
+   if (same.length > 1) {
+      throw new BadRequestError(
+         `Handle ${handle} on ${connectionName} is that of more than one input of the version, as the listed handle has a part masked: name each by its exact handle.`,
+      );
+   }
+   return same[0];
+}
+
 /**
  * The verdicts `record` sets on a version whose contract is `contract`, or a
  * 400: every handle it names must be one the contract holds, and a
@@ -287,27 +307,40 @@ export function recordVerdicts(
    const inputs = new Map(
       contract.inputs.map((i) => [inputKey(i.connectionName, i.handle), i]),
    );
-   const unknown = record.handles.filter(
-      (h) => !inputs.has(inputKey(h.connectionName, h.handle)),
-   );
+   const named = record.handles.map((h) => ({
+      h,
+      input:
+         inputs.get(inputKey(h.connectionName, h.handle)) ??
+         listedAs(contract, h),
+   }));
+   const unknown = named.filter(({ input }) => !input).map(({ h }) => h);
    if (unknown.length > 0) {
       throw new BadRequestError(
          `The version reads no handle ${unknown
-            .map((h) => `${h.handle} on ${h.connectionName}`)
+            .map((h) => `${shown(h.handle)} on ${h.connectionName}`)
             .join(
                ", ",
             )}: a binding record names only the handles its \`GET …/inputs\` lists.`,
       );
    }
    const verdicts = new Map<string, InputVerdict>();
-   for (const h of record.handles) {
-      const key = inputKey(h.connectionName, h.handle);
-      const input = inputs.get(key)!;
+   for (const { h, input } of named) {
+      if (!input) continue;
+      const { handle } = input;
+      const key = inputKey(h.connectionName, handle);
+      if (verdicts.has(key)) {
+         throw new BadRequestError(
+            `The binding record names handle ${shown(handle)} on ${h.connectionName} twice.`,
+         );
+      }
       if (h.target !== undefined) {
-         const current = input.kind === "table" ? input.handle : undefined;
-         if (h.target !== current) {
+         const current = input.kind === "table" ? handle : undefined;
+         if (
+            current === undefined ||
+            (h.target !== current && h.target !== shown(current))
+         ) {
             throw new BadRequestError(
-               `A binding-target change (handle ${h.handle} on ${h.connectionName} to ${h.target}) is not available in this release: a handle stays bound to the relation it resolves to now${current !== undefined ? ` (${current})` : ""}, and only its refused flag changes.`,
+               `A binding-target change (handle ${shown(handle)} on ${h.connectionName} to ${shown(h.target)}) is not available in this release: a handle stays bound to the relation it resolves to now${current !== undefined ? ` (${shown(current)})` : ""}, and only its refused flag changes.`,
             );
          }
       }
@@ -315,10 +348,14 @@ export function recordVerdicts(
          key,
          markRecorded({
             connectionName: h.connectionName,
-            handle: h.handle,
+            handle,
             verdict: h.verdict,
             reason: h.reason,
-            findings: h.findings ?? [],
+            // What is looked up later is looked up by the exact handle.
+            findings: (h.findings ?? []).map((f) => ({
+               ...f,
+               detail: { ...f.detail, virtualName: handle },
+            })),
             at: at.toISOString(),
          }),
       );

@@ -614,9 +614,23 @@ const STORAGE_HOST_SUFFIXES = [
    "huggingface.co",
 ];
 
-/** The query parameters that carry a credential in a signed or token-bearing URL: AWS SigV4 and GCS V4 signatures, credentials and session tokens, Azure SAS signatures (`sig`) and expiries (`se`), and bearer tokens. */
-const SIGNED_URL_PARAM_NAMES =
+/**
+ * The query parameters a connection digest's inputs are masked by, as they
+ * stood when digests were first computed. A name added here would move the
+ * address of stored tables: add it to {@link SIGNED_URL_PARAM_NAMES}.
+ */
+const DIGEST_PARAM_NAMES =
    "x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|sig|se|token|access_token";
+
+/**
+ * The query parameters that carry a credential in a signed or token-bearing
+ * URL: AWS SigV4 and GCS V4 signatures, credentials and session tokens, Azure
+ * SAS signatures (`sig`) and expiries (`se`), bearer tokens, and the
+ * `Signature` of AWS SigV2, GCS V2 and CloudFront. The access id beside that
+ * last one (`AWSAccessKeyId`, `GoogleAccessId`) is no secret and stays, since
+ * it says which key signed.
+ */
+const SIGNED_URL_PARAM_NAMES = `${DIGEST_PARAM_NAMES}|signature`;
 
 /**
  * The query parameters that make an HTTP URL a storage location: every
@@ -680,22 +694,28 @@ function redactStorageUrls(s: string): string {
  * next written separator, quote, bracket or backslash; a percent-encoded
  * `%26` inside it is part of the value (`?token=abc%26def`).
  */
-const SIGNED_URL_PARAM_RAW = new RegExp(
-   String.raw`((?:[?&;]|\\u0026)(?:${SIGNED_URL_PARAM_NAMES})(?:=|\\u003[dD]))[^&;\s'"` +
-      "`" +
-      String.raw`)\]}>#<\\]*`,
-   "gi",
-);
+const rawParamPattern = (names: string) =>
+   new RegExp(
+      String.raw`((?:[?&;]|\\u0026)(?:${names})(?:=|\\u003[dD]))[^&;\s'"` +
+         "`" +
+         String.raw`)\]}>#<\\]*`,
+      "gi",
+   );
 
 /**
  * The same after a percent-encoded separator, once or more (`%3F`, `%26`,
  * `%253F`, `%25253F`: a signed URL quoted inside another URL, an access log's
  * request line). Its value ends at the next encoded separator too.
  */
-const SIGNED_URL_PARAM_ENCODED_HEAD = new RegExp(
-   String.raw`%(?:25)*(?:3F|26|3B)(?:${SIGNED_URL_PARAM_NAMES})%(?:25)*3D`,
-   "gi",
-);
+const encodedParamHead = (names: string) =>
+   new RegExp(String.raw`%(?:25)*(?:3F|26|3B)(?:${names})%(?:25)*3D`, "gi");
+
+const signedUrlPatterns = (names: string) => ({
+   raw: rawParamPattern(names),
+   encodedHead: encodedParamHead(names),
+});
+const SIGNED_URL_PATTERNS = signedUrlPatterns(SIGNED_URL_PARAM_NAMES);
+const DIGEST_URL_PATTERNS = signedUrlPatterns(DIGEST_PARAM_NAMES);
 
 /** A character that ends an encoded parameter's value as written. */
 const SIGNED_URL_VALUE_STOP = new Set([..."&;'\"`)]}>#<\\"]);
@@ -707,12 +727,12 @@ const ENCODED_SEPARATOR = /%(?:25)*(?:26|23|3B)/iy;
  * The encoded form's values masked, in one left-to-right scan: a value runs
  * to the first written stop character, whitespace or encoded separator.
  */
-function redactEncodedSignedParams(s: string): string {
+function redactEncodedSignedParams(s: string, paramHead: RegExp): string {
    let out = "";
    let copied = 0;
-   SIGNED_URL_PARAM_ENCODED_HEAD.lastIndex = 0;
+   paramHead.lastIndex = 0;
    let head: RegExpExecArray | null;
-   while ((head = SIGNED_URL_PARAM_ENCODED_HEAD.exec(s)) !== null) {
+   while ((head = paramHead.exec(s)) !== null) {
       const valueStart = head.index + head[0].length;
       let end = valueStart;
       while (end < s.length) {
@@ -726,7 +746,7 @@ function redactEncodedSignedParams(s: string): string {
       }
       out += s.slice(copied, valueStart) + "***";
       copied = end;
-      SIGNED_URL_PARAM_ENCODED_HEAD.lastIndex = Math.max(end, valueStart);
+      paramHead.lastIndex = Math.max(end, valueStart);
    }
    return out + s.slice(copied);
 }
@@ -742,9 +762,12 @@ const S3_SIGNATURE_PROVIDED =
  * `<SignatureProvided>` echo masked: the log may keep a URL's bucket and path,
  * never a signature or token that grants access to it. Linear in `s`.
  */
-function redactSignedUrlParams(s: string): string {
-   return redactEncodedSignedParams(s)
-      .replace(SIGNED_URL_PARAM_RAW, "$1***")
+function redactSignedUrlParams(
+   s: string,
+   { raw, encodedHead } = SIGNED_URL_PATTERNS,
+): string {
+   return redactEncodedSignedParams(s, encodedHead)
+      .replace(raw, "$1***")
       .replace(S3_SIGNATURE_PROVIDED, "$1***$2");
 }
 
@@ -789,6 +812,7 @@ export function redactSecrets(
          : redactConnectionSecretShapes(s);
    return redactSignedUrlParams(
       audience === "caller" ? redactStorageUrls(shapes) : shapes,
+      audience === "digest" ? DIGEST_URL_PATTERNS : SIGNED_URL_PATTERNS,
    );
 }
 

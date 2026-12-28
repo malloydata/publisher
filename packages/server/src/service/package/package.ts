@@ -52,6 +52,7 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   shownInputRow,
    readingsThroughContract,
    UPSTREAM_TYPES_UNREAD,
    upstreamTypesUnreadMessage,
@@ -2775,18 +2776,15 @@ export class Package implements LoadGatedPackage {
       if (permits) {
          const found = this.findingsOfChecks(permits);
          return {
-            inferredContracts: inferredContractsOf(contract),
+            ...this.contractAnswer(contract),
             inputs: permits
                .withStanding(inputRowsOf(contract))
-               .map((row) => this.toldOfInput(row, found)),
-            ...(this.capturedContract || this.answersContract
-               ? { contract: contractForms(contract) }
-               : {}),
+               .map((row) => shownInputRow(this.toldOfInput(row, found))),
          };
       }
       const checked = this.inputsChecked;
       return {
-         inferredContracts: inferredContractsOf(contract),
+         ...this.contractAnswer(contract),
          inputs: inputRowsOf(contract).map((row) => {
             const verdict = this.inputVerdicts?.get(
                inputKey(row.connectionName, row.handle),
@@ -2803,7 +2801,7 @@ export class Package implements LoadGatedPackage {
                     verdict: verdict.verdict,
                  }
                : row;
-            if (!checked && !verdict) return bound;
+            if (!checked && !verdict) return shownInputRow(bound);
             const own = this.inputFindings.filter(
                (f) =>
                   f.detail?.virtualName === row.handle &&
@@ -2813,14 +2811,26 @@ export class Package implements LoadGatedPackage {
             const recorded = (verdict?.findings ?? []).filter(
                (f) => !own.some((o) => o.id === f.id),
             );
-            return { ...bound, findings: [...own, ...recorded] };
+            return shownInputRow({ ...bound, findings: [...own, ...recorded] });
          }),
-         // The load that captured it returns it in both forms, for a host
-         // to keep (docs/inputs.md, §2).
-         ...(this.capturedContract || this.answersContract
-            ? { contract: contractForms(contract) }
-            : {}),
       };
+   }
+
+   /**
+    * The contract's part of {@link inputsAnswer}. The load that captured it
+    * returns it in both forms too, for a host to keep (docs/inputs.md, §2);
+    * its handles are then the same in each part of the answer.
+    */
+   private contractAnswer(contract: VersionContract) {
+      const inferredContracts = inferredContractsOf(contract);
+      return this.capturedContract || this.answersContract
+         ? { inferredContracts, contract: contractForms(contract) }
+         : {
+              inferredContracts: inferredContracts.map((one) => ({
+                 ...one,
+                 handle: redactSecrets(one.handle, "operator"),
+              })),
+           };
    }
 
    /**

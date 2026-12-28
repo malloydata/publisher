@@ -11,6 +11,7 @@ import {
    decodeContractInputs,
    inferredContractsOf,
    inputRowsOf,
+   shownInputRow,
    type PackageLoadInputs,
    type VersionContract,
 } from "../inputs/contract";
@@ -6724,10 +6725,16 @@ export class Environment {
             "format_unsupported",
          );
       }
-      const { contractsMalloy, schema } = handedOut(read);
+      const answered = handedOut(read);
+      if (!answered) {
+         throw new BadRequestError(
+            `The contract of version ${versionId} of package ${packageName} cannot be handed out. Publish a new version.`,
+         );
+      }
+      const { contractsMalloy, schema } = answered;
       return {
          inferredContracts: inferredContractsOf(read.contract),
-         inputs: inputRowsOf(read.contract),
+         inputs: inputRowsOf(read.contract).map(shownInputRow),
          contract: { contractsMalloy, schema },
       };
    }

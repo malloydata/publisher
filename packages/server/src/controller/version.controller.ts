@@ -4,7 +4,9 @@
 import { requestNamedContract } from "../service/inputs/named_contract";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
+import { withheldFor } from "../service/inputs/kept_contract";
 import { missingInputsAnswer } from "../service/inputs/missing_inputs";
+import { logger } from "../logger";
 import {
    type ManifestRequest,
    versionManifestRequest,
@@ -342,6 +344,19 @@ export class VersionController {
                environment.heldVersion(packageName, row.versionId)?.missing ??
                   [],
             ),
+         );
+      }
+      const withheld = withheldFor(held);
+      if (withheld) {
+         logger.warn("The contract of a version is not handed out", {
+            environmentName,
+            packageName,
+            versionId: row.versionId,
+            ...withheld,
+         });
+         throw new VersionContractNotFoundError(
+            `The contract of version ${row.versionId} of package ${packageName} cannot be handed out. Publish a new version.`,
+            [],
          );
       }
       const { kept } = held;
