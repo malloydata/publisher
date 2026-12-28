@@ -750,8 +750,8 @@
                "size": 6078
             },
             "scripts/optimize.py": {
-               "digest": "sha256:de29c3643b06371f5411a00c45473a8523756763750a1235a47649df1a5d6c6b",
-               "size": 65382
+               "digest": "sha256:06f65012fdfef2243672cf44ce90f946cc70e43fb1664a5d331b7179197b3367",
+               "size": 66594
             },
             "scripts/publish.py": {
                "digest": "sha256:b17d5cda92e2b81d997d00f64767a8a017f2b3b4f696d0ca1b65793ccd9c5c96",

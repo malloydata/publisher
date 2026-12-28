@@ -779,8 +779,18 @@ class SearchClimbOptimizeTest(SearchRetryBase):
     def test_an_edit_kept_at_search_gets_its_answer_check_when_later_edits_are_refused(self):
         self.edits = [("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("bad", ["q3"], {})]
         with self.refusing(1):
-            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+            # It leaves a kept, confirmed edit, so it ends well; what was refused is still said.
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.kept_and_checked("R refused to open 2 edits running")
+        self.assertIn("R refused to open 2 edits running", self.err)
+        self.assertIn("The run still leaves 1 kept edit(s) and 0 proposed definition(s).", self.err)
+        self.assertIn("R refused to open 2 edits running", json.loads((self.out / "optimize.json").read_text())["refused"])
+
+    def test_a_run_whose_only_opened_edit_was_dropped_and_the_rest_refused_leaves_nothing_and_stops(self):
+        self.edits = [("bad", ["q1"], {}), ("bad", ["q3"], {}), ("bad", ["q3"], {})]
+        with self.refusing(1):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertNotEqual(self.state()["candidates"]["1"]["last"], "kept")
         self.assertIn("stopped: R refused to open 2 edits running", self.err)
 
     def test_an_edit_kept_at_search_gets_its_answer_check_at_the_limit_of_calls(self):
