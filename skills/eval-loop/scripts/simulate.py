@@ -134,7 +134,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Iterable
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
@@ -2975,8 +2975,8 @@ def option_label(t: dict[str, Any]) -> str:
     """The name of the option that adds `t` alone: its kind, source and
     grain, or for a stored result its own name (several share a source)."""
     if t.get("kind") == "answer":
-        return "answer-" + re.sub(r"[^\w.]+", "-", str(t.get("name") or t["source"])).strip("-")
-    return f"{t['kind']}-{t['source']}-{'-'.join(t.get('grain') or []) or 'all'}"
+        return "answer-" + re.sub(r"[^\w.]+", "-", costmodel.short_name(str(t.get("name") or t["source"]))).strip("-")
+    return f"{t['kind']}-{costmodel.short_name(str(t['source']))}-{'-'.join(t.get('grain') or []) or 'all'}"
 
 
 # A table in the fastest set must earn its place: without it, some run is
@@ -3598,7 +3598,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
     if not found:
         raise SystemExit(
             f"Invalid --against: the replay never used any of {opt['option']}'s tables "
-            f"({', '.join(absent)}), so it measured a different build and can check nothing "
+            f"({costmodel.without_paths(', '.join(absent), costmodel.path_names(opt))}), so it measured a different build and can check nothing "
             f"here. Fix: build the option's tables, replay them, and check against that replay")
     out, skipped = [], []
     for p in sim["predictions"]:
@@ -3749,6 +3749,31 @@ def read_speed_lines(got: dict[str, Any]) -> list[str]:
     return out
 
 
+def check_report(got: dict[str, Any], sim: dict[str, Any], against: str, out: pathlib.Path) -> list[str]:
+    """Every line --check prints of a check, each table by its short name."""
+    lines = check_lines(got, against)
+    if got["tables_not_in_replay"]:
+        lines.append(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
+                     f"{len(got['skipped'])} predictions about them (or about tables the option does "
+                     f"not have) are left out")
+    if got["grain_unchecked"]:
+        lines.append(f"  ! the replay's server did not report a rollup's grain, so "
+                     f"{', '.join(got['grain_unchecked'])} matched on kind and source alone")
+    lines.append("which guess was furthest off, in warehouse ms a day:")
+    lines += [f"  {g['error_ms_per_day']:+g}  {g['guess']}" for g in got["guesses"]]
+    lines += read_speed_lines(got)
+    # Not a next step: after a keep the workflow proposes the candidate (R prints that step).
+    lines.append(f"a later simulation reads this calibration: simulate --from <replay> --calibrate {out} (or copy its "
+                 f"values into [performance])")
+    names = costmodel.path_names(sim)
+    for c in got["coverage_wrong"]:
+        lines.append(f"  {c['qid']}: predicted {'a table' if c['predicted_covered'] else 'live'}, "
+                     f"measured {'a table' if c['answered_by_table'] else 'live'}")
+        # Shortened before it is cut, so no cut leaves part of a path.
+        lines += [f"      router: {costmodel.without_paths(w, names)[:200]}" for w in c.get("router_said") or []]
+    return [costmodel.without_paths(x, names) for x in lines]
+
+
 def calibrate(obj: dict[str, Any], path: pathlib.Path,
               runs: pathlib.Path | None = None) -> dict[str, Any]:
     """The objective with what a check measured in place of the guesses. A
@@ -3796,12 +3821,12 @@ def calibrate(obj: dict[str, Any], path: pathlib.Path,
 TEMPLATE = HERE.parent / "templates" / "speed-options-package"
 
 
-def csv_value(v: Any) -> Any:
+def csv_value(v: Any, names: Iterable[str] = ()) -> Any:
     # yes/no, not True/False, which DuckDB would read as a boolean column.
     if isinstance(v, bool):
         return "yes" if v else "no"
     # A list or a dict is written as its text, which may name a table by its path.
-    return v if v is None or isinstance(v, (int, float)) else costmodel.without_paths(str(v))
+    return v if v is None or isinstance(v, (int, float)) else costmodel.without_paths(str(v), names)
 
 
 def pick(sim: dict[str, Any]) -> dict[str, Any] | None:
@@ -3862,13 +3887,14 @@ def write_csvs(dir_: pathlib.Path, sim: dict[str, Any]) -> None:
                                  for o in sim["options"]],
               "predictions": [{**p, "predicted_ms": None} if p.get("cannot_tell") else p
                               for p in sim["predictions"]]}
+    names = costmodel.path_names(sim)
     for name, cols, rows in (("options.csv", OPTION_COLUMNS, stored["options"]),
                              ("predictions.csv", PREDICTION_COLUMNS, stored["predictions"]),
                              ("domains.csv", DOMAIN_COLUMNS, domain_rows(sim))):
         with (dir_ / name).open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
             w.writeheader()
-            w.writerows({k: csv_value(v) for k, v in r.items()} for r in rows)
+            w.writerows({k: csv_value(v, names) for k, v in r.items()} for r in rows)
 
 
 def write(dir_: pathlib.Path, sim: dict[str, Any]) -> None:
@@ -3892,8 +3918,9 @@ def write_package(dir_: pathlib.Path, sim: dict[str, Any]) -> pathlib.Path:
         w = csv.writer(f)
         w.writerow(["kind", "text"])
         w.writerow(["objective", report(sim).splitlines()[0].capitalize() + "."])
+        names = costmodel.path_names(sim)
         for a in sim["assumptions"]:
-            w.writerow(["assumption", costmodel.without_paths(a)])
+            w.writerow(["assumption", costmodel.without_paths(a, names)])
     return pkg
 
 
@@ -3940,7 +3967,7 @@ DECLARED = "; already in the model, so it is not proposed again; a confirm repla
 
 
 def report(sim: dict[str, Any]) -> str:
-    return costmodel.without_paths(full_report(sim))
+    return costmodel.without_paths(full_report(sim), costmodel.path_names(sim))
 
 
 def full_report(sim: dict[str, Any]) -> str:
@@ -4964,26 +4991,7 @@ def main(argv: list[str] | None = None) -> int:
         out.write_text(json.dumps(got, indent=1))
         for line in reconcile_jobs.lines(got.get("jobs_reconcile")):
             print(line)
-        print(costmodel.without_paths("\n".join(check_lines(got, a.against))))
-        if got["tables_not_in_replay"]:
-            print(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
-                  f"{len(got['skipped'])} predictions about them (or about tables the option does "
-                  f"not have) are left out")
-        if got["grain_unchecked"]:
-            print(f"  ! the replay's server did not report a rollup's grain, so "
-                  f"{', '.join(got['grain_unchecked'])} matched on kind and source alone")
-        print("which guess was furthest off, in warehouse ms a day:")
-        for g in got["guesses"]:
-            print(f"  {g['error_ms_per_day']:+g}  {g['guess']}")
-        for line in read_speed_lines(got):
-            print(line)
-        # Not a next step: after a keep the workflow proposes the candidate (R prints that step).
-        print(f"a later simulation reads this calibration: simulate --from <replay> --calibrate {out} (or copy its "
-              f"values into [performance])")
-        for c in got["coverage_wrong"]:
-            print(f"  {c['qid']}: predicted {'a table' if c['predicted_covered'] else 'live'}, "
-                  f"measured {'a table' if c['answered_by_table'] else 'live'}"
-                  + "".join(f"\n      router: {w[:200]}" for w in c.get("router_said") or []))
+        print("\n".join(check_report(got, sim, a.against, out)))
         return 0 if not got["coverage_wrong"] else 1
     if a.gates:
         obj = objective(cfg)
@@ -5107,7 +5115,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --tables {a.tables}: {bad}")
         for t in answers:
             if t.get("rows") == 1:
-                print(f"note: {costmodel.without_paths(table_name(t))} holds one row. When its query aggregates with no group_by, Publisher never "
+                print(f"note: {costmodel.short_name(table_name(t))} holds one row. When its query aggregates with no group_by, Publisher never "
                       f"reads its table: {ONE_ROW_FIX}. Its kind here is then `materialized`", file=sys.stderr)
     else:
         tables = proposed_tables(rows, obj)
@@ -5158,7 +5166,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.candidate and obj["gated_package"] and (left_out := [
             f"{table_name(t)}: {p['why']}" for t in tables for p in t.get("predicted_refusals") or []
             if p["code"] == "inherited_filter_unverified" and not p["stays"]]):
-        raise SystemExit(f"Invalid --candidate {a.candidate}: " + costmodel.without_paths("\n  ".join(["", *left_out])))
+        raise SystemExit(f"Invalid --candidate {a.candidate}: " + costmodel.without_paths("\n  ".join(["", *left_out]),
+                                                                                         costmodel.path_names(tables)))
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])

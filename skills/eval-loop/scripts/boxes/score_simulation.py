@@ -50,8 +50,9 @@ UNDECIDED = "undecided"
 
 
 def candidate_of(option: dict[str, Any], base_subject_id: str, aims: list[str] | None = None) -> values.Candidate:
-    """A Candidate from one simulate option (options.json `options[]`): its tables."""
-    return values.Candidate(base_subject_id=base_subject_id, diff="", tables=list(option.get("tables") or []),
+    """A Candidate from one simulate option (options.json `options[]`): its tables, by their short names. The row
+    may be loaded where others read it, and a full name holds a path on this machine."""
+    return values.Candidate(base_subject_id=base_subject_id, diff="", tables=costmodel.short_tables(option.get("tables") or []),
                             aims=sorted(aims or []), title=str(option.get("option") or "option"))
 
 

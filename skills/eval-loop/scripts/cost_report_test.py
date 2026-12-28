@@ -309,20 +309,43 @@ class Cheapest(unittest.TestCase):
         self.assertNotIn("Option b", cost_report.cheapest_line({"options": [a, b]}, a))
 
     def test_a_report_prints_a_tables_short_name_and_no_path(self):
-        path = "turns@file:///Users/someone/models/.staging/x/latency/turns.malloy"
+        # A folder's name may hold what ends a path in free text: a space, a bracket, a comma, a colon.
+        path = "turns@file:///Users/someone/models (1)/a, b: c/latency/turns.malloy"
         cheap = self.option("a", usd_per_day=1.0, usd_per_day_low=1.0, usd_per_day_high=1.0,
                             never_picked={path: "large and unmeasured"})
         other = self.option("all", usd_per_day=0.5, usd_per_day_low=0.5, usd_per_day_high=0.5,
                             tables=[{"kind": "materialized", "source": "turns", "name": path}])
-        said = costmodel.without_paths(cost_report.cheapest_line({"options": [cheap, other]}, cheap))
+        said = costmodel.without_paths(cost_report.cheapest_line({"options": [cheap, other]}, cheap),
+                                       costmodel.path_names([cheap, other]))
         self.assertIn("one of its tables: turns (large and unmeasured)", said)
         s = simulated(replay(), [{**tables()[1], "name": path}], BIGQUERY)
         self.assertIn(path, sim.full_report(s))
-        self.assertNotIn("file://", sim.report(s))
+        for part in self.PARTS:
+            self.assertNotIn(part, sim.report(s))
         with tempfile.TemporaryDirectory() as d:
             sim.write_csvs(pathlib.Path(d), s)
             for f in pathlib.Path(d).glob("*.csv"):
-                self.assertNotIn("file://", f.read_text(), f.name)
+                for part in self.PARTS:
+                    self.assertNotIn(part, f.read_text(), f.name)
+
+    PARTS = ("file://", "(1)", "b: c", "turns.malloy")
+
+    def test_a_check_prints_no_path_in_any_of_its_lines(self):
+        path = "turns@file:///Users/someone/models (1)/a, b: c/latency/turns.malloy"
+        s = {"options": [{"option": "a", "tables": [{"kind": "rollup", "source": path, "name": path}]}]}
+        got = {"queries": 1, "table_reads": 0, "table_reads_in_band": 0, "out_of_band": [], "coverage_wrong": [{"qid": "q1", "predicted_covered": True, "answered_by_table": False,
+                                                 "router_said": ["x" * 170 + f": {path} was passed over"]}],
+               "assumed_table_read_ms": 10, "skipped": ["q2"], "tables_not_in_replay": [f"rollup of {path} by day"],
+               "grain_unchecked": [f"rollup of {path} by week"],
+               "guesses": [{"error_ms_per_day": 5, "guess": f"build time of {path}"}]}
+        said = "\n".join(sim.check_report(got, s, "after", pathlib.Path("check-after.json")))
+        for part in self.PARTS:
+            self.assertNotIn(part, said)
+        self.assertIn("never used rollup of turns by day: 1 predictions", said)
+        self.assertIn("rollup of turns by week matched on kind and source alone", said)
+        self.assertIn("+5  build time of turns", said)
+        self.assertIn("q1: predicted a table, measured live\n      router: xxx", said)
+        self.assertIn(": turns was passed over", said)
 
     def test_the_line_is_one_sentence_for_the_result_and_one_for_the_reason(self):
         for obj in (BIGQUERY, self.NO_STORAGE, {**BIGQUERY, "table_storage": "lake"}):

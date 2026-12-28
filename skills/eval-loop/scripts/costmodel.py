@@ -37,7 +37,7 @@ import bisect
 import functools
 import math
 import re
-from typing import Any
+from typing import Any, Iterable
 
 import rules
 
@@ -712,10 +712,43 @@ def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | 
     return "about even" if reads < need[1] else "yes"
 
 
-def without_paths(text: str) -> str:
-    """Text with each table's short name: Publisher names a source it refused `<name>@file://<its file>`, a path on
-    the machine that ran the dry run."""
-    return re.sub(r"@file://[^\s,;:)\]\"']*", "", text)
+# Publisher names a source it refused `<name>@file://<its file>`: a path on the machine that ran the dry run.
+FILE_MARK = "@file://"
+# The keys of a table, and of what is told of one, that hold its name and nothing else.
+NAME_KEYS = ("name", "plan_name", "source", "table")
+
+
+def short_name(name: str) -> str:
+    """A table's name without its file. The whole text is the name, so a folder of any spelling is left out."""
+    return name.partition(FILE_MARK)[0]
+
+
+def path_names(value: Any) -> set[str]:
+    """Every full name with a file in it that a simulation, an option or a table holds as a name."""
+    if isinstance(value, dict):
+        own = [value.get(k) for k in NAME_KEYS] + list(value.get("never_picked") or {})
+        return {x for x in own if isinstance(x, str) and FILE_MARK in x}.union(*map(path_names, value.values()))
+    return set().union(*map(path_names, value)) if isinstance(value, (list, tuple)) else set()
+
+
+def without_paths(text: str, names: Iterable[str] = ()) -> str:
+    """Text with each table's short name. `names` are the full names it may hold (path_names), each left out whole.
+    Any other is found by its pattern, which ends at a space or a bracket: a name known should be given."""
+    for full in sorted(names, key=len, reverse=True):
+        text = text.replace(full, short_name(full))
+    return re.sub(FILE_MARK + r"[^\s,;:)\]\"']*", "", text)
+
+
+def short_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An option's tables with no file path in any text of them."""
+    names = path_names(tables)
+
+    def short(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: short(x) for k, x in v.items()}
+        return [short(x) for x in v] if isinstance(v, (list, tuple)) else \
+            without_paths(v, names) if isinstance(v, str) else v
+    return short(list(tables))
 
 
 def candidate_name(t: dict[str, Any]) -> str:
