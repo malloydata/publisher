@@ -3439,6 +3439,31 @@ function notReached(error: unknown): boolean {
    );
 }
 
+/** Why a run leaves an extract that cannot be planned now unbuilt. */
+export function extractNotBuilt(
+   planned: PlannedExtract,
+   { code, message, detail }: NonNullable<PlannedExtract["refusal"]>,
+   where: { environment: string; package: string },
+): SourceRefusedError {
+   const finding = extractUnavailableFinding(
+      "EXTRACT_REFUSED",
+      planned.target,
+      code,
+      where,
+      new Date(),
+   );
+   const { modelPath, target, sourceName, viewName, queryName } = planned;
+   return new SourceRefusedError(target, finding, {
+      details: {
+         target,
+         ...(sourceName && viewName ? { sourceName, viewName } : { queryName }),
+         modelPath,
+         findingCode: code,
+      },
+      message: `The extract into ${target} is not built: ${code}: ${message}${detail ? ` (${detail})` : ""}. Any copy it has is kept. Run again once its query can be read.`,
+   });
+}
+
 /** What kept a query from being compiled, in words that quote nothing of it. */
 function unreadWhat(error: unknown): string {
    if (notReached(error)) {
@@ -3449,6 +3474,15 @@ function unreadWhat(error: unknown): string {
       : "it does not compile";
 }
 
+/** The table a compile could not read, as the author names it. */
+function unreadInputOf(error: unknown): string | undefined {
+   const said = (
+      error as { problems?: { code?: string; message?: string }[] } | null
+   )?.problems?.find((p) => p.code === "failed-to-fetch-table-schema");
+   const name = said?.message?.match(/^Error fetching schema for (.+?): /)?.[1];
+   return name && redactSecrets(name);
+}
+
 /** Whether `error` is an origin's: it could not be reached, or what was read of it could not be. */
 function unansweredByOrigin(error: unknown): boolean {
    return (
@@ -3457,7 +3491,9 @@ function unansweredByOrigin(error: unknown): boolean {
       !!(error as { problems?: { code?: string }[] } | null)?.problems?.some(
          (p) =>
             p.code === "failed-to-fetch-table-schema" ||
-            p.code === "failed-to-fetch-sql-source-schema",
+            p.code === "failed-to-fetch-sql-source-schema" ||
+            // A SQL text that its database refused to describe.
+            p.code === "invalid-sql-source",
       )
    );
 }
@@ -6521,9 +6557,9 @@ export class ExtractBinder {
     * (`PlannedExtract`): its address, destination, compiled SQL and output
     * columns, the package's extracts it reads (a chained extract, whose SQL
     * names their addresses until a build renames them), and why it was
-    * refused at load, when it was. An extract whose query does not compile
-    * on its own is left out, since nothing could build it, unless it may read
-    * a stored source with an argument (`argumentsUnread`).
+    * refused at load, when it was. None is left out: a run drops the copy of
+    * an extract the plan does not hold, as one the package no longer declares.
+    * One whose query cannot be compiled now is refused as undecided, with why.
     */
    async planExtracts(): Promise<PlannedExtract[]> {
       if (!translationScope.getStore()?.open) {
@@ -6607,7 +6643,9 @@ export class ExtractBinder {
          let compiled: CompiledExtractQuery | undefined;
          // Whether only its origin, which does not answer, keeps it unread.
          let silent = false;
+         let noAnswer = false;
          let unreadWhy: string | undefined;
+         let unreadInput: string | undefined;
          // An origin that never answers must not hold the plan: it is made
          // again only once this one ends.
          const inTime = <T>(work: Promise<T>) =>
@@ -6620,7 +6658,9 @@ export class ExtractBinder {
          } catch (err) {
             compiled = undefined;
             silent = unansweredByOrigin(err);
+            noAnswer = notReached(err);
             unreadWhy = unreadWhat(err);
+            unreadInput = unreadInputOf(err);
             logger.debug(
                "An extract target's query did not compile for the plan",
                {
@@ -6630,22 +6670,35 @@ export class ExtractBinder {
                },
             );
          }
-         // One whose origin could not describe it is planned for a build
-         // while its query compiles; when it does not, nothing could build
-         // it, so it is planned refused with that finding (F-58), and its
-         // warning, summary row and verdict name it.
          const waits = unanswered.get(d);
-         const refusal: ExtractRefusal | undefined =
+         const decided: ExtractRefusal | undefined =
             (withholdsCopy(held) ? held : mismatched.get(d)) ??
             (withholdsCopy(waits) ? waits : held) ??
-            (compiled ? waits : undescribed);
+            (compiled ? waits : undefined);
          const sql = compiled
             ? await inTime(this.buildSqlOf(d, scan)).catch((err: unknown) => {
                  silent = unansweredByOrigin(err);
+                 noAnswer = notReached(err);
                  unreadWhy = unreadWhat(err);
+                 unreadInput = unreadInputOf(err);
                  return undefined;
               })
             : undefined;
+         // One whose origin could not describe it is planned for a build while
+         // its query compiles. Without its SQL nothing can build it now.
+         const refusal: ExtractRefusal | undefined =
+            decided ??
+            (sql === undefined
+               ? {
+                    ...(undescribed ?? {
+                       code: noAnswer
+                          ? "extract-origin-unreachable"
+                          : "extract-origin-incompatible",
+                       message: `${d.queryName} cannot be built now: ${unreadWhy}`,
+                    }),
+                    undecided: "build",
+                 }
+               : undefined);
          // Which arguments it reads its sources with, and which extracts, is
          // then not known from its SQL.
          if (silent) this.meetsOutage = true;
@@ -6657,14 +6710,6 @@ export class ExtractBinder {
                   : "query"
                : undefined;
          const copiesUnread = unread && d.copies?.length ? d.copies : undefined;
-         if (
-            sql === undefined &&
-            !refusal &&
-            !argumentsUnread &&
-            !copiesUnread
-         ) {
-            continue;
-         }
          const lower = (sql ?? "").toLowerCase();
          const upstreams = all.filter(
             (u) =>
@@ -6754,6 +6799,9 @@ export class ExtractBinder {
                        code: refusal.code,
                        message: refusal.message,
                        ...(refusal.why ? { why: refusal.why } : {}),
+                       ...(!decided && unreadInput
+                          ? { detail: `it reads ${unreadInput}` }
+                          : {}),
                        ...(refusal.fix ? { fix: refusal.fix } : {}),
                        ...(refusal.undecided
                           ? { undecided: refusal.undecided }

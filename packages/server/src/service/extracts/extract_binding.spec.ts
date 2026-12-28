@@ -5209,15 +5209,49 @@ describe("what an extract keeps when compared with its live query", () => {
       await second.close();
    });
 
-   it("is loaded and never built where its text finds no source, as before", async () => {
+   it("names the table that could not be read, but no storage address", async () => {
+      // As Postgres words it.
+      const away = spyOn(origin, "fetchSchemaForTables").mockImplementation(
+         async (tables) => ({
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.entries(tables).map(([key, path]) => [
+                  key,
+                  `Error fetching schema for ${path}: it is not there`,
+               ]),
+            ),
+         }),
+      );
+      try {
+         const detailOf = async (table: string) => {
+            const { refusals } = await loadOf({
+               "o.malloy": INTO_T(`pg.table('${table}') -> { select: * }`),
+            });
+            return (await refusals()).t?.detail;
+         };
+         expect(await detailOf("main.src_away")).toBe("it reads main.src_away");
+         expect(await detailOf("s3://a-bucket/a/path.parquet")).toBe(
+            "it reads '<storage path>'",
+         );
+      } finally {
+         away.mockRestore();
+      }
+   });
+
+   it("is loaded, and planned refused where its text finds no source", async () => {
       for (const file of ["g.malloy", "a b.malloy"]) {
          const { refusals } = await loadOf({
             [file]: "source: d is pg.table('main.src_orders')\n",
             "hub.malloy": `import "${file}"\nexport { d }\n`,
             "c.malloy": `import "${file === "g.malloy" ? "hub.malloy" : file}"\n${INTO_T("d -> { select: id }")}`,
          });
-         // Strict: `{ t: undefined }` would be an extract planned with no refusal.
-         expect(await refusals()).toStrictEqual({});
+         expect(await refusals()).toEqual({
+            t: {
+               code: "extract-origin-incompatible",
+               message: "t cannot be built now: it does not compile",
+               undecided: "build",
+            },
+         });
       }
    });
 
