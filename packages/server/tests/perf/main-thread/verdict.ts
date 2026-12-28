@@ -39,11 +39,11 @@ export interface Limits {
    /** ...once the candidate's is above this (ms per load). */
    largeIndexedBlockedFloorMs: number;
    /**
-    * Main-thread compiles of a persisted struct for an index's reach
-    * (`buildIdOf`) in one load of `mat-index`, at most: the load worker
-    * computes the reach, so any is a load that fell back to this thread.
+    * Main-thread QueryModel builds in one load of `mat-index`, at most, but
+    * for {@link EXPECTED_BUILDERS}: the load worker compiles, and computes
+    * what each index reaches, so any is work that fell back to this thread.
     */
-   persistedIndexMainThreadReach: number;
+   persistedIndexLoadQueryModelBuilds: number;
 }
 
 /** What `run.ts` knows about the machine, for the runner check. */
@@ -84,9 +84,10 @@ export interface RunEnv {
 //    yet on the runner: 0.18.10 276-321, 0.18.11 487-522 (#2190's
 //    main-thread reach walk), main with the walk moved to the load worker
 //    279-295. Hence 1.4x, above a 200 ms floor.
-//  - persisted indexed load (mat-index): 0.18.11 compiles persisted
-//    structs on the main thread (buildIdOf, one per model file); 0.18.10,
-//    which has no reach, and the worker-side reach compile none.
+//  - persisted indexed load (mat-index): the load worker compiles, so a load
+//    builds none here. 0.18.11's index reach built one per model file while
+//    the fixture was written with `#@ persist`; over `#(materialize)` sources
+//    it compiles nothing, and this count does not see it.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
    statusP90Ratio: 1.6,
@@ -98,7 +99,7 @@ export const DEFAULT_LIMITS: Limits = {
    indexedLoadQueryModelBuilds: 20,
    largeIndexedBlockedRatio: 1.4,
    largeIndexedBlockedFloorMs: 200,
-   persistedIndexMainThreadReach: 0,
+   persistedIndexLoadQueryModelBuilds: 0,
 };
 
 export type Outcome = "pass" | "fail" | "invalid";
@@ -194,17 +195,17 @@ export function judge(
                "an ad-hoc query counted no compile, so a zero re-bind count proves nothing",
             );
          }
-         if ((r.queryModel?.builds ?? 0) < 1) {
+         if ((r.queryModel?.controlBuilds ?? 0) < 1) {
             problems.push(
-               "the storm counted no QueryModel build, so a zero indexed-load count proves nothing",
+               "a query after the storm counted no QueryModel build, so a zero indexed-load count proves nothing",
             );
          }
          if ((r.quietMs ?? []).some((q) => q < 0)) {
             problems.push("the server never went quiet before a quiet check");
          }
-         if (r.indexedLoad?.ok && (r.indexedLoad.builds ?? 0) < 1) {
+         if (r.indexedLoad?.ok && (r.indexedLoad.controlBuilds ?? 0) < 1) {
             problems.push(
-               "the indexed load's window counted no QueryModel build, so its zero proves nothing",
+               "a query after the indexed load counted no QueryModel build, so the load's count proves nothing",
             );
          }
          if (!r.indexedLoad?.ok) {
@@ -217,9 +218,9 @@ export function judge(
                problems.push(
                   `the quiet load of ${r.persistedIndexLoad.fixture} did not succeed`,
                );
-            } else if (r.persistedIndexLoad.builds < 1) {
+            } else if ((r.persistedIndexLoad.controlBuilds ?? 0) < 1) {
                problems.push(
-                  `the quiet load of ${r.persistedIndexLoad.fixture} counted no QueryModel build, so its zero proves nothing`,
+                  `a query after the quiet load of ${r.persistedIndexLoad.fixture} counted no QueryModel build, so the load's zero proves nothing`,
                );
             }
          }
@@ -426,25 +427,28 @@ export function judge(
 
    const persisted = candidate.filter((r) => r.persistedIndexLoad?.ok);
    if (persisted.length > 0) {
-      const reach = Math.max(
-         ...persisted.map((r) => r.persistedIndexLoad.byCaller.buildIdOf ?? 0),
+      const unexpected = persisted.map((r) =>
+         unexpectedBuilds(r.persistedIndexLoad.byCaller),
       );
+      const builds = Math.max(...unexpected.map(sum));
       checks.push({
-         name: "main-thread index-reach compiles on a persisted indexed load",
+         name: "main-thread QueryModel builds on a persisted indexed load",
          kind: "absolute",
          outcome:
-            reach > limits.persistedIndexMainThreadReach ? "fail" : "pass",
-         value: `${reach} in a load of ${persisted[0].persistedIndexLoad.fixture}`,
-         limit: `<= ${limits.persistedIndexMainThreadReach}`,
+            builds > limits.persistedIndexLoadQueryModelBuilds
+               ? "fail"
+               : "pass",
+         value: `${builds} in a load of ${persisted[0].persistedIndexLoad.fixture}`,
+         limit: `<= ${limits.persistedIndexLoadQueryModelBuilds}`,
          detail:
-            reach > 0
-               ? "the index reach was walked on the main thread (buildIdOf), not in the load worker"
+            builds > 0
+               ? `built on the main thread, not in the load worker, by caller: ${formatCounts(mergeCounts(unexpected))}`
                : undefined,
       });
    } else if (env.baselineRange) {
       checks.push(
          notAgainstAnchor(
-            "main-thread index-reach compiles on a persisted indexed load",
+            "main-thread QueryModel builds on a persisted indexed load",
             "absolute",
          ),
       );
@@ -473,6 +477,31 @@ function notAgainstAnchor(name: string, kind: "relative" | "absolute"): Check {
          "its fixture is left out of the anchor's storm, which was calibrated without it; it runs on pull requests (merge-base baseline)",
    };
 }
+
+/**
+ * Who builds a QueryModel in a quiet load without the load being at fault: the
+ * data files' listing (before 0.31.0, one small model per file) and a
+ * background read of `#(index)` values, which may start in the window. Any
+ * other caller counts, so a new or renamed one fails the check, by name.
+ */
+const EXPECTED_BUILDERS = new Set([
+   "getDatabaseInfo",
+   "rawTableFacts",
+   "prepare",
+   "share",
+]);
+
+/** A window's QueryModel builds by caller, without {@link EXPECTED_BUILDERS}. */
+function unexpectedBuilds(
+   byCaller: Record<string, number>,
+): Record<string, number> {
+   return Object.fromEntries(
+      Object.entries(byCaller).filter(([c]) => !EXPECTED_BUILDERS.has(c)),
+   );
+}
+
+const sum = (counts: Record<string, number>): number =>
+   Object.values(counts).reduce((a, b) => a + b, 0);
 
 function mergeCounts(maps: Record<string, number>[]): Record<string, number> {
    const out: Record<string, number> = {};
@@ -560,9 +589,9 @@ export function summarize(
          ? `${r.largeIndexedLoad.blockedMsOver50PerLoad} ms (CPU ${r.largeIndexedLoad.mainThreadCpuMsPerLoad} ms)`
          : "n/a",
    );
-   row("persisted indexed load, main-thread reach compiles", (r) =>
+   row("persisted indexed load, unexpected QueryModel builds", (r) =>
       r.persistedIndexLoad?.ok
-         ? String(r.persistedIndexLoad.byCaller.buildIdOf ?? 0)
+         ? String(sum(unexpectedBuilds(r.persistedIndexLoad.byCaller)))
          : "n/a",
    );
    row(
