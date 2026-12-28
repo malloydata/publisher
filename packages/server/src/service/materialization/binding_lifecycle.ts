@@ -2268,7 +2268,7 @@ export const askStringsLogged = (
    });
 
 /**
- * Deprecated in 0.28.0, refusal planned for 0.31.0: a bound stored entry a
+ * Deprecated in 0.28.0, refusal planned for 1.0.0: a bound stored entry a
  * build wrote (it names `builtAt` or `builtAddress`) that names no generation,
  * written before stored generations. Still read, as a build of its own;
  * counted per entry per bind (`stored_entry_without_generation`) and logged

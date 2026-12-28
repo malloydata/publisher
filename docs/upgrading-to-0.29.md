@@ -116,7 +116,7 @@ check accepts a store without them.
 ## 4. Check before you upgrade
 
 - Hosts: `publisher_deprecated_usage_total{feature="stored_entry_without_generation"}` should read zero
-  before 0.31.0, which refuses a stored entry with no `generation`; until then one is still accepted.
+  before 1.0.0, which refuses a stored entry with no `generation`; until then one is still accepted.
 - Clients that match a load refusal's message text: match its `reason` or `finding.code` instead.
 - Package authors: most of the annotation shapes above load silently on 0.28.x, so its `warnings`
   do not find them. Run 0.29.0 in [check mode](configuration.md#check-mode-for-ci) over your
