@@ -766,7 +766,7 @@ One sequence, numbered 1 to 8, with three tracks beside it, one per surface that
 | **D2** | Strict validation: the values D1 only warns about are refused at startup (#1847; built, 0.27.0). | configuration | D1 | 7 |
 | **D3** | The aliases removed: a setting answers to its key, its derived variable and flag, and the short flags the design keeps (#1871); in 1.0.0. | configuration | D2 | 8 |
 
-**The critical path to the window** is 1 → 3 → the API review → 4 → 6 → 7, with B1 beside it. v1 is built over today's storage, so apart from the review it waits only on step 3 and, for the host routes, on B1's saved record of what a host bound, which is first written in 0.32.0. Step 5 depends on v1 (`apply` uses `If-Match`) and is needed before R because Credible's warm-start work reads its fields. **Track B** is the rest of the storage design; it changes no route shape in either API. **B1 lands before 1.0.0** (decided 2026-12-22, replacing "in a 0.x release or a 1.x release"): it changes how every built table is recorded and found, so it runs in production before a stable major release, and the v0 mappers are extended to its records. Its records are written from 0.32.0 and read from 0.33.0 (decided 2026-12-23). It is proposed, not decided, that B4 may follow 1.0.0, since it changes no route; the 1.0 store promise then covers its migrations. **Track C** is independent and can start now, with its first item (the `#(filter)` fix) in step 2. **Track D** is the configuration registry's own migration; it touches neither the storage nor the API. D1 and D2 are done, so 1.0.0 removes aliases that have already been strict for a while; D3 is that removal.
+**The critical path to the window** is 1 → 3 → the API review → 4 → 6 → 7, with B1 beside it. v1 is built over today's storage, so apart from the review it waits only on step 3 and, for the host routes, on B1's saved record of what a host bound, which is first written in 0.33.0. Step 5 depends on v1 (`apply` uses `If-Match`) and is needed before R because Credible's warm-start work reads its fields. **Track B** is the rest of the storage design; it changes no route shape in either API. **B1 lands before 1.0.0** (decided 2026-12-22, replacing "in a 0.x release or a 1.x release"): it changes how every built table is recorded and found, so it runs in production before a stable major release, and the v0 mappers are extended to its records. Its records are written from 0.33.0 and read from 0.34.0 (decided 2026-12-28). It is proposed, not decided, that B4 may follow 1.0.0, since it changes no route; the 1.0 store promise then covers its migrations. **Track C** is independent and can start now, with its first item (the `#(filter)` fix) in step 2. **Track D** is the configuration registry's own migration; it touches neither the storage nor the API. D1 and D2 are done, so 1.0.0 removes aliases that have already been strict for a while; D3 is that removal.
 
 ### Which release each piece ships in
 
@@ -778,22 +778,25 @@ Every step below keeps its own scope and acceptance; this table says when each s
 | Alongside 0.30.0 | No v1 routes. Step 3's work under #2512. 0.30.0 itself switches readers to `settings` and `secrets` (step 3, #2842), compiles a published version from its contract, and answers package lists from the database. |
 | 0.31.0 | The storage work: saved compiled models (B3's first change, #2744), binds that recompile no model (B3's second, #2745), the loaded-version LRU with its byte budget (B2, #1396), and build plans made on request. Five rows moved from 0.30.0 (F1, A1, N1, R3 and R5), each only if what it waits for is in. |
 | 0.31.x patches | 0.31.1 removes the old job that loads a whole package. Refusing a version that keeps crashing the server. Incremental recompile (B3's third change, #2747), when ready. The end of #2852's old copies, once the downstream consumer confirms (D49). |
-| 0.32.0 | The store cleanup, in the order listed below. B1's records are first written, beside the old ones, and compared; nothing uses them yet, except the saved record of what a host bound. A new publish with an old description form is refused, and a version already published keeps loading with a warning. [Another look at the memory cache](plans/0.31.0-brief.md#out), with figures from 0.31.0 in use. |
-| 0.32.x patches, at the earliest | v1's routes (step 4), once the API review is done and [one rule has changed](#before-the-first-032x-patch-that-carries-this). The host routes also need B1's saved record of what a host bound, first written in 0.32.0. |
-| 0.33.0 | B1's records are used, with the old ones still written so that a rollback finds them. `get_context` stops kicking index builds and B3's retrieval tables move out of the catalog, then the keyphrase index (#2646, by jswir). Malloy tests (#2447, by oliver-credible) if the API review is done, since they need server routes from it. |
+| 0.32.0 | The store cleanup, in the order listed below, and the simpler materialization of #3315 ([plan](plans/0.32.0-plan.md)). A new publish with an old description form is refused, and a version already published keeps loading with a warning. [Another look at the memory cache](plans/0.31.0-brief.md#out), with figures from 0.31.0 in use. |
+| 0.32.x patches, at the earliest | v1's routes (step 4), once the API review is done and [one rule has changed](#before-the-first-032x-patch-that-carries-this). The host routes also need B1's saved record of what a host bound, first written in 0.33.0. |
+| 0.33.0 | B1's records are first written, beside the old ones, and compared; nothing uses them yet, except the saved record of what a host bound. Ingest (`#(pipeline) dlt=`). The copies that 0.32.0 stops using are dropped. `get_context` stops kicking index builds and B3's retrieval tables move out of the catalog, then the keyphrase index (#2646, by jswir). Malloy tests (#2447, by oliver-credible) if the API review is done, since they need server routes from it. |
 | 0.33.x patches, at the earliest (*proposed*) | Steps 5 and 6, since they need v1. Restart in place (#2749) ships in a patch only if it is additive, and otherwise waits for the next minor (D22). |
-| The last 0.x minor (release R), probably 0.34.0 | Step 7, which announces the 1.0.0 date once Credible has a dated plan. *Proposed:* the old records B1 replaced stop being written here, once B1 has run cleanly in production, and SD-H4 ([design/server-domain.md](design/server-domain.md#53-placement)) ships here at the latest. |
+| 0.34.0 | B1's records are used, with the old ones still written so that a rollback finds them. |
+| The last 0.x minor (release R), probably 0.35.0 | Step 7, which announces the 1.0.0 date once Credible has a dated plan. *Proposed:* the old records B1 replaced stop being written here, once B1 has run cleanly in production, and SD-H4 ([design/server-domain.md](design/server-domain.md#53-placement)) ships here at the latest. |
 | 1.0.0, at least 90 days after R | Step 8, with D3 (#1871), #1330 and the rest of #2142. |
 | May follow 1.0.0 (*proposed*) | B4. What is decided is that it ships in a patch when ready (D22). |
 | No release | The annotation code renames (#2899), skipped on 2026-12-23: they would break clients twice, and nothing depends on them. So no old codes have to leave in 0.33.0. |
 
 **The store cleanup in 0.32.0,** moved from 0.31.0 on 2026-12-23 because it also changes the store and limits rollback. In this order:
 
-1. The retired tables and columns are dropped (#2892, #2850, #2851).
-2. Secrets stop being written to `config`, and the ones there are cleared (#2842, step 3).
-3. Secrets are sealed on write (#2890).
+1. The retired tables and columns are dropped (#2892, #2850, #2851), and `versions.host_owned` with them (#2852). The patch that stops writing it comes first.
+2. A run's fields are answered from their own columns (#2852). The copies in `materializations.metadata` are still written, and go in 0.33.0.
+3. The old `version_contracts.contract` column is no longer used, and goes in 0.33.0.
+4. At a start, the whole `config` of each connection and storage destination is set to `{}`, and `settings` is the one copy (#2842, step 3). [The plan](plans/0.32.0-plan.md#d-7-secrets) says which copy is used where the two differ.
+5. Secrets are sealed on write when `store.secretsKey` is set (#2890).
 
-`versions.host_owned` is dropped in the same release (#2852), so the patch that stops writing it comes first.
+A 0.32.0 store opens on 0.31.3 and later only, with the same key.
 
 The distillation follow-ups ship as separate patches. DuckDB 2.0's full file format has no release: the v1.5.0 storage pin stays.
 
@@ -846,7 +849,7 @@ Acceptance: a package POST reads one row and loads one package (spec on the repo
 - v0 mappers: v0's routes are served from the new records, keeping their shapes, until the 1.0.0 release; each later track B step that replaces a record v0 reads (runs and manifests in B1) extends them. **Done in part** (#2544): the version and run mappers, with v0 answering as before.
 - A lint spec that nothing under `controller/` or `routes/` imports from `storage/`. (`server-old.ts` and the `/projects` aliases are removed at step 8, not here.) **Done** (#2544): lint rule R13, which allows `storage/mappers/`.
 
-**What of step 3 remains** (as of 2026-12-22; tracked in #2512): connection rows keep their `config` JSON until their readers use the new columns (environment and package rows lost theirs in migration 0024): 0.30.0 switches those readers, and 0.32.0 stops writing secrets into `config` (#2842); the switch of readers to `versions.owner` and the run columns is planned for 0.29.0, the old copies stop being written in a 0.31.x patch, and `host_owned` is dropped in 0.32.0 (#2852); and the `service/` lint spec in the first bullet.
+**What of step 3 remains** (as of 2026-12-22; tracked in #2512): connection rows keep their `config` JSON until their readers use the new columns (environment and package rows lost theirs in migration 0024): 0.30.0 switches those readers, and 0.32.0 sets `config` to `{}` (#2842); the switch of readers to `versions.owner` and the run columns is planned for 0.29.0, the old copies stop being written in a 0.31.x patch, and `host_owned` is dropped in 0.32.0 (#2852); and the `service/` lint spec in the first bullet.
 
 Acceptance: a connection write never reads or writes another resource (repository call log); the store from the previous release migrates in place with no row lost and a store too new is refused; the previous release still opens this release's store (downgrade test); `environments`, `connections`, `packages` rows carry no wire-shaped JSON; every v0 route answers as before over the new records (the existing contract and hammer suites, unchanged); the whole storage suite is green on the embedded DuckDB and on Postgres, and a server started with `store.backend=postgres` against an empty Postgres serves the example packages end to end.
 
@@ -1122,9 +1125,9 @@ Four steps that change no route shape in either API. B1 lands before 1.0.0 (deci
 
 **How it lands** (decided 2026-12-22, and moved one release later on 2026-12-23, but for the last stage, which is proposed). B1 changes how every built table is recorded and found, so it moves in stages, each of which the previous release can still open:
 
-1. *Before 0.32.0:* this design is brought up to date and reviewed, and the crash and load tests are written first, for DuckDB and Postgres.
-2. *0.32.0:* the new records are written beside the old ones and compared with them. Nothing reads them yet, except the saved record of what a host bound (`serving_descriptors`), which the host slice needs. This was to be 0.31.x patches: a minor needs no change to the patch rules, and the storage work of 0.31.0 edits the same code.
-3. *0.33.0:* reads move to the new records. The old ones are still written until stage 4, so a rollback finds them.
+1. *Before 0.33.0:* this design is brought up to date and reviewed, and the crash and load tests are written first, for DuckDB and Postgres.
+2. *0.33.0:* the new records are written beside the old ones and compared with them. Nothing reads them yet, except the saved record of what a host bound (`serving_descriptors`), which the host slice needs. This was to be 0.31.x patches, then 0.32.0: a minor needs no change to the patch rules, and the storage work of 0.31.0 edits the same code.
+3. *0.34.0:* reads move to the new records. The old ones are still written until stage 4, so a rollback finds them.
 4. *The last 0.x minor (proposed):* the old records stop being written, once B1 has run cleanly in production.
 
 - `physical_tables`, `manifest_entries`, `serving_bindings`, `serving_descriptors` (a migration folds today's history once with `newestServingEntries` and imports every version's `manifest_path` as its applied descriptor; every manifest a host binds after 0.28.0, which rebuilds every generation, carries a `generation` on each entry, so the import has one to record); `incremental_ledger` folded into `physical_tables.incremental`.
@@ -1669,8 +1672,8 @@ Decided for 0.15.0. Every item has merged and shipped in 0.15.0, and 0.15.1 and 
 - **The whole v1 API is reviewed and simplified before any of it is built** (2026-12-22). No v1 code starts until Kyle approves the result ([the API review](#before-any-code-the-api-review)). The review is deferred until Kyle starts it.
 - **v1 routes ship as 0.32.x patches at the earliest** (2026-12-22; 0.31.x until 2026-12-23, when B1 moved), after the review is approved, marked preview until v1 is complete. This replaces the minor of its own that #2717 proposed. It needs a change to the release rules first ([before the first patch](#before-the-first-032x-patch-that-carries-this)).
 - **Kyle owns every v1 route** (2026-12-22), the host slice and those after it.
-- **The releases after 0.30.0 were rebalanced** (2026-12-23): the storage work is 0.31.0, the store cleanup and B1's first writes 0.32.0, B1's reads and the index move 0.33.0. The code renames (#2899) are skipped. [The table](#which-release-each-piece-ships-in) has it in full.
-- **B1 lands before 1.0.0** (2026-12-22): written beside the old records from 0.32.0, and read from 0.33.0 (one release later each since 2026-12-23). That the old records stop in the last 0.x minor is proposed. This replaces "in a 0.x release or a 1.x release".
+- **The releases after 0.30.0 were rebalanced** (2026-12-23): the storage work is 0.31.0, the store cleanup 0.32.0, and, since 2026-12-28, B1's first writes and the index move 0.33.0, and B1's reads 0.34.0. The code renames (#2899) are skipped. [The table](#which-release-each-piece-ships-in) has it in full.
+- **B1 lands before 1.0.0** (2026-12-22): written beside the old records from 0.33.0, and read from 0.34.0 (decided 2026-12-28). That the old records stop in the last 0.x minor is proposed. This replaces "in a 0.x release or a 1.x release".
 
 ## 7. Open questions
 
