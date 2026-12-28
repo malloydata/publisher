@@ -40,8 +40,8 @@ export interface Limits {
    largeIndexedBlockedFloorMs: number;
    /**
     * Main-thread QueryModel builds in one load of `mat-index`, at most, but
-    * for {@link EXPECTED_BUILDERS}: the load worker compiles, and computes
-    * what each index reaches, so any is work that fell back to this thread.
+    * for those {@link unexpectedBuilds} leaves out: the load worker compiles,
+    * so any other is work that fell back to this thread.
     */
    persistedIndexLoadQueryModelBuilds: number;
 }
@@ -478,26 +478,36 @@ function notAgainstAnchor(name: string, kind: "relative" | "absolute"): Check {
    };
 }
 
-/**
- * Who builds a QueryModel in a quiet load without the load being at fault: the
- * data files' listing (before 0.31.0, one small model per file) and a
- * background read of `#(index)` values, which may start in the window. Any
- * other caller counts, so a new or renamed one fails the check, by name.
- */
-const EXPECTED_BUILDERS = new Set([
-   "getDatabaseInfo",
-   "rawTableFacts",
-   "prepare",
-   "share",
-]);
+/** The data files' listing, which before 0.31.0 built a small model per file. */
+const LISTING_BUILDERS = new Set(["getDatabaseInfo", "rawTableFacts"]);
 
-/** A window's QueryModel builds by caller, without {@link EXPECTED_BUILDERS}. */
+/**
+ * The query path, which a background read of `#(index)` values takes, and may
+ * start in the window. Its reads go through one model, `index.malloy`, whose
+ * QueryModel is built once and shared, so it builds one at most; a load that
+ * prepares its models for queries on this thread builds more.
+ */
+const QUERY_BUILDERS = new Set(["prepare", "share"]);
+const BACKGROUND_READ_BUILDS = 1;
+
+/**
+ * The QueryModel builds a quiet load is at fault for, by caller: all but the
+ * listing's and one background read's. A new or renamed caller counts.
+ */
 function unexpectedBuilds(
    byCaller: Record<string, number>,
 ): Record<string, number> {
-   return Object.fromEntries(
-      Object.entries(byCaller).filter(([c]) => !EXPECTED_BUILDERS.has(c)),
-   );
+   const out: Record<string, number> = {};
+   let byQueries = 0;
+   for (const [caller, builds] of Object.entries(byCaller)) {
+      if (QUERY_BUILDERS.has(caller)) byQueries += builds;
+      else if (!LISTING_BUILDERS.has(caller)) out[caller] = builds;
+   }
+   if (byQueries > BACKGROUND_READ_BUILDS) {
+      out["share or prepare, past the first"] =
+         byQueries - BACKGROUND_READ_BUILDS;
+   }
+   return out;
 }
 
 const sum = (counts: Record<string, number>): number =>

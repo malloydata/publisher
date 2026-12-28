@@ -103,8 +103,8 @@ release" otherwise.
      window: the event-loop time spent in blocks of 50 ms or more, per load;
    - one load of a `mat-index` version, from unloaded: the main-thread
      QueryModel builds, but for those of the data files' listing (before
-     0.31.0) and of a background `#(index)` read (`EXPECTED_BUILDERS` in
-     `verdict.ts`). The load worker compiles, so any other is work that fell
+     0.31.0) and one for a background `#(index)` read, which builds one at
+     most (`unexpectedBuilds` in `verdict.ts`). The load worker compiles, so any other is work that fell
      back to the main thread.
 
    A load may build no QueryModel on the main thread at all, so each count of

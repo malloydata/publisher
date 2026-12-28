@@ -290,6 +290,34 @@ describe("judge at the limits", () => {
       ).toBe("invalid");
    });
 
+   it("allows a persisted indexed load one build by the query path, share and prepare together", () => {
+      const builds = (byCaller: Record<string, number>) => {
+         const c = judge(
+            [run()],
+            [
+               run({
+                  persistedIndexLoad: { ...run().persistedIndexLoad, byCaller },
+               }),
+            ],
+         ).checks.find(
+            (k) =>
+               k.name ===
+               "main-thread QueryModel builds on a persisted indexed load",
+         );
+         return [c?.outcome, c?.value];
+      };
+      const of = (n: number) => `${n} in a load of mat-index`;
+      expect(builds({ share: 0 })).toEqual(["pass", of(0)]);
+      expect(builds({ share: 1 })).toEqual(["pass", of(0)]);
+      expect(builds({ prepare: 1 })).toEqual(["pass", of(0)]);
+      expect(builds({ share: 2 })).toEqual(["fail", of(1)]);
+      expect(builds({ share: 1, prepare: 1 })).toEqual(["fail", of(1)]);
+      expect(builds({ rawTableFacts: 8, share: 500 })).toEqual([
+         "fail",
+         of(499),
+      ]);
+   });
+
    it("fails a large indexed load that blocks more than 1.4x the baseline's, above 200 ms", () => {
       const name = "event-loop blocking per large indexed load vs baseline";
       const blocked = (ms: number) =>
