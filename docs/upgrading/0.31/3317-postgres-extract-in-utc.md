@@ -6,7 +6,6 @@ before: the build runs in the zone of the server, the database or the role, and 
 after: the build runs in UTC, as the live query does. A build whose sessions cannot be opened in UTC fails and says so, and the copy built before stays
 action: rebuild the extracts of such a connection in full, once, after the upgrade
 check: Run `SHOW timezone` in `psql` as the user of each Postgres connection that an `#(extract)` reads. Any answer but UTC or GMT means that its extracts can hold wrong rows.
-rollback: 0.30.0 or an earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
 ---
 
 ### Extracts from a Postgres that is not in UTC
