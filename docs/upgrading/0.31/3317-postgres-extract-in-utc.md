@@ -1,12 +1,12 @@
 ---
 section: operators
 breaking: yes
-situation: An `#(extract)` from a Postgres or Redshift connection whose sessions are not in UTC ([what to do](#extracts-from-a-postgres-that-is-not-in-utc))
+situation: Coming from 0.30.0 or earlier, or from 0.30.1 or 0.30.2 without having rebuilt since that upgrade, an `#(extract)` from a Postgres or Redshift connection whose sessions are not in UTC ([what to do](#extracts-from-a-postgres-that-is-not-in-utc))
 before: the build runs in the zone of the server, the database or the role, and the copy can hold other rows than the live query
 after: the build runs in UTC, as the live query does. A build whose sessions cannot be opened in UTC fails and says so, and the copy built before stays
 action: rebuild the extracts of such a connection in full, once, after the upgrade
 check: Run `SHOW timezone` in `psql` as the user of each Postgres connection that an `#(extract)` reads. Any answer but UTC or GMT means that its extracts can hold wrong rows.
-rollback: An earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
+rollback: 0.30.0 or an earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
 ---
 
 ### Extracts from a Postgres that is not in UTC
@@ -16,7 +16,7 @@ to do here. A live query on Postgres always runs in UTC, but the build of an ext
 server, the database or the connection's role sets. **If your Postgres is already in UTC, there is nothing to do.**
 
 **Who is affected.** Extracts from a Postgres connection where `SHOW timezone`, run in `psql` as the connection's
-user, answers something other than UTC or GMT. From 0.31.0, each build from such a connection also logs
+user, answers something other than UTC or GMT. From 0.30.1, each build from such a connection also logs
 `postgres_build_session_in_utc` with the connection's name. A Postgres in UTC is not affected, and neither are the
 tables that `#(materialize)` and `#(rollup)` make in Postgres itself.
 
@@ -30,7 +30,8 @@ A Redshift connection is read by the same code; the fix has not been tested on R
   filter on such a `timestamp`;
 - a filter that compares a `timestamptz` with a date or a time, with no `timezone:` or with UTC;
 - a `timestamptz` compared with a `timestamp`, or cast to text;
-- SQL in a `.sql()` source that reads the session's zone, such as `now()::date`.
+- SQL in a `.sql()` source that reads the session's zone, such as `now()::date`, or casts a `timestamptz` to a
+  `timestamp` or a date, or back.
 
 A row can fall in another day, so counts per day differ, or be missing. Nothing reports it.
 
