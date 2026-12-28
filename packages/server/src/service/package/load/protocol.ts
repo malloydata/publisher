@@ -156,8 +156,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 26: {@link MakeSavesRequest} and {@link ReadInputsRequest}.
  *
  * 27: no job compiles a served copy: each is read from what a version saved.
+ *
+ * 28: a {@link ForgetSchemasMessage} with no `keys`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 27;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 28;
 
 /**
  * What a load does about a published version's input contracts
@@ -903,11 +905,12 @@ interface ShutdownRequest {
 
 /**
  * Drop these schema-cache entries: another worker refetched them for a
- * refreshing load, so this worker's copies may be stale.
+ * refreshing load, or the main thread read tables again, so this worker's
+ * copies may be stale. No `keys`: every entry.
  */
 export interface ForgetSchemasMessage {
    type: "forget-schemas";
-   keys: string[];
+   keys?: string[];
 }
 
 interface ReadyMessage {

@@ -86,6 +86,8 @@ that entry as `dist/package_load_worker.mjs`, beside `server.mjs`.
   past its limit terminates its worker. On
   a refreshing load, [`schema_refetch.ts`](./schema_refetch.ts) drops and
   refetches each cached schema, sharing refetches between overlapping loads.
+  Once a capture has read tables again (a reload, a publish), every worker
+  drops the schemas it keeps, a busy one when its job ends.
 - **Worker** ([`package_load_worker.ts`](./package_load_worker.ts)). Runs
   only the Malloy compiler. [`job_files.ts`](./job_files.ts) shares one store
   of translations across a load's models, so a file another imports is

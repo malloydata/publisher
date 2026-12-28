@@ -49,6 +49,18 @@ export function readSqlSchema(
    return connection.fetchSchemaForSQLStruct(sentence, options);
 }
 
+/**
+ * Drops `key` (a table's path, or `sqlKey` of a SQL text) from what a Malloy
+ * connection remembers, if it does. A read that fails leaves the remembered schema
+ * where it is, so what must not come back is dropped before it is read again.
+ */
+export function dropCachedSchema(connection: object, key: string): void {
+   const cache = (connection as { schemaCache?: unknown }).schemaCache;
+   if (cache !== null && typeof cache === "object") {
+      delete (cache as Record<string, unknown>)[key];
+   }
+}
+
 let lastRefreshTimestamp = 0;
 
 /**

@@ -1264,6 +1264,17 @@ export class PackageLoadPool {
       }
    }
 
+   /**
+    * Tell every worker to drop the schemas it keeps, once a capture has read
+    * tables again: a compile check would go on seeing their columns from
+    * before. Waits for no worker: one that runs a job drops them when that
+    * job ends, before it takes another.
+    */
+   forgetSchemas(): void {
+      const message: ForgetSchemasMessage = { type: "forget-schemas" };
+      for (const pw of this.workers) this.postToWorker(pw, message);
+   }
+
    /** A job past its limit: terminate its worker and reject the caller. */
    private handleJobTimeout(
       pw: PoolWorker,
