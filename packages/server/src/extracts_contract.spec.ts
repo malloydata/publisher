@@ -438,9 +438,7 @@ describe("the extracts contract", () => {
                   schemas.ExtractUpstreamStoredTable.properties?.generation
                      ?.description,
                ),
-            ).toContain(
-               "an echoed entry without one is accepted through 0.30.x",
-            );
+            ).toContain("an echoed entry without one is accepted until 1.0.0");
          }
          expect(fields.properties?.base?.required).toEqual(["generation"]);
          expect(flat(fields.properties?.base?.description)).toContain(

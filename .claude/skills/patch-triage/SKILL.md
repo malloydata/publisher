@@ -181,7 +181,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 4. **Merge.** A patch is always built on its own `release/<x.y.z>` branch, cut from `main`, and its fix
    PRs merge there one at a time under the release-branch rules, each with a patch changeset. A security
    fix has its code review and its separate security review first
-   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, `main` is synced into it after the patch releases.
+   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, it gets the patch with the minor's own sync of `main`, at the end.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
    only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z>` and close the
@@ -202,13 +202,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
-7. **Sync the release branch.** If a minor's release branch is open, your last ledger step is
-   `sync-release-branch`: run `node scripts/release/sync-release-branch.mjs <minor>`. A clean merge
-   opens a PR marked "clean merge, no review needed". On a conflict (exit 4) resolve the files it
-   lists, stage them, run it again with `--finish`, and get one independent review of the
-   resolutions on that PR. The PR is merged as a merge commit, never squashed
-   (`merge-when-green.mjs` does so for a pure merge of `main` on a `sync/<minor>-<sha10>` head). Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
-   ([the patch flow](../../../docs/release-process.md#the-patch-flow)).
+7. **An open release branch** gets the patch with the minor's own sync of `main`, at the end
+   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). You sync nothing.
 
 ### Limits
 
