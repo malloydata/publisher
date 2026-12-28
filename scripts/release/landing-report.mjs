@@ -113,6 +113,7 @@ import { deriveChecks, gitRepo } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
 import {
+  GATE_PREFIX,
   MAC_TESTS,
   macsNotPassed,
   NOT_PASSED,
@@ -966,6 +967,7 @@ export function collect(opts, io) {
       .map((r) => r.databaseId)
       .filter((id) => id !== undefined);
     ({ run: gateRun, marks: statuses } = gateRecordMarks(io, gateRuns, tip));
+    if (gateRun) gateRun = withoutMacs(io, fullRepo, gateRun);
   }
 
   // What the landing itself will meet: the open landing PR, and whether the
@@ -1024,7 +1026,9 @@ export function collect(opts, io) {
     runs: runs
       .filter((r) => !gateRunIds.includes(r.databaseId))
       .map((r) =>
-        r.workflowName === PLATFORM_WORKFLOW ? withoutMacs(io, fullRepo, r) : r,
+        r.workflowName === PLATFORM_WORKFLOW
+          ? withoutMacs(io, fullRepo, r, PLATFORM_PREFIX)
+          : r,
       ),
     gateRun,
     statuses,
@@ -1075,15 +1079,17 @@ const PLATFORM_WORKFLOW = "Cross Platform (macOS, Windows)";
 const PLATFORM_PREFIX = PLATFORM_CHECK.slice(0, -ROLLUP.length);
 
 /**
- * A platform run on the tip that has not passed, with `macs`, the Mac jobs that
- * have not passed in it, when every Windows job has: no Mac holds a landing.
+ * A platform or gate run on the tip that has not passed, with `macs`, the Mac
+ * jobs that have not passed in it, when every Windows job has, and every other
+ * job under `prefix`: no Mac holds a landing. Only a gate run that still runs
+ * the Macs in its platform gate (GATE_PREFIX) can lack one.
  * A run whose jobs cannot be read stays as it is.
  */
-function withoutMacs(io, fullRepo, run) {
+function withoutMacs(io, fullRepo, run, prefix = "") {
   if (!run.databaseId || run.conclusion === "success") return run;
   try {
     const jobs = runJobs(run.databaseId, (args) => io.gh(args), fullRepo);
-    const macs = windowsPassed(jobs, PLATFORM_PREFIX) && macsNotPassed(jobs);
+    const macs = windowsPassed(jobs, prefix) && macsNotPassed(jobs);
     return macs ? { ...run, macs } : run;
   } catch {
     return run;
@@ -1308,7 +1314,9 @@ export function assess(data) {
   }
   const marks = gateMarks(data.statuses);
   for (const [gate, state] of Object.entries(marks)) {
-    if (state !== "success") {
+    // A gate run that lacks only Macs judged its platform gate by them.
+    const macOnly = gate === "publisher/cross-platform" && gateRun?.macs;
+    if (state !== "success" && !macOnly) {
       gaps.push(`${short(data.tip)}: gate mark ${gate} is ${state}`);
     }
   }

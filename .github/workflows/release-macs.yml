@@ -1,8 +1,8 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The Mac tests of a release candidate: the whole suite on macOS, once, on the
-# final code. release-gates.yml starts it on the commit it gates, as a run of
+# The Mac tests of a release candidate: the whole suite on macOS, once per
+# commit the gates test. release-gates.yml starts it on the commit it gates, as a run of
 # its own, so that no gate, mark, landing or release waits for a Mac machine
 # (docs/release-process.md, "Mac failures that do not hold a release"). It
 # marks nothing. The platform mark, a landing and release.yml name each Mac job
@@ -37,8 +37,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The gates' own check of the commit (release-gates.yml, `reuse`): a full sha
+  # on --ref's history, or on main an older line's that main holds an entry for.
+  # Any other fails the run before a test starts. The ref's head may have moved
+  # since the gates started this run, so an earlier commit of the ref will do.
+  # The name keeps the check from holding the branch (branch-watch.mjs, IGNORED).
+  commit:
+    name: Release Mac tests / The commit to test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: The commit to test
+        id: commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${COMMIT:-$GITHUB_SHA}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit must be a full 40-character sha, not \"$sha\""
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA" 2>/dev/null &&
+            { [ "$GITHUB_REF" != refs/heads/main ] ||
+              ! node scripts/release/older-line.mjs gate --commit "$sha"; }; then
+            echo "::error::$sha is not on $GITHUB_REF_NAME's history (head $GITHUB_SHA)"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   macs:
     name: Release Mac tests
+    needs: commit
     permissions:
       contents: read
     uses: ./.github/workflows/cross-platform-tests.yml
@@ -47,5 +90,5 @@ jobs:
       macos_windows: true
       windows: false
       restore_cache: false
-      ref: ${{ inputs.commit || github.sha }}
+      ref: ${{ needs.commit.outputs.sha }}
       older_line: ${{ inputs.older_line }}

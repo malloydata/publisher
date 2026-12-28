@@ -358,9 +358,9 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
 
 - Never wait on CI. Start `scripts/release/watch-ci.mjs --pr <n>` in the background, and stop;
   its exit wakes you (4: the head moved, watch the new one).
-- No CI on ledger commits: `[skip ci]`. The Mac tests run once, on the final code.
-- Never wait for a Mac job to merge into a release branch, land or release. The gate run starts the Mac tests once, on
-  the final code
+- No CI on ledger commits: `[skip ci]`. The Mac tests run once per commit the gates test.
+- Never wait for a Mac job to merge into a release branch, land or release. The gate run starts the Mac tests on the
+  commit it gates, once
   ([Mac failures that do not hold a release](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
 - Rerun failed jobs only. Quarantine a flaky test as the process doc's
   [Costs](../../../docs/release-process.md#costs) says.

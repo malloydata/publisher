@@ -29,6 +29,9 @@ export const MAC_WORKFLOW = "release-macs.yml";
 export const MAC_TESTS = "Release Mac tests";
 export const MAC_JOBS = ["server (1/3)", "server (2/3)", "server (3/3)"];
 
+/** The job of release-gates.yml that starts that workflow. */
+export const MAC_START = "Start the Mac tests";
+
 /**
  * The job-name prefix of a platform gate that also runs the Macs: that of a
  * release branch whose release-gates.yml does not start release-macs.yml.

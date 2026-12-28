@@ -8,6 +8,7 @@ import path from "node:path";
 import { evaluate } from "./actions-expression";
 import { GATE_CHECKS } from "./merge-when-green.mjs";
 import { GATES } from "./statuses.mjs";
+import { MAC_START } from "./unavailable-macs.mjs";
 
 // The release requires every context in GATES, and only release-gates.yml's
 // `mark` posts them, judging each gate by job names it spells out. A context,
@@ -515,7 +516,11 @@ esac
 
   posix("starts the Mac tests once per commit, on the ref it gates", () => {
     const job = gates.jobs.macs as any;
+    // On the step too, so a failed start leaves the job and the run passed.
     expect(job["continue-on-error"]).toBe(true);
+    expect(job.steps).toHaveLength(1);
+    expect(job.steps[0]["continue-on-error"]).toBe(true);
+    expect(job.name).toBe(MAC_START);
     expect(job.permissions).toEqual({ actions: "write" });
     expect(job.if).toBe(gates.jobs["cross-platform"].if!);
     const go = (started: number) => {

@@ -155,7 +155,9 @@ jobs:
     permissions:
       actions: write
     steps:
+      # On the step, so that a failed start leaves this job, and the run, passed.
       - name: Dispatch release-macs.yml
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.reuse.outputs.sha }}

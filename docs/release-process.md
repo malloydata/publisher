@@ -1313,9 +1313,11 @@ still pass, a Windows job that never started holds, and publishing still needs t
 [landings and releases](process-decisions/accepted/2026-12-28-a-release-does-not-wait-for-the-mac-tests.md), decisions of
 2026-12-28).
 
-- **The Mac tests run once, on the final code.** The gate run starts them on the commit it gates, as a run of their own,
+- **The Mac tests run once per commit the gates test.** The gate run starts them on that commit, as a run of their own,
   [`release-macs.yml`](../.github/workflows/release-macs.yml), so the gates end and post their marks without them. A gate
-  run that reuses an earlier one's platform gate starts none: that run's Mac tests are the ones of this code.
+  run that reuses an earlier one's platform gate starts none: that run's Mac tests are the ones of this code. So a
+  minor's landing commit runs none of its own, and a patch, whose landing commit is gated afresh, runs them on its
+  branch's tip and again on `main`.
 - **Each Mac job that has not passed is named** as running, waiting, missing, cancelled or failed
   (`scripts/release/unavailable-macs.mjs`): in the description of the `publisher/cross-platform` mark, in what
   `merge-when-green.mjs` says of a landing, and in `release.yml`'s warning. No `skip_gates` is needed.
@@ -1619,7 +1621,7 @@ by reading the tracking issue.
 ### Costs
 
 - **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
-  branch tier once. macOS, the scarcest runners (5 concurrent jobs across the organization), runs once on a release's final code and on a flagged PR into `main` only. The
+  branch tier once. macOS, the scarcest runners (5 concurrent jobs across the organization), runs on the commits the release gates test and on a flagged PR into `main` only. The
   `cross-platform` label goes only on platform-sensitive PRs, and runs them once, on the reviewed head. Rerun failed jobs only, and only after
   the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A second sighting within
   7 days quarantines the spec, never a security test, for at most 7 days while the fix lands

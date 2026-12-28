@@ -1191,6 +1191,32 @@ describe("a platform run is judged by its Windows jobs", () => {
     }
     expect(windowsPassed([ran(win(1), "success")])).toBe(false);
   });
+  it.each(["Cross Platform Tests / ", "Gate (Windows) / "])(
+    "is pending while %s lists only some of its Windows jobs, all passed",
+    (caller) => {
+      const run = (jobs: Job[]) => ({
+        ...at(
+          "tip",
+          11,
+          jobs.map((j) => ({
+            ...j,
+            name: j.name.replace("Cross Platform Tests / ", caller),
+          })),
+        ),
+        ...GOING,
+      });
+      const old = at("old", 1, suite(), "success");
+      for (const some of [windows().slice(0, 3), windows().slice(1)]) {
+        expect(stateOf([run(some)]).state).toBe("pending");
+        expect(stateOf([run(some), old])).toMatchObject({ at: "old" });
+      }
+      // All five listed and passed, the roll-up still to come: nothing is open.
+      expect(stateOf([run(windows()), old])).toMatchObject({
+        state: "green",
+        at: "tip",
+      });
+    },
+  );
   it("leaves out as a Mac's only a job of the platform suite", () => {
     const other = "Other / Platform: (macos-x) linux tests";
     const s = stateOf([at("tip", 11, suite(ran(other, "failure")))]);
@@ -1357,6 +1383,23 @@ describe("a platform run is judged by its Windows jobs", () => {
     expect(await reportOf([macs, suitePassed])).toContain(
       `for information, holds no merge: ${T}(macos-latest) server (1/3) failed at tip`,
     );
+  });
+  it("takes no verdict from the job that starts the Mac tests, or from their refusal of a commit", () => {
+    const suitePassed = at("tip", 11, suite(), "success");
+    const gate = {
+      ...at("tip", 12, [ran("Start the Mac tests", "failure")]),
+      workflow: "release-gates.yml",
+    };
+    const refused = {
+      ...at("tip", 13, [
+        ran("Release Mac tests / The commit to test", "failure"),
+      ]),
+      workflow: "release-macs.yml",
+    };
+    expect(stateOf([gate, refused, suitePassed])).toMatchObject({
+      state: "green",
+      at: "tip",
+    });
   });
   it("starts nothing on a Mac failure: no bisect, revert or issue", () => {
     const s = stateOf([

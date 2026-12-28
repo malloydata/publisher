@@ -93,6 +93,7 @@ import {
 import {
   everyWindowsJob,
   GATE_PREFIX,
+  MAC_START,
   MAC_TESTS,
   MAC_WORKFLOW,
   ROLLUP,
@@ -129,6 +130,7 @@ export const IGNORED = [
   /\(not required\)/i,
   new RegExp(`^${LANDING_DRY_RUN}$`),
   new RegExp(`^${MAC_TESTS} / `),
+  new RegExp(`^${MAC_START}$`),
 ];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
@@ -183,6 +185,8 @@ export const isMac = (name) =>
   [...PLATFORM_PREFIXES, `${MAC_TESTS} / `].some((p) =>
     name.startsWith(`${p}Platform: (macos-`),
   );
+/** The prefix of the release gates' platform jobs when that gate runs Windows alone. */
+const WINDOWS_GATE = "Gate (Windows) / ";
 const isWindows = (name) => /Platform: \(windows-/.test(name);
 const isRollup = (name) =>
   name.endsWith(ROLLUP) || name.endsWith(WINDOWS_ROLLUP);
@@ -319,7 +323,9 @@ function onlyMacsLeft(jobs, prefix = "") {
  * A commit's check runs with each platform run's roll-up judged by its Windows
  * jobs: a red one whose Windows jobs passed is neutral, and a run whose Macs
  * still wait or run, so that it has no roll-up yet, gets one as soon as its
- * other jobs are done, and a pending one until then. Both roll-up names become the one, so that a later run
+ * other jobs are done, and a pending one until then. A run with no roll-up that
+ * does not list all of its Windows jobs yet gets a pending one too, Macs or none.
+ * Both roll-up names become the one, so that a later run
  * of either shape replaces an earlier one. When a run's jobs cannot be read, a red
  * roll-up stays red, and one still missing is an error.
  */
@@ -327,18 +333,33 @@ function judgeByWindows(checks, jobsOf) {
   const out = [];
   const byRun = new Map();
   for (const c of checks) {
-    const prefix = PLATFORM_PREFIXES.find((p) => c.name.startsWith(p));
+    const prefix = [...PLATFORM_PREFIXES, WINDOWS_GATE].find((p) =>
+      c.name.startsWith(p),
+    );
     const run = runOf(c.html_url);
-    if (!prefix || !run || !(isMac(c.name) || isRollup(c.name))) out.push(c);
-    else {
-      const key = `${run} ${prefix}`;
-      const of = byRun.get(key) ?? { run, prefix, macs: [], rollups: [] };
-      (isMac(c.name) ? of.macs : of.rollups).push(c);
-      byRun.set(key, of);
-    }
+    const kind = isMac(c.name)
+      ? "macs"
+      : isRollup(c.name)
+        ? "rollups"
+        : isWindows(c.name) && "windows";
+    // A Windows job stands as itself, and is counted here.
+    if (!prefix || !run || !kind || kind === "windows") out.push(c);
+    if (!prefix || !run || !kind) continue;
+    const key = `${run} ${prefix}`;
+    const of = byRun.get(key) ?? {
+      run,
+      prefix,
+      macs: [],
+      rollups: [],
+      windows: [],
+    };
+    of[kind].push(c);
+    byRun.set(key, of);
   }
-  for (const { run, prefix, macs, rollups } of byRun.values()) {
-    const name = prefix + ROLLUP;
+  for (const { run, prefix, macs, rollups, windows } of byRun.values()) {
+    const name = prefix + (prefix === WINDOWS_GATE ? WINDOWS_ROLLUP : ROLLUP);
+    const partial =
+      !rollups.length && !everyWindowsJob(windows.map((c) => c.name));
     const red = rollups.some((c) => isRed(c.conclusion));
     const waiting = macs.find((c) => c.status !== "completed");
     const missing =
@@ -372,8 +393,14 @@ function judgeByWindows(checks, jobsOf) {
         conclusion: passed ? "neutral" : "failure",
         completed_at: latest(done),
       });
-    } else if (missing && !rollups.length)
-      out.push({ ...waiting, name, status: "queued", conclusion: null });
+    } else if (partial || (missing && !rollups.length))
+      out.push({
+        ...(waiting ?? windows[0] ?? macs[0]),
+        name,
+        status: "queued",
+        conclusion: null,
+        completed_at: null,
+      });
     out.push(...macs);
   }
   return out;

@@ -604,7 +604,8 @@ it is the merge base and not the tag.
   one commit run one after the other (the second reuses the first) and dispatches of different
   commits do not displace each other. Its **`macs`** job starts **`release-macs.yml`**, the Mac tests of the
   same commit, as a run of their own, once per commit and not when the platform gate is reused. Nothing waits for it, and
-  failing to start it fails nothing. `mark` names each Mac job that has not passed in the platform mark
+  failing to start it fails neither the job nor the run. `release-macs.yml` takes only a full sha on its ref's history,
+  by the gates' own check. `mark` names each Mac job that has not passed in the platform mark
   (`unavailable-macs.mjs`; [the rule](../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)). A
   cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no

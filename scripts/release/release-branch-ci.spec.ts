@@ -280,8 +280,11 @@ describe("release branch CI", () => {
     expect(wf["run-name"]).toBe(
       `${MAC_TESTS} on \${{ inputs.commit || github.sha }}`,
     );
-    expect(Object.keys(wf.jobs)).toEqual(["macs"]);
+    // Each job's check is under the name branch-watch.mjs ignores.
+    expect(Object.keys(wf.jobs)).toEqual(["commit", "macs"]);
+    expect(wf.jobs.commit.name).toStartWith(`${MAC_TESTS} / `);
     expect(wf.jobs.macs).toMatchObject({
+      needs: "commit",
       name: MAC_TESTS,
       permissions: { contents: "read" },
       with: {
@@ -289,10 +292,70 @@ describe("release branch CI", () => {
         macos_windows: true,
         windows: false,
         restore_cache: false,
-        ref: "${{ inputs.commit || github.sha }}",
+        ref: "${{ needs.commit.outputs.sha }}",
       },
     });
   });
+  // Not on Windows: the script is bash, as on the workflow's Linux runner.
+  it.skipIf(process.platform === "win32")(
+    "tests on a Mac only a full sha on the ref's history, by the gates' own check",
+    () => {
+      const step = (file: string, job: string) =>
+        (
+          Bun.YAML.parse(
+            readFileSync(path.join(WORKFLOWS, file), "utf8"),
+          ) as any
+        ).jobs[job].steps.find((s: any) => s.id === "commit");
+      const { run, env } = step("release-macs.yml", "commit");
+      expect(env.COMMIT).toBe("${{ inputs.commit }}");
+      // The same two checks, but for the gates' own rule about a ref's head.
+      const upTo = (script: string, end: string) =>
+        script.slice(0, script.indexOf(end));
+      expect(upTo(run, 'echo "sha=')).toBe(
+        upTo(step("release-gates.yml", "reuse").run, "# Off main a run's"),
+      );
+      const cwd = mkdtempSync(path.join(tmpdir(), "macs-commit-"));
+      const git = (...args: string[]) => {
+        const r = spawnSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args],
+          { cwd, encoding: "utf8" },
+        );
+        expect(r.status).toBe(0);
+        return r.stdout.trim();
+      };
+      const commit = () => {
+        git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "c");
+        return git("rev-parse", "HEAD");
+      };
+      git("init", "-q");
+      const first = commit();
+      const head = commit();
+      git("checkout", "-q", "--detach", first);
+      git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "off");
+      const off = git("rev-parse", "HEAD");
+      const go = (COMMIT: string) => {
+        const out = path.join(cwd, "out");
+        writeFileSync(out, "");
+        const r = spawnSync("bash", ["-c", run], {
+          cwd,
+          env: {
+            ...process.env,
+            COMMIT,
+            GITHUB_SHA: head,
+            GITHUB_REF: "refs/heads/release/0.32",
+            GITHUB_REF_NAME: "release/0.32",
+            GITHUB_OUTPUT: out,
+          },
+        });
+        return [r.status, readFileSync(out, "utf8")];
+      };
+      expect(go("")).toEqual([0, `sha=${head}\n`]);
+      expect(go(first)).toEqual([0, `sha=${first}\n`]);
+      for (const bad of [off, first.slice(0, 10), "main", "f".repeat(40)])
+        expect(go(bad)).toEqual([1, ""]);
+    },
+  );
 
   it("never runs the platform suites on a pull request's push, labelled or not", () => {
     const wf = doc("cross-platform-nightly.yml");

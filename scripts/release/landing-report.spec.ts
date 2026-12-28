@@ -1187,6 +1187,104 @@ describe("landing-report", () => {
       );
   });
 
+  describe("a gate run that still runs the Macs in its platform gate", () => {
+    const G = "Gate (macOS, Windows) / Platform: ";
+    const job = (name: string, conclusion = "success", over: object = {}) => ({
+      name,
+      status: "completed",
+      conclusion,
+      run_attempt: 1,
+      runner_id: 7,
+      labels: [],
+      steps: [{}],
+      ...over,
+    });
+    const lost = { runner_id: 0, steps: [] };
+    const WINDOWS = [1, 2, 3, 4]
+      .map((n) => job(`${G}(windows-latest) server (${n}/4)`))
+      .concat(job(`${G}(windows-latest) SDK, Console`));
+    const rest = (mac: object) => [
+      mac,
+      job(`${G}(macos-latest) server (2/3)`),
+      job(`${G}(macos-latest) server (3/3), SDK`),
+      job(`${G}(macOS, Windows)`, "failure"),
+      job("Gate (macOS, Windows) / Linux server", "skipped"),
+      job("Gate (main thread) / main-thread regression"),
+      job("Gate (upgrade) / upgrade test"),
+      job("Mark the gates"),
+    ];
+    const MAC = `${G}(macos-latest) server (1/3)`;
+    const failed = job(MAC, "failure");
+    const unrun = job(MAC, "cancelled", lost);
+    const mark = (context: string, state: string) => ({
+      context: `publisher/${context}`,
+      state,
+      description: state,
+      url: "https://example.test/run/9",
+    });
+    const others = [mark("main-thread", "success"), mark("upgrade", "success")];
+    const report = (jobs: object[], marks: object[], tree = "tip0000000aaaa") =>
+      run(
+        ["0.30"],
+        io(
+          release(syncPr("**clean merge, no review needed.**"), {
+            statuses: [],
+            gateRuns: [
+              {
+                databaseId: 9,
+                event: "workflow_dispatch",
+                status: "completed",
+                conclusion: "failure",
+                url: "https://example.test/run/9",
+                createdAt: "2026-12-20T13:00:00Z",
+              },
+            ],
+            gateRecord: { tree, marks },
+            jobs: { 9: jobs },
+          }),
+        ).io,
+      );
+
+    it("has no gap for a Mac that failed or never ran, and names it", () => {
+      for (const [mac, said, marks] of [
+        [failed, "failed", [mark("cross-platform", "failure"), ...others]],
+        [unrun, "cancelled", others],
+        [unrun, "cancelled", [mark("cross-platform", "success"), ...others]],
+      ] as const) {
+        const r = report([...WINDOWS, ...rest(mac)], [...marks]);
+        expect(r.err).toBe("nothing flagged");
+        expect(r.code).toBe(0);
+        expect(r.out).toContain(`Macs not passed: server (1/3) ${said}`);
+      }
+    });
+    it("holds on anything but a Mac", () => {
+      const marks = [mark("cross-platform", "failure"), ...others];
+      const all = [...WINDOWS, ...rest(failed)];
+      const but = (name: string, conclusion: string) =>
+        all.map((j) =>
+          (j as { name: string }).name === name ? job(name, conclusion) : j,
+        );
+      for (const jobs of [
+        all.slice(1),
+        but(WINDOWS[0].name, "failure"),
+        but(WINDOWS[0].name, "cancelled"),
+        but("Gate (upgrade) / upgrade test", "failure"),
+        but("Gate (upgrade) / upgrade test", "cancelled"),
+      ]) {
+        const r = report(jobs, marks);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain("the newest gate run on the tip concluded");
+        expect(r.err).toContain("publisher/cross-platform is failure");
+      }
+      // Only the platform mark can be a Mac's; the record is still required.
+      const missing = report(all, marks.slice(0, 2));
+      expect(missing.err).toContain("publisher/upgrade is missing");
+      const other = report(all, marks, "othertree0");
+      expect(other.code).toBe(1);
+      expect(other.err).toContain("publisher/main-thread is missing");
+    });
+  });
+
   describe("a patch on main and its gate run", () => {
     const marks = (states: object = {}, said = "success") =>
       Object.entries({
