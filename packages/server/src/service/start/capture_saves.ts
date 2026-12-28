@@ -27,7 +27,10 @@ import type { VersionContract } from "../inputs/contract";
 import { shownInput } from "../inputs/missing_inputs";
 import { nativeTypes, typesBefore031 } from "../inputs/read_inputs";
 import { reportPlanMade } from "../materialization";
-import type { PackageLoadPool } from "../package/load/package_load_pool";
+import {
+   currentPackageLoadPool,
+   type PackageLoadPool,
+} from "../package/load/package_load_pool";
 import { Package } from "../package/package";
 import { loadOutcomeOrThrow } from "../package/package_load_gates";
 import { connectionsWith, jobIn } from "./kept_contracts";
@@ -168,6 +171,10 @@ export async function captureSaves(
             ),
             published,
             ...(namedFile !== undefined && { namedFile }),
+         }).finally(() => {
+            if (capture.asks.schemas > 0) {
+               currentPackageLoadPool()?.forgetSchemas();
+            }
          });
          if (!("refused" in captured)) refuseOutside(captured.saves.made);
          // One with a file that has no save gets no version file.

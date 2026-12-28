@@ -294,7 +294,7 @@ const schemaCache = new SchemaCache<CachedSchema>(
    (workerData as { schemaCacheBytes?: number } | null)?.schemaCacheBytes ?? 0,
 );
 
-/** What other workers refetched, forgotten here between jobs. */
+/** What was read again elsewhere, forgotten here between jobs. */
 const deferredForgets = new DeferredForgets(schemaCache);
 
 /**
@@ -2540,7 +2540,8 @@ export function startPackageLoadWorker(runSavesJob: RunSavesJob): void {
          return;
       }
       if (message.type === "forget-schemas") {
-         deferredForgets.forget(message.keys);
+         if (message.keys) deferredForgets.forget(message.keys);
+         else deferredForgets.forgetAll();
          return;
       }
       dispatchMainResponse(message);

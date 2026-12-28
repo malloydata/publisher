@@ -701,6 +701,49 @@ describe("PackageLoadPool (work for the main thread)", () => {
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+   it("drops a busy worker's schemas once its job ends, and waits for no worker", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         `source: s is duckdb.table('kept_t')\n`,
+      );
+      let release: () => void = () => {};
+      let gate = Promise.resolve();
+      const { duckdb, pool, tableFetches, load, tearDown } = await setUp(
+         () => gate,
+      );
+      try {
+         await duckdb.runSQL("create or replace table kept_t as select 1 as a");
+         await duckdb.runSQL("create or replace table held_t as select 1 as a");
+         await load(false);
+         await load(false);
+         // The worker answers the second load.
+         expect(tableFetches).toEqual([["kept_t"]]);
+
+         fs.writeFileSync(
+            path.join(tempDir, "held.malloy"),
+            `source: h is duckdb.table('held_t')\n`,
+         );
+         gate = new Promise<void>((resolve) => (release = resolve));
+         const busy = load(false);
+         while (tableFetches.length < 2) await sleep(5);
+         // Returns while the job is still held.
+         pool.forgetSchemas();
+         release();
+         expect((await busy).models).toHaveLength(2);
+         // The job itself went on with what the worker had.
+         expect(tableFetches).toEqual([["kept_t"], ["held_t"]]);
+
+         await load(false);
+         expect(tableFetches.slice(2).flat().sort()).toEqual([
+            "held_t",
+            "kept_t",
+         ]);
+      } finally {
+         release();
+         await tearDown();
+      }
+   }, 20_000);
+
    it("counts this thread's schema read as background work until it settles, past the load's timeout", async () => {
       fs.writeFileSync(
          path.join(tempDir, "m.malloy"),

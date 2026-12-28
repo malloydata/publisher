@@ -193,6 +193,112 @@ describe("an explicit refresh refetches table schemas", () => {
       expect(await served(await current())).toEqual(all(["a", "b", "c"]));
    });
 
+   describe("a compile check after a reload or a publish", () => {
+      type Scope = "file" | "package";
+      /** What the check of `one.malloy` says when `text` stands in for it. */
+      const check = async (text: string, scope: Scope): Promise<string[]> =>
+         (
+            await env.compileSource(
+               "pkg",
+               "one.malloy",
+               text,
+               false,
+               undefined,
+               scope,
+            )
+         ).problems.map(({ message }) => message);
+      const reload = () => controller().getPackage("testEnv", "pkg", true);
+      const reading = (field: string) =>
+         `source: from_table is warehouse.table('t') extend { dimension: d is ${field} }`;
+      const readingSql = (field: string) =>
+         `source: from_sql is warehouse.sql("select * from t") extend { dimension: d is ${field} }`;
+      /** The whole package is planned with this text in it, at both scopes. */
+      const storing = (field: string) =>
+         `#(materialize)
+source: stored is warehouse.table('t') -> { group_by: d is ${field} }`;
+
+      const CHANGES = [
+         {
+            change: "added",
+            sql: "ALTER TABLE t ADD COLUMN b INTEGER",
+            field: "b",
+            before: "'b' is not defined",
+            after: undefined,
+         },
+         {
+            change: "dropped",
+            sql: "ALTER TABLE t DROP COLUMN n",
+            field: "n",
+            before: undefined,
+            after: "'n' is not defined",
+         },
+         {
+            change: "retyped",
+            sql: "ALTER TABLE t ALTER COLUMN n TYPE VARCHAR",
+            field: "n + 1",
+            before: undefined,
+            after: "The '+' operator requires",
+         },
+      ];
+      const says = (problems: string[], expected: string | undefined) =>
+         expected === undefined
+            ? expect(problems).toEqual([])
+            : expect(problems.join("\n")).toContain(expected);
+
+      beforeEach(async () => {
+         await warehouse.runSQL("ALTER TABLE t ADD COLUMN n INTEGER");
+         await env.addPackage("pkg");
+      });
+
+      for (const { change, sql, field, before, after } of CHANGES) {
+         for (const scope of ["package", "file"] as const) {
+            for (const [what, text] of [
+               ["a source of a table", reading(field)],
+               ["a source of a SQL text", readingSql(field)],
+               ["a stored source", storing(field)],
+            ]) {
+               it(`at scope ${scope}, ${what} that reads a column that was ${change}`, async () => {
+                  await check(readingSql("a"), scope);
+                  // One that plans the package, so a worker has read the table.
+                  says(await check(storing("a"), scope), undefined);
+                  says(await check(text, scope), before);
+                  await warehouse.runSQL(sql);
+                  await reload();
+                  says(await check(text, scope), after);
+               });
+            }
+         }
+      }
+
+      it("sees a column that was added before a publish", async () => {
+         says(await check(reading("b"), "package"), "'b' is not defined");
+         await warehouse.runSQL("ALTER TABLE t ADD COLUMN b INTEGER");
+         const source = path.join(rootDir, "source");
+         writePackageFiles(source, MODELS);
+         await env.installPackage("pkg", (stagingPath) =>
+            fs.promises.cp(source, stagingPath, { recursive: true }),
+         );
+         says(await check(reading("b"), "package"), undefined);
+      });
+
+      it("keeps the columns it knows after a watch-mode reload, as the package does", async () => {
+         says(await check(reading("a"), "package"), undefined);
+         await warehouse.runSQL("ALTER TABLE t ADD COLUMN b INTEGER");
+         await env.getPackage(pkgName, true);
+         says(await check(reading("b"), "package"), "'b' is not defined");
+      });
+
+      it("reports a table that was dropped", async () => {
+         says(await check(reading("n"), "package"), undefined);
+         await warehouse.runSQL("DROP TABLE t");
+         await expect(reload()).rejects.toThrow();
+         says(
+            await check(reading("n"), "package"),
+            "Table with name t does not exist",
+         );
+      });
+   });
+
    it("refreshes the tables of the package that it names, and of no other", async () => {
       writePackageFiles(path.join(envPath, "other"), MODELS, {
          name: "other",
