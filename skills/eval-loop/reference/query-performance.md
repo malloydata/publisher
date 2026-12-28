@@ -320,7 +320,10 @@ day at `max_staleness_hours`, and the cost when prices are set, ranked by the
 `[performance]` objective. `--package` writes the options app: serve it and
 show it to the person choosing. A `--candidate` run writes its own folder
 (`sim-perf-01-candidate`); `--check` takes whichever simulation forecast the
-tables you built.
+tables you built. It says how far off each guess was, and the day's bytes and
+database time, predicted (low to high) beside measured, for the queries still
+live, the reads of the tables and the builds. A part the replay reported no
+number for is "not known", and so is the day.
 
 What it proposes, per source:
 

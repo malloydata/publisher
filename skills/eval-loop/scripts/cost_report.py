@@ -8,7 +8,9 @@ what it leaves out. An unknown is said to be unknown, never 0.
 """
 from __future__ import annotations
 
+import json
 import math
+import pathlib
 from typing import Any
 
 import costmodel
@@ -164,7 +166,8 @@ def left_out(sim: dict[str, Any], base: dict[str, Any]) -> list[str]:
                        f"{tib:.2g} TiB a month" + (", so the bill may be $0)" if tib < 1 else ")"))
         out.append("discounts")
     if sim.get("replay_bytes"):
-        out.append(f"this run's own replays ({costmodel.bytes_text(*[sim['replay_bytes']] * 2)} for the one simulated)")
+        read = sim["replay_bytes"]
+        out.append(f"this run's own replays (the one simulated read {costmodel.bytes_text(read, read)})")
     return out
 
 
@@ -267,6 +270,115 @@ def log_lines(rows: list[dict[str, Any]]) -> list[str]:
             out.append(f"{cached / of:.0%} of these queries' logged runs read 0 bytes: the warehouse's result cache "
                        f"answered them free. The numbers here count every run as billed unless [performance] "
                        f"cache_hit_rate says otherwise")
+    return out
+
+
+def replay_bytes(rows: list[dict[str, Any]]) -> tuple[int | None, int]:
+    """What a replay's own calls read, warm-ups too, and how many queries did not say. None when none said."""
+    said = [r["replay_bytes"] for r in rows if r.get("replay_bytes") is not None]
+    return (sum(said) if said else None), len(rows) - len(said)
+
+
+def replays_words(runs: pathlib.Path, workflow: str) -> str:
+    """What one workflow run's replays read from the warehouse, all together: a measurement has a cost of its own.
+    Empty when the run made none."""
+    total, silent, n = None, 0, 0
+    for f in sorted(runs.glob(f"l-{workflow}-*/results.jsonl")):
+        got, quiet = replay_bytes([json.loads(x) for x in f.read_text().splitlines() if x.strip()])
+        total, silent, n = total if got is None else (total or 0) + got, silent + quiet, n + 1
+    if not n:
+        return ""
+    what = f"this run's own {n} replay{'s' if n != 1 else ''} read"
+    if total is None:
+        return f"{what} an unknown number of bytes: the server did not report them"
+    return f"{what} {costmodel.bytes_text(total, total)}" + (
+        f", and {silent} timed queries did not say" if silent else "") + ". No option's cost holds it"
+
+
+# ------------------------------------------------------------------ predicted against measured
+
+PARTS = {"live": "queries still answered live", "reads": "reads of the tables", "builds": "builds"}
+
+
+def measured_cost(sim: dict[str, Any], opt: dict[str, Any], checked: list[dict[str, Any]],
+                  replay: dict[str, dict[str, Any]], built: list[dict[str, Any]]) -> dict[str, Any]:
+    """One option's day as it was predicted and as a replay of the built
+    tables measured it, for each part and in each unit (`bytes`, `ms`):
+    `low`, `high`, `measured`, and `today` for the queries. Both sides count
+    the queries `checked` (simulate.check) and no other. A part any of whose
+    numbers the replay did not report is None, never a sum of the rest."""
+    obj = sim["objective"]
+    said = {p["qid"]: p for p in sim["predictions"] if p["option"] == opt["option"]}
+
+    def day(qs: list[tuple[float | None, float]], unit: str) -> float | None:
+        if any(x is None for x, _ in qs):
+            return None
+        return sum((costmodel.billed_bytes(x, obj) if unit == "bytes" else x) * n for x, n in qs)
+    out: dict[str, Any] = {"queries": len(checked), "refreshes_per_day": opt.get("refreshes_per_day")}
+    # The tables the option builds, against the builds the replay's server reported.
+    out["builds_unreported"] = max(0, len(opt.get("builds") or []) - len(built))
+    today = {p["qid"]: p for p in sim["predictions"] if p["option"] == "baseline"}
+    for unit in ("bytes", "ms"):
+        rows: dict[str, dict[str, float | None]] = {}
+        for part, covered in (("live", False), ("reads", True)):
+            its = []
+            for c in checked:
+                p = said[c["qid"]]
+                # A read the managed lake answers is not the warehouse's.
+                if c["predicted_covered"] == covered and p.get("ran_on") != "lake":
+                    its.append((p, replay[c["qid"]], c["count"] * (1 - (p.get("cache_hit_rate") or 0))))
+
+            def of(pick: Any) -> float | None:
+                return day([(pick(p, m), n) for p, m, n in its], unit)
+            if unit == "bytes":
+                rows[part] = {"low": of(lambda p, m: p.get("bytes_low", p.get("bytes"))),
+                              "high": of(lambda p, m: p.get("bytes_high", p.get("bytes"))),
+                              "measured": of(lambda p, m: m.get("query_cost_bytes"))}
+            else:
+                rows[part] = {"low": of(lambda p, m: p.get("low_ms", p["predicted_ms"])),
+                              "high": of(lambda p, m: p.get("high_ms", p["predicted_ms"])),
+                              "measured": of(lambda p, m: m.get("median_ms"))}
+        builds, key = opt.get("builds") or [], "scannedBytes" if unit == "bytes" else "buildMs"
+        rate = opt.get("refreshes_per_day") or 1
+        rows["builds"] = {
+            **{e: day([(b.get(f"{unit}_{e}", b.get(unit)), b.get("per_day") or rate) for b in builds], unit)
+               for e in ("low", "high")},
+            "measured": None if out["builds_unreported"] else day([(b.get(key), rate) for b in built], unit)}
+        rows["day"] = {k: None if None in (xs := [rows[p][k] for p in PARTS]) else sum(xs)
+                       for k in ("low", "high", "measured")}
+        base = [today.get(c["qid"]) for c in checked]
+        rows["day"]["today"] = None if None in base else day(
+            [(p.get("bytes") if unit == "bytes" else p["before_ms"], p["count"] * (1 - (p.get("cache_hit_rate") or 0)))
+             for p in base], unit)
+        out[unit] = {p: {k: None if x is None else round(x, 1) for k, x in v.items()} for p, v in rows.items()}
+    return out
+
+
+def measured_lines(cost: dict[str, Any] | None) -> list[str]:
+    """`measured_cost` in words: each part, predicted then measured, in bytes and in database time."""
+    if not cost:
+        return []
+    out = []
+    for unit, text in (("bytes", costmodel.bytes_text), ("ms", costmodel.times_text)):
+        rows = cost[unit]
+        if all(rows[p]["measured"] is None for p in PARTS):
+            out.append(f"a day's {'bytes read' if unit == 'bytes' else 'database time'}: not measured, since the replay "
+                       f"did not report it")
+            continue
+        out.append(f"a day's {'bytes read' if unit == 'bytes' else 'database time'}, over the {cost['queries']} queries "
+                   f"checked:")
+        for part, name in {**PARTS, "day": "the day"}.items():
+            r = rows[part]
+            m = r["measured"]
+            where = ("" if None in (m, r["low"], r["high"]) else ", inside the forecast" if r["low"] * 0.999 <= m <= r["high"] * 1.001 else
+                     ", below the forecast" if m < r["low"] else ", above the forecast")
+            line = (f"  {name}: predicted {text(r['low'], r['high'])}, measured "
+                    + (text(m, m) + where if m is not None else "not known"
+                       + (f" ({cost['builds_unreported']} builds not reported)"
+                          if cost["builds_unreported"] and part in ("builds", "day") else "")))
+            now = r.get("today")
+            out.append(line + (f"; today {text(now, now)}" + (f", so {share}" if m is not None and (
+                share := against((now, now), (m, m))) else "") if now is not None else ""))
     return out
 
 

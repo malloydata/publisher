@@ -190,8 +190,12 @@ ending in `-hand-tables`, and are never the run's choice.
   `slow_share_*` (a fraction of runs over `slow_query_ms`), one refresh of all
   its tables (`build_ms`, `build_bytes`), `refreshes_per_day`, the day's build
   time and budget (`build_ms_per_day`, `max_build_ms_per_day`), the
-  warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`),
-  `stored_bytes`, the day's dollars (`usd_per_day` and its three parts), and
+  warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`) with
+  its least and most (`_low`, `_high`, null when that end is unknown), the
+  reads that pay for one refresh (`break_even_reads_per_refresh_low`,
+  `_high`), the reads a log counted between refreshes (`reads_per_refresh`)
+  and whether they pay (`pays_for_builds`, never a reason to refuse),
+  `stored_bytes`, the day's dollars (`usd_per_day`, its `_low` and `_high`, and its three parts), and
   `price_basis` (`list_price` when any warehouse price is the public list
   price, else `price_card`).
   `stored_bytes` is null when any table's size is unknown

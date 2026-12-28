@@ -327,6 +327,25 @@ export function bytes(n) {
   while (x >= 1000 && i < units.length - 1) { x /= 1000; i++ }
   return `${x < 10 ? x.toFixed(1) : Math.round(x)} ${units[i]}`
 }
+/** An option's predicted bytes a day beside today's: "8.2 GB to 12 GB (predicted); 9.3 GB today"; null when neither end is known. */
+export function bytesDayWords(o) {
+  const low = bytes(o.warehouse_bytes_per_day_low), high = bytes(o.warehouse_bytes_per_day_high), today = bytes(o.today_bytes_per_day)
+  if (low === null && high === null) return null
+  const said = high === null ? `at least ${low}` : low === null ? `at most ${high}` : low === high ? low : `${low} to ${high}`
+  return `${said} (predicted)${today === null ? '' : `; ${today} today`}`
+}
+/** Whether an option's reads pay for its refreshes: "A refresh pays for itself after 1.8 to 5.1 reads; the log shows 3.6 between refreshes: about even". */
+export function paysWords(o) {
+  if (o.pays_for_builds === 'never') return 'Never, on cost alone: a read of its tables costs no less than the query does today'
+  const few = (n) => String(Number(Number(n).toPrecision(2)))
+  const low = o.break_even_reads_per_refresh_low, high = o.break_even_reads_per_refresh_high
+  if (low === null || low === undefined) return null
+  const need = high === null || high === undefined ? `at least ${few(low)}` : few(low) === few(high) ? few(low) : `${few(low)} to ${few(high)}`
+  const line = `A refresh pays for itself after ${need} read${need === '1' ? '' : 's'}`
+  if (o.reads_per_refresh === null || o.reads_per_refresh === undefined) return `${line}. How many it gets is not known: no log counted them`
+  const so = { yes: 'it pays', no: 'it costs more than it saves', 'about even': 'about even' }[o.pays_for_builds]
+  return `${line}; the log shows ${few(o.reads_per_refresh)} between refreshes${so ? `: ${so}` : ''}`
+}
 /** What an answerer read and wrote, in tokens: "1.2M read, 45k written"; null when none was recorded. */
 export const tokenWords = (read, written) => (count(read) === null && count(written) === null ? null : [count(read) === null ? null : `${count(read)} read`, count(written) === null ? null : `${count(written)} written`].filter(Boolean).join(', '))
 /** A fraction as "88%". */

@@ -3,8 +3,10 @@
 
 FEEDERWATCH is a real replay of the Project FeederWatch reports' queries on BigQuery: for each query its runs a day,
 its median ms, the bytes it was billed for, and which of two hand-written tables would answer it."""
+import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -226,6 +228,39 @@ class OtherWarehouses(unittest.TestCase):
         self.assertIn("reading it wakes the warehouse too", said)
 
 
+class PredictedAgainstMeasured(unittest.TestCase):
+    def check(self, **over):
+        t = {**tables()[1], "kind": "rollup", "answers": None, "source": "observations", "grain": ["c"]}
+        shape = {"sourceName": "observations", "groupedBy": [], "filteredBy": [], "measures": []}
+        rows = [{"qid": q, "source": "observations", "median_ms": ms, "min_ms": ms, "count": n, "query_cost_bytes": b,
+                 "served_by": {"kind": "live"}, "shape": {**shape, "groupedBy": g}}
+                for q, ms, n, b, g in (("a", 2000.0, 4, 2 * GB, ["c"]), ("b", 1000.0, 2, GB, ["d"]))]
+        sims = simulated(rows, [t], BIGQUERY)
+        name = next(o["option"] for o in sims["options"] if o.get("tables"))
+        ran = [{**rows[0], "median_ms": 100.0, "min_ms": 90.0, "query_cost_bytes": 20e6,
+                "served_by": {"kind": "rollup", "grain": ["c"]}, **over}, rows[1]]
+        built = [{"source": "site_seasons", "buildMs": 3000.0, "scannedBytes": 2.5 * GB}]
+        return sim.check(sims, ran, built, name)
+
+    def test_each_part_beside_what_was_measured(self):
+        got = self.check()
+        cost = got["cost"]
+        self.assertEqual(cost["bytes"]["live"], {"low": 2 * GB, "high": 2 * GB, "measured": 2 * GB})
+        self.assertEqual(cost["bytes"]["reads"]["measured"], 80e6)
+        self.assertEqual(cost["bytes"]["builds"]["measured"], 2.5 * GB)
+        self.assertAlmostEqual(cost["bytes"]["day"]["measured"], 4.58 * GB, 3)
+        self.assertEqual(cost["bytes"]["day"]["today"], 10 * GB)
+        self.assertEqual(cost["ms"]["day"]["measured"], 400 + 2000 + 3000)
+        said = "\n".join(sim.check_lines(got, "r"))
+        self.assertIn("measured 4.58 GB, above the forecast; today 10 GB, so 54% less", said)
+
+    def test_a_read_that_reported_no_bytes_leaves_the_day_unknown(self):
+        got = self.check(query_cost_bytes=None)
+        self.assertIsNone(got["cost"]["bytes"]["reads"]["measured"])
+        self.assertIsNone(got["cost"]["bytes"]["day"]["measured"])
+        self.assertIn("reads of the tables: predicted", "\n".join(sim.check_lines(got, "r")))
+
+
 class Log(unittest.TestCase):
     LOG = {"runs": 100, "days": 2.0, "bytes": 40 * GB, "bytes_runs": 80, "cached_runs": 30}
 
@@ -241,6 +276,21 @@ class Log(unittest.TestCase):
         self.assertIn("do not come from a log", cost_report.log_lines([{"count": 3}])[0])
         log = {"runs": 4, "days": 1.0}
         self.assertEqual(cost_report.log_lines([{"logged": {**log, "log": log}}]), ["They are 100% of the log's runs"])
+
+
+class OwnReplays(unittest.TestCase):
+    def test_every_replay_of_the_run_counts_and_no_other(self):
+        with tempfile.TemporaryDirectory() as d:
+            runs = pathlib.Path(d)
+            self.assertEqual(cost_report.replays_words(runs, "w1"), "")
+            for label, read in (("l-w1-1", [2 * GB, 1 * GB]), ("l-w1-2", [3 * GB, None]), ("l-w2-1", [50 * GB])):
+                (runs / label).mkdir()
+                (runs / label / "results.jsonl").write_text("".join(json.dumps({"replay_bytes": b}) + "\n" for b in read))
+            self.assertEqual(cost_report.replays_words(runs, "w1"),
+                             "this run's own 2 replays read 6 GB, and 1 timed queries did not say. No option's cost holds it")
+            (runs / "l-w3-1").mkdir()
+            (runs / "l-w3-1" / "results.jsonl").write_text('{"qid": "a"}\n')
+            self.assertIn("unknown number of bytes", cost_report.replays_words(runs, "w3"))
 
 
 class Limits(unittest.TestCase):

@@ -231,7 +231,8 @@ simulated time as a table's.
         `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
       - Kept: write the measured numbers beside the forecast, then calibrate:
         `R exec -- EVAL simulate --set <set> --check <the simulation>
-        --against <this confirm replay>` writes `check-<replay>.json`; pass
+        --against <this confirm replay>` prints the day's cost, predicted and
+        measured, part by part, and writes `check-<replay>.json`; pass
         it to later runs with `--calibrate <file>`, or copy its values into
         `[performance]`. It holds for these server settings only (another
         `PUBLISHER_DUCKDB_THREADS` or machine needs its own).

@@ -672,6 +672,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (its runs and its builds), in bytes read and in time.
         ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
         ("warehouse_ms_per_day", "double", V),
+        # The day's least and most: before a build, what a table's read and its build cost is a range. Null when
+        # that end is unknown.
+        ("warehouse_bytes_per_day_low", "double", V), ("warehouse_bytes_per_day_high", "double", V),
+        ("warehouse_ms_per_day_low", "double", V), ("warehouse_ms_per_day_high", "double", V),
+        ("usd_per_day_low", "double", V), ("usd_per_day_high", "double", V),
+        # How many reads its tables get between two refreshes (null unless a log counted them), how many pay for
+        # one refresh, least and most, and whether they do (simulate.pays_for_itself). It never refuses an option.
+        ("reads_per_refresh", "double", V), ("break_even_reads_per_refresh_low", "double", V),
+        ("break_even_reads_per_refresh_high", "double", V),
+        ("pays_for_builds", "varchar", ("yes", "no", "about even", "never", "")),
         # When `R options` recorded the simulation: each simulation its own
         # time, so the newest of two in one run is told apart.
         ("simulated_at", "timestamp", V)]),

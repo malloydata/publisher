@@ -27,6 +27,11 @@ before measuring, and say which and why:
   instead; it keeps no query text, so for ad hoc queries read its debug log
   with `--publisher-log`. Logs keep no given values, so when the model's
   sources need one, add `--given NAME=VALUE` with a value a real caller has.
+  Each line's `logged` says how many runs the log counted and the bytes they
+  read (`scannedBytes` on a row, when the log has it): keep it when you
+  rewrite a line, since only counted runs can say whether a table's reads pay
+  for its builds. On a warehouse billed by the hour it is awake, add
+  `--run-times`, so runs close together count as one wake-up.
   Its summary says two things to pass on, both counted from the log
   (`../reference/query-performance.md`, "Time what people ran"):
   - **Likely automated runs**: a monitor or a test suite, with the figures with
@@ -128,5 +133,7 @@ measured time against its prediction, each build's time against the budget,
 and whether every answer held, with any query whose data moved. Then what a
 day costs as measured, in bytes or database time a day, with its unit, and
 in dollars only where there is a price (`../reference/cost-model.md`); after
-a confirm, beside the predicted range. A replay that reported no bytes has an
-unknown cost, never $0.
+a confirm, beside the predicted range: `simulate --check` prints both, for the
+queries still live, the reads of the tables and the builds. A replay that
+reported no bytes has an unknown cost, never $0. `R end` prints what this
+run's own replays read; say it, and keep it out of the day's cost.

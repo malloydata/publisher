@@ -165,6 +165,12 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "staleness_hours",
                   "usd_per_day", "price_basis", "warehouse_usd_per_day", "lake_usd_per_day",
                   "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
+                  # The day's least and most, and the reads that pay for one refresh (pays_for_itself).
+                  "warehouse_bytes_per_day_low", "warehouse_bytes_per_day_high",
+                  "warehouse_ms_per_day_low", "warehouse_ms_per_day_high",
+                  "usd_per_day_low", "usd_per_day_high", "reads_per_refresh",
+                  "break_even_reads_per_refresh_low", "break_even_reads_per_refresh_high",
+                  "pays_for_builds",
                   "build_usd_per_day", "storage_usd_per_day", "feasible", "why_not",
                   "how_found",
                   # The design's tradeoff table (materialization-dev-experience-design.md,
@@ -2367,6 +2373,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # What one live run scans: what it reported, else its dry run.
         read_bytes, bytes_basis = dry_run_bytes.live_bytes(r)
         bytes_basis = bytes_basis or "unknown"
+        bounds: dict[str, Any] = {}      # a table read's least and most bytes, when they are not one number
         # One live run as it is billed today, whatever answers it in this option.
         today = {"ms": ms, "bytes": read_bytes, "cache": cache, "tables": 1 + len(joined_sources(r, obj)), **ran_at(r)}
         # Every 0 below is known, so its basis says why: an unknown is None
@@ -2404,7 +2411,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         low.append((lo, count))
         high.append((hi, count))
         preds.append({"option": label, "qid": r["qid"], "source": r.get("source"), "count": count,
-                      "bytes": read_bytes, "bytes_basis": bytes_basis, "ran_on": where,
+                      "bytes": read_bytes, **bounds, "bytes_basis": bytes_basis, "ran_on": where,
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already), "fails": bool(fail),
@@ -3624,6 +3631,8 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
             "predicted_build_ms": opt.get("build_ms"), "measured_build_ms": measured_build,
             "build_reused": builds_reused(built, meta), "min_delta_ms": min_delta_ms,
             "read_speeds": speeds if read_speeds or speeds["too_fast"] else None,
+            # A day's cost, predicted and measured, part by part.
+            "cost": cost_report.measured_cost(sim, opt, out, measured, built),
             "guesses": guesses, "calibration": calibration, "per_query": out}
 
 
@@ -3646,7 +3655,7 @@ def check_lines(got: dict[str, Any], against: str) -> list[str]:
                  f"about which table answers; "
                  + (f"a table answered in {read:g} ms" if read is not None else "no table read was timed")
                  + f" (assumed {got['assumed_table_read_ms']:g}); {build}")
-    return lines
+    return lines + cost_report.measured_lines(got.get("cost"))
 
 
 def read_speed_lines(got: dict[str, Any]) -> list[str]:
@@ -5159,6 +5168,8 @@ def main(argv: list[str] | None = None) -> int:
            "options": opts, "predictions": preds,
            # What the log the workload came from says beside the replay (cost_report.log_lines).
            "log_cost": cost_report.log_lines(rows),
+           # What the replay it reads cost to run (cost_report.left_out).
+           "replay_bytes": cost_report.replay_bytes(rows)[0],
            # When no option that builds a table meets every limit: the nearest one's name (cost_report.closest).
            "closest_to_limits": (cost_report.closest(opts, obj) or {}).get("option"),
            # The fastest search's Pareto front: the sets it scored that no

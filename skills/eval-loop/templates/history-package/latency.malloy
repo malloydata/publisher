@@ -253,7 +253,10 @@ source: query_pairs is confirm_items extend {
 #(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did: the stored candidate_id and candidates (propose_rules.option_writers), with that candidate's status codes as its row stores them. `simulated_at` is when `R options` recorded its simulation.
 source: options is option extend {
   primary_key: `key`
+  join_one: baseline is option on baseline.simulation_id = simulation_id and baseline.target = target and baseline.`option` = 'baseline'
   dimension:
+    #(doc) The bytes the warehouse reads a day for the same queries with the model as it is: what `warehouse_bytes_per_day_low` and `_high` are read against.
+    today_bytes_per_day is baseline.warehouse_bytes_per_day
     #(doc) A candidate wrote it.
     chosen is candidate_id is not null
     #(doc) Its tables were written by hand (`simulate --tables`), so it is not one of the sets the run proposed.
@@ -264,7 +267,9 @@ source: options is option extend {
       objective_before, objective_after, p50_before_ms, p50_after_ms, p95_before_ms, p95_after_ms,
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
-      warehouse_bytes_per_day, warehouse_ms_per_day, feasible, infeasible_because, chosen,
+      warehouse_bytes_per_day, warehouse_ms_per_day, warehouse_bytes_per_day_low, warehouse_bytes_per_day_high,
+      today_bytes_per_day, reads_per_refresh, break_even_reads_per_refresh_low, break_even_reads_per_refresh_high,
+      pays_for_builds, feasible, infeasible_because, chosen,
       candidate_id, candidates, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id,
       simulated_at, hand_written, `key`
     order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after, `option`, simulation_id

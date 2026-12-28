@@ -299,6 +299,9 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     for c in calls:
         made[c["_call"]]["role"] = "timed" if c is not calls[0] else "warmup"
     row["call_log"] = made
+    # What timing it cost: every call's bytes, the warm-up's too. None when a call did not say.
+    read = [c.get("queryCostBytes") for c in calls]
+    row["replay_bytes"] = None if None in read else sum(read)
     if cold_note:
         row["cold"] = False
         row["cold_reason"] = cold_note
@@ -403,6 +406,8 @@ def fell_back(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         each = (new["query_cost_bytes"], old["query_cost_bytes"])
         both.update(query_cost_bytes=None if None in each else sum(each),
                     **{k: new[k] + old[k] for k in ("cost_bytes_calls", "correlation_ids")})
+    spent = (new.get("replay_bytes"), old.get("replay_bytes"))
+    both["replay_bytes"] = None if None in spent else sum(spent)
     if new.get("as_of_not_applied"):
         old = {**{k: v for k, v in old.items() if not k.startswith("as_of")}, "as_of_not_applied": True}
     elif old.get("as_of") and new.get("as_of_form") == "extend":
