@@ -40,14 +40,19 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   skills, examples, scripts, CLI), in a job of their own on Windows and in the last server shard
   on macOS, `Platform: (macos-latest) server (3/3), SDK, Console, skills, examples, scripts, CLI`
   (with two shards the first ran past its 45 minutes and was cancelled while passing).
-  A roll-up, `Platform: (macOS, Windows)`, needs all eight
+  A roll-up, `Platform: (macOS, Windows)`, needs every job that was asked for
   and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
-  marks the commit from it alone, so resharding never touches the gate. In one job per OS the
+  marks the commit from the Windows one alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
-  `release-gates.yml` runs it on a release candidate, as a release gate, and marks
-  each commit it tests with the result (see _Publishing_). `cross-platform-nightly.yml` runs it on
-  `workflow_dispatch` against any ref, on a push to `release/**` whose coalesced diff (from the last
-  push run's commit) the shared rule matches. On a PR into `main` it never runs on a push: its
+  `release-gates.yml` runs its Windows jobs (`macos: false`) on a release candidate, as a release gate, and marks
+  each commit it tests with the result (see _Publishing_); `release-macs.yml` runs its Mac jobs alone
+  (`windows: false`, roll-up `Platform: (macOS)`) on the same commit. `cross-platform-nightly.yml` runs it on
+  `workflow_dispatch` against any ref. On a push to `release/**` whose coalesced diff (from the last
+  passed push run's commit) the shared rule matches, it runs the Windows jobs only (`macos: false`): merges into a
+  release branch ignore the Macs
+  ([Mac failures that do not hold a release](../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
+  The roll-up is then named `Platform: (Windows)`, so nothing that needs `Platform: (macOS, Windows)`, such as a
+  flagged PR, takes that run for a Mac pass. On a PR into `main` it never runs on a push: its
   `select` job labels a ready PR whose diff the rule matches `cross-platform`, for display only, and
   the suite runs once per flagged PR, on its reviewed head. `merge-when-green.mjs` runs the same
   rule on the diff at the pinned head and, with no run of `Platform: (macOS, Windows)` on that
@@ -64,8 +69,8 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets three jobs to Windows' five. In a gate run that cancellation is retried
-  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; all three
+  macOS gets three jobs to Windows' five. Such a cancellation in a gate run is retried
+  (`rerun-preempted.yml`); one in `release-macs.yml` holds nothing and is rerun by hand (see _Publishing_). The Windows shards are the long pole; all three
   suites are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too. It cannot help a slow machine: the same Mac shard has taken from 25 to
   more than 45 minutes, and a Windows shard of materialization specs takes nearly twice as long as on
@@ -580,8 +585,8 @@ it is the merge base and not the tag.
   `scripts/release/check.mjs` holds the rules: a breaking change carries a changeset; a `minor`
   changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
   read only warns, since the release lists it under Other changes, as a patch.
-- **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
-  and Windows), `main-thread` calls `main-thread-regression.yml`, and `upgrade` calls
+- **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (Windows),
+  `main-thread` calls `main-thread-regression.yml`, and `upgrade` calls
   `upgrade-test.yml`, from npm's `latest`. It runs only on `workflow_dispatch`, on a release
   candidate, never on a push or a schedule (docs/process-decisions.md, 2026-12-21): a patch's
   candidate (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), a minor's
@@ -597,10 +602,12 @@ it is the merge base and not the tag.
   run's name, `Release gates on <sha>`, names the commit it tested, and its `concurrency` group
   (`release-gates-<ref>-<sha>`, `cancel-in-progress: false`) is that commit's, so two dispatches of
   one commit run one after the other (the second reuses the first) and dispatches of different
-  commits do not displace each other. A platform gate that lacks only Macs that never got a machine passes,
-  and its mark names them (`unavailable-macs.mjs`): none of them failed the last time it ran, on this commit or one in its
-  history, and every Windows job passed. `mark` runs in a cancelled run too, so a run left with only queued Macs is
-  cancelled to post its marks. Otherwise a cancelled gate leaves no mark, and so does a gate whose
+  commits do not displace each other. Its **`macs`** job starts **`release-macs.yml`**, the Mac tests of the
+  same commit, as a run of their own, once per commit and not when the platform gate is reused. Nothing waits for it, and
+  failing to start it fails neither the job nor the run. `release-macs.yml` takes only a full sha on its ref's history,
+  by the gates' own check. `mark` names each Mac job that has not passed in the platform mark
+  (`unavailable-macs.mjs`; [the rule](../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)). A
+  cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
@@ -617,7 +624,7 @@ it is the merge base and not the tag.
   candidate, and a flagged patch PR runs macOS and Windows before merge (#2939).
   Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
   landing reads them there. A gate `reuse` skipped still gets its roll-up check run
-  (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by
+  (`Gate (Windows) / Platform: (Windows)` and the like) posted on the commit by
   `mark`, with the reused run's link, off `main` only, so a tip with an earlier run's tree does not
   leave a landing waiting.
 
@@ -756,9 +763,8 @@ Marks are posted from jobs of their own (`release-gates.yml`'s `mark`, `mark-can
 them with `GITHUB_TOKEN`.
 
 The gates' `mark` judges a gate by its jobs, not by the called workflow's result: a called workflow
-whose macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a
-success only when both `Platform:` jobs ran and passed. To take a platform out of the gate, drop its
-job name from that list. A gate whose every job that did not pass, beside the roll-up, was cancelled because GitHub found
+whose jobs were skipped still reports success, so `publisher/cross-platform` is a
+success only when the `Platform: (Windows)` job ran and passed. A gate whose every job that did not pass, beside the roll-up, was cancelled because GitHub found
 no runner for it gets no mark rather than a failure: the commit was not tested, and the rerun marks
 it. Any other cancellation marks the gate failed.
 
@@ -767,7 +773,7 @@ its target URL is that run, so a mark's link says which run tested the files.
 
 | Context                    | Posted by           | Means                                                                                                                                                                                                                                                                      |
 | -------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit                                                                                                                                                                                                              |
+| `publisher/cross-platform` | `release-gates.yml` | The Windows suite passed (or failed) on this commit; its description names each Mac job that had not passed                                                                                                                                                                |
 | `publisher/main-thread`    | `release-gates.yml` | The main-thread check passed (or failed) on this commit                                                                                                                                                                                                                    |
 | `publisher/upgrade`        | `release-gates.yml` | The upgrade test, from npm's `latest` to this commit, passed (or failed); its description names that baseline (`success from 0.27.3`), since the result holds only for it; `reuse` reads it, and reuses an upgrade result only when that baseline is npm's `latest` of now |
 | `publisher/canary`         | `mark-canary`       | This commit's npm canary published, and its version                                                                                                                                                                                                                        |

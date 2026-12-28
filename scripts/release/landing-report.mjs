@@ -88,7 +88,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isPullRequestRun, LANDING_DRY_RUN } from "./branch-watch.mjs";
+import {
+  isPullRequestRun,
+  LANDING_DRY_RUN,
+  windowsPassed,
+} from "./branch-watch.mjs";
 import { repo } from "./github.mjs";
 import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
@@ -110,9 +114,9 @@ import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
 import {
   GATE_PREFIX,
-  macNames,
-  macsToSkip,
-  NOTE,
+  MAC_TESTS,
+  macsNotPassed,
+  NOT_PASSED,
   ROLLUP,
   runJobs,
 } from "./unavailable-macs.mjs";
@@ -298,7 +302,10 @@ function cleanMerge(io, ours, theirs, commit) {
  * (`"dir/\303\251.ts"`), and a quoted name matches no security path.
  */
 function diffPaths(io, args) {
-  return io.git(["diff", "-z", ...args]).split("\0").filter(Boolean);
+  return io
+    .git(["diff", "-z", ...args])
+    .split("\0")
+    .filter(Boolean);
 }
 
 /** Every head a PR has had, as GitHub's timeline lists them: its commits, and both sides of each force push. */
@@ -525,7 +532,8 @@ function groupLanding({ marker, branch, prs, firstParent, io }) {
   for (const { pr: number, head } of marker.prs) {
     const pr = prs.find((p) => p.number === number);
     if (!pr) return but(`#${number} is not a PR squashed into ${branch}`);
-    if (pr.head !== head) return but(`#${number} landed at ${short(pr.head)}, not ${short(head)}`);
+    if (pr.head !== head)
+      return but(`#${number} landed at ${short(pr.head)}, not ${short(head)}`);
     if (firstParent.find((c) => c.sha === pr.squash)?.parents.join() !== at) {
       return but(`#${number} did not land straight after ${short(at)}`);
     }
@@ -533,7 +541,11 @@ function groupLanding({ marker, branch, prs, firstParent, io }) {
     at = pr.squash;
   }
   const tree = io.git(["rev-parse", `${at}^{tree}`]).trim();
-  return but(tree === marker.tree ? null : `the branch's tree after it is ${short(tree)}, not the tested ${short(marker.tree)}`);
+  return but(
+    tree === marker.tree
+      ? null
+      : `the branch's tree after it is ${short(tree)}, not the tested ${short(marker.tree)}`,
+  );
 }
 
 /**
@@ -552,7 +564,12 @@ function coverGroups({ prs, canWrite, env, ...on }) {
     const trees = [{ on: last, tree: marker.tree }, ...(next ?? [])];
     for (const pr of landed) {
       pr.group ??= {
-        on: last, prs: marker.prs.map((p) => p.pr), tree: marker.tree, checks: markerChecks(marker), next: next?.[0].on ?? null, trees,
+        on: last,
+        prs: marker.prs.map((p) => p.pr),
+        tree: marker.tree,
+        checks: markerChecks(marker),
+        next: next?.[0].on ?? null,
+        trees,
       };
     }
     starts.set(marker.base, trees);
@@ -562,12 +579,18 @@ function coverGroups({ prs, canWrite, env, ...on }) {
     markers.forEach((marker, i) => {
       if (marker.verdict !== "pass" || marker.prs.at(-1).pr !== last) return;
       const { landed, problem } = groupLanding({ marker, prs, ...on });
-      if (!problem && i === markers.length - 1) return cover({ marker, last, landed });
+      if (!problem && i === markers.length - 1)
+        return cover({ marker, last, landed });
       // The rest may have landed at the same heads, in a group of their own.
-      stopped.push({ marker, last, landed: landed.slice(0, marker.prs.length - 1) });
+      stopped.push({
+        marker,
+        last,
+        landed: landed.slice(0, marker.prs.length - 1),
+      });
       for (const { pr } of marker.prs) {
         const named = prs.find((p) => p.number === pr);
-        if (named) named.groupProblem = `the group marker on #${last} is not of what landed: ${problem ?? "a newer one voids it"}`;
+        if (named)
+          named.groupProblem = `the group marker on #${last} is not of what landed: ${problem ?? "a newer one voids it"}`;
       }
     });
   }
@@ -575,7 +598,11 @@ function coverGroups({ prs, canWrite, env, ...on }) {
   for (let i = 0; i < stopped.length; i++) {
     for (const group of stopped) {
       const n = group.landed.findIndex((pr) => starts.has(pr.squash)) + 1;
-      if (n) cover({ ...group, landed: group.landed.slice(0, n) }, starts.get(group.landed[n - 1].squash));
+      if (n)
+        cover(
+          { ...group, landed: group.landed.slice(0, n) },
+          starts.get(group.landed[n - 1].squash),
+        );
     }
   }
 }
@@ -845,18 +872,12 @@ export function collect(opts, io) {
   }
 
   // PRs landed as a group (merge-group.mjs): their checks are in one marker, on the last of them.
-  if (branch !== "main") coverGroups({ prs, canWrite, env, branch, firstParent, io });
+  if (branch !== "main")
+    coverGroups({ prs, canWrite, env, branch, firstParent, io });
 
   const changed = diffPaths(io, ["--name-only", base, tip]);
   const added = (prefix) =>
-    diffPaths(io, [
-      "--name-only",
-      "--diff-filter=A",
-      base,
-      tip,
-      "--",
-      prefix,
-    ]);
+    diffPaths(io, ["--name-only", "--diff-filter=A", base, tip, "--", prefix]);
   const migrations = added(MIGRATIONS_PATH)
     .map((f) => f.split("/").pop())
     .filter((f) => MIGRATION_FILE.test(f))
@@ -901,11 +922,13 @@ export function collect(opts, io) {
     "--json",
     "databaseId,workflowName,event,headBranch,status,conclusion,url,createdAt",
   ]).filter(
-    // The landing dry run is advisory, never the tip's CI (branch-watch.mjs).
+    // The landing dry run is advisory, never the tip's CI (branch-watch.mjs),
+    // and nothing waits for the release's Mac tests.
     // Nor is a pull request's run: the open landing PR's head is the tip, and
     // its newer run, skipped or passed, would hide the push run's failure.
     (r) =>
       r.workflowName !== LANDING_DRY_RUN &&
+      r.workflowName !== MAC_TESTS &&
       !isPullRequestRun({ event: r.event, branch: r.headBranch }) &&
       (opts.skipRun === undefined || r.databaseId !== opts.skipRun),
   );
@@ -944,7 +967,7 @@ export function collect(opts, io) {
       .map((r) => r.databaseId)
       .filter((id) => id !== undefined);
     ({ run: gateRun, marks: statuses } = gateRecordMarks(io, gateRuns, tip));
-    gateRun = withMacs(io, fullRepo, tip, gateRun, GATE_PREFIX);
+    if (gateRun) gateRun = withoutMacs(io, fullRepo, gateRun);
   }
 
   // What the landing itself will meet: the open landing PR, and whether the
@@ -999,16 +1022,13 @@ export function collect(opts, io) {
     upgradeDoc,
     upgradeRows,
     surfacePatterns: codeownersPatterns(codeowners),
-    // A gate run's verdict is its marks, never CI. On main its runs stay
-    // here, and one that lacks only Macs that never ran passes (mainGateRun).
+    // A gate run's verdict is its marks, never CI. On main its runs stay here.
     runs: runs
       .filter((r) => !gateRunIds.includes(r.databaseId))
       .map((r) =>
         r.workflowName === PLATFORM_WORKFLOW
-          ? withMacs(io, fullRepo, tip, r, PLATFORM_PREFIX)
-          : branch === "main" && r.workflowName === GATE_WORKFLOW
-            ? mainGateRun(io, fullRepo, tip, r, statuses)
-            : r,
+          ? withoutMacs(io, fullRepo, r, PLATFORM_PREFIX)
+          : r,
       ),
     gateRun,
     statuses,
@@ -1058,69 +1078,34 @@ function mergeIntoMain(io, tip) {
 const PLATFORM_WORKFLOW = "Cross Platform (macOS, Windows)";
 const PLATFORM_PREFIX = PLATFORM_CHECK.slice(0, -ROLLUP.length);
 
-/** The name of the release gates' workflow, and of its job that posts the marks. */
-const GATE_WORKFLOW = "Release gates";
-const MARK_JOB = "Mark the gates";
-
 /**
- * A macOS and Windows run that did not pass, with the Macs that never ran as
- * `macs` when they are all it lacks (macsToSkip, as the merge reads them). A run whose jobs
- * cannot be read stays as it is.
+ * A platform or gate run on the tip that has not passed, with `macs`, the Mac
+ * jobs that have not passed in it, when every Windows job has, and every other
+ * job under `prefix`: no Mac holds a landing. Only a gate run that still runs
+ * the Macs in its platform gate (GATE_PREFIX) can lack one.
+ * A run whose jobs cannot be read stays as it is.
  */
-function withMacs(io, fullRepo, tip, run, prefix) {
-  if (!run?.databaseId || run.conclusion === "success") return run;
+function withoutMacs(io, fullRepo, run, prefix = "") {
+  if (!run.databaseId || run.conclusion === "success") return run;
   try {
-    const macs = macsToSkip({
-      run: run.databaseId,
-      sha: tip,
-      prefix,
-      gh: (args) => io.gh(args),
-      repo: fullRepo,
-    });
-    return macs.length ? { ...run, macs } : run;
+    const jobs = runJobs(run.databaseId, (args) => io.gh(args), fullRepo);
+    const macs = windowsPassed(jobs, prefix) && macsNotPassed(jobs);
+    return macs ? { ...run, macs } : run;
   } catch {
     return run;
   }
 }
 
-/**
- * A gate run on main, with its missing Macs as `macs` (withMacs) only when the
- * tip carries all three marks and every other gate job of the run, and the one
- * that marks, passed or was skipped for a reused result. The marks alone do not
- * show that: a run that posted none leaves an older run's in place.
- */
-function mainGateRun(io, fullRepo, tip, run, statuses) {
-  if (Object.values(gateMarks(statuses)).some((s) => s !== "success"))
-    return run;
-  const read = withMacs(io, fullRepo, tip, run, GATE_PREFIX);
-  if (!read.macs) return run;
-  try {
-    const last = new Map();
-    for (const j of runJobs(run.databaseId, (args) => io.gh(args), fullRepo))
-      if (!((last.get(j.name)?.run_attempt ?? 0) > j.run_attempt))
-        last.set(j.name, j);
-    const others = [...last.values()].filter(
-      (j) => j.name.startsWith("Gate (") && !j.name.startsWith(GATE_PREFIX),
-    );
-    return last.get(MARK_JOB)?.conclusion === "success" &&
-      others.every((j) => ["success", "skipped"].includes(j.conclusion))
-      ? read
-      : run;
-  } catch {
-    return run;
-  }
-}
-
-/** The Macs a passing gate mark went without, its own run's or a reused one's. */
+/** The Mac jobs that had not passed when a gate mark was written. */
 function markNote(statuses, gate) {
   const said = statuses.find((s) => s.context === gate)?.description ?? "";
-  const at = said.indexOf(NOTE);
+  const at = said.indexOf(NOT_PASSED);
   return at === -1 ? "" : ` (${mdText(said.slice(at))})`;
 }
 
-/** A run's result, and the Macs it went without. */
+/** A run's result, and its Mac jobs that have not passed. */
 const resultOf = (r) =>
-  `${r.conclusion || r.status}${r.macs ? ` (${NOTE}: ${macNames(r.macs)})` : ""}`;
+  `${r.conclusion || r.status}${r.macs ? ` (${r.macs})` : ""}`;
 
 /**
  * The gate marks a release branch's tip earned, from the record of the newest
@@ -1254,8 +1239,13 @@ export function assess(data) {
   }
   for (const [first, ...rest] of secure.values()) {
     const { trees } = first.group;
-    const verdicts = trees.map((t) =>
-      marker("security-review", { head: t.tree, comments: prs.find((p) => p.number === t.on).comments })?.verdict);
+    const verdicts = trees.map(
+      (t) =>
+        marker("security-review", {
+          head: t.tree,
+          comments: prs.find((p) => p.number === t.on).comments,
+        })?.verdict,
+    );
     if (!rest.length || verdicts.findLast(Boolean) === "pass") continue;
     const { on, tree } = trees.at(-1);
     gaps.push(
@@ -1324,7 +1314,9 @@ export function assess(data) {
   }
   const marks = gateMarks(data.statuses);
   for (const [gate, state] of Object.entries(marks)) {
-    if (state !== "success") {
+    // A gate run that lacks only Macs judged its platform gate by them.
+    const macOnly = gate === "publisher/cross-platform" && gateRun?.macs;
+    if (state !== "success" && !macOnly) {
       gaps.push(`${short(data.tip)}: gate mark ${gate} is ${state}`);
     }
   }
@@ -1352,7 +1344,9 @@ function prLine(pr) {
 
 /** The specs among `checks` (`name=result`) that ran no test, for the end of a line; "" for none. */
 function noTests(checks) {
-  const specs = checks.filter((c) => /^spec:.*=skipped$/.test(c)).map((c) => c.slice("spec:".length, -"=skipped".length));
+  const specs = checks
+    .filter((c) => /^spec:.*=skipped$/.test(c))
+    .map((c) => c.slice("spec:".length, -"=skipped".length));
   return specs.length ? `; ran no test: ${specs.join(", ")}` : "";
 }
 
@@ -1364,8 +1358,12 @@ function reviewLine(p) {
   }
   if (!p.review) return "missing";
   const tier = p.review.tier ? `, tier ${p.review.tier}` : "";
-  const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}${noTests(p.checks)}` : "";
-  const next = p.group?.next ? `, which stopped after landing it; the group on #${p.group.next} was tested on top of it` : "";
+  const checks = p.checks.length
+    ? `; checks: ${p.checks.join(", ")}${noTests(p.checks)}`
+    : "";
+  const next = p.group?.next
+    ? `, which stopped after landing it; the group on #${p.group.next} was tested on top of it`
+    : "";
   const group = p.group
     ? `; checked once as a group (${p.group.prs.map((n) => `#${n}`).join(", ")}; marker on #${p.group.on}, tree \`${short(p.group.tree)}\`${next}): ${p.group.checks.join(", ")}${noTests(p.group.checks)}`
     : "";

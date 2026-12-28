@@ -142,7 +142,7 @@ const isRouteTarget = (v) => v === BACKLOG || VERSION.test(String(v));
 /** The step whose done record names the commit the release gates passed on. */
 export const GATES_STEP = "gates-on-main";
 /**
- * A patch's last step: main merged into the running minor's release branch
+ * A minor's step near its end: main merged into its release branch
  * through a PR (scripts/release/sync-release-branch.mjs). Done, it records
  * that PR's number.
  */

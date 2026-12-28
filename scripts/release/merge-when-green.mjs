@@ -85,8 +85,8 @@
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
 //        among them, the gates read from the runs of release-gates.yml on that
-//        commit, gateJobs; a Mac job GitHub never gave a machine is named and left
-//        out, unavailable-macs.mjs), the minor's upgrade guide assembled and current in the
+//        commit, gateJobs; no Mac job counts, and those of the final code
+//        that have not passed are named, unavailable-macs.mjs), the minor's upgrade guide assembled and current in the
 //        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
 //        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
@@ -123,7 +123,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { branchApi, branchState as readBranchState, FIX_LABEL, IGNORED } from "./branch-watch.mjs";
+import { branchApi, branchState as readBranchState, FIX_LABEL, IGNORED, isMac, windowsPassed } from "./branch-watch.mjs";
 import {
   checksVerdict,
   ghRun,
@@ -171,7 +171,7 @@ import {
 } from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS, ASK_PATHS } from "./security-paths.mjs";
 import { parseTitle } from "./titles.mjs";
-import { GATE_PREFIX, macNames, macsToSkip, NOTE, ROLLUP } from "./unavailable-macs.mjs";
+import { GATE_PREFIX, macNames, macsNotPassed, macsToSkip, macTests, NOTE, ROLLUP } from "./unavailable-macs.mjs";
 import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
@@ -223,7 +223,7 @@ export const PLATFORM_WORKFLOW = "cross-platform-nightly.yml";
  * commit reuse, since it has the tip's tree (gate-reuse.mjs).
  */
 export const GATE_CHECKS = [
-  "Gate (macOS, Windows) / Platform: (macOS, Windows)",
+  "Gate (Windows) / Platform: (Windows)",
   "Gate (main thread) / main-thread regression",
   "Gate (upgrade) / upgrade test",
 ];
@@ -998,25 +998,25 @@ function defaultPlatformMatch({ gh, pr }) {
   return platformRuleMatch(fromPullRequestFiles(entries));
 }
 
-/** The job-name prefixes of the workflows that run the macOS and Windows suite. */
-const PLATFORM_PREFIXES = [GATE_PREFIX, PLATFORM_CHECK.slice(0, -ROLLUP.length)];
+/** The job-name prefix of the macOS and Windows suite on a pull request. */
+const PLATFORM_PREFIX = PLATFORM_CHECK.slice(0, -ROLLUP.length);
 
-/** What a decision says of the Macs it went ahead without. */
+/** What a decision on a pull request into main says of the Macs it went ahead without. */
 const macNote = (macs) => (macs?.length ? `; ${NOTE}, so not run: ${macNames(macs)}` : "");
 
 /**
- * The Mac jobs under `prefix` that GitHub gave no machine at `sha`, from `run`,
- * or the newest run there; one that failed the last time it ran, on `sha` or before
+ * The Mac jobs that GitHub gave no machine at `sha`, a pull request's head, in
+ * the newest run there; one that failed the last time it ran, on `sha` or before
  * it, leaves none (macsToSkip, which `branch` is for). Throws when they cannot
  * be read.
  */
-function macsUnavailableAt({ gh, sha, prefix, branch, run }) {
+function macsUnavailableAt({ gh, sha, branch }) {
+  const prefix = PLATFORM_PREFIX;
   const read = (args) => {
     const r = ghCall(gh, args);
     if (r.status !== 0) throw new Error(`could not read the ${prefix}jobs at ${sha.slice(0, 10)}: ${r.stderr.trim()}`);
     return r.stdout;
   };
-  if (run) return macsToSkip({ run, sha, prefix, branch, gh: read });
   const urls = read([
     "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
     "--jq", `.check_runs[] | select(.name | startswith(${JSON.stringify(prefix)})) | .details_url // ""`,
@@ -1045,7 +1045,7 @@ function platformDecision({ gh, pinned, now, why: flagged }) {
   // The shared status logic, on this commit only (markers.mjs).
   const v = platformAtHead(rows);
   if (v === "pass") return null;
-  const macs = macsUnavailableAt({ gh, sha: pinned, prefix: PLATFORM_PREFIXES[1], branch: now.headRefName });
+  const macs = macsUnavailableAt({ gh, sha: pinned, branch: now.headRefName });
   if (macs.length) return { macs };
   if (v === "fail") {
     return {
@@ -1344,7 +1344,29 @@ export function tipVerdict(checks) {
 
 /** The release gates' jobs that call a gate's workflow; a gate's own jobs are named `<caller> / <job>`. */
 const GATE_CALLERS = GATE_CHECKS.map((n) => n.split(" / ")[0]);
-const isGateJob = (name) => GATE_CALLERS.some((caller) => name.startsWith(`${caller} / `));
+const isGateJob = (name) =>
+  name.startsWith(GATE_PREFIX) || GATE_CALLERS.some((caller) => name.startsWith(`${caller} / `));
+
+/** Whether a check is a Mac job, or a roll-up that a Mac job can fail. The Windows jobs under it count by themselves. */
+const waitsOnMac = (name) => isMac(name) || name.endsWith(` / ${ROLLUP}`);
+
+/**
+ * A gate run's jobs, in the shape of a run whose platform gate is Windows only.
+ * On a release branch whose release-gates.yml still runs the Macs in that gate
+ * (GATE_PREFIX), its Windows jobs decide, all of them: the roll-up is theirs,
+ * passed once each of them did, and until then missing.
+ */
+function windowsGate(jobs) {
+  const windows = jobs
+    .filter((j) => j.name.startsWith(GATE_PREFIX) && !waitsOnMac(j.name))
+    .map((j) => ({ ...j, name: `${GATE_CALLERS[0]} / ${j.name.slice(GATE_PREFIX.length)}` }));
+  const startedAt = windows.map((j) => j.startedAt ?? "").sort().at(-1);
+  return [
+    ...jobs.filter((j) => !j.name.startsWith(GATE_PREFIX)),
+    ...windows,
+    ...(windowsPassed(jobs, GATE_PREFIX) ? [{ name: GATE_CHECKS[0], status: "completed", conclusion: "success", startedAt }] : []),
+  ];
+}
 
 /**
  * The release gates' jobs on `sha`, the tip of `branch`, as checks, each with
@@ -1366,6 +1388,9 @@ const isGateJob = (name) => GATE_CALLERS.some((caller) => name.startsWith(`${cal
  * made. Its summary names the run; GitHub replaces the `details_url` of a check
  * that a workflow posts with the check's own page. With no such roll-up the gate was skipped for another reason, as in a
  * run cancelled early, and is pending. Throws when anything cannot be read.
+ *
+ * The platform gate's roll-up also carries `macs()`, which says what the Mac
+ * tests of the same code have not passed (macTests).
  */
 function gateJobs({ gh, sha, branch }) {
   const read = (args) => {
@@ -1381,7 +1406,7 @@ function gateJobs({ gh, sha, branch }) {
     // The run's name says which commit it tested.
     .filter((r) => r.title === `Release gates on ${r.sha}`);
   const jobs = new Map();
-  const jobsOf = ({ id }) => {
+  const listed = ({ id }) => {
     if (!jobs.has(id)) {
       jobs.set(id, read([
         "api", "--paginate", `repos/{owner}/{repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`,
@@ -1389,6 +1414,11 @@ function gateJobs({ gh, sha, branch }) {
       ]).map((l) => JSON.parse(l)));
     }
     return jobs.get(id);
+  };
+  const jobsOf = (r) => windowsGate(listed(r));
+  const macs = (r) => () => {
+    const own = listed(r).filter((j) => j.name.startsWith(GATE_PREFIX));
+    return own.length ? macsNotPassed(own) : macTests({ gh: (args) => read(args).join("\n"), sha: r.sha }).note;
   };
   const treeOf = (commit) => {
     const [tree = ""] = read(["api", `repos/{owner}/{repo}/git/commits/${commit}`, "--jq", ".tree.sha"]);
@@ -1414,31 +1444,11 @@ function gateJobs({ gh, sha, branch }) {
       const own = jobsOf(r).filter((j) => j.name.startsWith(`${caller} / `))
         .map((j) => ({ name: j.name, bucket: bucketOf(j) ?? "skipping", startedAt: j.startedAt ?? "" }));
       if (!own.some((c) => c.name === rollup)) own.push({ name: rollup, bucket: "pending", startedAt: r.status === "completed" ? r.at : "" });
-      return own.map((c) => ({ ...c, workflow: "Release gates", run: r.id }));
+      return own.map((c) => ({
+        ...c, workflow: "Release gates", run: r.id, ...(c.name === GATE_CHECKS[0] ? { macs: macs(r) } : {}),
+      }));
     });
   });
-}
-
-/**
- * The tip's checks with each Mac that never ran left out, and its roll-up,
- * failed or not yet reported for want of it, counted as passed; and those Macs.
- * The gates' jobs name their run (gateJobs): when the newest of them are of two
- * runs, neither run says what was tested, so no Mac is left out.
- */
-function withoutUnavailableMacs({ gh, sha, checks }) {
-  let kept = checks;
-  const macs = [];
-  for (const prefix of PLATFORM_PREFIXES) {
-    const newest = newestPerRun(checks.filter((c) => c.name.startsWith(prefix)));
-    const runs = new Set(newest.map((c) => c.run));
-    if (!newest.length || runs.size > 1) continue;
-    const missing = macsUnavailableAt({ gh, sha, prefix, run: newest[0].run });
-    if (!missing.length) continue;
-    macs.push(...missing);
-    kept = kept.filter((c) => c.name !== prefix + ROLLUP && !missing.includes(c.name));
-    kept.push({ name: prefix + ROLLUP, bucket: "pass" });
-  }
-  return { checks: kept, macs };
 }
 
 /** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
@@ -1496,16 +1506,21 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
     if (e instanceof TransientError) throw e;
     return { action: "wait", why: `${now.headRefName} at ${short}: the release gates could not be read (${e.message})` };
   }
-  const all = [...(reported ?? []).filter((c) => !isGateJob(c.name)), ...gates];
-  let tip = tipVerdict(all);
-  let macs = [];
-  if (tip.state !== "pass") {
-    const without = withoutUnavailableMacs({ gh, sha: pinned, checks: all });
-    macs = without.macs;
-    tip = tipVerdict(without.checks);
-  }
-  const green = () =>
-    `required checks pass, ${now.headRefName} green at its tip${macNote(macs)}`;
+  // No Mac holds a landing (docs/release-process.md, "Mac failures that do not hold a release").
+  const all = [...(reported ?? []).filter((c) => !isGateJob(c.name) && !waitsOnMac(c.name)), ...gates];
+  const tip = tipVerdict(all);
+  const macs = () => {
+    try {
+      return newestPerRun(all).find((c) => c.name === GATE_CHECKS[0]).macs();
+    } catch (e) {
+      if (e instanceof TransientError) throw e;
+      return `Macs not read (${e.message})`;
+    }
+  };
+  const green = () => {
+    const note = macs();
+    return `required checks pass, ${now.headRefName} green at its tip${note ? `; ${note}` : ""}`;
+  };
   if (tip.state === "fail") {
     return { action: "skip", why: `${now.headRefName} is not green at ${short}: ${tip.names.join("; ")} failed` };
   }

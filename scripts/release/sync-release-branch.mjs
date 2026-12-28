@@ -2,13 +2,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Merge `main` into `release/<minor>` after a patch release, through a PR.
+// Merge `main` into `release/<minor>` at the end of the minor, through a PR.
 //
 //   node scripts/release/sync-release-branch.mjs <minor> [--version <x.y.z>] [--dry-run]
 //   node scripts/release/sync-release-branch.mjs <minor> --finish
 //
-// The patch agent's last ledger step (`sync-release-branch`), once the patch
-// is confirmed. It refuses unless the repository allows merge commits
+// A step of the minor's ledger (`sync-release-branch`), after its last large PR
+// and before the final test runs. It refuses unless the repository allows merge commits
 // (`allow_merge_commit`), since a sync PR is merged as a merge commit, never
 // squashed. It fetches, branches `sync/<minor>-<main's sha10>` from
 // `origin/release/<minor>` (no upstream), and merges `origin/main` into it
