@@ -37,6 +37,8 @@ const OWNER = "service/core/source_identity.ts";
  * measure key and a field-path key.
  */
 const ALLOWED: Record<string, number> = {
+   // A published version as a refusal names it (`package@version`).
+   "errors.ts": 1,
    "retrieval/search/engine.ts": 1,
    "service/connections/connection.ts": 1,
    // One fewer: its per-version maps' keys moved onto VersionSlot (SD-P3).

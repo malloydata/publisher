@@ -33,6 +33,7 @@ import type { UpstreamTypes } from "../domain/upstream_schemas";
 import { entryGeneration, isGeneration } from "../domain/generation";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
+import type { TableSchemaReader } from "../../inputs/schema_reader";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
 import { recordedTableKey } from "../domain/physical_table";
 import { logger } from "../../../logger";
@@ -1797,7 +1798,7 @@ export async function refreshOneSourceIncrementally(params: {
     */
    upstreamReuse: Pick<ManifestEntry, "upstreamReuse">;
    /** The table's connection, whose schema reader reads its columns back. */
-   schemaReader?: Pick<ReadConnectionSource, "fetchSchemaForTables">;
+   schemaReader?: TableSchemaReader;
 }): Promise<ManifestEntry | undefined> {
    const { context, lineage, persistSource, instruction, target } = params;
    const sourceEntityId = instruction.sourceEntityId;

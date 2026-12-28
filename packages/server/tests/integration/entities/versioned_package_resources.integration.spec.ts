@@ -126,6 +126,7 @@ describe("a versioned package's sub-resources", () => {
             "manifestBindingStatus",
             "name",
             "resource",
+            "saved",
             "status",
             "versionId",
          ]);

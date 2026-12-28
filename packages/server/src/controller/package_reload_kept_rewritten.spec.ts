@@ -26,6 +26,7 @@ import { fakeOf } from "../test_helpers/store_fakes";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import { PackageController } from "./package.controller";
+import { heldModel } from "../test_helpers/spec_environment";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -61,13 +62,11 @@ function manifestText(id: string, table: string, builtAt: string): string {
 
 /** `summary`'s total `n`: 42 from the old table, 7 from the new one. */
 async function total(pkg: Package): Promise<number> {
-   const res = await pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query: "run: summary -> { aggregate: t is n.sum() }" },
-         QueryPrivileges.of({ bypassFilters: true }),
-      );
+   const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query: "run: summary -> { aggregate: t is n.sum() }" },
+      QueryPrivileges.of({ bypassFilters: true }),
+   );
    return Number((res.compactResult as unknown as { t: number }[])[0].t);
 }
 
@@ -202,6 +201,7 @@ describe("a reload whose re-fetched publisher.json cannot be read", () => {
          "CREATE OR REPLACE TABLE old_t AS SELECT 1 AS a, 42::BIGINT AS n",
       );
       if (bound) await env.updatePackage("pkg", { manifestLocation: manifest });
+      const served = env.peekPackage("pkg");
       const publisherJson = path.join(source, "publisher.json");
       const before = fs.readFileSync(
          path.join(root, "env", "pkg", "publisher.json"),
@@ -228,7 +228,7 @@ describe("a reload whose re-fetched publisher.json cannot be read", () => {
          );
       return {
          answer,
-         pkg,
+         served,
          publisherJsonUnchanged:
             fs.readFileSync(
                path.join(root, "env", "pkg", "publisher.json"),
@@ -272,12 +272,12 @@ describe("a reload whose re-fetched publisher.json cannot be read", () => {
    ];
    for (const [label, bound, break_, expected] of cases) {
       it(`refuses a re-fetched publisher.json that is ${label}, and the served copy and its file go on`, async () => {
-         const { answer, pkg, publisherJsonUnchanged } = await reloadBroken(
+         const { answer, served, publisherJsonUnchanged } = await reloadBroken(
             bound,
             break_,
          );
          expect(answer).toEqual(expected);
-         expect(env.peekPackage("pkg")).toBe(pkg);
+         expect(env.peekPackage("pkg")).toBe(served);
          expect(publisherJsonUnchanged).toBe(true);
       }, 30_000);
    }

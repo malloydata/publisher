@@ -20,6 +20,7 @@
  *    UPDATE_GOLDEN=1 bun test src/service/core/domain_lifecycle_status_characterize.spec.ts
  */
 
+import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import path from "path";
@@ -236,7 +237,7 @@ beforeAll(async () => {
       org.recheckVersion("sales", "1.0.0", "route"),
    );
    await step("20 eviction for memory", async () =>
-      org.unloadVersionForMemory("sales", "1.1.0"),
+      unloadVersion(org, "sales", "1.1.0"),
    );
    await step("21 delete the latest version is refused", () =>
       s.versions.deleteVersion("org", "sales", "1.0.0"),

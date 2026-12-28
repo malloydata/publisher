@@ -7,7 +7,8 @@ import { expect } from "bun:test";
  * Assert that `promise` rejects with an error whose message matches
  * `message`, failing when it resolves. Settles the promise itself rather than
  * through `expect(promise).rejects`, which can stall on a large Malloy
- * compile error.
+ * compile error, and on Bun 1.4.4 also when a `setImmediate` settles the
+ * promise while a timer is pending: it can sleep until that timer fires.
  */
 export async function expectRefused(
    promise: Promise<unknown>,

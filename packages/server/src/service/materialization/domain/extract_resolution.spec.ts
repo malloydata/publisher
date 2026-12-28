@@ -51,6 +51,7 @@ function resolve(dataAgeSeconds: number, expiresAt?: number) {
             tags: new Map([[7, { address: ADDRESS, generation: 1 }]]),
             changing: new Map([[TABLE, new Set([7])]]),
          }),
+         standing: () => "here",
          unreadable: () => "unreadable",
          readable: () => {},
          problem: () => {},

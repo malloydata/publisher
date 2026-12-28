@@ -63,7 +63,7 @@
 //        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
 //        whose tier is not below what review-tier.mjs computes from the diff
 //        and whose checks are exactly the ones it derives at that sha, each
-//        passed, run by the REVIEWER on a scratch worktree of that head (an
+//        passed (a spec file that ran no test is `skipped`: named, not held), run by the REVIEWER on a scratch worktree of that head (an
 //        author's own run counts for nothing: every agent pushes as the
 //        maintainer; a low-tier PR merges on the block alone); and when a changed
 //        file is on the SECURITY_PATHS list (security-paths.mjs) an agent
@@ -84,7 +84,8 @@
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them; a Mac job GitHub never gave a machine is named and left
+//        among them, the gates read from the runs of release-gates.yml on that
+//        commit, gateJobs; a Mac job GitHub never gave a machine is named and left
 //        out, unavailable-macs.mjs), the minor's upgrade guide assembled and current in the
 //        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
 //        APPROVED review at the head by a member with write access who
@@ -112,6 +113,7 @@
 // with exit 2, naming what is still pending. `--dry-run` prints each decision once and merges nothing.
 // `--base` names the branch the PRs target (default `main`); a PR into another
 // branch is refused. There is no other merge logic: no labels, no release steps.
+// merge-group.mjs lands PRs tested together, each decided by decide() here.
 //
 // `--poller` (or `--poller-dir <dir>`) waits on the shared PR poller's state
 // (pr-poller.mjs) instead of reading GitHub every round; every decision it acts
@@ -126,18 +128,23 @@ import {
   checksVerdict,
   ghRun,
   isTransient,
+  newestPerRun,
   requiredCheckNames,
   TransientError,
 } from "./required-checks.mjs";
 import {
+  acceptable,
   below,
+  cannotSkip,
   computeTier,
   deriveChecks,
   gitRepo,
+  ranNoTest,
 } from "./review-tier.mjs";
 import { parseChangeset } from "./changesets.mjs";
 import { appsOn, IDENTITIES, isAppBot, isMaintainer, prComments } from "./identities.mjs";
 import {
+  bucketOf,
   designApprovalLinks,
   designStatement,
   exceptionLogged,
@@ -223,14 +230,17 @@ export const GATE_CHECKS = [
 
 /**
  * The security scans. They run on each push to a release branch, not on its
- * PRs, so a landing sees them among the tip's checks. A name ending in "*" is
- * a prefix (one check per platform).
+ * PRs, so a landing sees them among the tip's checks. The image scan is one
+ * check per platform of image-scan.yml (a spec compares them). A run skipped as
+ * a whole, as on a draft, reports it once instead, its name still holding
+ * `${{ matrix.platform }}`: no scan, so it is not one of these.
  */
 export const SECURITY_CHECKS = [
   "Trivy filesystem scan (vulnerabilities)",
   "Trivy config scan (Dockerfiles)",
   "Trivy secret scan",
-  "Trivy image scan (built from source, *",
+  "Trivy image scan (built from source, linux/amd64)",
+  "Trivy image scan (built from source, linux/arm64)",
   "CodeQL",
 ];
 
@@ -449,7 +459,8 @@ function maintainerAsk({ gh, rules, pr, pinned, pull, changes, comments, env, tr
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
- * failed }`, each a list of check names; all empty when they match.
+ * failed }`, each a list of check names; all empty when they match. A spec that
+ * ran no test (`skipped`) is not a failure: noTestNote names it.
  */
 export function checksDiff(marker, wanted = LOCAL_CHECKS) {
   const results = marker?.results ?? {};
@@ -457,9 +468,19 @@ export function checksDiff(marker, wanted = LOCAL_CHECKS) {
   return {
     missing: wanted.filter((c) => !(c in results)),
     extra: have.filter((c) => !wanted.includes(c)),
-    failed: have.filter((c) => results[c] !== "pass"),
+    failed: have.filter((c) => !acceptable(c, results[c])),
   };
 }
+
+/** The specs a marker says ran no test, for the line a merge prints; "" for none. */
+export function noTestNote(marker) {
+  const specs = Object.entries(marker?.results ?? {}).filter(([c, r]) => ranNoTest(c, r));
+  return specs.length ? `; ran no test: ${specs.map(([c]) => c.slice("spec:".length)).join(", ")}` : "";
+}
+
+/** What a merge needs when a marker says specs ran no test that cannot have (cannotSkip). */
+export const noSkipReason = (specs) =>
+  `a run of ${specs.join(", ")}, which the marker says ran no test, though it holds one and nothing in it can skip`;
 
 /** The tree at a pinned sha, fetched into the clone this runs in on first read. */
 function defaultRepoAt(sha) {
@@ -476,13 +497,10 @@ function defaultRepoAt(sha) {
     }
     return repo;
   };
-  return {
-    exists: (f) => at().exists(f),
-    read: (f) => at().read(f),
-    grep: (w) => at().grep(w),
-    files: () => at().files(),
-  };
+  // Every method, with every argument: one left out would derive another list than --run did.
+  return Object.fromEntries(Object.keys(gitRepo(sha)).map((name) => [name, (...args) => at()[name](...args)]));
 }
+export { defaultRepoAt };
 
 /**
  * The members who approved `head` by a review and are not in `authors`: each
@@ -634,9 +652,7 @@ export function securityChecksVerdict(checks, names = SECURITY_CHECKS) {
   const missing = [];
   const matched = [];
   for (const name of names) {
-    const hit = name.endsWith("*")
-      ? (checks ?? []).filter((c) => c.name.startsWith(name.slice(0, -1)))
-      : (checks ?? []).filter((c) => c.name === name);
+    const hit = (checks ?? []).filter((c) => c.name === name);
     if (hit.length === 0) missing.push(name);
     matched.push(...hit);
   }
@@ -658,7 +674,7 @@ export function securityChecksVerdict(checks, names = SECURITY_CHECKS) {
 }
 
 /** A cached check that a login has write access to the repository. */
-function writeAccess(gh) {
+export function writeAccess(gh) {
   const cache = new Map();
   return (who) => {
     if (!who) return false;
@@ -675,7 +691,7 @@ function writeAccess(gh) {
  * (PUBLISHER_AGENT_IDENTITY=apps), read with the author types and ids that
  * markers.mjs's author check needs.
  */
-function markerSource(gh, pr, env) {
+export function markerSource(gh, pr, env) {
   if (!appsOn(env)) return view(gh, pr, "comments").comments;
   return prComments((args) => ghCall(gh, args), pr);
 }
@@ -683,7 +699,7 @@ function markerSource(gh, pr, env) {
 // ---- gh --------------------------------------------------------------------
 
 /** Run `gh`, throwing TransientError for an outage. */
-function ghCall(gh, args) {
+export function ghCall(gh, args) {
   const r = gh(args);
   if (isTransient(r)) {
     throw new TransientError(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().split("\n").pop()}`);
@@ -703,7 +719,7 @@ function ghJson(gh, args, { okStatuses = [0] } = {}) {
   }
 }
 
-const view = (gh, pr, fields) =>
+export const view = (gh, pr, fields) =>
   ghJson(gh, ["pr", "view", String(pr), "--json", fields]);
 
 /**
@@ -757,14 +773,15 @@ const names = (runs) => [...new Set(runs.map((r) => r.name))].join("; ");
  * One PR's decision at its pinned head: `{ action, why }` where action is
  * "merge", "merged" (it already was, at the pin), "wait", "timeout" or "skip".
  * `since` is when waiting began and `now` the time, in milliseconds;
- * `waitTimeout` is in seconds.
+ * `waitTimeout` is in seconds. `group` (merge-group.mjs) is `{ base }`, the
+ * commit a group of PRs was tested on: see decideIntoRelease.
  */
 export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
   platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
-  snap = null, derived = new Map(),
+  snap = null, derived = new Map(), group = null,
 }) {
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
   // from it, and a PR whose checks pass is "ready": the caller decides it again
@@ -845,7 +862,7 @@ export function decide({
   const files = changes.flatMap(rowPaths);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
+    return decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived, group });
   }
   if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree });
   const pull = readPull(gh, pr, now);
@@ -988,22 +1005,22 @@ const PLATFORM_PREFIXES = [GATE_PREFIX, PLATFORM_CHECK.slice(0, -ROLLUP.length)]
 const macNote = (macs) => (macs?.length ? `; ${NOTE}, so not run: ${macNames(macs)}` : "");
 
 /**
- * The Mac jobs under `prefix` that GitHub gave no machine at `sha`, from the
- * newest run there; one that failed the last time it ran, on `sha` or before
+ * The Mac jobs under `prefix` that GitHub gave no machine at `sha`, from `run`,
+ * or the newest run there; one that failed the last time it ran, on `sha` or before
  * it, leaves none (macsToSkip, which `branch` is for). Throws when they cannot
  * be read.
  */
-function macsUnavailableAt({ gh, sha, prefix, branch }) {
+function macsUnavailableAt({ gh, sha, prefix, branch, run }) {
   const read = (args) => {
     const r = ghCall(gh, args);
     if (r.status !== 0) throw new Error(`could not read the ${prefix}jobs at ${sha.slice(0, 10)}: ${r.stderr.trim()}`);
     return r.stdout;
   };
+  if (run) return macsToSkip({ run, sha, prefix, branch, gh: read });
   const urls = read([
     "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
     "--jq", `.check_runs[] | select(.name | startswith(${JSON.stringify(prefix)})) | .details_url // ""`,
   ]);
-  // A reused gate's roll-up links a whole run, not a job of one at this commit.
   const runs = [...urls.matchAll(/\/actions\/runs\/(\d+)\/job\//g)].map((m) => Number(m[1]));
   return runs.length ? macsToSkip({ run: Math.max(...runs), sha, prefix, branch, gh: read }) : [];
 }
@@ -1073,14 +1090,22 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No CI, and the maintainer's
  * approval only for a PR of ours they are asked about (maintainerAsk).
+ *
+ * In a `group` one thing differs: the derived checks ran once, on the combined
+ * version, and merge-group.mjs holds them to its marker. So the PR's own marker
+ * may name no checks; one that names any is held to all of them, as outside a
+ * group. And what the head lacks is read against the commit the group was tested on, not the
+ * branch, which by then holds the group's earlier PRs.
  */
-function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
+function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map(), group = null }) {
+  if (group && isSyncMerge(now)) return { action: "skip", why: "a sync merge lands as a merge commit, never in a group; refused" };
+  const base = group?.base ?? now.baseRefName;
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
   // when what it lacks could change what it was checked against (behindRefusal).
   const behind = ghCall(gh, [
-    "api", `repos/{owner}/{repo}/compare/${encodeURIComponent(now.baseRefName)}...${pinned}`, "--jq", ".behind_by",
+    "api", `repos/{owner}/{repo}/compare/${encodeURIComponent(base)}...${pinned}`, "--jq", ".behind_by",
   ]);
   if (behind.status !== 0) {
     return { action: "skip", why: `could not compare the head with ${now.baseRefName} (gh exited ${behind.status}); refused` };
@@ -1142,15 +1167,19 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, changes, mergeable: now.mergeable });
+    // A group was merged with git before it was tested, so it is known not to conflict.
+    const why = behindRefusal({ gh, pinned, base, changes, mergeable: group ? "MERGEABLE" : now.mergeable });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
   const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
   const want =
-    `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
-    ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
-  const diffs = checksDiff(review, wanted);
+    group
+      ? `"<!-- review: pass @${pinned} tier: ${tier.tier} -->"`
+      : `"<!-- review: pass @${pinned}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
+        ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
+  const unnamed = group && !Object.keys(review?.results ?? {}).length;
+  const diffs = checksDiff(review, unnamed ? [] : wanted);
   if (review?.verdict !== "pass") {
     missing.push(`the marker ${want}${review?.why ? ` (${review.why})` : ""}`);
   } else if (tier && !review.tier) {
@@ -1167,6 +1196,8 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     ].filter(Boolean).join("; ");
     missing.push(`a result block matching the checks derived at this sha (the marker ${why}); the form is ${want}`);
   }
+  const claimed = cannotSkip(review?.results, repoAt(pinned));
+  if (claimed.length) missing.push(noSkipReason(claimed));
   // A sync merge's difference from a clean merge can undo a file to its base
   // state, which the PR's own file list no longer shows.
   const secure = securityFiles([...new Set([...files, ...extra.flatMap((f) => [f.file, f.previous].filter(Boolean))])]);
@@ -1220,8 +1251,9 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     action: "merge",
     method: sync ? "merge" : "squash",
     title: pull?.title,
-    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}reviewed with a clean local run at this head` +
-      (secure.length ? "; security review passed" : ""),
+    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}${group ? "reviewed at this head" : "reviewed with a clean local run at this head"}` +
+      (secure.length ? "; security review passed" : "") + noTestNote(review),
+    note: noTestNote(review),
   };
 }
 
@@ -1295,7 +1327,7 @@ export function behindRefusal({ gh, pinned, base, changes, mergeable }) {
 
 /**
  * Every check on a landing's head, the release branch's tip, passed, and the
- * release gates' roll-ups (GATE_CHECKS) are among them. Checks the branch
+ * release gates' roll-ups (GATE_CHECKS) are among them, none skipped. Checks the branch
  * watcher ignores are left out.
  */
 export function tipVerdict(checks) {
@@ -1303,47 +1335,110 @@ export function tipVerdict(checks) {
   const v = checksVerdict(kept);
   if (v.state === "fail") return v;
   const scans = securityChecksVerdict(kept);
-  const gates = GATE_CHECKS.filter((n) => !kept.some((c) => c.name === n)).map((n) => `${n} (not reported)`);
+  const newest = newestPerRun(kept);
+  const gates = GATE_CHECKS.filter((n) => !newest.some((c) => c.name === n && c.bucket !== "skipping")).map((n) => `${n} (not reported)`);
   const missing = [...gates, ...(scans.state === "pending" ? scans.names : [])];
   if (v.state === "pending" || missing.length) return { state: "pending", names: [...missing, ...v.names] };
   return v;
 }
 
+/** The release gates' jobs that call a gate's workflow; a gate's own jobs are named `<caller> / <job>`. */
+const GATE_CALLERS = GATE_CHECKS.map((n) => n.split(" / ")[0]);
+const isGateJob = (name) => GATE_CALLERS.some((caller) => name.startsWith(`${caller} / `));
+
+/**
+ * The release gates' jobs on `sha`, the tip of `branch`, as checks, each with
+ * the `run` it is of. `gh pr checks` never lists them, since a dispatched run
+ * belongs to no pull request. They are read from the runs of release-gates.yml
+ * itself, so a check of the same name from another workflow or App counts for
+ * nothing.
+ *
+ * Every run on `sha` gives its jobs, and tipVerdict takes the one of each name
+ * that started last. A run's own start does not say which that is: re-running
+ * one job moves it, and leaves the other jobs with their old times and
+ * results. A run with no roll-up of a gate yet gives a pending one: the newest
+ * of all until the run ends, as it may be queued behind a run whose jobs start
+ * after it was dispatched.
+ *
+ * A gate that a run reused has no job in it. The run it was reused from, of a
+ * commit with the same tree, gives its jobs instead: the one that the roll-up
+ * posted on `sha` names (release-gates.yml), so gate-reuse.mjs's own checks were
+ * made. Its summary names the run; GitHub replaces the `details_url` of a check
+ * that a workflow posts with the check's own page. With no such roll-up the gate was skipped for another reason, as in a
+ * run cancelled early, and is pending. Throws when anything cannot be read.
+ */
+function gateJobs({ gh, sha, branch }) {
+  const read = (args) => {
+    const r = ghCall(gh, args);
+    if (r.status !== 0) throw new Error(`gh exited ${r.status}: ${r.stderr.trim()}`);
+    return r.stdout.split("\n").filter(Boolean);
+  };
+  const runs = read([
+    "api", `repos/{owner}/{repo}/actions/workflows/release-gates.yml/runs?event=workflow_dispatch&branch=${encodeURIComponent(branch)}&per_page=100`,
+    "--jq", ".workflow_runs[] | {id, sha: .head_sha, title: .display_title, at: .run_started_at, status} | tojson",
+  ])
+    .map((l) => JSON.parse(l))
+    // The run's name says which commit it tested.
+    .filter((r) => r.title === `Release gates on ${r.sha}`);
+  const jobs = new Map();
+  const jobsOf = ({ id }) => {
+    if (!jobs.has(id)) {
+      jobs.set(id, read([
+        "api", "--paginate", `repos/{owner}/{repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`,
+        "--jq", ".jobs[] | {name, status, conclusion, startedAt: .started_at} | tojson",
+      ]).map((l) => JSON.parse(l)));
+    }
+    return jobs.get(id);
+  };
+  const treeOf = (commit) => {
+    const [tree = ""] = read(["api", `repos/{owner}/{repo}/git/commits/${commit}`, "--jq", ".tree.sha"]);
+    if (!/^[0-9a-f]{40}$/.test(tree)) throw new Error(`no tree read for ${commit.slice(0, 10)}`);
+    return tree;
+  };
+  const reusedFrom = (rollup) => {
+    const posted = read([
+      "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(rollup)}&filter=all&per_page=100`,
+      "--jq", '.check_runs[] | select(.app.slug == "github-actions" and .output.title == "Reused: same tree") | {id, said: .output.summary} | tojson',
+    ]).map((l) => JSON.parse(l)).sort((a, b) => a.id - b.id);
+    const id = Number(/^Passed in \S+\/actions\/runs\/(\d+),/.exec(posted.at(-1)?.said ?? "")?.[1]);
+    return runs.find((r) => r.id === id && (r.sha === sha || treeOf(r.sha) === treeOf(sha)));
+  };
+  return GATE_CHECKS.flatMap((rollup) => {
+    const caller = rollup.split(" / ")[0];
+    const from = new Set();
+    for (const r of runs.filter((x) => x.sha === sha)) {
+      const skipped = jobsOf(r).some((j) => j.name === caller && j.conclusion === "skipped");
+      from.add((skipped && reusedFrom(rollup)) || r);
+    }
+    return [...from].flatMap((r) => {
+      const own = jobsOf(r).filter((j) => j.name.startsWith(`${caller} / `))
+        .map((j) => ({ name: j.name, bucket: bucketOf(j) ?? "skipping", startedAt: j.startedAt ?? "" }));
+      if (!own.some((c) => c.name === rollup)) own.push({ name: rollup, bucket: "pending", startedAt: r.status === "completed" ? r.at : "" });
+      return own.map((c) => ({ ...c, workflow: "Release gates", run: r.id }));
+    });
+  });
+}
+
 /**
  * The tip's checks with each Mac that never ran left out, and its roll-up,
  * failed or not yet reported for want of it, counted as passed; and those Macs.
+ * The gates' jobs name their run (gateJobs): when the newest of them are of two
+ * runs, neither run says what was tested, so no Mac is left out.
  */
 function withoutUnavailableMacs({ gh, sha, checks }) {
   let kept = checks;
   const macs = [];
   for (const prefix of PLATFORM_PREFIXES) {
-    if (!checks.some((c) => c.name.startsWith(prefix))) continue;
-    const missing = macsUnavailableAt({ gh, sha, prefix });
+    const newest = newestPerRun(checks.filter((c) => c.name.startsWith(prefix)));
+    const runs = new Set(newest.map((c) => c.run));
+    if (!newest.length || runs.size > 1) continue;
+    const missing = macsUnavailableAt({ gh, sha, prefix, run: newest[0].run });
     if (!missing.length) continue;
     macs.push(...missing);
     kept = kept.filter((c) => c.name !== prefix + ROLLUP && !missing.includes(c.name));
     kept.push({ name: prefix + ROLLUP, bucket: "pass" });
   }
   return { checks: kept, macs };
-}
-
-/**
- * The Macs a passing roll-up of the gates went without, when the gate run took
- * it from a run of the same tree: release-gates.yml copies that mark's
- * description into its summary. Only the explanation names them, so a failed
- * read names none.
- */
-function reusedMacs({ gh, sha }) {
-  try {
-    const r = ghCall(gh, [
-      "api", `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(GATE_PREFIX + ROLLUP)}&per_page=100`,
-      "--jq", '.check_runs | max_by(.id) | select(.output.title == "Reused: same tree") | .output.summary // ""',
-    ]);
-    if (r.status !== 0) return [];
-    return new RegExp(`${NOTE}: ([\\w ()/,&-]+)\\)\\.`).exec(r.stdout)?.[1].split(", ") ?? [];
-  } catch {
-    return [];
-  }
 }
 
 /** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
@@ -1391,18 +1486,26 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   if (guide.length) {
     return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
   }
-  const all = ghJson(gh, [
+  const reported = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
-  let tip = tipVerdict(all ?? []);
+  let gates;
+  try {
+    gates = gateJobs({ gh, sha: pinned, branch: now.headRefName });
+  } catch (e) {
+    if (e instanceof TransientError) throw e;
+    return { action: "wait", why: `${now.headRefName} at ${short}: the release gates could not be read (${e.message})` };
+  }
+  const all = [...(reported ?? []).filter((c) => !isGateJob(c.name)), ...gates];
+  let tip = tipVerdict(all);
   let macs = [];
   if (tip.state !== "pass") {
-    const without = withoutUnavailableMacs({ gh, sha: pinned, checks: all ?? [] });
+    const without = withoutUnavailableMacs({ gh, sha: pinned, checks: all });
     macs = without.macs;
     tip = tipVerdict(without.checks);
   }
   const green = () =>
-    `required checks pass, ${now.headRefName} green at its tip${macNote([...new Set([...macs.map((n) => macNames([n])), ...reusedMacs({ gh, sha: pinned })])])}`;
+    `required checks pass, ${now.headRefName} green at its tip${macNote(macs)}`;
   if (tip.state === "fail") {
     return { action: "skip", why: `${now.headRefName} is not green at ${short}: ${tip.names.join("; ")} failed` };
   }
@@ -1512,6 +1615,18 @@ export function methodRefused(base, d) {
   if (d.landing) return null;
   return `a --${d.method} into main is only for a release branch's landing; refused`;
 }
+
+/**
+ * The one command a PR is merged with. A squash lands under the title that was
+ * checked: GitHub's default for a PR of one commit is that commit's.
+ */
+export function mergeArgs({ pr, head, method = "squash", title }) {
+  const subject = method === "squash" ? ["--subject", `${title} (#${pr})`] : [];
+  return ["pr", "merge", String(pr), `--${method}`, "--admin", ...subject, "--match-head-commit", head];
+}
+
+/** The repository's CODEOWNERS rules. */
+export const ownerRules = () => parseCodeowners(readFileSync(CODEOWNERS, "utf8"));
 
 /** A release branch: `release/<minor>`. */
 export const isReleaseBase = (base) => /^release\/[^/]+$/.test(base);
@@ -1784,13 +1899,9 @@ export async function mergeWhenGreen({
         } else if (dryRun) {
           log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
         } else {
-          // The squash lands under the title that was checked: GitHub's default for a PR of one commit is that commit's.
-          const subject = (d.method ?? "squash") === "squash" ? ["--subject", `${d.title} (#${pr})`] : [];
-          const m = gh([
-            "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", ...subject, "--match-head-commit", pinned.get(pr),
-          ]);
+          const m = gh(mergeArgs({ pr, head: pinned.get(pr), method: d.method, title: d.title }));
           if (m.status === 0) {
-            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
+            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}${d.note ?? ""}`);
             result.merged.push(pr);
             // A merge moves its branch: the next PR this round reads it again.
             read.clear();
@@ -1817,8 +1928,7 @@ export async function mergeWhenGreen({
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
-    const rules = parseCodeowners(readFileSync(CODEOWNERS, "utf8"));
-    const r = await mergeWhenGreen({ ...args, rules });
+    const r = await mergeWhenGreen({ ...args, rules: ownerRules() });
     process.exit(r.timedOut.length ? 2 : r.held.length ? 1 : 0);
   } catch (e) {
     console.error(e.message);

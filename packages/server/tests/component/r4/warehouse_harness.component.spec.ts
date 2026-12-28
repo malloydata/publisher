@@ -9,6 +9,7 @@ import {
    refreshStringCapabilities,
    stringCapabilitiesOf,
 } from "../../../src/service/materialization/serve/source_capability";
+import { ModelFacts } from "../../../src/service/model/version_facts";
 import type { WarehouseTarget } from "./conformance/warehouse/targets";
 import { WarehouseHarness } from "./conformance/warehouse/warehouse_runner";
 
@@ -16,9 +17,9 @@ it("the harness waits for a string capability read slower than a server's query 
    const harness = new WarehouseHarness({} as WarehouseTarget);
    await harness.open();
    try {
-      const runtime = {};
+      const kept = new ModelFacts();
       // Slower than the 3 s a query waits before it answers live.
-      void refreshStringCapabilities(runtime, {
+      void refreshStringCapabilities(kept, {
          modelDef: {
             contents: {
                s: {
@@ -34,7 +35,7 @@ it("the harness waits for a string capability read slower than a server's query 
             throw new Error("read");
          },
       } as never);
-      expect(await stringCapabilitiesOf(runtime)).toBeDefined();
+      expect(await stringCapabilitiesOf(kept)).toBeDefined();
    } finally {
       await harness.close();
    }

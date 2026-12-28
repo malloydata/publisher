@@ -31,9 +31,10 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { Package } from "../../src/service/package/package";
+import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const TABLE = "t_table";
 
@@ -172,7 +173,12 @@ async function bindAndRun(args: {
       ["bq", standInBigQuery(args.stored ?? [])],
       ["duckdb", new DuckDBConnection("duckdb", ":memory:")],
    ]);
-   const pkg = await Package.create("env", "pkg", dir, connections);
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "pkg",
+      packagePath: dir,
+      connections,
+   });
    const [source] = Object.values(pkg.getBuildPlan()?.sources ?? {});
    expect(source?.name).toBe("t");
    let stored = args.stored ?? [];
@@ -189,7 +195,7 @@ async function bindAndRun(args: {
          }[]
       ).map((r) => ({ name: r.column_name, type: r.column_type }));
    }
-   await pkg.reloadAllModels({
+   await bindTables(pkg, {
       [source.sourceEntityId]: {
          tableName: `scratch.${TABLE}`,
          connectionName: source.connectionName,
@@ -201,7 +207,7 @@ async function bindAndRun(args: {
          contract: contractFor(stored),
       },
    } as never);
-   const model = pkg.getModel("m.malloy");
+   const model = await heldModel(pkg, "m.malloy");
    await model?.prepareServedCopy();
    const result = await model!.runQuery(
       unrecordedAudit(),

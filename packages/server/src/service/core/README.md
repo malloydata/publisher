@@ -45,10 +45,18 @@ The main entry points, by group:
      `compile/`, `query/`, `extracts/` and controllers.
    - [`view_call.ts`](./view_call.ts): the exact-view-call predicate and the
      spans a re-root rewrites. Used by `extracts/` and `materialization/`.
+   - [`text_span.ts`](./text_span.ts): the one reader of a compiled location
+     as a place in its text (`textSpan`, `textOffset`, `problemInText`), and
+     the converter of a compile problem's columns. Used by
+     `materialization/`, `entities/`, `compile/`, `model/`, `package/` and
+     `retrieval/`.
    - [`source_identity.ts`](./source_identity.ts): the one reader and writer
      of a `sourceID` (`parseSourceID`, `mkSourceID`, `sourceIDNamed`).
    - [`overlay_key.ts`](./overlay_key.ts): the key a `files` overlay holds a
      file under.
+   - [`compile_root.ts`](./compile_root.ts): the one folder every package
+     compiles under, and the way from its names to the package's own folder
+     and back.
    - [`variant_copy.ts`](./variant_copy.ts): suffixes of a declaring-file
      variant's copy.
 - **SQL**

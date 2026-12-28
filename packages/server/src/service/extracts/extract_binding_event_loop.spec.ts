@@ -22,7 +22,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 import {
    managedSchemas,
    recordConnectionType,
@@ -31,6 +30,7 @@ import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { UnconfiguredConnectionError } from "../../errors";
 import { buildSQL, declaredBuild } from "../governance/build_statement";
+import { compileURL } from "../core/compile_root";
 import { identifier } from "../core/malloy_text";
 import { setEventLoopYieldBudgetMsForTesting } from "../core/event_loop_yield";
 import {
@@ -286,7 +286,7 @@ afterAll(async () => {
 
 describe("a package of many extracts over one large source", () => {
    it("translates the shared source once per binder operation, each declaring file once, and keeps none of it after", async () => {
-      const { binder, dir } = binderOver("once");
+      const { binder } = binderOver("once");
       const sourceTranslations = (of: Map<string, number>) =>
          [...of.entries()]
             .filter(([key]) => key.includes("source: spine is"))
@@ -347,8 +347,8 @@ describe("a package of many extracts over one large source", () => {
       // Each declaring file, compiled as written for its outputs' notes: once,
       // whatever number of extracts it declares.
       for (let f = 0; f < FILES; f++) {
-         const url = pathToFileURL(path.join(dir, `tiles_${f}.malloy`));
-         expect(rerooted.get(url.toString())).toBe(1);
+         const url = compileURL(`tiles_${f}.malloy`);
+         expect(rerooted.get(url.href)).toBe(1);
       }
 
       // Nothing outlives an operation: a re-root after the plan (a reload, a
@@ -363,7 +363,8 @@ describe("a package of many extracts over one large source", () => {
    it("hands the event loop a turn between one extract and the next", async () => {
       /**
        * The turns before each extract's step, on a fresh binding: its
-       * prediction (its query compiled in the scan), its shape (the re-root's
+       * prediction (its query compiled in the scan), its compile beside its
+       * live query's, its shape (the re-root's
        * first compile of it), its re-root and its build query.
        */
       const marks = async (name: string) => {
@@ -386,14 +387,15 @@ describe("a package of many extracts over one large source", () => {
             binder.planExtracts(),
          );
          return {
-            predict: scanned.ownTextModel,
+            predict: scanned.ownTextModel.slice(0, FILES * PER_FILE),
+            compare: scanned.ownTextModel.slice(FILES * PER_FILE),
             // The shapes are read, one compile each, before any re-root.
             shapes: rerooted.ownTextModel.slice(0, FILES * PER_FILE),
             reroot: rerooted.copyReroot,
             plan: planned.buildSqlOf,
          };
       };
-      const steps = ["predict", "shapes", "reroot", "plan"] as const;
+      const steps = ["predict", "compare", "shapes", "reroot", "plan"] as const;
       // At 0, every step past the budget yields: every step does.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
@@ -646,6 +648,26 @@ describe("a load whose describes record a finding", () => {
    }, 30_000);
 });
 
+/** Overwrites what earlier calls left on the stack, which the collector reads as references. */
+function overwriteStack(depth: number): number {
+   return depth === 0 ? 0 : overwriteStack(depth - 1) + 1;
+}
+
+/**
+ * Whether `done()` holds after one of many forced collections. One is not
+ * enough to show that nothing holds an object: the collector keeps whatever a
+ * stale word on the stack happens to name. An object a live one references
+ * outlasts them all.
+ */
+async function collectedUntil(done: () => boolean): Promise<boolean> {
+   for (let i = 0; i < 300 && !done(); i++) {
+      overwriteStack(2_000);
+      Bun.gc(true);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+   }
+   return done();
+}
+
 describe("an operation that leaves an async resource running", () => {
    it("keeps none of its translations: the resource keeps its context, which is emptied", async () => {
       // A describe that leaves a timer running, as a connection's keep-alive
@@ -658,7 +680,10 @@ describe("an operation that leaves an async resource running", () => {
             return { columns: [], notices: [], findings: [] };
          },
       });
-      const translations: WeakRef<object>[] = [];
+      // Counted by a registry: reading a WeakRef holds its target again.
+      let translations = 0;
+      let collected = 0;
+      const registry = new FinalizationRegistry<void>(() => collected++);
       const original = Runtime.prototype.loadModel;
       Runtime.prototype.loadModel = function (
          this: Runtime,
@@ -666,20 +691,18 @@ describe("an operation that leaves an async resource running", () => {
       ) {
          const model = original.apply(this, args);
          if (String(args[0]).includes("source: spine is")) {
-            translations.push(new WeakRef(model));
+            translations++;
+            registry.register(model, undefined);
          }
          return model;
       };
       try {
          binder.adopt(await binder.scan());
-         expect(translations.length).toBeGreaterThan(0);
-         for (let i = 0; i < 5; i++) {
-            Bun.gc(true);
-            await new Promise((resolve) => setTimeout(resolve, 20));
-         }
-         expect(translations.filter((t) => t.deref() !== undefined)).toEqual(
-            [],
-         );
+         expect(translations).toBeGreaterThan(0);
+         await collectedUntil(() => collected === translations);
+         expect(collected).toBe(translations);
+         // Still running, so its context is still held.
+         expect(leaked).toBeDefined();
       } finally {
          Runtime.prototype.loadModel = original;
          clearInterval(leaked);
@@ -960,20 +983,21 @@ describe("declaring files compiled as written over one shared import", () => {
       return use;
    }
 
-   it("translates the import once for the scan's source roots, and once for the re-root's outputs", async () => {
+   it("translates the import once for the scan's source roots, once for its live queries, and once for the re-root's outputs", async () => {
       const binder = sharedImportBinder("shared_import");
       let scan!: Awaited<ReturnType<ExtractBinder["scan"]>>;
-      // The scan roots each plain source in its file compiled as written.
+      // The scan roots each plain source in its file compiled as written, and
+      // compiles each extract's live query in it.
       const scanned = await importCacheUse(async () => {
          scan = await binder.scan();
       });
-      expect(scanned).toEqual({ kept: 1, reused: 2 });
+      expect(scanned).toEqual({ kept: 2, reused: 4 });
       // The re-root reads each extract's outputs from its file compiled as written.
       const rerooted = await importCacheUse(() => binder.rerootedFiles(scan));
       expect(rerooted).toEqual({ kept: 1, reused: 2 });
    }, 120_000);
 
-   it("checks the budget before compiling each declaring file for its source roots", async () => {
+   it("checks the budget before compiling each declaring file for its source roots and its live query", async () => {
       /** The turns before each declaring file's compile as written in the scan. */
       const marks = async (name: string) => {
          const binder = sharedImportBinder(name);
@@ -1004,7 +1028,7 @@ describe("declaring files compiled as written over one shared import", () => {
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
          const yielding = await marks("roots_turns");
-         expect(yielding).toHaveLength(3);
+         expect(yielding).toHaveLength(6);
          expect(turnBetweenEach(yielding)).toBe(true);
          setEventLoopYieldBudgetMsForTesting(Infinity);
          expect(turnBetweenEach(await marks("roots_no_turns"))).toBe(false);

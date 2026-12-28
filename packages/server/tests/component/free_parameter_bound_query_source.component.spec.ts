@@ -29,6 +29,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -53,13 +54,11 @@ describe("free_parameter's advice: a query source over a bound invocation", () =
    let pkg: Package;
 
    const ask = async (query: string) => {
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: JSON.parse(JSON.stringify(result.compactResult)) as unknown,
          kind: (result.path as { servedBy?: { kind?: string } } | undefined)
@@ -162,7 +161,8 @@ describe("free_parameter's advice: a query source over a bound invocation", () =
          .map((e) => e.sourceName)
          .sort();
       expect(names).toEqual(["s_mat", "s_per"]);
-      await pkg.reloadAllModels(
+      await bindTables(
+         pkg,
          pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       for (const [i, q] of queries.entries()) {

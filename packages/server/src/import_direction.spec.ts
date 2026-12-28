@@ -512,7 +512,7 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual(["R10"]);
    });
 
-   it("R10's one exception is written down with its reason", () => {
+   it("R10's two exceptions are written down with their reasons", () => {
       const readme = fs
          .readFileSync(
             path.join(__dirname, "service/materialization/README.md"),
@@ -520,11 +520,30 @@ describe("import-direction rule: fixtures", () => {
          )
          .replace(/\s+/g, " ");
       expect(readme).toContain(
-         "with one exception R10 names: `service/extracts` also imports the declaration reader, `plan/declaration.ts`",
+         "with two exceptions R10 names. First, `service/extracts` also imports the declaration reader, `plan/declaration.ts`",
       );
       expect(readme).toContain(
          "Through `index.ts` it would be an import cycle",
       );
+      expect(readme).toContain(
+         "Second, `service/compile/saves` imports `plan/stored_tables.ts`",
+      );
+   });
+
+   it("R10: only the maker of saves imports the stored tables' planner", () => {
+      const ids = (from: string, module: string) =>
+         ruleIds(
+            lint(from, `import { x } from "../../materialization/${module}";`),
+         );
+      expect(ids("service/compile/saves/x.ts", "plan/stored_tables")).toEqual(
+         [],
+      );
+      expect(ids("service/compile/saves/x.ts", "plan/build_plan")).toEqual([
+         "R10",
+      ]);
+      expect(ids("service/package/load/x.ts", "plan/stored_tables")).toEqual([
+         "R10",
+      ]);
    });
 
    it("R12: materialization imports only the listed extract modules", () => {
@@ -765,7 +784,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/environment/binding/binding_coordinator.ts",
-               `import { q } from "../plan_refresh_queue";`,
+               `import { s } from "../status_snapshot";`,
             ),
          ),
       ).toEqual(["R18"]);
@@ -799,7 +818,7 @@ describe("import-direction rule: fixtures", () => {
          ruleIds(
             lint(
                "service/x.ts",
-               `import type { B } from "./environment/binding/binding_sources";`,
+               `import type { B } from "./environment/binding/bind_policy";`,
             ),
          ),
       ).toEqual(["R18"]);
@@ -823,7 +842,7 @@ describe("import-direction rule: fixtures", () => {
       expect(
          lint(
             "service/environment/binding/binding_coordinator.ts",
-            `import { s } from "./binding_sources";\nimport type { V } from "../version_slot";`,
+            `import { s } from "./bind_policy";\nimport type { V } from "../version_slot";`,
          ),
       ).toEqual([]);
       expect(
@@ -974,7 +993,7 @@ function listTs(dir: string): string[] {
  */
 const ALLOWLIST_SIZE = {
    materialization: 44,
-   serverDomain: 8,
+   serverDomain: 7,
 };
 
 describe("import-direction allowlist", () => {

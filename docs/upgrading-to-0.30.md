@@ -86,6 +86,8 @@ Package authors:
 - Raw SQL on a DuckDB, DuckLake or MotherDuck connection can no longer call a function whose name starts
   with `s3_`, `s3tables_`, `aws_`, `__aws__` or `cloudformation_`, your own macros included, or hold
   [some new DuckDB function names](#duckdb-function-names-raw-sql-may-not-use).
+- From 0.30.1, an `#(extract)` whose build does not match its live query is refused alone, and queries on it
+  answer 409.
 - A `#(materialize)` source whose target schema does not exist, or whose BigQuery datasets are in two
   locations, is no longer refused at each load: the publish warns, and the build fails.
 - A stored source with a parameter that has a default answers from its table only at that default. A query with
@@ -108,6 +110,8 @@ API clients and hosts:
 - In a run's `targets`, `updatedAt` also moves every 30 seconds while a table is being built.
 - A build over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade,
   fails with the code `source_refused`.
+- From 0.30.2, a build with `buildInstructions` fails when it reads one of two stored sources with the same
+  SQL and the `referenceManifest` names only the other one's table.
 - The package warning for a build plan that could not be derived has the severity `error`, not `warn`.
 - A published version's DuckDB `.sql()` that DuckDB refuses answers 409 `SOURCE_REFUSED` with
   `load-sql-refused`, not 400.
@@ -121,6 +125,8 @@ Operators:
 - `publisher_heap_used_bytes` and `publisher_memory_native_bytes` count the package-load workers' heaps
   as JS heap.
 - Under Bun, four `v8js_memory_heap_*` series are gone from `/metrics`.
+- From 0.30.1, some stored tables that read imported names, or names that two files declare, get a new address
+  and are built once more. Until then their sources answer live, or 409 with `freshness.fallback="refuse"`.
 - With `refuseOnDrift` off, a published version no longer adopts a changed upstream table.
 - Connections and storage destinations are read from `settings` and `secrets`, and a row whose secret is
   missing is refused.
@@ -215,6 +221,7 @@ models on 0.27.4, before you upgrade.
 | An expression with no alias in DuckDB `.sql()`, such as `trim(name)`, whose name DuckDB 2.0.1 changes | loads | `field-not-found` in a model that uses the old name. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | add an alias, and publish a new version | [which ones](#unaliased-duckdb-expressions-that-change-name) |
 | DuckDB SQL that picks columns by a pattern, such as `* ~ 'x'` or `* SIMILAR TO 'x'`, in a model that uses a column whose name matches only in part | loads | `field-not-found`; the message says to write `COLUMNS('x')`. A version that is already published answers 409 `SOURCE_REFUSED` with `load-type-field-missing`, for that source | 0.30.0 | write `COLUMNS('x')` and publish a new version | [row below](#1-package-authors-models) |
 | A version that is already published, with a DuckDB column that DuckDB 2.0.1 reads as another type, such as `x'00'`, `row(1, 2)` or a 42-digit integer literal in `duckdb.sql()`, or a JSON file's time with a zone | answers | 409 `SOURCE_REFUSED` with `load-type-field-mismatch`, for that source only | 0.30.0 | write the type you want, check the filters over a JSON file's times, and publish a new version | [which ones](#duckdb-columns-that-change-type) |
+| An `#(extract)` whose build does not match its live query | answers | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-invalid` or `extract-caller-dependent` | 0.30.1 | make the change its warning names, publish a new version and build it | [what to do](#an-extract-that-does-not-match-its-live-query) |
 | An environment with a stored connection or storage destination whose secret is missing | loads | no code; `loadErrors` names the row | 0.30.0 | send the environment again with the secret | [row below](#3-operators) |
 | An `#(extract)` that reads a stored source with an argument other than its default, such as `sales(region is 'EU')` | answers, with the default's rows or none | the package loads with an `extract-refused` warning; queries on that extract answer 409 `SOURCE_REFUSED` with `extract-upstream-refused` | 0.30.0 | write the extract over what the stored source is built from, with a `where:` | [what to know](#a-stored-source-read-with-another-argument) |
 
@@ -375,16 +382,17 @@ builds the new table under the same name, in place of the old one.
 | `substr(s, start, length)` on a DuckDB source, in Malloy or in hand-written SQL, with a negative `start` that goes back further than the text is long, such as `substr(s, -2, 1)` of `b` | it depends on where the text is stored. In a column of a DuckDB table with ASCII text only, the length counts from the first character, so the answer is `b`. In a file, or in a column with other text, it counts from the position before the text, so the answer is empty | It counts from the position before the text for every source, so the answer is empty, or shorter than before: `substr(s, -5, 3)` of `abc` is `a`, not `abc`. A filter or an access rule over such a value can let other rows through. `substr(s, -2)`, with no length, is the same as before | to count from the first character for every source and on both releases, write `substr(s, greatest(-2, -length(s)), 1)` |
 | A DuckDB source over a Parquet file with nanosecond UTC timestamps or times | DuckDB 1.5.5 cuts a value to the microsecond as it reads it | The source answers, in a version published before the upgrade too (but one that reads a nanosecond time through a view or a table of a connection answers 409 `SOURCE_REFUSED` until you publish a new version), and `.day` and `.hour` are the same. DuckDB 2.0.1 keeps the digits past the microsecond, though a timestamp in a result does not show them. So where a file has such digits, a `where:` or an access rule can let more rows through: `t > @2024-03-05 01:02:03.456789` and `t != @2024-03-05 01:02:03.456789` are now true of `01:02:03.456789123`, and so are `t::string != '2024-03-05 01:02:03.456789+00'`, as the text has all the digits, and `clock != '03:04:05'` of a time with such digits. Two values that were equal can differ, so `count(t)`, a `group_by: t`, a join on `t` or `t = @2024-03-05 01:02:03.456789` can answer something else, and so can the day of a value within a microsecond of midnight before 1970 | Files written by pandas or Arrow from millisecond or microsecond data have no such digits, and need nothing. For any other file, check first each `where:` and access rule that compares such a column, before you upgrade. Then write the file in microseconds (pyarrow `coerce_timestamps='us'`, pandas `t.dt.floor('us')`), or use `t.second` or a coarser unit to filter, group and compare |
 | A time with a zone, cast to text and compared with a text that is not a full time, on a DuckDB source, such as `tz::string > '2024-03'` in Malloy, or `tz::varchar <> 'x'` or `NOT (tz::varchar = 'x')` in SQL | DuckDB 1.5.5 tries to read the text as a time. It cannot, so the comparison is `NULL`: it matches no row, and in hand-written SQL `NOT` before it matches no row either | The two are compared as text, so rows that did not match now match, and a filter or an access rule can let more rows through. This is so for `>`, `<`, `>=`, `<=` and `between`. In hand-written SQL it is also so for `<>`, for **`NOT` before any of these or before `=`**, as in `NOT (tz::varchar = 'x')`, for `LIKE` with no `%` or `_` in its pattern, which behaves as `=`, so `NOT LIKE 'x'` keeps more rows, and for `IS DISTINCT FROM 'x'`, which now keeps a row whose time is null (`IS NOT DISTINCT FROM 'x'` no longer keeps it). In Malloy, `not (tz::string > '2024-03')` kept every row and now leaves out those that match. These keep the same rows as before: `=` alone as a filter, Malloy's `!=` and `not (tz::string = 'x')`, `IN` and `NOT IN`, `LIKE` with a `%`, a comparison with a full time such as `'2024-06-01 00:00:00+00'`, and columns of any other type | compare the time itself, which gives the same answer on both releases, under `NOT` too: `tz >= @2024-03-01 00:00:00[UTC]` in Malloy, `tz >= timestamptz '2024-03-01 00:00:00+00'` in SQL. To compare a part of it as text in SQL, write `strftime(tz, '%Y-%m') > '2024-03'` |
-| A given's helper text written `# description="…"`, `#(description="…")` or `#(description) …` (additive) | read as the control's helper text, after `#(doc)`; `Given.description` carries only the `# description=` tag | still read when the given has no `#(doc)`, and warns `description-deprecated` with the `#(doc)` line to write; 0.31.0 is planned to refuse a new publish with it, and a version already published will keep loading | do what the message says: it names the `#(doc)` line to write and where, or says to remove the old spelling, so that each given keeps the text it shows; remove `description=` from a `#` tag that keeps other keys. A field's `# description="…"` is the renderer's tooltip and stays |
-| `#(markdown)` on a source, a named query or a given (additive) | the package loads, and no reader sees the note | the package loads, and warns `markdown-misplaced` with the `#(doc)` line to write; 0.31.0 is planned to refuse a new publish with it, and a version already published will keep loading | write the `#(doc)` line the message names (`#(markdown) Orders` becomes `#(doc) Orders`); report prose is a model-level `##\|(markdown) name` block |
+| A given's helper text written `# description="…"`, `#(description="…")` or `#(description) …` (additive) | read as the control's helper text, after `#(doc)`; `Given.description` carries only the `# description=` tag | still read when the given has no `#(doc)`, and warns `description-deprecated` with the `#(doc)` line to write; 0.32.0 is planned to refuse a new publish with it, and a version already published will keep loading | do what the message says: it names the `#(doc)` line to write and where, or says to remove the old spelling, so that each given keeps the text it shows; remove `description=` from a `#` tag that keeps other keys. A field's `# description="…"` is the renderer's tooltip and stays |
+| `#(markdown)` on a source, a named query or a given (additive) | the package loads, and no reader sees the note | the package loads, and warns `markdown-misplaced` with the `#(doc)` line to write; 0.32.0 is planned to refuse a new publish with it, and a version already published will keep loading | write the `#(doc)` line the message names (`#(markdown) Orders` becomes `#(doc) Orders`); report prose is a model-level `##\|(markdown) name` block |
 | A `#(materialize)` source written to a schema that does not exist, or whose BigQuery datasets are in two locations, and an `#(extract)` that reads it | the source and the extract are refused at each load of the version | the publish warns, naming both, and both builds fail; the extract's readers still answer 409, never the origin's rows | create the schema, or move the dataset, then build again; no reload is needed |
-| `#(secure)`, `#(authorize)`, `#(access_filter)`, `#(classification)` or `#(carries)` written where annotations of its kind do not go: inside a query, on its output, before a `run:` statement or on a `type:` (additive) | `annotation-near-miss` is for a route that is misspelled | what fails the load still does; the rest warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`, and names the place to put it; the package still loads. 0.31.0 is planned to fail the load on them, versions already published included | move the annotation to the place the warning names, since it has no effect where it stands, and publish a new version. Remove it only if nothing there needs it |
-| An annotation that is a word such as `#(private)`, `#(restricted)`, `#(mask)` or `#(row_filter)`, or a near miss of `#(authorize)`, `#(access_filter)`, `#(secure)`, `#(classification)` or `#(carries)` (additive) | a near miss warns `annotation-near-miss` | each warns `annotation-near-miss`, with `annotation-access-near-miss` after it in the warning's `codes` and the annotation to use; the package still loads. 0.31.0 is planned to fail the load on it, versions already published included | write the annotation the warning names, or put the tool's name in one another tool reads (`#(acme/private)`), and publish a new version |
+| `#(secure)`, `#(authorize)`, `#(access_filter)`, `#(classification)` or `#(carries)` written where annotations of its kind do not go: inside a query, on its output, before a `run:` statement or on a `type:` (additive) | `annotation-near-miss` is for a route that is misspelled | what fails the load still does; the rest warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`, and names the place to put it; the package still loads. 0.31.0 is planned to fail the load on the first three, and 0.32.0 on `#(classification)` and `#(carries)`, versions already published included | move the annotation to the place the warning names, since it has no effect where it stands, and publish a new version. Remove it only if nothing there needs it |
+| An annotation that is a word such as `#(private)`, `#(restricted)`, `#(mask)` or `#(row_filter)`, or a near miss of `#(authorize)`, `#(access_filter)`, `#(secure)`, `#(classification)` or `#(carries)` (additive) | a near miss warns `annotation-near-miss` | each warns `annotation-near-miss`, with `annotation-access-near-miss` after it in the warning's `codes` and the annotation to use; the package still loads. 0.31.0 is planned to fail the load on one about access, and 0.32.0 on a near miss of `#(classification)` or `#(carries)` or a word such as `#(pii)`, versions already published included | write the annotation the warning names, or put the tool's name in one another tool reads (`#(acme/private)`), and publish a new version |
 | `#(authorize)`, `#(access_filter)`, `#(secure)`, `#(classification)` or `#(carries)` written inside the text of another annotation, such as `#(doc) Orders. #(authorize) false` (additive) | the rule is part of that annotation's text | the same, and a rule that would work on a line of its own warns `annotation-rule-in-text`; the package still loads | put the rule on a line of its own where the warning says, or in backticks if the text only names it, and publish a new version |
 | `~` or `!~` in hand-written DuckDB SQL (additive) | `~` matches the whole text, with no warning | `~` still matches the whole text, although DuckDB 2.0.1 matches any part of it by default. In a later release it matches any part. Until then a package gets a `duckdb-regex-partial-match` warning for each use Publisher finds in its hand-written SQL, and still loads | write what you mean now: `regexp_full_match(text, pattern)` for the whole text (with `NOT` before it for `!~`), or `regexp_matches(text, pattern)` for any part. Either one removes the warning |
 | SQL on a DuckDB connection that calls `enable_peg_parser` or `disable_peg_parser` | accepted up to 0.29.5; 0.29.6 already refuses it | DuckDB 2.0.1 has neither function, so a package that calls one does not load, a connection whose `setupSQL` calls one cannot be used, and raw SQL you send that calls one answers an error | remove the call |
 | Raw SQL on a DuckDB, DuckLake or MotherDuck connection (`sqlQuery`, `.sql()`, `sql_number()` and its siblings) that calls one of these functions: `bigquery_…`, `snowflake_…`, `mysql_…`, `mssql_…`, `md_…`, `__md_…` or `motherduck_…`, or `sqlite_query`, `get_md_token`, `print_md_token`, `json_serialize_plan` or `try_bind` | accepted up to 0.29.5; 0.29.6 already refuses them, with the same errors | a package whose model calls one does not load, and the error names the file and the function; raw SQL you send answers an error that says it may not name the function. A table, column or attached database whose name starts that way still reads | query the attached database's tables; for SQL only that database can run, create a view there and query it, or use a connection of that database's own type |
 | A `#(materialize)` source with a parameter that has a default, read with another argument (`sales(region is 'EU')` where the default is `'US'`), itself, through an extension or in a join | the read uses the stored table, which holds the rows of the default, so it gives those rows or none. An `#(extract)` or a stored table built on such a read holds the same wrong rows | the query is answered live, and a stored source, view or named query that reads one this way is built from the original data, under a new address. An extract that reads one this way is refused alone, with an `extract-upstream-refused` finding: the package loads with an `extract-refused` warning, no copy of that extract is read, and queries on it answer 409 `SOURCE_REFUSED` until the author changes it. An extract built from its copy is refused with it ([what to know](#a-stored-source-read-with-another-argument)) | run a build after the upgrade, or let the scheduler do it. Write such an extract over what the stored source is built from, with a `where:` for the rows it needs, or read the source at its default; then publish a new version and build it |
+| From 0.30.1, an `#(extract)` whose build does not match its live query ([what to do](#an-extract-that-does-not-match-its-live-query)) | the extract is built, and queries on it answer from its copy | the package loads and the rest of it serves, but that extract is refused: an `extract-refused` warning names it, it is not built, no copy of it is read, and queries on it answer 409 `SOURCE_REFUSED`. An extract that copies it is refused with it | make the change its warning names, publish a new version and build it |
 
 ### DuckDB columns that change type
 
@@ -566,13 +574,34 @@ answer. Write the argument as the default is written, or leave it out.
 **What is built again.** Each stored source, view or named query that reads another stored source with another
 argument, and each table built on one of them, once. Until then a query on it is answered live, or 409
 `SOURCE_REFUSED` (`load-table-unbuilt`) with `freshness.fallback="refuse"`. No other table is built again.
-An extract over such a stored query, or such a source written as a query, can keep its old copy until its own next
-build ([known problems](#5-known-problems)).
+An extract that reads such a table together with the stored source it is built on can keep an old copy
+([known problems](#5-known-problems)).
 
 **Rollups.** A `#(rollup)` on a source that reads one this way is no longer built (`upstream_table_unusable`). Its
 measures are answered from the source's own table, when it has one, or live.
 
 **Copies outside Publisher.** An export or a later load of such an answer or table can hold wrong rows. Take it again.
+
+### An extract that does not match its live query
+
+This comes with 0.30.1, for everyone on 0.30.0 or earlier. Each load now compares the SQL of an extract's build
+with the SQL of its live query, and refuses an extract whose two differ.
+
+**What you see.** The package loads and the rest of it serves. An `extract-refused` warning names the extract and
+what to change. Queries on that extract answer 409 `SOURCE_REFUSED`. An extract that copies a refused one is refused
+with it.
+
+**What to do.** Make the change the warning names, publish a new version and build it. The 409 ends then, not before.
+
+**What does not change.** Every other extract keeps its text, its address and its rows, and none is built again
+because of this.
+
+**The comparison is of SQL, not of rows.** Two queries written in two ways that return the same rows do not match.
+
+**While an extract could not be compared,** as when its database is down, it is not built. Queries on it answer from
+its copy, or 503 `BUILD_PLAN_REFRESHING` with `Retry-After` where the comparison has to come first. The server compares
+it again by itself. To compare it at once, load the package again with `?reload=true`. This also works on a published
+version, although the answer says `unchanged`.
 
 ## 2. API clients and hosts
 
@@ -581,7 +610,7 @@ measures are answered from the source's own table, when it has one, or live.
 | MCP `get_context`'s package listing, when a package serves an older model or is still loading | a warning names it | the listing reads the database, and a warning names each package whose last compile failed or could not read its database, or that never published | call `get_status`; its `loadErrors` lists a stale package |
 | `GET /environments`, `GET /environments/{env}`, `GET …/packages`, the replies of `POST` and `PATCH /environments`, and MCP `list_packages` | each package carries its metadata when it is loaded and little else when it is not, with `status`; a package that does not compile is left out, or, in `list_packages`, has `error` or `stale` | each package is one short entry from the database, whatever is loaded: `name`, `resource`, `versionId`, `latestVersion`, `description`, `location`, `lastCompile` and `lastReadFailure` (`name`, `description`, `lastCompile` and `lastReadFailure` in `list_packages`); a package that does not compile is listed, with `lastCompile.result` `failed`, and one whose database could not be read is listed with `lastReadFailure`; the reply of `DELETE /environments/{env}` lists no packages, since their rows are gone | read `GET …/packages/{pkg}` for the full metadata, `GET /status` for what is in memory, and `lastCompile` for whether it compiled; a package with `lastReadFailure` and no `lastCompile` has no compile result to go by |
 | An MCP client that reads `execute_query` answers (additive) | a column's type, label, format and timezone are only in `_meta.schema` | `_columns` beside `rows` lists them for each column, a timestamp's `timezone` as `UTC` when none is set and absent only when it is not known; it is in every answer and counts toward the result size budget, so an answer over the budget can return fewer rows than before, marked as before by `_rows_truncated`, `_total_rows`, `_returned_rows` and `warning` | none; ignore `_columns` or read it instead of decoding `_meta.schema` |
-| A run that builds a stored table, view, query, rollup or extract over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade | the build reads the input and writes the table | Nothing is written, and the table that serves is kept. This is so when 2.0.1 itself makes the new type of the old one, such as `TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`; over any other changed column the build runs as before. The entry in `manifest.failures` has the new `code` `source_refused`. `retryable` is `false` when the type changed, and `true` while the input waits for its first check after the upgrade. The run's other targets build | when `retryable` is `true`, run the build again. When it is `false`, publish a new version with the type written out ([which columns](#duckdb-columns-that-change-type)) |
+| A run that builds a stored table, view, query, rollup or extract over a DuckDB input that 2.0.1 reads as another type, in a version published before the upgrade | the build reads the input and writes the table | Nothing is written, and the table that serves is kept. This is so when 2.0.1 itself makes the new type of the old one, such as `TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`; over any other changed column the build runs as before, until 0.30.1. The entry in `manifest.failures` has the new `code` `source_refused`. `retryable` is `false` when the type changed, and `true` while the input waits for its first check after the upgrade. The run's other targets build | when `retryable` is `true`, run the build again. When it is `false`, publish a new version with the type written out ([which columns](#duckdb-columns-that-change-type)) |
 | A client that calls `GET …/connections/{connectionName}/queryData` under `/api/v0/projects/…`, environment- or package-scoped | the route runs the SQL in its query string | the route answers 404 | send the same `sqlStatement` and `options` in the body of `POST /api/v0/environments/{environmentName}/connections/{connectionName}/sqlQuery`, or its package-scoped form; the answer has the same shape |
 | Clients that branch on `reason` of a 424 (additive) | no reason for a stored secret the server cannot decrypt | a query on such a connection answers 424 with the reason `CONNECTION_SECRET_UNREADABLE`; it appears only for a store holding encrypted secrets, which 0.30.0 never writes | treat it as `CONNECTION_AUTH_FAILED`: do not retry, and report it to the operator, who sets the key or writes the secret again |
 | A client that reads `Given.description`, or reads helper text from a given's raw `annotations` | `Given.description` is the `# description="…"` tag, and is absent for a given described only with `#(doc)` | `Given.description` is the `#(doc)` text, also for a given that has a `# description=` too, or a deprecated spelling's text when there is no `#(doc)` | read `Given.description` for helper text; `annotations` still carries every note as written |
@@ -598,6 +627,9 @@ measures are answered from the source's own table, when it has one, or live.
 | A published version whose DuckDB `.sql()` this DuckDB refuses: a syntax error, or, in a version published on 0.29.x or earlier and not read by a check since, a function DuckDB 2.0 does not have or that does not take a column's type | a query answers 400 with DuckDB's error, and the version reports `load-check-incomplete` | the source answers 409 `SOURCE_REFUSED` with `load-sql-refused` and `retry: none`; the rest of the version answers | change the SQL and publish the package again as a new version; DuckDB's error is in the server log |
 | `codes` on a package warning (additive) | a warning has one `code` | a warning with more than one code lists them all in `codes`, `code` first; `code` is unchanged | read `codes` when it is there to find `annotation-access-near-miss` or `agent-hidden-deprecated` |
 | SQL on a DuckDB, DuckLake or MotherDuck connection that Publisher has no memory left to check, because the statement is very large or many are checked at once | a correct SELECT can answer 400 with "it is not a SELECT", or 500; the check made as a statement runs can answer that the query needs more memory than the server allows | each answers 503 with the reason `UNAVAILABLE` and no `Retry-After`. A package load answers the same 503, or a compile error with the same words for a `.sql()` source | retry the 503 shortly; if one statement keeps failing, it is too large to check, so make it smaller |
+| (0.30.1) A manifest bind that sends `contractHash` (additive) | 400 `INVALID_REQUEST`, an unknown field | accepted and not checked, as on a publish and a reload. With a `contractLocation` that is an `https://` link this release does not read, the request names no contract, and a warning is logged | none; do not rely on the hash being checked |
+| (0.30.1) A publish, manifest bind or reload that names a `contractLocation` this server cannot use | 400, with `reason` `CONTRACT_UNREADABLE` or `CONTRACT_LOCATION_NOT_ALLOWED`; an `https://` link other than a plain Azure blob URL is a 400 `INVALID_REQUEST` on a bind | 424, with the same two reasons; the link is `CONTRACT_LOCATION_NOT_ALLOWED`. A malformed location is still a 400, and a read that failed for another cause still a 500 | branch on `reason`, not on the status |
+| (0.30.2) A stored source that reads one of two stored sources with the same SQL and different tables, in a build with `buildInstructions` or in Publisher's own run ([#3329](https://github.com/malloydata/publisher/issues/3329)) | the build can read the other source's table and succeed, with that table's rows. It also does so when the `referenceManifest` names only the other source's table | the build reads the table of the source it names. When the `referenceManifest` names only the other source's table, the build fails and names the source whose table is missing | name the table of the source that the build reads. The upgrade does not repair a table that was built from the wrong one, and an ordinary run keeps it while it counts as up to date: build it again with `forceRefresh`, or with a new instruction. A stored source that reads or joins both of the two, also through a join that its query does not use, still reads the first one's table for both. So does one that reads only the second when that one joins the first. In these cases, build both tables in the same run |
 
 ## 3. Operators
 
@@ -624,6 +656,61 @@ measures are answered from the source's own table, when it has one, or live.
 | Query speed and CPU (additive) | the 0.29.1 figures of the same load test | 7 to 12 percent more answers a second and 4 to 8 percent less CPU for each answer, but the slowest 5 percent of queries take 13 to 18 percent longer. These figures come from one load test on 2 cores with generated packages | none for most servers; if you alert on the 95th percentile of query time, allow for the longer time |
 | `--check` with `--check-fail-on-warnings`, on a package that gets one of the new warnings (additive) | the check passes | the check exits 1 on `description-deprecated`, `markdown-misplaced`, `annotation-rule-in-text`, `upstream-types-unread`, `duckdb-regex-partial-match`, `duckdb-star-regex-match`, `duckdb-operator-order`, `duckdb-arrow-lambda` and `duckdb-division-by-zero`, and on `annotation-near-miss` for the words and places it did not cover before | fix what the warning names. `annotation-rule-in-text`, and a warning whose `codes` hold `annotation-access-near-miss`, can mean that an access rule is not applied, so do not turn `--check-fail-on-warnings` off to pass them |
 | A server with `SSL_CERT_FILE` set that reads cloud storage over HTTPS (S3, GCS, R2, or a DuckLake data path there) | the file is ignored for cloud storage, which is verified against the system bundle | cloud storage is verified against that file, in place of the system bundle | if the file holds only a private CA, add the public CAs that your storage uses, or cloud storage reads fail certificate verification. Keep certificates only in it, never a private key. |
+| (0.30.1) A published version with an `#(extract)` whose query reads a table that no other source of the package reads | the version's contract does not hold the table. When a column of it changes type, nothing is reported, and a build can store other rows | a version published on 0.30.1 holds the table, and every extract that reads it stops building once a column it holds changes type or is gone; readers keep the last good copy. A version published earlier builds as before, with the package warning `load-extract-unchecked` for each such extract. A version published on 0.30.1 while the table could not be read gets the same warning, and that extract's builds fail with `code: source_refused`. An extract over a table with a column whose type a contract cannot store builds as before, in every version, with the same warning naming the table | publish each version that has the warning again, as a new version, while the extract's database answers |
+| (0.30.1) A run of a published version that builds a stored table, view, query, rollup or extract over an input that no longer holds what the version was published with (a table or column gone, or a column of another type), also when the build only joins that input or never uses the changed column | the build reads the input as it is now and replaces the table, unless DuckDB 2.0 itself made the new type | the run checks the version's inputs before it builds. Each build that reads such an input fails with the `code` `source_refused` and `retryable: false`, and writes nothing. The input is refused for the whole source, not for a column: a build that extends or joins it, at any depth, fails even if it uses no changed column. The table built before stays in the run's manifest and goes on answering, as old as it is. The run's other tables build. An input that only gained columns or widened, or that could not be read, stops nothing | repair the input, or publish a new version that reads it as it is now; the next run builds again. To build over changed inputs as before, set `refuseOnDrift` to `false` (`PUBLISHER_REFUSE_ON_DRIFT=false`), which also stops refusing queries over them |
+| (0.30.1) A standalone run of named sources (`sourceNames`), in a package whose other stored tables declare a freshness window | the run's manifest gives each table it does not touch the time of the run, so an old table counts as fresh | each table it does not touch keeps the time its data is as of. Some tables newly count as stale, and one past its limit answers live, or 409 `SOURCE_REFUSED` under `freshness.fallback="refuse"`, until it is built again. A time an earlier run already moved stays until then | schedule or run the builds of every source that declares a window, not only the ones you name |
+| (0.30.1) An `#(extract)` from a Postgres or Redshift connection whose sessions are not in UTC ([what to do](#extracts-from-a-postgres-that-is-not-in-utc)) | the build runs in the zone of the server, the database or the role, and the copy can hold other rows than the live query | the build runs in UTC, as the live query does. A build whose sessions cannot be opened in UTC fails and says so, and the copy built before stays | rebuild the extracts of such a connection in full, once, after the upgrade |
+| From 0.30.1, a stored table that reaches a source through a file that re-exports it, through a file or folder name with a space or an accent, or beside another source or given of the same name; that reads an imported query beside a source of its own file, or several givens of which one is imported under another name; or that reads a given whose default reads another given | the table has the address the earlier release gave it | its address follows each of those names to the file that declares it, so the table has a new address and is built once more; until then its source is answered live, or refused with `freshness.fallback="refuse"`. A definition that reads a name no import resolves has no address, so no table is built for it (`address_unresolved`) and it is answered live | run a build after the upgrade, or let the scheduler do it; every other stored table keeps its address and its rows |
+
+### Extracts from a Postgres that is not in UTC
+
+This comes with 0.30.1, and earlier releases have the fault. A live query on Postgres always runs in UTC, but the
+build of an extract ran in the time zone that the server, the database or the connection's role sets. **If your
+Postgres is already in UTC, there is nothing to do.**
+
+**Who is affected.** Extracts from a Postgres connection where `SHOW timezone`, run in `psql` as the connection's
+user, answers something other than UTC or GMT. From 0.30.1, each build from such a connection also logs
+`postgres_build_session_in_utc` with the connection's name. A Postgres in UTC is not affected, and neither are the
+tables that `#(materialize)` and `#(rollup)` make in Postgres itself.
+
+A Redshift connection is read by the same code; the fix has not been tested on Redshift.
+
+**Which rows can be wrong.** Those of an extract that has one of these:
+
+- `now`, or a relative filter such as "last 7 days", on a column of any date or time type;
+- a day, month, quarter or year of a `date` column;
+- a day, week, month, quarter, year, date or hour of a `timestamp`, in a query with a `timezone:` other than UTC, and a
+  filter on such a `timestamp`;
+- a filter that compares a `timestamptz` with a date or a time, with no `timezone:` or with UTC;
+- a `timestamptz` compared with a `timestamp`, or cast to text;
+- SQL in a `.sql()` source that reads the session's zone, such as `now()::date`.
+
+A row can fall in another day, so counts per day differ, or be missing. Nothing reports it.
+
+**What to do.** After the upgrade, rebuild once in full:
+`malloy-pub materialize --environment <env> --package <package> --force-refresh --reseed`. Without `--reseed`,
+an incremental extract keeps the old rows and adds right ones to them. A host that orders the builds itself orders a `full` generation of each such extract.
+
+**Before you upgrade,** `ALTER USER <user> SET timezone = 'UTC'` for the connection's user has the same effect on
+builds. It also changes that user's other sessions. `PGTZ=UTC` in Publisher's environment has the effect too, for every
+Postgres connection. Then rebuild in the same way.
+
+**If the log has `postgres_build_time_zone_unread`,** the database refused a build's read of the time zone of the named
+connection's sessions, and the build ran as in earlier releases. If those sessions are in UTC, the copy is right. If they are not, it can hold
+the wrong rows listed above. Set the zone with the same `ALTER USER`, then rebuild in full.
+
+**If a build fails with `Could not read the time zone`,** the connection was most likely lost during that read: build
+again. A server whose error messages are translated also fails here, instead of logging the warning, when it refuses the read.
+
+**If a build fails and names a time zone,** its sessions could not be opened in UTC, and the copy built before stays.
+The error says why:
+
+- A connection pooler can refuse the `options` startup parameter. Set the zone with the same `ALTER USER`.
+- `PGTZ` in Publisher's environment names another zone, which Postgres takes over every other setting. Unset it, or set
+  it to `UTC`.
+- The connection names a libpq service file, whose own `options` would be lost. Set the zone with the same `ALTER USER`.
+
+Then build again.
 
 ### Rolling back
 
@@ -633,6 +720,7 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - A version first published on 0.30.0 with a DuckDB column that 2.0.1 reads as another type ([which ones](#duckdb-columns-that-change-type)), such as `x'00'`, `row(1, 2)`, a 42-digit integer literal or a JSON file's time with a zone, holds the new type, so 0.29.x refuses its source. So does a source whose SQL adds to or subtracts from a decimal of 18 digits, such as `price + 1` with a `DECIMAL(18,3)`: 2.0.1 gives it 19 digits. With the type written out, it answers on both.
 - A version published on 0.29.x answers on 0.29.x as before. A version first published on 0.30.0 with an unaliased DuckDB expression that changed name holds the new name, so 0.29.x refuses the source. With an alias, it answers on both.
 - No 0.29.x release has the fix for [a stored source read with another argument](#a-stored-source-read-with-another-argument). After a rollback such a read can get the default's rows again, with no error, and so can an extract that 0.30.0 refused. Before you roll back, write such a read over what the stored source is built from.
+- On 0.29.x and 0.30.0 an [extract that does not match its live query](#an-extract-that-does-not-match-its-live-query) is built and read again, with no warning. Make the same change before you roll back.
 - Migration `package_list_columns` only adds columns and a table, which 0.29.x ignores. A package whose first publish failed is not listed there.
 - 0.29.x opens `publisher.db` and the DuckDB files Publisher wrote, with one exception. If a DuckDB connection's `setupSQL` creates a view or a table with a nanosecond UTC timestamp column (`TIMESTAMPTZ_NS`), such as `CREATE OR REPLACE VIEW v AS SELECT * FROM read_parquet('…')`, 0.29.x cannot open that connection's file once 0.30.0 has run, and every query on the connection answers 400 with `unrecognized enum value` for `LogicalTypeId`. Stop the server, delete `publisher_data/<env>/<connection>.duckdb` and its `.wal`, and start 0.29.x: `setupSQL` creates them again. Anything else kept in that file is lost, so put back the copy you made before the upgrade instead. With `t::TIMESTAMPTZ` in `setupSQL`, 0.29.x opens the file. It also reads and writes the DuckLake catalogs 0.30.0 created, which are format 1.0. It cannot attach one of format 1.1, which 0.30.0 creates only with `ducklake.newCatalogFormat` set to `1.1`, and an `ATTACH` in SQL of your own creates unless it passes `DUCKLAKE_VERSION '1.0'`: create such a catalog again on 0.29.x, under another name, and build its tables and extracts again. A DuckLake catalog that SQL of your own keeps in a DuckDB file is not covered by that format either: restore it from a backup taken before the upgrade.
 - 0.29.x reads every secret 0.30.0 stored, since each is plaintext. If `publisher.config.json` names `store.secretsKey`, `store.secretsKeyPrevious` or `ducklake.newCatalogFormat`, remove them first, and the flag `--ducklake-new-catalog-format` from the start command: 0.29.x does not start with a key or a flag it does not know. The environment variables can stay.
@@ -641,6 +729,10 @@ Roll back to the newest 0.29.x, with the exceptions below.
 - 0.29.x opens a store that has `materialization_targets.started_at` and ignores the column.
 - A stored table whose upstream column was retyped after the publish is rebuilt once more on 0.29.x.
 - 0.29.x ignores the stored checks, and each load checks before it answers.
+- An earlier 0.30 reads the new contract, warns of nothing, and builds such an extract without the check when its contract lacks the table.
+- An earlier 0.30 builds over a changed input again and replaces the table that was kept.
+- An earlier release builds in the zone of the server, the database or the role again. Set `ALTER USER <user> SET timezone = 'UTC'` before you roll back.
+- A table that 0.30.1 or later built again at a new address is answered live on 0.30.0 and 0.29.x until it is built there once more.
 
 ## 4. Check before you upgrade
 
@@ -692,8 +784,11 @@ Then read the rows above that apply to you, and check:
 - Search your models and each `setupSQL` for `peg_parser`.
 - Run 0.30.0's `--check --config <file>`: for raw SQL that calls a refused function, it names each package, file and function.
 - Run the new version with `--check --config <file>` and look for `extract-refused`.
+- In the same `--check` output, an `extract-refused` warning with the code `extract-invalid` or `extract-caller-dependent` is an extract that does not match its live query.
 - Find clients that read a package field the short entry does not have, such as `status`, from an environment or a package list, or that take a listed package for one that compiles.
 - Search your clients for `queryData`, and for a generated client's `getQuerydata` and `getQuerydataInPackage`.
+- Find clients that expect a 400 for `CONTRACT_UNREADABLE` or `CONTRACT_LOCATION_NOT_ALLOWED`.
+- Look for two stored sources of a package that have the same SQL and different tables. In the manifest entries of the stored sources that read either, `builtFrom` names the table that each was built from. If it is the other source's, build that stored source again.
 - Find alerts on `publisher_heap_used_bytes` and `publisher_memory_native_bytes`, and check their thresholds.
 - Find each DuckLake catalog that is kept in a DuckDB file: only SQL of your own, such as an `ATTACH` in `setupSQL`, makes one, since Publisher keeps its catalogs in Postgres. Before the upgrade, stop the server and copy that file, the `.wal` file beside it if there is one, and the catalog's data files. Once DuckDB 2.0.1 has rewritten the file, 0.29.x cannot open it, and only this copy lets you roll back.
 - Find alerts and dashboards on `v8js_memory_heap_*` series.
@@ -703,11 +798,16 @@ Then read the rows above that apply to you, and check:
 - Find alerts on `publisher_memory_releases_total`.
 - Compare the highest `publisher_process_rss_bytes` of each server with 80 percent of its memory limit.
 - If `SSL_CERT_FILE` is set, check that the file also holds the public CAs.
+- Look for packages that declare `#(extract)` and were published before 0.30.1.
+- Look in `/status` and in each version's `inputFindings` for refused inputs that a scheduled run builds over.
+- Look for runs that name some sources of a package whose other sources declare `freshness.window`.
+- Run `SHOW timezone` in `psql` as the user of each Postgres connection that an `#(extract)` reads. Any answer but UTC or GMT means that its extracts can hold wrong rows.
+- No check lists these tables before the upgrade. After it, `GET …/packages/{packageName}/status` reports each one in `serveVerdicts` as `awaiting_build` until it is built. A package that loads on the earlier version still loads.
 
 ## 5. Known problems
 
-These problems are in earlier releases too. We have not checked earlier releases for the fourth and the ninth, and
-checked the seventh and the eighth only by reading the code.
+These problems are in earlier releases too. We have not checked earlier releases for the fourth, the ninth, the
+tenth and the eleventh, and checked the seventh, the eighth and the twelfth only by reading the code.
 
 - **A power loss can cut short the files of packages created with an environment.** If the machine loses power
   within seconds of `POST /environments`, or of a reload of such a package from its location, a CSV can come
@@ -723,28 +823,33 @@ checked the seventh and the eighth only by reading the code.
 - **A stored table whose column is altered outside Publisher keeps answering** until the version loads again,
   also after a new manifest is bound. Reload the version, then build the table again.
   ([#3208](https://github.com/malloydata/publisher/issues/3208))
-- **A build can read a table that changed since the version was published.** Live queries on that source are
-  refused, but a build still reads the changed table, and the new stored table then answers. Results can be
-  wrong when a column's meaning changed, such as a date that became a timestamp. After such a change, publish
-  a new version before the next build. ([#3217](https://github.com/malloydata/publisher/issues/3217))
-- **An `#(extract)` can keep a copy with the wrong rows until its next build.** This happens when an earlier
-  release built the copy, and the extract reads a stored query, or a stored source written as a query, that reads
-  another stored source with an argument other than its default, such as `eu is sales(region is 'EU') -> { … }`, or
-  is built on one that does. An extract that copies such an extract is affected too. The copy holds the rows for the
-  default argument. If a run of the whole package has succeeded on 0.30.0, you are not affected. Otherwise build the
-  stored table on 0.30.0, then the extract: a build on an earlier release makes the wrong rows again. We found this by
-  reading the code and have not seen it on a running server.
+- **In 0.30.0, a build can read a table that changed since the version was published.** Live queries on that source
+  are refused, but a build still reads the changed table, and the new stored table then answers. Results can be
+  wrong when a column's meaning changed, such as a date that became a timestamp. From 0.30.1 such a build fails and
+  the table built before stays. On 0.30.0, publish a new version before the next build. For a table
+  that no catalog lists, such as a BigQuery wildcard, that is not enough: see #3267 below.
+  ([#3217](https://github.com/malloydata/publisher/issues/3217))
+- **An `#(extract)` can keep a copy with the wrong rows until it is built again.** This can happen when an earlier
+  release built the copy, and the extract reads two stored tables together, as in a join: a stored source, and a stored
+  query or source that reads that one, directly or through others, with an argument other than its default, such as
+  `eu is sales(region is 'EU') -> { … }` joined with `sales`. An extract that copies such an extract, directly or
+  through others, is affected too. The copy can hold the rows for the default argument. One run of the whole package on
+  0.30.0 or later, in which no source and no extract failed, ends it. A run of selected sources corrects only the
+  extracts it builds, so an extract that copies another has to be built too, after that one. A build on an earlier
+  release can make the wrong rows again. We found this by reading the code and have not seen it on a running server.
   ([#3240](https://github.com/malloydata/publisher/issues/3240)) 0.30.0 fixed the same fault for stored tables
   ([what to know](#a-stored-source-read-with-another-argument),
   [#3195](https://github.com/malloydata/publisher/issues/3195)).
-- **An `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can succeed
-  with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change from
-  number to text: the filter then compares text, so 10 > 9 is false. Publish a version whose extract casts each such
-  column in the SQL text of a `.sql()` source, such as `CAST(qty AS integer) AS qty`, and build it. This works before
-  the change and after it, also where a build has already stored wrong rows. If you cannot publish at once, stop that
-  extract's builds before the change: its copy keeps answering the right rows. Publishing the same text again, a
-  Malloy cast (`qty::number`) or exposing the origin table as a source does not help. Once the fix ships, publish
-  again any version published before it. ([#3241](https://github.com/malloydata/publisher/issues/3241))
+- **In 0.30.0, an `#(extract)` can store wrong rows after a column its query reads changes type.** The next build can
+  succeed with nothing reported. For example, an extract keeps rows `where: qty > min_qty`, and both columns change
+  from number to text: the filter then compares text, so 10 > 9 is false. From 0.30.1 such a build stops, and readers
+  keep the last good copy. A version published before 0.30.1 is not checked until you publish it again.
+  If a column has changed type, publish a version whose extract casts it in the SQL text of a `.sql()` source, such as
+  `CAST(qty AS integer) AS qty`, and build it. This works before the change and after it, also where a build has
+  already stored wrong rows. From 0.30.1 a Malloy cast (`qty::number`) works too; on 0.30.0 it does not help, and
+  neither does publishing the same text again or exposing the origin table as a source. If you cannot publish at once
+  on 0.30.0, stop that extract's builds before the change: its copy keeps answering the right rows.
+  ([#3241](https://github.com/malloydata/publisher/issues/3241))
 - **A `.sql()` source can answer other rows after a column that only its SQL text reads changes type.** Publisher
   watches only the columns that the SQL returns, so nothing is reported. For example, in
   `SELECT id FROM t WHERE qty > min_qty`, both columns change from integer to text: the comparison is then made on
@@ -760,3 +865,29 @@ checked the seventh and the eighth only by reading the code.
   `total = 0.3` turns false. Read the table with `conn.table()` where you can: it is then refused with a 409. Casting
   the column to its decimal type in the SQL text should work too, but we have not run that.
   ([#3244](https://github.com/malloydata/publisher/issues/3244))
+- **A stored table over a table that no catalog lists is kept after a column's type changes.** A BigQuery wildcard
+  such as `events_*` is one. Nothing is reported. A new version can answer a computed column or a total from the old
+  table, and an incremental table can mix rows made from the old type and the new one. For example, `qty > min_qty`
+  changes from number to text: a new row with 10 and 9 says false, and the old one still says true. After such a
+  change, publish the package again, then rebuild once in full: `--force-refresh` for an ordinary table, `--reseed`
+  for an incremental one. To keep comparing numbers, cast the columns in the SQL text of a `.sql()` source, such as
+  `CAST(qty AS integer) AS qty`. We ran this on Postgres with its catalog lookup made to find nothing, not on
+  BigQuery. ([#3267](https://github.com/malloydata/publisher/issues/3267))
+- **A stored source that also uses SQL text can keep its old table after a column's type changes.** This happens
+  when it joins a table to a `.sql()` source, or holds a SQL expression such as `sql_number()`, and no other stored
+  source in the package reads that table without either. Nothing is reported, and a new version with the same text
+  answers from the old table. Publish the package again, then run `malloy-pub materialize --force-refresh` once.
+  ([#3275](https://github.com/malloydata/publisher/issues/3275))
+- **An `#(extract)` can look newer than its data.** This happens when a standalone run of named sources builds an
+  extract over a stored table and does not build that table again. The extract's `dataAsOf` is then the time of the
+  run, not the age of the table, and its freshness limit is measured from that time. The rows are those of the stored
+  table. Run the whole package instead of naming the extract alone.
+  ([#3276](https://github.com/malloydata/publisher/issues/3276))
+- **In watch mode, a data file saved alone keeps its old column types.** When a number column becomes text, a query
+  answers null for each text that is not a number, with no error. After you change a data file's columns, save a model
+  file of the package too, or reload the package with `?reload=true`. Published versions are not affected: their files
+  do not change. ([#3293](https://github.com/malloydata/publisher/issues/3293))
+- **The check of a `.sql()` source can never finish** in a package with an `#(extract)`, when the storage destination and
+  the managed database's connection have different names. `POST …/checks` answers `load-check-incomplete` each time. The
+  source answers correctly, but by the code a column that is dropped or changes type is not noticed. Give both the same
+  name, or read the table with `conn.table()`. ([#3295](https://github.com/malloydata/publisher/issues/3295))

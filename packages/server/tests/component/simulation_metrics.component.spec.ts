@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Simulated materialization records no production metric. Its build, the
+ * Simulated materialization records no production metric but its CPU: the
+ * models it compiles (`publisher_model_compiles_total`). Its build, the
  * plan it derives, its reads, and the bind and recompile over its predicted
  * tables run under `withoutMetrics`, and a query routed to a simulated table
  * counts no route metric (`publisher_query_route_total`,
@@ -15,8 +16,10 @@
  * counts, and nothing more, once the labelled query durations are folded
  * into their unlabelled series: on DuckDB, and on a Postgres warehouse when
  * `PUBLISHER_TEST_POSTGRES_URL` names a server.
- * The one exception is the simulation's own read count, which the
- * environment records after the unmetered scope has ended.
+ * There are two exceptions. The simulation's own read count is recorded by
+ * the environment after the unmetered scope has ended. The model compiles
+ * count higher: a simulation compiles its models over the predicted tables,
+ * and that CPU is spent though the tables do not exist.
  * A real run's served query still counts its route.
  */
 
@@ -51,6 +54,7 @@ import {
 } from "../../src/test_helpers/metrics_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 /** A pair table, an extension over it, and a `#(materialize)` source. */
 const MODEL = `##! experimental.persistence
@@ -82,10 +86,12 @@ const QUERIES = [
    "run: pe -> { group_by: cust_up; aggregate: n is count(); order_by: cust_up }",
 ];
 
-const ask = (p: Package, query: string) =>
-   p
-      .getModel("model.malloy")!
-      .runQuery(unrecordedAudit(), { query }, QueryPrivileges.of({}));
+const ask = async (p: Package, query: string) =>
+   (await heldModel(p, "model.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query },
+      QueryPrivileges.of({}),
+   );
 
 let harness: MetricsHarness;
 beforeEach(async () => {
@@ -157,19 +163,44 @@ const SIMULATED_MODE = "malloy.materialization.mode";
 const SIMULATION_ONLY = "publisher_materialization_simulation_reads_total";
 
 /**
+ * The models compiled, by reason. A simulation compiles them again over its
+ * predicted tables, and the count is of the CPU spent, so it is recorded
+ * there too (`recordModelCompile`) and is higher than with simulation off.
+ */
+const MODEL_COMPILES = "publisher_model_compiles_total";
+
+/** How many models `recorded` counts as compiled, whatever the reason. */
+const modelCompiles = (recorded: Record<string, number>): number =>
+   Object.entries(recorded)
+      .filter(([key]) => key.startsWith(MODEL_COMPILES))
+      .reduce((sum, [, count]) => sum + count, 0);
+
+/**
  * The session broker's series: its pools are the process's, shared by the two
  * runs, so when a session closes (idle, or as an environment's connections
  * close) depends on the order the runs ran in, not on simulation.
  */
 const SESSION_BROKER = "publisher_db_session";
 
-/** `recorded` without the session broker's series ({@link SESSION_BROKER}). */
-function withoutSessionBroker(
-   recorded: Record<string, number>,
-): Record<string, number> {
+/** A query looks at its own reads only where a table, or a simulated one, is bound. */
+const QUERY_WALKS = "publisher_query_walks_total";
+
+/** A package's own DuckDB is opened by the first that needs it: a simulation may be. */
+const SANDBOX_OPENS = "publisher_duckdb_sandbox_opens_total";
+
+/**
+ * `recorded` without the series the comparison leaves out: the session
+ * broker's ({@link SESSION_BROKER}), {@link QUERY_WALKS}, {@link SANDBOX_OPENS} and
+ * {@link MODEL_COMPILES}, which is compared apart.
+ */
+function comparable(recorded: Record<string, number>): Record<string, number> {
    return Object.fromEntries(
       Object.entries(recorded).filter(
-         ([key]) => !key.startsWith(SESSION_BROKER),
+         ([key]) =>
+            !key.startsWith(SESSION_BROKER) &&
+            !key.startsWith(MODEL_COMPILES) &&
+            !key.startsWith(QUERY_WALKS) &&
+            !key.startsWith(SANDBOX_OPENS),
       ),
    );
 }
@@ -178,18 +209,17 @@ function withoutSessionBroker(
  * `recorded` with each query duration labelled simulated folded into the
  * same series without that label, as a server with simulation off records
  * it: the one series simulation is meant to add. The simulation's own read
- * count, recorded outside the scope, is left out.
+ * count, recorded outside the scope, is left out, and so is what
+ * {@link comparable} leaves out.
  */
 function withSimulatedLabelFolded(
    recorded: Record<string, number>,
 ): Record<string, number> {
    const out: Record<string, number> = {};
-   for (const [key, value] of Object.entries(recorded)) {
+   for (const [key, value] of Object.entries(comparable(recorded))) {
       const at = key.indexOf("{");
       const name = key.slice(0, at);
-      if (name === SIMULATION_ONLY || name.startsWith(SESSION_BROKER)) {
-         continue;
-      }
+      if (name === SIMULATION_ONLY) continue;
       const attributes = JSON.parse(key.slice(at)) as Record<string, unknown>;
       if (attributes[SIMULATED_MODE] === "simulated") {
          delete attributes[SIMULATED_MODE];
@@ -238,10 +268,11 @@ function expectNothingSimulationAdds(recorded: {
    expect(Object.keys(live).some((k) => k.startsWith(SIMULATION_ONLY))).toBe(
       false,
    );
-   // Every series, and every count, as with simulation off.
-   expect(withSimulatedLabelFolded(simulated)).toEqual(
-      withoutSessionBroker(live),
-   );
+   // Its compiles over the predicted tables count on top of the load's own.
+   expect(modelCompiles(live)).toBeGreaterThan(0);
+   expect(modelCompiles(simulated)).toBeGreaterThan(modelCompiles(live));
+   // Every other series, and every other count, as with simulation off.
+   expect(withSimulatedLabelFolded(simulated)).toEqual(comparable(live));
 }
 
 describe("simulated materialization and the metric registry", () => {

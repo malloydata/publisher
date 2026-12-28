@@ -10,6 +10,7 @@ import {
 import { afterAll, describe, expect, it } from "bun:test";
 import {
    ANNOTATION_MALFORMED_ROUTE_CODE,
+   ANNOTATION_ACCESS_NEAR_MISS_CODE,
    ANNOTATION_NEAR_MISS_CODE,
    annotationNearMisses,
    authoredNotes,
@@ -483,20 +484,20 @@ describe("annotationNearMisses", () => {
       }
    });
 
-   it("warns, and never refuses, on a glued #(secure), which is read as secure", () => {
+   it("refuses a glued #(secure), which is read as secure", () => {
       for (const text of ["#(secure)x", "##(secure)x"]) {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
          expect(findings[0]).toMatchObject({
             route: "secure",
-            code: ANNOTATION_NEAR_MISS_CODE,
-            outcome: "unservable",
+            code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+            outcome: "malformed",
             rewrite: "put a space after `#(secure)`",
          });
       }
    });
 
-   it("warns, and never refuses, on a governance route spelled near, which is read as the route", () => {
+   it("reports a governance route spelled near, which is read as the route, refusing one about access", () => {
       for (const [text, route] of [
          ['#( classification ) "phi.x"', "classification"],
          ['# (classification) "phi.x"', "classification"],
@@ -512,8 +513,12 @@ describe("annotationNearMisses", () => {
          });
          expect(findings[0]).toMatchObject({
             route,
-            code: ANNOTATION_NEAR_MISS_CODE,
-            outcome: "unservable",
+            ...(route === "secure"
+               ? {
+                    code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+                    outcome: "malformed",
+                 }
+               : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" }),
             rewrite: `write \`#(${route})\``,
          });
          expect(findings[0]?.message).toContain("fails closed");
@@ -680,9 +685,9 @@ source: joiner is other extend {
       expect(
          annotationNearMisses(notes).map((f) => [f.code, f.subject]),
       ).toEqual([
-         [ANNOTATION_NEAR_MISS_CODE, "inc.a"],
-         [ANNOTATION_NEAR_MISS_CODE, "joiner.ext.f"],
-         [ANNOTATION_NEAR_MISS_CODE, "joiner.hidden.c"],
+         [ANNOTATION_ACCESS_NEAR_MISS_CODE, "inc.a"],
+         [ANNOTATION_ACCESS_NEAR_MISS_CODE, "joiner.ext.f"],
+         [ANNOTATION_ACCESS_NEAR_MISS_CODE, "joiner.hidden.c"],
          [MATERIALIZATION_NEAR_MISS_CODE, "joiner.ext.w.b"],
       ]);
    });

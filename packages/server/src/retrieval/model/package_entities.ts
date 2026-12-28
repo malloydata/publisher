@@ -14,7 +14,6 @@ import {
 } from "../../service/core/annotations/motly";
 import "../../service/core/annotations/tag_copies";
 import path from "path";
-import { fileURLToPath } from "url";
 import { parseAnnotation } from "@malloydata/malloy-tag";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { ModelDef } from "@malloydata/malloy";
@@ -49,6 +48,17 @@ import {
    parseEnvironmentName,
    parsePackageName,
 } from "../../service/core/identity";
+import { diskFile } from "../../service/core/compile_root";
+import {
+   activeName,
+   declaredTextsOf,
+   type DeclaredTexts,
+} from "../../service/model/declared_texts";
+import {
+   packageToAnswer,
+   withModelsAlone,
+} from "../../service/package/load_package";
+import type { Model } from "../../service/package/model";
 
 /**
  * Caps on doc text carried as CONTEXT alongside a field hit, where the point
@@ -219,42 +229,6 @@ interface FieldProvenance {
 }
 
 /**
- * The ACTIVE name of a compiled entry: `as` when a rename set one, else
- * `name`. This is what `to_stable` puts in SourceInfo, so it is what joining
- * IR onto SourceInfo must match on (`rename: b is a` compiles to
- * `{name: "a", as: "b"}`).
- */
-function activeName(v: { name?: string; as?: string }): string | undefined {
-   return v.as ?? v.name;
-}
-
-/**
- * The text a `DocumentLocation` range covers, or undefined if the range does
- * not fit the file. Ranges are zero-based, end-exclusive on the character.
- */
-export function sliceRange(
-   text: string,
-   range: {
-      start: { line: number; character: number };
-      end: { line: number; character: number };
-   },
-): string | undefined {
-   const lines = text.split("\n");
-   const { start, end } = range;
-   if (start.line < 0 || end.line >= lines.length || end.line < start.line) {
-      return undefined;
-   }
-   if (start.line === end.line) {
-      return lines[start.line].slice(start.character, end.character);
-   }
-   return [
-      lines[start.line].slice(start.character),
-      ...lines.slice(start.line + 1, end.line),
-      lines[end.line].slice(0, end.character),
-   ].join("\n");
-}
-
-/**
  * The text each compiled model was built FROM, looked up by the file URL its
  * IR reports, and remembered for one index build.
  *
@@ -265,7 +239,8 @@ export function sliceRange(
  * package whose last reload failed (`stale: true`), or an unreloaded edit,
  * has disk ahead of the model, and slicing post-edit bytes at pre-edit
  * coordinates yields confident text that is not the view. A model with no
- * snapshot (a `.malloynb`, a compile failure) yields no view code.
+ * snapshot (a `.malloynb`, a compile failure) yields no view code. For a package that
+ * holds every model it loaded: a saved model has its texts with it.
  */
 function makeSourceTextReader(
    pkg: Package,
@@ -278,10 +253,9 @@ function makeSourceTextReader(
       let text: string | undefined;
       try {
          if (url.startsWith("file:") && packagePath) {
-            // The loader built the IR's URL as packagePath + modelPath, so the
-            // same join inverts it. A path outside the package has no snapshot.
+            // A path outside the package has no snapshot.
             const relative = path
-               .relative(packagePath, fileURLToPath(url))
+               .relative(packagePath, diskFile(packagePath, url))
                .split(path.sep)
                .join("/");
             const model =
@@ -314,139 +288,6 @@ function findSourceDef(
 }
 
 /**
- * A source's OWN documentation, excluding anything inherited by extending
- * another source. Undefined when the compiled model is unavailable, so the
- * caller can fall back.
- *
- * `extend` exists to CHANGE a source, so the parent's description is not the
- * child's. When the child is annotated, the IR keeps them apart
- * (`annotations.blockNotes` vs `annotations.inherits.blockNotes`), while
- * `to_stable` flattens them with the inherited notes first. When it is not,
- * the IR copies the parent's notes into the child's own `blockNotes` (#1497),
- * so a note is the child's only when it is written above the child's own
- * declaration (see isOwnNote). A source that extends without documenting
- * itself reports no doc, which is true and fixable.
- *
- * Field docs are untouched: an inherited field IS the parent's field.
- */
-function readSourceOwnDoc(
-   modelDef: ModelDef | undefined,
-   sourceName: string,
-   sourceTextFor?: (url: string) => string | undefined,
-): string[] | undefined {
-   const def = findSourceDef(modelDef, sourceName) as
-      | (SourceDefWithLocation & {
-           annotations?: { blockNotes?: NoteWithLocation[] };
-        })
-      | undefined;
-   const annotations = def?.annotations;
-   if (!annotations) return undefined;
-   const others = Object.values(modelDef?.contents ?? {}).filter(
-      (candidate) => candidate !== def,
-   ) as SourceDefWithLocation[];
-   return (annotations.blockNotes ?? [])
-      .filter((note) => isOwnNote(note, def, others, sourceTextFor))
-      .map((note) => note.text ?? "")
-      .filter(Boolean);
-}
-
-type IrRange = {
-   start: { line: number; character: number };
-   end: { line: number; character: number };
-};
-type IrLocation = { url?: string; range?: IrRange };
-type NoteWithLocation = { text?: string; at?: IrLocation };
-type SourceDefWithLocation = { location?: IrLocation };
-
-function positionAtOrBefore(
-   a: { line: number; character: number },
-   b: { line: number; character: number },
-): boolean {
-   return a.line < b.line || (a.line === b.line && a.character <= b.character);
-}
-
-/**
- * Whether a note on `def` was written on `def`'s own statement. A note is
- * written above the statement it annotates, so a note in another file, after
- * the declaration, or above an earlier statement that defines another source
- * (the parent, when `def` copied the parent's notes) is inherited. A
- * statement may define several sources (`source: a is … b is …`), and its
- * note is each one's own: the note is `def`'s when no gap between the
- * definitions written from the note to `def` holds more than comments and
- * annotations, which would be the start of another statement. Kept when either
- * location is missing, as before.
- */
-function isOwnNote(
-   note: NoteWithLocation,
-   def: SourceDefWithLocation,
-   others: readonly SourceDefWithLocation[],
-   sourceTextFor?: (url: string) => string | undefined,
-): boolean {
-   const at = note.at;
-   const own = def.location;
-   if (!at?.range || !own?.range || !at.url || !own.url) return true;
-   if (at.url !== own.url) return false;
-   const noteEnd = at.range.end;
-   const ownStart = own.range.start;
-   if (!positionAtOrBefore(noteEnd, ownStart)) return false;
-   // The definitions written between the note and `def`, in order.
-   const between = others
-      .map((other) => other.location)
-      .filter(
-         (location): location is { url: string; range: IrRange } =>
-            location !== undefined &&
-            location.url === own.url &&
-            location.range !== undefined &&
-            positionAtOrBefore(noteEnd, location.range.start) &&
-            positionAtOrBefore(location.range.end, ownStart),
-      )
-      .map((location) => location.range)
-      .sort((a, b) => (positionAtOrBefore(a.start, b.start) ? -1 : 1));
-   if (between.length === 0) return true;
-   const text = sourceTextFor?.(own.url);
-   // Without the text, any definition between is taken as another
-   // statement's.
-   if (text === undefined) return false;
-   // The note is `def`'s own when every gap from the first definition after
-   // it to `def` stays inside one statement: `source: a is … b is … c is …`
-   // gives its note to all three, though `b` sits between `a` and `c`.
-   const starts = [...between.slice(1).map((range) => range.start), ownStart];
-   return between.every((range, i) => {
-      const gap = sliceRange(text, { start: range.end, end: starts[i] });
-      return gap !== undefined && !startsAnotherStatement(gap);
-   });
-}
-
-/**
- * Whether the text between two definitions holds anything but whitespace,
- * comments, annotations and the comma that may separate two definitions of
- * one statement: a keyword (`source:`) that starts another statement. Read
- * token by token, so a comment opener inside another comment or an
- * annotation (`// /*`) is part of it, not the start of a block.
- */
-// MALLOY-GAP(unfiled): each statement's range in the compiled model's IR
-function startsAnotherStatement(between: string): boolean {
-   let i = 0;
-   while (i < between.length) {
-      const pair = between.slice(i, i + 2);
-      if (/[\s,]/.test(between[i])) {
-         i += 1;
-      } else if (pair === "//" || pair === "--" || between[i] === "#") {
-         const eol = between.indexOf("\n", i);
-         if (eol < 0) return false;
-         i = eol + 1;
-      } else if (pair === "/*") {
-         const close = between.indexOf("*/", i + 2);
-         if (close < 0) return false;
-         i = close + 2;
-      } else {
-         return true;
-      }
-   }
-   return false;
-}
-
-/**
  * Read per-field provenance for one source out of the compiled model IR, keyed
  * by active field name. The IR is uncurated (see Model.getModelDef), so it is
  * only a LOOKUP for fields the curated SourceInfo already admitted.
@@ -458,24 +299,18 @@ function startsAnotherStatement(between: string): boolean {
 function readFieldProvenance(
    modelDef: ModelDef | undefined,
    sourceName: string,
-   sourceTextFor?: (url: string) => string | undefined,
+   declared: DeclaredTexts | undefined,
 ): Map<string, FieldProvenance> {
    const provenance = new Map<string, FieldProvenance>();
    const entry = findSourceDef(modelDef, sourceName);
    if (!entry?.fields) return provenance;
+   const viewCodes = new Map(declared?.views);
    for (const raw of entry.fields) {
       const field = raw as {
          name?: string;
          as?: string;
          code?: string;
          type?: string;
-         location?: {
-            url?: string;
-            range?: {
-               start: { line: number; character: number };
-               end: { line: number; character: number };
-            };
-         };
          e?: { node?: string; path?: string[] };
       };
       const fieldName = activeName(field);
@@ -494,15 +329,8 @@ function readFieldProvenance(
               : path.map(memberSegment).join(".");
       // Malloy fills `code` for scalar expressions only, so a view arrives
       // with none; its text is sliced from the file at its `location`.
-      // Turtles only: a physical column's location points at the source's
-      // table() expression.
       const viewCode =
-         field.type === "turtle" && field.location?.url && field.location.range
-            ? sliceRange(
-                 sourceTextFor?.(field.location.url) ?? "",
-                 field.location.range,
-              )
-            : undefined;
+         field.type === "turtle" ? viewCodes.get(fieldName) : undefined;
       provenance.set(fieldName, {
          ...(field.code
             ? { code: field.code }
@@ -1019,15 +847,33 @@ function collectJoinedFields(args: {
  * and joins, and named queries. Source drill-down is applied by the caller.
  */
 async function collectEntities(pkg: Package): Promise<CollectedModel> {
+   const paths = (await pkg.listModels()).flatMap((m) =>
+      m.path ? [m.path] : [],
+   );
    // Sorted by path, codepoint order (localeCompare follows LANG/LC_ALL), so
    // two servers on identical bytes walk the package the same way: walk order
    // decides the order of equally-ranked cards and which within-file
    // duplicate wins.
-   const models = [...(await pkg.listModels())].sort((a, b) =>
-      compareText(a.path ?? "", b.path ?? ""),
+   const modelPaths = paths.sort(compareText);
+   return withModelsAlone(pkg, modelPaths, (models) =>
+      collectFrom(
+         modelPaths.flatMap((modelPath, i) => {
+            const model = models[i];
+            return model ? [{ modelPath, model }] : [];
+         }),
+         modelPaths,
+         makeSourceTextReader(pkg),
+      ),
    );
+}
 
-   const modelPaths = models.flatMap((m) => (m.path ? [m.path] : []));
+/** The walk of {@link collectEntities}, over the models it read, in its order. */
+function collectFrom(
+   models: readonly { modelPath: string; model: Model }[],
+   modelPaths: readonly string[],
+   // One reader for the whole walk: several sources share a model file.
+   sourceTextFor: ReturnType<typeof makeSourceTextReader>,
+): CollectedModel {
    const entities: Entity[] = [];
    const governance = new Map<string, SourceGovernance>();
    // Every source dropped for an unconditional deny-all gate, package-wide.
@@ -1039,17 +885,12 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    let givensUnknown = false;
    const sourceLines = new Map<string, string[]>();
    const joinLines = new Map<Entity, string[]>();
-   // One reader for the whole walk: several sources share a model file.
-   const sourceTextFor = makeSourceTextReader(pkg);
    let n = 0;
    // Each listed source's top-level field names, package-wide, and every
    // deny-all source, both before the walk: a join can name a source from a
    // later file, and joinedMembersListed reads both.
    const listedFields = new Map<string, Set<string>>();
-   for (const apiModel of models) {
-      const modelPath = apiModel.path;
-      const model = modelPath ? pkg.getModel(modelPath) : undefined;
-      if (!modelPath || !model) continue;
+   for (const { modelPath, model } of models) {
       for (const apiSource of model.getSources?.() ?? []) {
          if (apiSource.name && isUnconditionalDenyAuthorize(apiSource)) {
             droppedSources.add(sourceContextKey(modelPath, apiSource.name));
@@ -1062,11 +903,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          );
       }
    }
-   for (const apiModel of models) {
-      const modelPath = apiModel.path;
-      if (!modelPath) continue;
-      const model = pkg.getModel(modelPath);
-      if (!model) continue;
+   for (const { modelPath, model } of models) {
       const sourceInfos = model.getSourceInfos() ?? [];
       const queries = model.getQueries() ?? [];
       // The compiled ApiSource carries the givens in scope and the gates in
@@ -1076,6 +913,11 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
       // The compiled IR, for a field's expression. Absent for a spec stand-in
       // or a failed compile; fields then index without provenance.
       const modelDef = model.getModelDef?.();
+      const declaredTexts = Map.groupBy(
+         model.getDeclaredTexts?.() ??
+            (modelDef ? declaredTextsOf(modelDef, sourceTextFor) : []),
+         ({ source }) => source,
+      );
 
       for (const sourceInfo of sourceInfos) {
          const sourceName = sourceInfo.name;
@@ -1089,11 +931,8 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          if (droppedSources.has(governanceKey)) {
             continue;
          }
-         const provenance = readFieldProvenance(
-            modelDef,
-            sourceName,
-            sourceTextFor,
-         );
+         const declared = declaredTexts.get(sourceName)?.[0];
+         const provenance = readFieldProvenance(modelDef, sourceName, declared);
          // Record members this source may still index (collectRecordMembers).
          // One budget for its own records and its joined sources' records:
          // Malloy lists a source's own fields before its joins, so its own
@@ -1169,10 +1008,9 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
                });
             }
          }
-         // The source's own doc, not an inherited one (see readSourceOwnDoc),
+         // The source's own doc, not an inherited one (see ownNotesOf),
          // falling back to the flattened annotations with no compiled model.
          // Undocumented, it takes its table's `#(dbmeta)` description.
-         const ownDoc = readSourceOwnDoc(modelDef, sourceName, sourceTextFor);
          entities.push({
             id: String(n++),
             kind: "source",
@@ -1180,7 +1018,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
             source: sourceName,
             modelPath,
             ...entityDocs(
-               ownDoc ?? sourceInfo.annotations,
+               declared?.ownNotes ?? sourceInfo.annotations,
                sourceInfo.annotations,
             ),
          });
@@ -1811,9 +1649,9 @@ export async function getPackageIndex(
       parseEnvironmentName(environmentName),
       false,
    );
-   const pkg = await environment.getPackage(
+   const pkg = await packageToAnswer(
+      environment,
       parsePackageName(packageName),
-      false,
    );
    return packageIndexOf(indexes, pkg, packageName);
 }

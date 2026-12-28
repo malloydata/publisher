@@ -8,7 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
-import { requestContractLocation } from "../service/inputs/contract_location";
+import { requestNamedContract } from "../service/inputs/named_contract";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
@@ -39,6 +39,7 @@ import {
 } from "../errors";
 import { setFilterDeprecationHeaders } from "../deprecations/filter_deprecation";
 import { logger, redactSensitive } from "../logger";
+import { withCompileReason } from "../model_compiles";
 import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../service/reports/report_metrics";
 import {
@@ -76,6 +77,7 @@ import {
 import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { isRestIncludeHiddenFilesAndSources } from "../config";
 import { assertTestSeam } from "../test_seam";
+import { packageToAnswer } from "../service/package/load_package";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
@@ -198,7 +200,7 @@ function registerPackageEventRoutes(
             false,
          );
          // 404 if missing; 404/410 for a version it does not serve.
-         await environment.getPackage(ref.package, false, {
+         await packageToAnswer(environment, ref.package, {
             versionId: ref.version,
          });
       } catch (error) {
@@ -659,10 +661,12 @@ function registerPackageRoutes(
                withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
             if (dryRun) {
                return load(() =>
-                  packageController.dryRunPackage(
-                     req.params.environmentName,
-                     req.body,
-                     optionalBooleanParam(req, "strict"),
+                  withCompileReason("check", () =>
+                     packageController.dryRunPackage(
+                        req.params.environmentName,
+                        req.body,
+                        optionalBooleanParam(req, "strict"),
+                     ),
                   ),
                );
             }
@@ -704,17 +708,18 @@ function registerPackageRoutes(
             // A reload's input-contract requests (docs/inputs.md, §2), passed
             // only when asked for.
             const strict = booleanParam(req, "strict");
-            const contractLocation = requestContractLocation(
+            const contract = requestNamedContract(
                req.query.contractLocation,
+               req.query.contractHash,
             );
             const get = () =>
-               strict || contractLocation
+               strict || contract
                   ? packageController.getPackage(
                        req.params.environmentName,
                        req.params.packageName,
                        reload,
                        versionRefOf(req),
-                       { strict, contractLocation },
+                       { strict, contract },
                     )
                   : packageController.getPackage(
                        req.params.environmentName,

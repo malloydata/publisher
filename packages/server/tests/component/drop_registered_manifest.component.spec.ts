@@ -35,7 +35,6 @@ import {
 import { Environment } from "../../src/service/environment/environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
-import { VersionService } from "../../src/service/versions/version_service";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
@@ -192,7 +191,6 @@ describe("a drop against the manifests registered on this server", () => {
          writeManifest("v1", [TABLE]),
       );
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
-      expect(env.getLoadedVersionIds(PKG)).not.toContain("1.0.0");
 
       let err = await refusedWith("TABLE_IN_USE");
       expect(err.heldBy).toEqual({
@@ -299,46 +297,35 @@ describe("a drop against the manifests registered on this server", () => {
       const previous = writeManifest("v1", [TABLE]);
       await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", previous);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
-      expect(env.getLoadedVersionIds(PKG)).not.toContain("1.0.0");
       const next = writeManifest("v1-next", ["other_t"]);
 
-      // The rebind of the unloaded version loads it first, ahead of the
-      // version's lock (docs/design/server-domain.md §2.3, rule 3): held
-      // here, before it has written anything.
-      let reachedLoad!: () => void;
-      const atLoad = new Promise<void>((r) => (reachedLoad = r));
-      let releaseLoad!: () => void;
-      const loadReleased = new Promise<void>((r) => (releaseLoad = r));
-      const proto = VersionService.prototype as unknown as {
-         loadOffCache: (...args: unknown[]) => Promise<unknown>;
-      };
-      const realLoad = proto.loadOffCache;
-      const load = spyOn(proto, "loadOffCache").mockImplementation(
-         async function (this: unknown, ...args: unknown[]) {
-            reachedLoad();
-            await loadReleased;
-            return realLoad.apply(this, args);
-         },
+      // One whose write fails leaves the previous manifest, and its table.
+      const refused = spyOn(repo, "bindVersion").mockRejectedValueOnce(
+         new Error("the bind failed"),
       );
-      // Then, under the version's lock, it writes the new manifestPath, and
-      // is held there; then it fails.
+      await expect(
+         env.getVersionService()!.setManifest(PKG, "1.0.0", next),
+      ).rejects.toThrow("the bind failed");
+      refused.mockRestore();
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath).toBe(
+         previous,
+      );
+      await refusedWith("TABLE_IN_USE");
+      expect(await tableExists()).toBe(true);
+
+      // Under the version's lock, it writes the new manifest with the version's
+      // row, and is held there.
       let reachedWrite!: () => void;
       const atWrite = new Promise<void>((r) => (reachedWrite = r));
       let releaseWrite!: () => void;
       const writeReleased = new Promise<void>((r) => (releaseWrite = r));
-      const realWrite = repo.setVersionManifestPath.bind(repo);
-      const write = spyOn(repo, "setVersionManifestPath").mockImplementation(
-         async (envId, pkg, versionId, manifestPath) => {
-            const written = await realWrite(
-               envId,
-               pkg,
-               versionId,
-               manifestPath,
-            );
-            if (versionId === "1.0.0" && manifestPath === next) {
+      const realWrite = repo.bindVersion.bind(repo);
+      const write = spyOn(repo, "bindVersion").mockImplementation(
+         async (...args) => {
+            const written = await realWrite(...args);
+            if (args[2] === "1.0.0") {
                reachedWrite();
                await writeReleased;
-               throw new Error("the bind failed");
             }
             return written;
          },
@@ -351,21 +338,6 @@ describe("a drop against the manifests registered on this server", () => {
                () => undefined,
                (e: unknown) => e,
             );
-
-         // Its load ahead of the lock: the row still names the previous
-         // manifest, which holds the table.
-         await atLoad;
-         expect(
-            (await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath,
-         ).toBe(previous);
-         const early = await refusedWith("TABLE_IN_USE");
-         expect(early.heldBy).toMatchObject({
-            packageName: PKG,
-            versionId: "1.0.0",
-            loaded: false,
-         });
-         expect(await tableExists()).toBe(true);
-         releaseLoad();
 
          // Under the lock, the row names the new one and no loaded copy is
          // bound to either: the previous one still holds the table.
@@ -382,17 +354,9 @@ describe("a drop against the manifests registered on this server", () => {
          expect(await tableExists()).toBe(true);
 
          releaseWrite();
-         expect(await rebind).toBeInstanceOf(Error);
+         expect(await rebind).toBeUndefined();
       } finally {
-         load.mockRestore();
          write.mockRestore();
       }
-      // The failed bind put the previous manifest back, and its table is
-      // still there.
-      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath).toBe(
-         previous,
-      );
-      expect(await tableExists()).toBe(true);
-      await refusedWith("TABLE_IN_USE");
    });
 });

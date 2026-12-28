@@ -506,6 +506,18 @@ source: secured is duckdb.sql("SELECT 'acme' AS tenant, 1 AS x") extend {
          expect(restrictedTiles(result)).toEqual([undefined]);
       });
 
+      it("counts a problem's columns as a string does, after emojis", async () => {
+         const text = `## artifact { layout="linear" tiles=["open_src -> { aggregate: c }"] }\n#(doc) \u{1F4C8} the open rows\n/* \u{1F4C8} */ source: d is open_src extend { dimension: bad is nosuch }\n`;
+         const [problem] = (await compile(text, { ROLE: "nobody" })).problems;
+         const range = problem.at?.range;
+         expect(range?.start.line).toBe(2);
+         expect(
+            text
+               .split("\n")[2]
+               .slice(range?.start.character, range?.end.character),
+         ).toBe("nosuch");
+      });
+
       it("blanks a restricted cell together with its annotations", async () => {
          const result = await compile(
             `## artifact { layout="linear" tiles=["open_src -> { aggregate: c }"] }\n#(doc) About the gated total\n# label="Gated"\nsource: d is gated extend { dimension: bad is no_such_column_in_gated }\n`,

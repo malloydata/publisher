@@ -23,7 +23,7 @@ function serverRecordingBinds() {
    /** Each location the version service was asked to bind (null: clear). */
    const bound: (string | null)[] = [];
    /** Each contract location a bind named (undefined: none). */
-   const contracts: (string | undefined)[] = [];
+   const contracts: unknown[] = [];
    const versions = {
       getVersion: async () => ({ versionId: "1.0.0", manifestPath: null }),
       setManifest: async (
@@ -88,7 +88,9 @@ describe("PUT …/versions/{v}/manifest body", () => {
       });
       expect(res.status).toBe(200);
       expect(bound).toEqual(["gs://bucket/pkg.manifest.json"]);
-      expect(contracts).toEqual(["gs://bucket/pkg.contract.json"]);
+      expect(contracts).toEqual([
+         { location: "gs://bucket/pkg.contract.json" },
+      ]);
    });
 
    it("refuses a body not sent as JSON, and binds nothing", async () => {

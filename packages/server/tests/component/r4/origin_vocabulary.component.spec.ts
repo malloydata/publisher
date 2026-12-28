@@ -21,6 +21,7 @@ import {
    loadFixture,
    withSwitch,
 } from "../../../src/test_helpers/conformance/package_runner";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const MODEL = `##! experimental { persistence givens access_modifiers }
 import "raw.malloy"
@@ -149,7 +150,7 @@ describe("the origin of every reported table", () => {
             "rollup",
          ],
       ];
-      const model = fixture!.pkg.getModel("m.malloy")!;
+      const model = (await heldModel(fixture!.pkg, "m.malloy"))!;
       for (const [query, kind, origin] of cases) {
          const result = await model.runQuery(
             unrecordedAudit(),

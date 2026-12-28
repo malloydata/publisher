@@ -181,6 +181,8 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
 
 `R options` copies a simulation's `options.csv` and `predictions.csv`. Key:
 `simulation_id`, `option` (and `query_id` per query).
+Those of tables written by hand (`simulate --tables`) have a `simulation_id`
+ending in `-hand-tables`, and are never the run's choice.
 
 - `option`: per option, latency before and after in ms (`p50_*`, `p95_*`),
   `slow_share_*` (a fraction of runs over `slow_query_ms`), one refresh of all

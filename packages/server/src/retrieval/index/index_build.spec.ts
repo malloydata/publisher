@@ -7,7 +7,8 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Model } from "../../service/package/model";
+import type { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
@@ -727,12 +728,12 @@ source: imported_ext is authorized extend {
          fs.writeFileSync(path.join(dir, file), text);
       }
       for (const file of Object.keys(GATED_FILES)) {
-         const model = await Model.create(
-            "fixture",
-            dir,
-            file,
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "fixture",
+            packagePath: dir,
+            modelPath: file,
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          expect(
             (model as unknown as { compilationError?: Error }).compilationError,
          ).toBeUndefined();
@@ -822,6 +823,91 @@ source: imported_ext is authorized extend {
          await close();
          await duckdb.close();
          fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("the value index of two versions of a package", () => {
+   it("holds each version's own values when only a data file differs, and reuses a version's reads", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-versions-"));
+      const { db, close } = await openTempDb(createCatalogTables);
+      const opened: MalloyDuckDB[] = [];
+      /** Builds `version`'s index over the store both versions share. */
+      const versionOf = async (version: string, city: string) => {
+         const dir = path.join(root, version);
+         fs.mkdirSync(dir);
+         fs.writeFileSync(path.join(dir, "orders.csv"), `city\n${city}\n`);
+         fs.writeFileSync(
+            path.join(dir, "m.malloy"),
+            `source: orders is duckdb.table("orders.csv") extend {
+  #(index)
+  dimension: town is city
+}`,
+         );
+         const duckdb = new MalloyDuckDB("duckdb", ":memory:", dir);
+         opened.push(duckdb);
+         const model = await modelFromFile({
+            packageName: "fixture",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
+         const store = storeServing({
+            getPackageName: () => "fixture",
+            getPackagePath: () => dir,
+            getRetrievalSettings: () => DEFAULT_PACKAGE_RETRIEVAL,
+            defaultSkills: () => ({ skills: [], overrides: [] }),
+            listModels: async () => [{ path: "m.malloy" }],
+            getModel: () => model,
+         });
+         const pkgIndex = await getPackageIndex(
+            new WeakMap(),
+            store,
+            "env",
+            "fixture",
+         );
+         return async () => {
+            const { values, report } = await buildFcjIndex({
+               pkgIndex,
+               db,
+               provider: stubEmbeddingProvider(),
+               environmentName: "env",
+               packageName: "fixture",
+               settings: DEFAULT_FCJ_SETTINGS,
+               valueRead: {
+                  environmentStore: store,
+                  fetcher: async () => {
+                     const { rows } = await duckdb.runSQL(
+                        "SELECT city FROM 'orders.csv'",
+                     );
+                     return {
+                        values: rows.map((r) => ({
+                           value: String(r.city),
+                           count: 1,
+                        })),
+                        truncated: false,
+                     };
+                  },
+               },
+            });
+            return { values: values.values.map((v) => v.value), report };
+         };
+      };
+      try {
+         const first = await versionOf("1.0.0", "Denver");
+         const second = await versionOf("2.0.0", "Boulder");
+         expect((await first()).values).toEqual(["Denver"]);
+         const again = await first();
+         expect(again.values).toEqual(["Denver"]);
+         expect(again.report.values).toMatchObject({
+            dimensionsRead: 0,
+            dimensionsReused: 1,
+         });
+         expect((await second()).values).toEqual(["Boulder"]);
+      } finally {
+         await close();
+         for (const duckdb of opened) await duckdb.close();
+         fs.rmSync(root, { recursive: true, force: true });
       }
    });
 });

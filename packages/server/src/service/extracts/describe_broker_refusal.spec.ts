@@ -11,7 +11,11 @@
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { ConnectionPoolExhaustedError } from "../../errors";
-import { describeExtractColumns } from "./describe_extract";
+import { currentSessionScope } from "../sessions/scope";
+import {
+   describeExtractColumns,
+   describeOutputTypes,
+} from "./describe_extract";
 import { describeTurnedAwayByBroker } from "./describe_turned_away";
 
 const refusal = () =>
@@ -30,13 +34,16 @@ const refusal = () =>
 function busyFor(refusals: number): {
    connection: Connection;
    sent: () => number;
+   lanes: Set<string | undefined>;
 } {
    let sent = 0;
+   const lanes = new Set<string | undefined>();
    const connection = {
       name: "dbx",
       dialectName: "databricks",
       async runSQL() {
          sent++;
+         lanes.add(currentSessionScope()?.lane);
          if (sent <= refusals) throw refusal();
          return {
             rows: [{ col_name: "id", data_type: "bigint", comment: null }],
@@ -44,7 +51,7 @@ function busyFor(refusals: number): {
          };
       },
    } as unknown as Connection;
-   return { connection, sent: () => sent };
+   return { connection, sent: () => sent, lanes };
 }
 
 const query = { sql: "SELECT 1 AS `id`", columns: [{ name: "id" }] };
@@ -60,6 +67,19 @@ describe("an extract describe the session broker turns away", () => {
       expect(d.findings).toEqual([]);
       expect(d.columns.map((c) => c.name)).toEqual(["id"]);
       expect(origin.sent()).toBe(2);
+   });
+
+   it("is the same for a SQL text's own columns, on the catalog connection", async () => {
+      const origin = busyFor(1);
+      expect(
+         await describeOutputTypes(origin.connection, query.sql, 5_000),
+      ).toEqual({ columns: [{ name: "id", nativeType: "bigint" }] });
+      expect(origin.sent()).toBe(2);
+      expect([...origin.lanes]).toEqual(["metadata"]);
+      const busy = busyFor(Number.POSITIVE_INFINITY);
+      expect(
+         await describeOutputTypes(busy.connection, query.sql, 200),
+      ).toHaveProperty("failed");
    });
 
    it("still turned away past its bound, is a finding the outcome rule never refuses for", async () => {

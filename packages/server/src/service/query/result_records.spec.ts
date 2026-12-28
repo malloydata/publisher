@@ -33,6 +33,7 @@ const model = new SingleConnectionRuntime({ connection } as never).loadModel(
 afterAll(() => connection.close());
 
 const CAPS = {
+   sql: "SELECT 1",
    maxRows: 100,
    maxBytes: 1_000_000,
    source: "model_query" as const,
@@ -74,6 +75,16 @@ describe("a record whose row omits a declared key", () => {
       serializeWithinCaps(result, CAPS);
       expect(row.arr).toEqual([{ k: 4, m: null }]);
       expect(row.nested_arr).toEqual([[{ k: null, m: 7 }]]);
+   });
+
+   it("answers with no SQL where it cannot be shown", async () => {
+      const { result } = await run();
+      const { serialized } = serializeWithinCaps(result, {
+         ...CAPS,
+         sql: undefined,
+      });
+      expect(JSON.parse(serialized)).not.toHaveProperty("sql");
+      expect(JSON.parse(serialized)).toHaveProperty("data");
    });
 
    it("carries the key into a compact answer too", async () => {

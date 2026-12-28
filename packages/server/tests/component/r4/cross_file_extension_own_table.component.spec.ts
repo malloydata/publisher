@@ -61,6 +61,10 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../../src/test_helpers/temp_storage";
+import {
+   bindTables,
+   heldModel,
+} from "../../../src/test_helpers/spec_environment";
 
 setDefaultTimeout(120_000);
 
@@ -120,13 +124,11 @@ async function ask(
 ): Promise<Answer> {
    const spy = spyOnDuckDB("runSQL");
    try {
-      const result = await pkg
-         .getModel(modelPath)!
-         .runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, modelPath))!.runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: result.compactResult as unknown as Answer["rows"],
          servedBy: result.path?.servedBy as Answer["servedBy"],
@@ -156,7 +158,7 @@ function entityIds(pkg: Package): Record<string, string> {
 
 async function settle(pkg: Package): Promise<void> {
    for (const modelPath of pkg.getModelPaths()) {
-      await pkg.getModel(modelPath)?.prepareServedCopy();
+      await (await heldModel(pkg, modelPath))?.prepareServedCopy();
    }
 }
 
@@ -228,7 +230,6 @@ for (const variant of VARIANTS) {
        * `contract_missing`).
        */
       async function hostBind(names: string[]): Promise<void> {
-         const mz = loader.pkg.materialization();
          const warehouse = (await loader.pkg.getMalloyConnection(
             "duckdb",
          )) as DuckDBConnection;
@@ -257,11 +258,8 @@ for (const variant of VARIANTS) {
                }),
             ),
          );
-         await mz.bindCompiled({ database: {} });
-         await mz.bindCompiled({
-            database: database as never,
-            observed: await mz.binding.readDatabaseColumns(database as never),
-         });
+         await bindTables(loader.pkg, {});
+         await bindTables(loader.pkg, database as never);
          await settle(loader.pkg);
       }
 

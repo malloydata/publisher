@@ -24,16 +24,13 @@ import {
    LEASE_SWEEP_INTERVAL_MS,
    StorageManager,
 } from "../../../storage/StorageManager";
+import { boundOverPlan } from "../../../test_helpers/bound_over_plan";
 import { contractFor } from "../../../test_helpers/contract_fixture";
 import {
    createMocks,
    serviceOverEnvironment,
 } from "../../../test_helpers/materialization_service_harness";
-import {
-   makeBuildPlan,
-   makePlanOutcome,
-   okWorkerPlan,
-} from "../../../test_helpers/materialization_test_fixtures";
+import { makePlanOutcome } from "../../../test_helpers/materialization_test_fixtures";
 import {
    type MetricsHarness,
    startMetricsHarness,
@@ -51,9 +48,8 @@ import { runStoreBindingResolverFor } from "./run_history";
 import { VersionService } from "../../versions/version_service";
 import { BindingLifecycle } from "../binding_lifecycle";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import type { FreshnessManifest, ObservedColumns } from "../domain/types";
+import type { FreshnessManifest } from "../domain/types";
 import { PlanLifecycle } from "../plan_lifecycle";
-import type { Snapshot } from "../domain/binding";
 import {
    MaterializationService,
    type RunCollaboratorOverrides,
@@ -70,10 +66,8 @@ import { assertNoOwnedNameHeld, LockOrderError } from "./table_ownership";
  *   `publisher_materialization_runs_total` as `outcome="swept"` with a
  *   `materialization.run.finished`, and its tables left in place;
  * - the lock order package -> version -> table -> owned-name;
- * - `holdBindingState` / `releaseBindingState`;
  * - the tables other runs of the package are writing (`inFlightElsewhere`)
- *   handed to a retired run's reclaim;
- * - two overlapping bind commits, run one after the other.
+ *   handed to a retired run's reclaim.
  *
  * Where a refactor changes one of these on purpose, it changes the pin with it.
  */
@@ -673,280 +667,67 @@ describe("over a real environment", () => {
    });
 });
 
-// ---------------------------------------------------------------------------
-// The binding lifecycle on its own.
-// ---------------------------------------------------------------------------
-
-const ADDRESS = "build-orders";
-const COLUMNS = [{ name: "id", type: "INTEGER" }];
-const READ: ObservedColumns = { dialect: "duckdb", columns: COLUMNS };
-
-const database = (tableName: string): FreshnessManifest =>
-   ({
-      [ADDRESS]: {
-         tableName,
-         connectionName: "duckdb",
-         contract: contractFor(),
-         schema: COLUMNS,
-      },
-   }) as unknown as FreshnessManifest;
-
-/** A model whose served-copy compile waits on the gate the spec hands it. */
-function gatedModel() {
-   const compiles: { snapshot: Snapshot; release: () => void }[] = [];
-   const model = {
-      setStringCapabilityReader: () => undefined,
-      setScopeFactsRecorder: () => undefined,
-      setServedCopyContext: () => undefined,
-      refreshStringCapabilities: async () => undefined,
-      servedCopyStale: () => false,
-      persistedViewBuilds: () => [],
-      getModelDef: () => ({ contents: {}, exports: [] }),
-      recordScopeFactsOver: async () => undefined,
-      prepareServedCopyOver: (snapshot: Snapshot) =>
-         new Promise<void>((release) => {
-            compiles.push({ snapshot, release });
-         }),
-   };
-   return { model, compiles };
-}
-
-async function lifecycle(models: Map<string, unknown> = new Map()) {
-   const held: { binding?: BindingLifecycle } = {};
-   const plan = new PlanLifecycle(
-      {
+describe("the identity of a table's bound data", () => {
+   it("changes exactly when a bind names another build or other data", () => {
+      const address = "build-orders";
+      const columns = [{ name: "id", type: "INTEGER" }];
+      const plan = makePlanOutcome({
+         databaseSourceEligibility: {
+            eligibleEntityIds: new Set([address]),
+            refused: {},
+         },
+      });
+      const owner = {
          packageName: () => "pkg",
          versionId: () => undefined,
-         metadata: () => ({}) as never,
-         buildPlanPackage: {} as never,
-      },
-      () => held.binding?.publish(),
-   );
-   await plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
-   const binding = new BindingLifecycle({
-      owner: {
-         packageName: () => "pkg",
-         versionId: () => undefined,
-         models: () => models as never,
+         models: () => new Map(),
          packagePath: () => "/pkg",
          malloyConfig: () => ({}) as never,
-      },
-      plan,
-      mode: () => "local",
-      columns: {
-         readDatabase: async (entries) =>
-            new Map(Object.keys(entries).map((id) => [id, READ])),
-      },
-   });
-   held.binding = binding;
-   return binding;
-}
-
-async function settle(): Promise<void> {
-   for (let i = 0; i < 200; i++) await Promise.resolve();
-   await new Promise((r) => setTimeout(r, 0));
-}
-
-describe("holdBindingState / releaseBindingState", () => {
-   it("reports the held state over a bind that lands while held, and the bound state once released", async () => {
-      const b = await lifecycle();
-      const before = b.bindingState();
-      expect(before).toEqual({
-         manifestBindingStatus: "unbound",
-         manifestEntryCount: 0,
-         boundManifestUri: null,
-         boundManifestDigest: null,
-      });
-      b.holdBindingState(before);
-      await b.bindCompiled({
-         database: database("orders_t"),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
-      });
-      b.markManifestBound("gs://bucket/manifest.json", "abc");
-      expect(b.bindingState()).toEqual(before);
-
-      b.releaseBindingState();
-      expect(b.bindingState()).toMatchObject({
-         manifestBindingStatus: "bound",
-         boundManifestUri: "gs://bucket/manifest.json",
-         boundManifestDigest: "abc",
-      });
-   });
-
-   it("a held state wins over the state a compiling commit reports", async () => {
-      const { model, compiles } = gatedModel();
-      const b = await lifecycle(new Map([["m.malloy", model]]));
-      b.markManifestBound("gs://bucket/old.json", "old");
-      const held = {
-         manifestBindingStatus: "bind_failed" as const,
-         manifestEntryCount: 7,
-         boundManifestUri: "gs://held",
-         boundManifestDigest: "held",
       };
-      b.holdBindingState(held);
-      const commit = b.bindCompiled({
-         database: database("orders_t"),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
-      });
-      await settle();
-      expect(compiles).toHaveLength(1);
-      expect(b.bindingState()).toEqual(held);
-      b.releaseBindingState();
-      // Released mid-commit: the state from before the commit.
-      expect(b.bindingState()).toMatchObject({
-         boundManifestUri: "gs://bucket/old.json",
-      });
-      compiles[0].release();
-      await commit;
-   });
-});
-
-describe("two overlapping bind commits", () => {
-   it("run one after the other: the second compiles only after the first is done, and the later bind is what is served", async () => {
-      const { model, compiles } = gatedModel();
-      const b = await lifecycle(new Map([["m.malloy", model]]));
-      // Each a reload's bind (`models: "installed"`), so each compiles
-      // every model's served copy.
-      const bind = (table: string) =>
-         b.bindCompiled({
-            database: database(table),
-            databaseAsGiven: true,
-            observed: new Map([[ADDRESS, READ]]),
-            models: "installed",
-         });
-
-      const first = bind("orders_a");
-      await settle();
-      const second = bind("orders_b");
-      await settle();
-      // The first is compiling; the second waits for it, and queries read
-      // what was bound before either.
-      expect(compiles).toHaveLength(1);
-      expect(b.servedDatabaseEntries()).toBeUndefined();
-      // The bound data's identity is what queries read: none yet.
-      expect(b.boundDataIdentities().get(ADDRESS)).toBeUndefined();
-      expect(b.hasUnreadDatabaseTables()).toBe(true);
-
-      compiles[0].release();
-      await first;
-      await settle();
-      expect(compiles).toHaveLength(2);
-      // The second's compile sees the first's tables as served.
-      expect(b.servedDatabaseEntries()?.[ADDRESS]?.tableName).toBe("orders_a");
-      // While the second compiles, the identity is still the first's: a
-      // value read keyed on it never reads older tables than it names.
-      expect(b.boundDataIdentities().get(ADDRESS)).toContain("orders_a");
-      expect(
-         Object.values(compiles[1].snapshot.entries).map(
-            (e) => (e as { tableName: string }).tableName,
+      const binding = new BindingLifecycle({
+         owner,
+         plan: new PlanLifecycle(
+            { ...owner, metadata: () => ({}), buildPlanPackage: {} } as never,
+            () => {},
          ),
-      ).toEqual(["orders_b"]);
-
-      compiles[1].release();
-      await second;
-      expect(b.servedDatabaseEntries()?.[ADDRESS]?.tableName).toBe("orders_b");
-      expect(b.boundDataIdentities().get(ADDRESS)).toContain("orders_b");
-      expect(b.hasUnreadDatabaseTables()).toBe(false);
-   });
-
-   it("a bind changes a table's identity exactly when it binds another build or other data", async () => {
-      const { model, compiles } = gatedModel();
-      const b = await lifecycle(new Map([["m.malloy", model]]));
-      const bind = async (more: Record<string, unknown>) => {
-         const db = database("orders_t");
-         Object.assign(db[ADDRESS], more);
-         const commit = b.bindCompiled({
-            database: db,
-            databaseAsGiven: true,
-            observed: new Map([[ADDRESS, READ]]),
-            models: "installed",
-         });
-         await settle();
-         compiles.at(-1)?.release();
-         await commit;
-         return b.boundDataIdentities().get(ADDRESS);
-      };
-      const at = {
-         builtAddress: ADDRESS,
-         dataAsOf: "2026-11-01T00:00:00.000Z",
-      };
-      const first = await bind({
-         ...at,
-         generation: 2,
-         builtAt: "2026-11-01T00:00:00.000Z",
+         mode: () => "local",
+         columns: { readDatabase: async () => new Map() },
       });
-      expect(
-         await bind({
-            ...at,
-            generation: 2,
-            builtAt: "2026-11-01T00:00:00.000Z",
-         }),
-      ).toBe(first);
+      const bind = (more: Record<string, unknown>) => {
+         binding.adopt(
+            boundOverPlan(plan, {
+               tables: {
+                  [address]: {
+                     tableName: "orders_t",
+                     connectionName: "duckdb",
+                     contract: contractFor(),
+                     builtAddress: address,
+                     dataAsOf: "2026-11-01T00:00:00.000Z",
+                     ...more,
+                  },
+               } as unknown as FreshnessManifest,
+               observed: new Map([[address, { dialect: "duckdb", columns }]]),
+            }),
+         );
+         const identity = binding.boundDataIdentities().get(address);
+         expect(identity).toContain("orders_t");
+         return identity;
+      };
+      const second = { generation: 2, builtAt: "2026-11-01T00:00:00.000Z" };
+      const first = bind(second);
+      expect(bind(second)).toBe(first);
       // The same build, finished again by a refresh that wrote nothing.
-      expect(
-         await bind({
-            ...at,
-            generation: 2,
-            builtAt: "2026-11-01T06:00:00.000Z",
-         }),
-      ).toBe(first);
+      expect(bind({ ...second, builtAt: "2026-11-01T06:00:00.000Z" })).toBe(
+         first,
+      );
       // Another build of the table.
-      expect(
-         await bind({
-            ...at,
-            generation: 3,
-            builtAt: "2026-11-02T00:00:00.000Z",
-         }),
-      ).not.toBe(first);
+      const third = { generation: 3, builtAt: "2026-11-02T00:00:00.000Z" };
+      const another = bind(third);
+      expect(another).not.toBe(first);
       // Other data.
-      const third = await bind({
-         ...at,
-         generation: 3,
-         builtAt: "2026-11-02T00:00:00.000Z",
-         dataAsOf: "2026-11-03T00:00:00.000Z",
-      });
-      expect(
-         await bind({
-            ...at,
-            generation: 3,
-            builtAt: "2026-11-02T00:00:00.000Z",
-         }),
-      ).not.toBe(third);
-   });
-
-   it("a failed commit does not stop the next one", async () => {
-      const { model, compiles } = gatedModel();
-      let failNext = true;
-      const failing = {
-         ...model,
-         prepareServedCopyOver: (snapshot: Snapshot) => {
-            if (failNext) {
-               failNext = false;
-               return Promise.reject(new Error("compile failed"));
-            }
-            return model.prepareServedCopyOver(snapshot);
-         },
-      };
-      const b = await lifecycle(new Map([["m.malloy", failing]]));
-      const first = b.bindCompiled({
-         database: database("orders_a"),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
-      });
-      const second = b.bindCompiled({
-         database: database("orders_b"),
-         databaseAsGiven: true,
-         observed: new Map([[ADDRESS, READ]]),
-         models: "installed",
-      });
-      await expect(first).rejects.toThrow("compile failed");
-      await settle();
-      expect(compiles).toHaveLength(1);
-      compiles[0].release();
-      await second;
-      expect(b.servedDatabaseEntries()?.[ADDRESS]?.tableName).toBe("orders_b");
+      expect(bind({ ...third, dataAsOf: "2026-11-03T00:00:00.000Z" })).not.toBe(
+         another,
+      );
    });
 });
 

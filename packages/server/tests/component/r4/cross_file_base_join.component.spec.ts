@@ -30,6 +30,7 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ACTIVITY = "id,user_id,kind\n1,1,a\n2,1,b\n3,2,a\n";
 const USERS = "id,name\n1,x\n2,y\n";
@@ -109,9 +110,10 @@ async function runShape(
    };
 }
 
-const reasons = (run: Run | undefined, model: string) =>
+const reasons = async (run: Run | undefined, model: string) =>
    (
-      (run?.fixture.pkg.getModel(model)?.servedCopyProblems() ?? []) as {
+      ((await heldModel(run?.fixture.pkg, model))?.servedCopyProblems() ??
+         []) as {
          sourceName: string;
          reason: string;
       }[]
@@ -183,8 +185,8 @@ describe("a stored extension of a base in another file that joins a source that 
       }, 600_000);
       afterAll(async () => run?.dispose());
 
-      it("does not carry the base's join, so no query reads the other source", () => {
-         expect(reasons(run, "activity.malloy")).toContain(
+      it("does not carry the base's join, so no query reads the other source", async () => {
+         expect(await reasons(run, "activity.malloy")).toContain(
             "activity: fields_not_carried",
          );
          for (const name of Object.keys(QUERIES)) {
@@ -224,8 +226,8 @@ source: activity is activity_base extend { dimension: k2 is kind }
          }, 600_000);
          afterAll(async () => run?.dispose());
 
-         it("does not carry the block, so no query reads the other source", () => {
-            expect(reasons(run, "activity.malloy")).toContain(
+         it("does not carry the block, so no query reads the other source", async () => {
+            expect(await reasons(run, "activity.malloy")).toContain(
                "activity: fields_not_carried",
             );
             for (const name of Object.keys(QUERIES)) {

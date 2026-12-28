@@ -41,7 +41,7 @@ import * as classificationReportModule from "../package/classification_report";
 import type { AnnotationsDef } from "../core/annotations/annotations";
 import { compileModelFiles } from "../../test_helpers/get_context_join_fixture";
 import type { ModelDef } from "@malloydata/malloy";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 
 describe("readClassification", () => {
@@ -328,7 +328,12 @@ describe("classification warnings on package load", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, config);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
       return pkg.getPackageMetadata().warnings ?? [];
    }
 
@@ -1640,11 +1645,11 @@ export { s0 }
       ).toEqual([]);
    });
 
-   it("walks the classification warnings once per models map, however often /status reads them", async () => {
+   it("walks the classification warnings as the package loads, never as /status reads them", async () => {
       write(
          "m.malloy",
          `##! experimental.access_modifiers
-${joinChain(1, "none")}
+${joinChain(1, "pii")}
 export { s0 }
 `,
       );
@@ -1652,20 +1657,19 @@ export { s0 }
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, config);
-      pkg.getPackageMetadata();
       const walk = spyOn(classificationReportModule, "classificationWarnings");
       try {
-         pkg.getPackageMetadata();
-         pkg.getPackageMetadata();
-         expect(walk).toHaveBeenCalledTimes(0);
-         pkg.setPackageMetadata({
-            ...pkg.getPackageMetadata(),
-            explores: ["m.malloy"],
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: tempDir,
+            connections: config,
          });
-         pkg.getPackageMetadata();
-         pkg.getPackageMetadata();
-         expect(walk).toHaveBeenCalledTimes(1);
+         const walkedByLoad = walk.mock.calls.length;
+         expect(walkedByLoad).toBeGreaterThan(0);
+         const first = pkg.getPackageMetadata().warnings;
+         expect(pkg.getPackageMetadata().warnings).toEqual(first);
+         expect(walk).toHaveBeenCalledTimes(walkedByLoad);
       } finally {
          walk.mockRestore();
       }

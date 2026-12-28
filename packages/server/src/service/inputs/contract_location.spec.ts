@@ -10,7 +10,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { BadRequestError } from "../../errors";
+import { BadRequestError, internalErrorToHttpError } from "../../errors";
 import * as materialization from "../materialization";
 import { classifyFetchFailure } from "../package_sources/https_fetch";
 import {
@@ -304,16 +304,32 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
 });
 
 describe("requestContractLocation", () => {
-   it("stays local-only: an https URL, signed or not, is a 400, whatever the manifestLocation next to it may be", () => {
-      for (const value of [
-         "https://h.test/contract.json",
-         "https://h.test/contract.json?sig=s3cr3t",
-         "http://h.test/contract.json",
-      ]) {
-         expect(() => requestContractLocation(value), value).toThrow(
-            BadRequestError,
-         );
+   const LINKS = [
+      "https://h.test/contract.json",
+      "https://h.test/contract.json?sig=s3cr3t",
+      "https://acct.blob.core.windows.net/c/contract.json?sig=s3cr3t",
+   ];
+
+   it("does not read an https link, signed or not: 424, naming none of it", () => {
+      for (const value of LINKS) {
+         let thrown: unknown;
+         try {
+            requestContractLocation(value);
+         } catch (error) {
+            thrown = error;
+         }
+         const answer = internalErrorToHttpError(thrown as Error, {
+            log: false,
+         });
+         expect([answer.status, answer.json.reason], value).toEqual([
+            424,
+            "CONTRACT_LOCATION_NOT_ALLOWED",
+         ]);
+         expect(JSON.stringify(answer.json)).not.toMatch(/s3cr3t|h\.test/);
       }
+      expect(() =>
+         requestContractLocation("http://h.test/contract.json"),
+      ).toThrow(BadRequestError);
    });
 
    it("takes an object-store URI, a file URL or an absolute path, and reads absent as none", () => {

@@ -45,6 +45,7 @@ import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -225,7 +226,7 @@ async function fixture(
          }
       },
       query: async (malloy) => {
-         const model = (await pkg()).getModel("m.malloy");
+         const model = await heldModel(await pkg(), "m.malloy");
          expect(model).toBeDefined();
          const result = await model!.runQuery(
             unrecordedAudit(),
@@ -544,7 +545,10 @@ ${pairMeasures}
             expect(await rebinding).toBe(true);
             await atLoad;
             // The refresh's table is written and not yet loaded.
-            expect((await f.query(malloy)).rows).toEqual(truth);
+            // The file's model over the tables is one that relies on no check.
+            const during = await f.query(malloy);
+            expect(during.rows).toEqual(truth);
+            expect(during.reasons).toContain("COUNT_SEMANTICS");
             loadGo();
             const second = await refreshing;
             expect(second.status).toBe("MANIFEST_FILE_READY");
@@ -713,16 +717,16 @@ ${join}  measure: flight_count is count()
          expect(crewTable(second)).toBeDefined();
       });
 
-      it("#9: serves the join from the rollup, not declined for its count semantics", async () => {
+      it("#9: serves the join from the stored source, not declined for its count semantics", async () => {
          const served = await f.query(CREW);
          expect(served.rows).toEqual([
             { carrier: "AA", flight_count: 2, crew_size: 5 },
             { carrier: "UA", flight_count: 2, crew_size: 5 },
          ]);
          expect(served.servedFrom).toBe("database");
-         // From the rollup's table: never declined to the stored flights
-         // alone for want of the rollup's key verdict.
-         expect(served.servedBy).toBe("rollup");
+         // A rollup answers nothing through a join: the stored flights do,
+         // with the base of the join.
+         expect(served.servedBy).toBe("materialized");
          expect(served.reasons).not.toContain("COUNT_SEMANTICS");
       });
    },

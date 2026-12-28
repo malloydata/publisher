@@ -13,6 +13,7 @@ import {
    answeredMessage,
    type ErrorKind,
    errorKind,
+   InputsRefusedError,
    VersionLoadRefusedError,
 } from "../../errors";
 import { findingWording } from "../../finding_wording";
@@ -77,6 +78,7 @@ const CONTENT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
    "package_manifest",
    "materialization_eligibility",
    "extract_declarations_refused",
+   "version_refused",
    "version_load_refused",
 ]);
 
@@ -149,6 +151,15 @@ export function compileFailureOf(
          ? findingLines(error.findings)
          : answeredMessage(error),
    );
+}
+
+/** {@link compileFailureOf} of a capture, which is refused for the inputs that it could not read. */
+export function captureFailureOf(
+   error: unknown,
+): FailedCompile | UnreadCompile | undefined {
+   return error instanceof InputsRefusedError
+      ? { result: "unread", finishedAt: new Date() }
+      : compileFailureOf(error);
 }
 
 /** A failed compile that ended now, its message as a caller may read it, cut to a fixed length. */

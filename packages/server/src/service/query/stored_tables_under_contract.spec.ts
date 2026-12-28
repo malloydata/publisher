@@ -16,7 +16,11 @@
 
 import type { QueryMaterializer } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import { SourceRefusedError } from "../../errors";
+import {
+   AccessDeniedError,
+   InputCheckPendingError,
+   SourceRefusedError,
+} from "../../errors";
 import { inputKey } from "../model/ir/column_reads";
 import type { InputVerdict } from "../inputs/refusal";
 import {
@@ -28,6 +32,7 @@ import {
 import type { FreshnessManifest } from "../materialization/domain/types";
 import { type Answer, canDegradeToLive } from "../materialization/serve/leg";
 import { storeFailureFallbackOf } from "../materialization/domain/freshness";
+import { QueryPrivileges } from "./model_query_request";
 import { ModelServing, type ModelServingHost } from "./model_serving";
 
 const NOW = new Date("2026-12-12T12:00:00.000Z");
@@ -134,7 +139,12 @@ function hostOf(
       inputVerdicts: () => verdicts,
       modelDef: () => MODEL_DEF,
       servedCopy: () => ({}),
-      servingHost: () => ({ materializedTables: () => undefined }),
+      servingHost: () => ({
+         materializedTables: () => undefined,
+         publishedNames: () => undefined,
+         admitsSourceByName: () => true,
+      }),
+      governor: { govern: async (_: unknown, target: object) => target },
    } as unknown as ModelServingHost;
 }
 
@@ -160,7 +170,11 @@ interface Stage {
 const stage = (verdicts?: ReadonlyMap<string, InputVerdict>) =>
    new ModelServing(hostOf(verdicts)) as unknown as Stage;
 
-const ctx = { request: { query: "run: orders -> { aggregate: n }" } };
+const ctx = {
+   request: { query: "run: orders -> { aggregate: n }" },
+   target: { kind: "adhoc", query: "run: orders -> { aggregate: n }" },
+   privileges: QueryPrivileges.none,
+};
 const prepared = { liveRunnable: live };
 
 const LIVE: Answer = { leg: "live", considered: [], databaseRead: new Set() };
@@ -553,7 +567,10 @@ describe("a refusing rollup, persisted view or persisted query with no table", (
             pin(snapshotOf(false), NOW),
          );
          expect(refused?.finding.code).toBe("load-table-unbuilt");
-         expect(refused?.sourceName).toBe("cover");
+         // Never the name that its table is held under.
+         expect(refused?.sourceName).toBe(
+            kind === "query" ? undefined : "orders",
+         );
       });
 
       it(`refuses the ${kind}'s query past its bound, load-table-expired`, async () => {
@@ -587,6 +604,50 @@ describe("a refusing rollup, persisted view or persisted query with no table", (
          expect(refused?.finding.code).toBe("load-table-withdrawn");
       });
    }
+
+   it("refuses a stored query over no named source by its name in its file, and not its text", async () => {
+      const pinned = pin(
+         makeSnapshot(
+            [],
+            {},
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            new Map([
+               [
+                  ADDR,
+                  {
+                     sourceName: "asked",
+                     sourceIDs: [],
+                     query: { modelPath: "m.malloy", name: "asked" },
+                     built: false,
+                  },
+               ],
+            ]),
+         ),
+         NOW,
+      );
+      const asking = (target: object, modelPath = "m.malloy") =>
+         (
+            new ModelServing({
+               ...hostOf(undefined),
+               modelPath,
+            } as ModelServingHost) as unknown as Stage
+         )
+            .assertNotRefused({ ...ctx, target }, prepared, LIVE, pinned, {})
+            .then(
+               () => undefined,
+               (error: SourceRefusedError) => error.finding.code,
+            );
+      const byName = { kind: "named_query", queryName: "asked" };
+      expect(await asking(byName)).toBe("load-table-unbuilt");
+      expect(await asking(byName, "other.malloy")).toBeUndefined();
+      expect(await asking({ ...byName, queryName: "fine" })).toBeUndefined();
+      expect(
+         await asking({ kind: "adhoc", query: "run: asked" }),
+      ).toBeUndefined();
+   });
 
    it("leaves a live fallback's covering table alone: the query answers live", async () => {
       const pinned = pin(makeSnapshot([], {}), NOW);
@@ -656,5 +717,120 @@ describe("a stored answer's store-failure fallback", () => {
       expect(storeFailureFallbackOf("rollup", undefined)).toBe("base");
       expect(storeFailureFallbackOf("materialize", "live")).toBe("live");
       expect(storeFailureFallbackOf("materialize", undefined)).toBeUndefined();
+   });
+});
+
+describe("a query path that asks for a permit", () => {
+   type Asked = Parameters<NonNullable<ModelServingHost["askPermit"]>>[0];
+   type Answered = Awaited<
+      ReturnType<NonNullable<ModelServingHost["askPermit"]>>
+   >;
+   const [refusing] = [...refusedUpstream.values()];
+   const asking = (answer: Answered) => {
+      const asked: Asked[] = [];
+      const runs: boolean[] = [];
+      const host = {
+         ...hostOf(refusedUpstream),
+         askPermit: async (compiled: Asked, how: { runs: boolean }) => {
+            asked.push(compiled);
+            runs.push(how.runs);
+            return answer;
+         },
+      };
+      return {
+         asked,
+         runs,
+         host,
+         stage: new ModelServing(host) as unknown as Stage,
+      };
+   };
+   const b = table(60);
+   const pinned = pin(makeSnapshot([b]), NOW);
+   const PERMITTED = { permit: {} } as Answered;
+
+   it("runs with a permit, whatever the verdicts of the load say", async () => {
+      const { asked, runs, stage } = asking(PERMITTED);
+      await stage.assertNotRefused(ctx, prepared, LIVE, pinned, {});
+      expect(asked).toHaveLength(1);
+      expect(runs).toEqual([true]);
+      expect(asked[0].contents).toBe(MODEL_DEF.contents);
+   });
+
+   it("asks for what the answer itself reads, so a stored table waits for no input", async () => {
+      const { asked, stage } = asking(PERMITTED);
+      await stage.assertNotRefused(ctx, prepared, served(b), pinned, {});
+      expect(asked[0].query).toMatchObject({
+         structRef: { type: "virtual", name: "addr_orders" },
+      });
+   });
+
+   it("answers 503 INPUT_CHECK_PENDING while an input waits, on a live retry too", async () => {
+      const { stage } = asking({ waiting: true });
+      for (const run of [
+         () => stage.assertNotRefused(ctx, prepared, LIVE, pinned, {}),
+         () =>
+            stage.retryLive(ctx, { request: {} }, prepared, LIVE, {}, pinned),
+      ]) {
+         await expect(run()).rejects.toBeInstanceOf(InputCheckPendingError);
+      }
+   });
+
+   it("asks nothing for a caller whom the access rules deny on the live retry", async () => {
+      const { asked, host } = asking({ waiting: true });
+      const denying = {
+         govern: async () => {
+            throw new AccessDeniedError("denied");
+         },
+      };
+      // Past its bound, which refuses too: neither is heard of.
+      const expired = pin(makeSnapshot([table(9000, "refuse")]), NOW);
+      const denied = new ModelServing({
+         ...host,
+         governor: denying,
+      } as unknown as ModelServingHost) as unknown as Stage;
+      await expect(
+         denied.retryLive(ctx, { request: {} }, prepared, LIVE, {}, expired),
+      ).rejects.toBeInstanceOf(AccessDeniedError);
+      expect(asked).toEqual([]);
+   });
+
+   it("answers 409 SOURCE_REFUSED with the finding it is given", async () => {
+      const finding = refusing.findings[0];
+      const { stage } = asking({ refused: finding });
+      const error = await stage
+         .assertNotRefused(ctx, prepared, LIVE, pinned, {})
+         .then(
+            () => undefined,
+            (e: unknown) => e as SourceRefusedError,
+         );
+      expect(error).toBeInstanceOf(SourceRefusedError);
+      expect(error?.finding).toBe(finding);
+      expect(error?.sourceName).toBe("orders");
+   });
+
+   it("does not name the table of a query that is on a table itself", async () => {
+      const structRef = { type: "table", name: "warehouse:t", as: undefined };
+      const onTable = {
+         liveRunnable: {
+            getPreparedQuery: async () => ({
+               _query: { structRef, pipeline: [] },
+               _modelDef: MODEL_DEF,
+            }),
+         },
+      };
+      for (const answered of [
+         { refused: refusing.findings[0] },
+         { waiting: true },
+      ] as Answered[]) {
+         const { stage } = asking(answered);
+         const error = await stage
+            .assertNotRefused(ctx, onTable as never, LIVE, pinned, {})
+            .then(
+               () => undefined,
+               (e: unknown) => e as SourceRefusedError,
+            );
+         expect(error?.message).toStartWith("This query ");
+         expect(error?.message).not.toContain("warehouse:t");
+      }
    });
 });

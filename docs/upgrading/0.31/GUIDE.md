@@ -37,8 +37,21 @@ the full note for each change. A row marked "(additive)" is not a breaking chang
 
 ### Rolling back
 
-The oldest release that can open what 0.31.0 wrote is in
-[the 0.31.0 plan](../../plans/0.31.0-plan.md).
+Roll back to the newest 0.30.x. The oldest release that can run on what 0.31.0 wrote is v0.30.1: do not
+go back to 0.30.0. 0.30.x opens the store, and versions that were published on 0.30.x go on answering
+from the same stored tables. For a version published on 0.31.0, run its materialization again if a
+source has no stored table there.
+
+Two settings can keep 0.30.x from starting, so change them first:
+
+- **Settings that are new in 0.31.0.** Remove `inputs.policy`, `inputs.checkIntervalSeconds`,
+  `packageLoad.modelCacheMaxBytes` and `packageLoad.rebuildCompiledModels` from the settings file, and
+  their flags from the command line. 0.30.x does not start with a key or a flag that it does not know. It
+  ignores their variables.
+- **An `https://` root in `contractLocationRoots`,** wherever it is set. Remove each one that is not an
+  Azure Blob Storage root (`https://<account>.blob.core.windows.net/…`).
+
+What else changes when you go back:
 
 <!-- rollback -->
 

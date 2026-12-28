@@ -23,6 +23,7 @@ import {
    type ListShape,
    type Payload,
 } from "./skill_reply";
+import { packageToAnswer } from "../../service/package/load_package";
 
 const GET_WORKFLOW_DESCRIPTION = `List the workflows a package declares, or fetch one's definition. A workflow is a named job the package author wrote: instructions to follow and the skill sets (folders of skills) to use.
 
@@ -122,9 +123,9 @@ export function registerGetWorkflowTool(
             parseEnvironmentName(scope.environment),
             false,
          );
-         const pkg = await environment.getPackage(
+         const pkg = await packageToAnswer(
+            environment,
             parsePackageName(scope.package),
-            false,
          );
          const name = params.workflow ?? undefined;
          let available: ReturnType<typeof pkg.listWorkflows>;

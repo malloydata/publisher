@@ -52,7 +52,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    callerHeader: "PUBLISHER_CALLER_HEADER",
    modelPage: "PUBLISHER_MODEL_PAGE",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
-   "inputs.recheckSweepSeconds": "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
+   "inputs.checkIntervalSeconds": "PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS",
+   "inputs.policy": "PUBLISHER_INPUTS_POLICY",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
@@ -104,7 +105,11 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
+   "packageLoad.rebuildCompiledModels":
+      "PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
+   "packageLoad.modelCacheMaxBytes":
+      "PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES",
    "sessions.queryPoolSize": "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
    "sessions.buildPoolSize": "PUBLISHER_SESSIONS_BUILD_POOL_SIZE",
    "sessions.total": "PUBLISHER_SESSIONS_TOTAL",

@@ -18,6 +18,8 @@ import * as path from "path";
 import lunr from "lunr";
 
 const DOCS_BASE_URL = "https://docs.malloydata.dev";
+/** Written to the committed index: never the path of the checkout it was built from. */
+const DOCS_SOURCE = "malloydata.github.io/src/documentation";
 const DOC_EXTENSIONS = new Set([".md", ".malloynb"]);
 
 interface DocRecord {
@@ -120,7 +122,7 @@ function main(): void {
    fs.writeFileSync(
       outFile,
       JSON.stringify({
-         builtFrom: docsDir,
+         builtFrom: DOCS_SOURCE,
          docCount: docs.length,
          index,
          store,

@@ -264,7 +264,7 @@ export const POSTGRES_SQL: DialectSql = Object.freeze({
          }),
       };
    },
-   nativeTypeCatalogBatches(this: DialectSql, tables, dialect) {
+   nativeTypeCatalogBatches(this: DialectSql, tables, dialect, onlyReadable) {
       const lit = (v: string) => this.literal(v, dialect);
       return chunks(tables).map((batch) => ({
          sql:
@@ -277,7 +277,12 @@ export const POSTGRES_SQL: DialectSql = Object.freeze({
                )
                .join(", ")}) AS r(k, oid) ` +
             "JOIN pg_attribute a ON a.attrelid = r.oid " +
-            "WHERE a.attnum > 0 AND NOT a.attisdropped) c ORDER BY c.key, c.attnum",
+            "WHERE a.attnum > 0 AND NOT a.attisdropped" +
+            // True for a right on the whole table too.
+            (onlyReadable
+               ? " AND has_column_privilege(r.oid, a.attnum, 'SELECT')"
+               : "") +
+            ") c ORDER BY c.key, c.attnum",
          keys: batch.map((t) => t.key),
          columnsOf: (rows: Record<string, unknown>[]) => {
             const out = new Map<string, NativeColumn[]>();

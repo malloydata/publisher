@@ -6,9 +6,9 @@
 // from it; a file a published version refused is left out, and the rest kept.
 
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { pathToFileURL } from "url";
 import * as path from "path";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
+import { compileURL } from "../../core/compile_root";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import * as accessClosure from "./access_closure";
@@ -205,8 +205,7 @@ describe("a model file that does not compile", () => {
       );
       // The file's URL is the one its sourceIDs would carry.
       expect(out.packagePlan.plan!.omittedFiles!.map((o) => o.file)).toContain(
-         pathToFileURL(path.join(out.pkg.getPackagePath(), "broken.malloy"))
-            .href,
+         compileURL("broken.malloy").href,
       );
    });
 });

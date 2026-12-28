@@ -5,3 +5,4 @@
 /packages/server/src/service/inputs/testdata/** text=auto eol=lf
 /packages/server/src/testdata/** text=auto eol=lf
 /scripts/release/fixtures/** text=auto eol=lf
+/packages/server/src/service/compile/saves/testdata/** text=auto eol=lf

@@ -155,10 +155,21 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Extract address, `publisher-extract/1` (`address/extract_name.ts`)                                               | `short(digest, 16)`, over primitives 2 and 4       |
 | Readable table name, `publisher-table/1` (`materialization/domain/table_name.ts`)                                | `short(digest, 8)`                                 |
 | Stored identity, `storedIdentity/1`                                                                              | `canonicalJson`                                    |
+| Connection identity, `connectionIdentity/1` (`address/connection_identity.ts`)                                   | `digest`, over primitive 3's fields and the login  |
+| Destination place, `destinationPlace/1` (`address/connection_identity.ts`)                                       | `digest`, over `canonicalJson` of its settings     |
+| Build place, `publisher-build-place/1` (`address/connection_identity.ts`)                                        | `digest`, over the files path and its store        |
+| Input key, `inputKey/1` (`address/input_key.ts`)                                                                 | `digest`                                           |
+| Contract row guard, `publisher-contract-row/1` (`address/contract_row_guard.ts`)                                 | `digest`                                           |
+| A whole contract's `contract_hash` (`storage/duckdb/VersionContractRepository.ts`)                               | `sha256Hex(text)`                                  |
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |
 | The skill catalog's per-file digests, the bundled skills' digests                                                | `sha256Hex(bytes)` with `sha256:`                  |
 | Skill set `digest`, workflow `definitionSha`, the manifest declaration sha (`canonicalSha`)                      | `sha256Hex(canonicalJson(...))`, no scheme tag     |
 | `contractDigest` (`address/contract_digest.ts`)                                                                  | `short(sha256Hex(canonicalJson(...)), 32)`         |
+| A saved compiled model's key, `publisher-compiled-model/1` (`address/compiled_model_key.ts`)                     | `digest`                                           |
+| What the release adds to those keys, `publisher-compiler-output/1`, `publisher-version-output/1` and `publisher-written-output/1` (`address/compiler_output.ts`)                | `digest`                                           |
+| A version's inputs hash, `publisher-compile-inputs/1`, and key, `publisher-compiled-version/1` (the same module) | `digest`, the key over primitive 2                 |
+| `publisher-served-revision/1` (the same module); nothing sends it yet                                            | `digest`                                           |
+| What a bind asks a database about its strings, `stringQuestion/1` (`materialization/serve/string_answers.ts`); in memory only | `digest` |
 | LoadFinding `id` (`inputs/binding_check.ts`)                                                                     | `short(sha256Hex(canonicalJson(...)), 16)`         |
 | Extract-bound connection digest, `extract:` (`extracts/extract_binding.ts`)                                      | `short(sha256Hex(canonicalJson(...)), 32)`         |
 | Extract package files (`packageFilesIdentity`, `hashOf`)                                                         | `sha256Stream`, file entries                       |
@@ -239,8 +250,9 @@ A hash on this list keeps its own shape. The reason is also a one-line comment a
 **Malloy's**, not ours: BuildID (`makeDigest(connDigest, sql)`), `sourceID` (`name@url`) and `modelID`. The
 connection digests that feed BuildID stay `makeDigest`.
 
-**Minted, not derived:** the boot id, event ids, statement ids, the server id, build nonces, `servedRevision` and
-`correlationId` are random and not hashes.
+**Minted, not derived:** the boot id, event ids, statement ids, the server id, build nonces and
+`correlationId` are random and not hashes. `servedRevision` was one of them before 0.31.0; it is now derived from the
+version's key and the digest of its bound tables, so equal content behind equal tables has one value.
 
 ## What the ratchet counts
 

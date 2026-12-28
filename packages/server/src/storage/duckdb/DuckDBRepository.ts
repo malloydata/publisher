@@ -17,6 +17,8 @@ import { createRunLeasePolicy, type RunLeasePolicy } from "./run_lease";
 import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
+import { InputObservationRepository } from "./InputObservationRepository";
+import { VersionBindingRepository } from "./VersionBindingRepository";
 import { VersionContractRepository } from "./VersionContractRepository";
 import { VersionRepository } from "./VersionRepository";
 
@@ -36,6 +38,8 @@ export function createDuckDBRepository(
    const packageLists = new PackageListRepository(db);
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
+   const bindings = new VersionBindingRepository(db);
+   const observations = new InputObservationRepository(db);
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
@@ -167,6 +171,7 @@ export function createDuckDBRepository(
          versions.setLatest(environmentId, packageName, versionId, onlyIf),
       setVersionArchived: (environmentId, packageName, versionId, archived) =>
          versions.setArchived(environmentId, packageName, versionId, archived),
+      bindVersion: (...bind) => writing(() => versions.bindVersion(...bind)),
       setVersionManifestPath: (
          environmentId,
          packageName,
@@ -204,6 +209,64 @@ export function createDuckDBRepository(
          ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
+      getWholeVersionContract: (environmentId, packageName, versionId) =>
+         contracts.getWhole(environmentId, packageName, versionId),
+      keepWholeVersionContract: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         contract,
+         over,
+      ) =>
+         contracts.keepWhole(
+            [environmentId, packageName, versionId],
+            contentHash,
+            contract,
+            over,
+         ),
+      getContractMark: (environmentId, packageName, versionId) =>
+         contracts.getMark(environmentId, packageName, versionId),
+      getVersionBinding: (environmentId, packageName, versionId) =>
+         bindings.getVersionBinding(environmentId, packageName, versionId),
+      listVersionBindings: () => bindings.listVersionBindings(),
+      putVersionBinding: (environmentId, packageName, versionId, binding) =>
+         bindings.putVersionBinding(
+            environmentId,
+            packageName,
+            versionId,
+            binding,
+         ),
+      getCaptureRequests: (environmentId, packageName, versionId) =>
+         contracts.getRequests(environmentId, packageName, versionId),
+      putCaptureRequests: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         requests,
+         over,
+      ) =>
+         contracts.putRequests(
+            [environmentId, packageName, versionId],
+            contentHash,
+            requests,
+            over,
+         ),
+      nameVersionContract: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         named,
+      ) =>
+         contracts.name(
+            [environmentId, packageName, versionId],
+            contentHash,
+            named,
+         ),
+      listInputObservations: () => observations.listInputObservations(),
+      putInputObservations: (rows) => observations.putInputObservations(rows),
       getVersionInputChecks: (environmentId, packageName, versionId) =>
          contracts.getChecks(environmentId, packageName, versionId),
       putVersionInputChecks: (environmentId, packageName, versionId, checks) =>

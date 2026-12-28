@@ -331,7 +331,8 @@ export function outcomeOf(error: unknown, status: number): AccessOutcome {
 
 /** A table the router considered for a query, as the access record keeps it. */
 interface AccessPathCandidate {
-   tableId: string;
+   /** Absent for a table the plan refused to build before it had an address. */
+   tableId?: string;
    kind: string;
    outcome: string;
    reason?: string;
@@ -344,7 +345,19 @@ interface AccessPathCandidate {
     * record's `fields` list paths), and two coded values. Never free text.
     */
    comparison?: { field?: string; compare: string; why: string };
+   /** For a rollup: what kind of query met it, and how many named views that reads. */
+   queryKind?: string;
+   viewCount?: number;
 }
+
+/** The kinds of query a path report names; anything else is dropped. */
+const QUERY_KINDS = new Set([
+   "through_join",
+   "extension",
+   "query_measure",
+   "named_views",
+   "no_view",
+]);
 
 /** The `compare` values a path report's comparison names; anything else drops it. */
 const COMPARES = new Set(["unread", "none", "equality"]);
@@ -443,13 +456,15 @@ export function accessPathOf(report: {
       stale?: boolean;
    };
    considered: readonly {
-      tableId: string;
+      tableId?: string;
       kind: string;
       outcome: string;
       reason?: string;
       code?: string;
       declineCode?: string;
       comparison?: { field?: string; compare?: string; why?: string };
+      queryKind?: string;
+      viewCount?: number;
    }[];
 }): AccessPath | undefined {
    if (report.servedBy.kind === "live" && report.considered.length === 0) {
@@ -487,7 +502,7 @@ export function accessPathOf(report: {
          ...(report.servedBy.stale === true ? { stale: true as const } : {}),
       },
       considered: report.considered.map((c) => ({
-         tableId: c.tableId,
+         ...(c.tableId !== undefined ? { tableId: c.tableId } : {}),
          kind: c.kind,
          outcome: c.outcome,
          ...(c.reason !== undefined ? { reason: c.reason } : {}),
@@ -502,6 +517,12 @@ export function accessPathOf(report: {
          ...((comparison) => (comparison ? { comparison } : {}))(
             recordedComparison(c.comparison),
          ),
+         ...(c.queryKind !== undefined && QUERY_KINDS.has(c.queryKind)
+            ? { queryKind: c.queryKind }
+            : {}),
+         ...(Number.isSafeInteger(c.viewCount)
+            ? { viewCount: c.viewCount }
+            : {}),
       })),
    };
 }

@@ -30,7 +30,8 @@ import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -40,7 +41,12 @@ import {
    setInputCheckModeForTests,
    type FindingDraft,
 } from "./binding_check";
-import { decodeContract, type InputContract } from "./contract";
+import {
+   type ContractColumn,
+   decodeContract,
+   type InputContract,
+} from "./contract";
+import { judge, type Observation } from "./judge";
 import { unrecordedAudit } from "../governance/access_record";
 import { currentRelease } from "./release";
 import { SourceRefusedError } from "../../errors";
@@ -102,14 +108,14 @@ describe("contracts from v0.25.0, checked by this release", () => {
       setInputCheckModeForTests("enforce");
       const contract = decodeContract(json("duckdb/contract.v0.25.0.json"));
       expect(contract.capturedBy).toBeUndefined();
-      const pkg = await Package.create(
-         "env",
-         "skew",
-         temp.dir,
-         new MalloyConfig({ connections: {} }),
-         false,
-         { versionId: "1.0.0", inputs: { contract } },
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "skew",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({ connections: {} }),
+         versionId: "1.0.0",
+         contract,
+      });
       loaded.push(pkg);
       expect(refusals(pkg.getInputFindings())).toEqual([]);
       // Every check finished: one that ran out of time reports only that,
@@ -128,14 +134,13 @@ describe("contracts from v0.25.0, checked by this release", () => {
    });
 
    it("records this release in a contract it captures over the same data", async () => {
-      const pkg = await Package.create(
-         "env",
-         "skew",
-         temp.dir,
-         new MalloyConfig({ connections: {} }),
-         false,
-         { versionId: "1.0.1" },
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "skew",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({ connections: {} }),
+         versionId: "1.0.1",
+      });
       loaded.push(pkg);
       expect(pkg.getInputContract()?.capturedBy).toEqual(currentRelease());
    });
@@ -236,24 +241,17 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
          await writer.close();
       }
       setInputCheckModeForTests(options.mode ?? "enforce");
-      const pkg = await Package.create(
-         "env",
-         "skew",
-         temp.dir,
-         new MalloyConfig({ connections: options.connections ?? {} }),
-         false,
-         {
-            versionId: "1.0.0",
-            ...(options.contract
-               ? {
-                    inputs: {
-                       contract: options.contract,
-                       ...(options.check ? { check: options.check } : {}),
-                    },
-                 }
-               : {}),
-         },
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "skew",
+         packagePath: temp.dir,
+         connections: new MalloyConfig({
+            connections: options.connections ?? {},
+         }),
+         versionId: "1.0.0",
+         ...(options.contract && { contract: options.contract }),
+         ...(options.check && { isUnchecked: true as const }),
+      });
       loaded.push(pkg);
       return pkg;
    }
@@ -265,13 +263,18 @@ describe("a contract from v0.29.6 over types DuckDB 2.0 names otherwise", () => 
    }));
 
    /** The rows of `source` that its filters keep, by `by`, or why there are none. */
-   async function kept(pkg: Package, source: string, by: string) {
+   async function kept(
+      pkg: Package,
+      source: string,
+      by: string,
+      givens: Record<string, string> = { SHOWN: "yes" },
+   ) {
       try {
          const { compactResult } = await pkg
             .getModel("model.malloy")!
             .runQuery(unrecordedAudit(), {
                query: `run: ${source} -> { group_by: k is ${by}; order_by: k }`,
-               givens: { SHOWN: "yes" },
+               givens,
             });
          return (compactResult as { k: unknown }[]).map((row) => row.k);
       } catch (error) {
@@ -307,7 +310,7 @@ source: where_time is calls extend { where: at != @2024-01-02 03:04:05[UTC] }
       }
    });
 
-   it("answers from no source over a file until its first check ends, whatever reaches it", async () => {
+   it("answers from no source over a file before the check that its first query starts, whatever reaches it", async () => {
       const text = `${filtered}
 source: one_h is duckdb.sql("SELECT 3 AS h")
 source: joined is one_h extend { join_one: calls on h = hour(calls.at) }
@@ -315,52 +318,74 @@ source: joined_twice is one_h extend { join_one: joined on h = joined.h }
 source: from_query is where_text -> { group_by: hh is at.hour }
 query: named is duckdb.table('data/calls.json') -> { group_by: k is at.hour }
 `;
-      const pkg = await load(
-         { contract, text, check: "later" },
-         undefined,
-         unzoned,
-      );
+      /** What the first query of a version just loaded answers. */
+      const first = async (
+         ask: (pkg: Package) => Promise<unknown>,
+         calls?: Record<string, unknown>[],
+      ) => {
+         const pkg = await load(
+            { contract, text, check: "later" },
+            undefined,
+            calls,
+         );
+         expect(pkg.getInputFindings()).toEqual([]);
+         return ask(pkg);
+      };
+      const named = (pkg: Package) =>
+         pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
+               queryName: "named",
+               givens: { SHOWN: "yes" },
+            })
+            .then(
+               ({ compactResult }) => compactResult,
+               (error: Error) => error.name,
+            );
+      // The times have a zone now, which only the check finds.
       const reach: [source: string, by: string][] = [
          ["calls", "at.hour"],
          ["read_calls", "at.hour"],
          ["typed_calls", "at.hour"],
          ["where_text", "at.hour"],
          ["rule_text", "at.hour"],
-         ["events", "id"],
-         ["read_events", "id"],
          ["joined", "h"],
          ["joined_twice", "h"],
          ["from_query", "hh"],
       ];
       for (const [source, by] of reach) {
-         expect([source, await kept(pkg, source, by)]).toEqual([
-            source,
-            "SourceRefusedError",
-         ]);
+         const answer = await first((pkg) => kept(pkg, source, by));
+         expect([source, answer]).toEqual([source, "SourceRefusedError"]);
       }
-      const named = () =>
-         pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
-            queryName: "named",
-            givens: { SHOWN: "yes" },
-         });
-      await expect(named()).rejects.toThrow(SourceRefusedError);
-      // What reads no file answers at once.
-      expect(await kept(pkg, "one_h", "h")).toEqual([3]);
-      expect(await kept(pkg, "nulls", "p.b")).toEqual([1]);
-
-      const check = await pkg.readInputCheck({ extracts: false });
-      pkg.applyInputCheck(check, new Date(), "load", "recheck");
-      expect(pkg.refusedInputCount()).toBe(0);
+      expect(await first(named)).toBe("SourceRefusedError");
+      // What reads no such time answers, over the same data.
+      for (const [source, by, rows] of [
+         ["events", "id", expect.any(Array)],
+         ["read_events", "id", expect.any(Array)],
+         ["one_h", "h", [3]],
+         ["nulls", "p.b", [1]],
+      ] as const) {
+         expect(await first((pkg) => kept(pkg, source, by))).toEqual(rows);
+      }
+      // And all of them where the times are as they were.
       for (const [source, by] of reach) {
-         expect([source, await kept(pkg, source, by)]).toEqual([
-            source,
-            expect.any(Array),
-         ]);
+         const answer = await first((pkg) => kept(pkg, source, by), unzoned);
+         expect([source, answer]).toEqual([source, expect.any(Array)]);
       }
-      expect((await named()).compactResult).toHaveLength(2);
-      expect(
-         [...pkg.getInputVerdicts()!.values()].map((v) => v.reason),
-      ).not.toContain("healed");
+      expect(await first(named, unzoned)).toHaveLength(2);
+   });
+
+   it("loads and answers a version published with a signed link in its SQL", async () => {
+      const text = `source: linked is made.sql("SELECT 1 AS id, 'https://h.example/a?X-Amz-Signature=0123' AS link")
+`;
+      const connections = { made: { is: "duckdb", setupSQL: "SELECT 1" } };
+      const published = (await load({ text, connections })).getInputContract();
+      const contract = {
+         ...decodeContract(JSON.parse(JSON.stringify(published))),
+      };
+      const pkg = await load({ contract, text, connections });
+      expect(pkg.getInputContract()?.inputs).toEqual(contract.inputs);
+      expect(await kept(pkg, "linked", "id", {})).toEqual([1]);
    });
 
    it("answers from nothing over a view a connection's setupSQL makes of a file until its first check ends", async () => {
@@ -399,7 +424,7 @@ source: listed is made.sql("SELECT 1 AS id")
       expect(await kept(pkg, "listed", "id")).toEqual([1]);
    });
 
-   it("holds a view of a Parquet file's nanosecond times, and stops a build for the release's change alone", async () => {
+   it("holds a view of a Parquet file's nanosecond times, and stops a build for the release's change as for any other", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "setup-view-"));
       temps.push({
          cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
@@ -447,32 +472,28 @@ CREATE OR REPLACE TABLE plain AS SELECT 1 AS id`,
          check: "later",
       });
       const contents = pkg.getModel("model.malloy")!.getModelDef()!.contents;
-      const build = (name: string) =>
-         pkg.buildRefusal(name, contents[name], { contents })?.finding.code;
-      const HELD = "load-check-incomplete";
-      for (const name of ["timed", "drifted", "plain"]) {
-         expect([name, await kept(pkg, name, "id"), build(name)]).toEqual([
-            name,
-            "SourceRefusedError",
-            HELD,
-         ]);
-      }
-      const check = await pkg.readInputCheck({ extracts: false });
-      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      const refusal = async (name: string) =>
+         (await pkg.buildRefusal(name, contents[name], { contents })) as
+            | SourceRefusedError
+            | undefined;
+      const build = async (name: string) => (await refusal(name))?.finding.code;
       expect(await kept(pkg, "timed", "id")).toBe("SourceRefusedError");
       expect(await kept(pkg, "drifted", "id")).toBe("SourceRefusedError");
       expect(await kept(pkg, "plain", "id")).toEqual([1]);
-      expect(["timed", "drifted", "plain"].map(build)).toEqual([
+      expect(
+         await Promise.all(["timed", "drifted", "plain"].map(build)),
+      ).toEqual([
+         "load-type-field-mismatch",
          "load-type-field-mismatch",
          undefined,
-         undefined,
       ]);
+      // A build's own report can name the input.
+      expect((await refusal("timed"))?.input?.handle).toBeTruthy();
    });
 
    it("still refuses such a time once its check ends", async () => {
       const pkg = await load({ contract, text: filtered, check: "later" });
-      const check = await pkg.readInputCheck({ extracts: false });
-      pkg.applyInputCheck(check, new Date(), "load", "recheck");
+      await pkg.checkInputs();
       expect(await kept(pkg, "where_text", "at.hour")).toBe(
          "SourceRefusedError",
       );
@@ -597,11 +618,26 @@ ${filters.map(([source, where], i) => `source: f${i} is ${source} extend { where
             i.columns
                // A JSON file's zoned time is the one new type.
                .filter((column) => !(isCalls(i) && column.name === "at"))
-               .map((column) => [i.selectStr ?? i.handle, column]),
+               .map((column) => {
+                  // An SQL text's columns have the database's own types from 0.31.0.
+                  const { nativeType: _, ...malloys } = column;
+                  return [
+                     i.selectStr ?? i.handle,
+                     i.selectStr ? malloys : column,
+                  ];
+               }),
          );
       const isCalls = (i: InputContract) =>
          (i.selectStr ?? i.handle).includes("calls.json");
       expect(columns(captured)).toEqual(columns(contract));
+      for (const input of captured.inputs) {
+         for (const column of input.columns) {
+            expect([column.name, column.nativeType]).toEqual([
+               column.name,
+               expect.any(String),
+            ]);
+         }
+      }
       const again = await load({ text: untyped, contract: captured });
       expect(again.getInputFindings()).toEqual([]);
    });
@@ -660,6 +696,62 @@ describe("columns an earlier reader spelled another way", () => {
                ? []
                : ["load-type-field-remapped"],
          );
+         expect(
+            judged(
+               input,
+               c.dialect,
+               [{ name: c.column, nativeType: c.read.nativeType }],
+               [malloysOf(c.column, c.read as ContractColumn)],
+            ),
+         ).toMatchObject({ state: "bound", widened: [] });
+      });
+   }
+});
+
+/** The column `name` as Malloy reads it. */
+const malloysOf = (
+   name: string,
+   { type, numberKind }: Pick<ContractColumn, "type" | "numberKind">,
+) => ({ name, type, ...(numberKind ? { numberKind } : {}) });
+
+/** What the judge says of `input` when a check now finds `columns`, which Malloy reads as `malloy`. */
+const judged = (
+   input: InputContract,
+   dialect: string,
+   columns: { name: string; nativeType: string }[],
+   malloy: Observation["malloy"],
+) =>
+   judge(
+      input,
+      {
+         connectionIdentity: "a",
+         readerVersion: 1,
+         checkedAt: new Date(0),
+         catalog: columns,
+         malloy,
+      },
+      { identity: "a", dialect, readerVersion: 1 },
+      // Both sets are of a release before 0.26.0, which names none.
+      undefined,
+   );
+
+describe("the judge over contracts from v0.25.0", () => {
+   const contracts = json("contracts.v0.25.0.json") as Record<string, unknown>;
+   const catalog = json("catalog.json") as Record<
+      string,
+      { columns: { name: string; nativeType: string }[] }
+   >;
+   for (const [dialect, { columns }] of Object.entries(catalog)) {
+      it(`breaks no ${dialect} input whose table did not change`, () => {
+         const { inputs } = decodeContract(contracts[dialect]);
+         expect(inputs.length).toBeGreaterThan(0);
+         for (const input of inputs) {
+            const asCaptured = input.columns.map((c) => malloysOf(c.name, c));
+            expect(judged(input, dialect, columns, asCaptured)).toEqual({
+               state: "bound",
+               widened: [],
+            });
+         }
       });
    }
 });

@@ -898,7 +898,7 @@ describe("a near miss of the lock's spelling fails the load", () => {
       expect(err.message).toContain("(meant `#(authorize)`?)");
    });
 
-   it("leaves annotations on other routes alone, including the legitimately different #(authorized)", async () => {
+   it("reads no gate from annotations on other routes, #(authorized) included, which the package load refuses", async () => {
       await withAuthorizeModel(
          `##(description) "see the #(authorize) tag"
 

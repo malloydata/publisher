@@ -15,6 +15,7 @@
  * meter (https://github.com/open-telemetry/opentelemetry-js/issues/3505).
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
    lazyCounter,
    lazyHistogram,
@@ -115,7 +116,7 @@ export function recordPackageLoadPhases(
  *
  * Each is wall-clock time. The main-thread stages yield to the event loop as
  * they go (see `event_loop_yield.ts`), so they include the requests served
- * meanwhile. `Package.reloadAllModels` records none of them.
+ * meanwhile.
  */
 export type PackageLoadPhase =
    | "worker"
@@ -144,6 +145,122 @@ export function recordPackageLoadPhaseDurations(
    for (const [phase, ms] of Object.entries(durations)) {
       if (ms === undefined) continue;
       phaseDuration().record(ms, { phase });
+   }
+}
+
+const loadDuration = lazyHistogram(
+   "malloy_package_load_duration",
+   "Time taken to load a Malloy package. Labels: malloy.package, status.",
+   { buckets: LOAD_DURATION_BUCKETS_MS },
+);
+
+/** Record one load up to where its models are ready, or one that failed. */
+export function recordPackageLoad(
+   packageName: string,
+   status: PackageLoadStatus,
+   durationMs: number,
+): void {
+   loadDuration().record(durationMs, { "malloy.package": packageName, status });
+}
+
+/** What one load spends its time on, added up as it runs. */
+class PackageLoadTimes {
+   readonly phases: Partial<Record<PackageLoadPhase, number>> = {};
+   schemaFetches = 0;
+   schemaFetchMs = 0;
+   /** The part of {@link schemaFetchMs} that a worker's job waited for. */
+   private fetchMsOfWorker = 0;
+   private fetching = 0;
+   private fetchingSince = 0;
+   private working = 0;
+   private readonly started = performance.now();
+   /** From the start to where the models are ready; undefined before that. */
+   readyMs: number | undefined;
+
+   /** The models are compiled and validated; what follows only describes them. */
+   modelsReady(): void {
+      this.readyMs = performance.now() - this.started;
+   }
+
+   /** Runs `run`, and adds its time to `phase`. */
+   async time<T>(phase: PackageLoadPhase, run: () => Promise<T>): Promise<T> {
+      const started = performance.now();
+      if (phase === "worker") this.working++;
+      try {
+         return await run();
+      } finally {
+         if (phase === "worker") this.working--;
+         this.add(phase, performance.now() - started);
+      }
+   }
+
+   add(phase: PackageLoadPhase, ms: number): void {
+      this.phases[phase] = (this.phases[phase] ?? 0) + ms;
+   }
+
+   /** Runs reads of schemas; the time of two at once counts once. */
+   async fetch<T>(run: () => Promise<T>): Promise<T> {
+      if (this.fetching++ === 0) this.fetchingSince = performance.now();
+      try {
+         return await run();
+      } finally {
+         if (--this.fetching === 0) {
+            const ms = performance.now() - this.fetchingSince;
+            this.schemaFetchMs += ms;
+            if (this.working > 0) this.fetchMsOfWorker += ms;
+         }
+      }
+   }
+
+   /** The worker's time without its waits for schemas; undefined where no worker ran. */
+   get compileMs(): number | undefined {
+      const { worker } = this.phases;
+      return worker && Math.max(0, worker - this.fetchMsOfWorker);
+   }
+}
+
+const timesOfLoad = new AsyncLocalStorage<PackageLoadTimes>();
+
+/** The times of the package load that this runs in. */
+export const packageLoadTimes = (): PackageLoadTimes | undefined =>
+   timesOfLoad.getStore();
+
+/**
+ * Runs the load of one package and records what it took: a failed one by the
+ * status that `statusOf` gives, with no stages.
+ */
+export async function measurePackageLoad<T>(
+   packageName: string,
+   statusOf: (error: unknown) => PackageLoadStatus,
+   load: () => Promise<T>,
+): Promise<T> {
+   const times = new PackageLoadTimes();
+   const started = performance.now();
+   let status: PackageLoadStatus = "success";
+   try {
+      return await timesOfLoad.run(times, load);
+   } catch (error) {
+      status = statusOf(error);
+      throw error;
+   } finally {
+      const total = performance.now() - started;
+      // A load that finds its models on disk ends once they are ready.
+      const ready = status === "success" ? times.readyMs : undefined;
+      recordPackageLoad(packageName, status, ready ?? total);
+      const { compileMs } = times;
+      if (compileMs !== undefined) {
+         recordPackageLoadPhases(
+            {
+               compileDurationMs: compileMs,
+               schemaFetchDurationMs: times.schemaFetchMs,
+               schemaFetchCount: times.schemaFetches,
+            },
+            status,
+         );
+      }
+      if (status === "success") {
+         recordPackageLoadPhaseDurations({ ...times.phases, total });
+      }
    }
 }
 

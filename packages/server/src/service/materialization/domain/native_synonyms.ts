@@ -30,6 +30,8 @@ interface DialectSynonyms {
    words?: Readonly<Record<string, string>>;
    /** A parameter list the canonical word defaults to, dropped when written. */
    defaults?: Readonly<Record<string, string>>;
+   /** What a canonical word that names no size holds, where another dialect's does not. */
+   sizes?: Readonly<Record<string, string>>;
    /** Words whose parameter list never changes the type (a display width). */
    ignoredParameters?: ReadonlySet<string>;
 }
@@ -251,6 +253,7 @@ const SQLSERVER: DialectSynonyms = {
    ],
    words: { INTEGER: "INT", DEC: "DECIMAL", NUMERIC: "DECIMAL" },
    defaults: { DECIMAL: "(18,0)" },
+   sizes: { FLOAT: "DOUBLE" },
 };
 
 /** Each dialect's synonyms, by Malloy's dialect name. */
@@ -345,4 +348,16 @@ export function releaseSpelling(
       if (synonyms.ignoredParameters?.has(word)) return word;
       return synonyms.defaults?.[word] === params ? word : word + params;
    });
+}
+
+/**
+ * A {@link releaseSpelling} with the limits that the dialect gives the type
+ * when none are written: a bare Databricks `DECIMAL` is `DECIMAL(10,0)`.
+ */
+export function withLimits(
+   spelling: string,
+   dialect: string | undefined,
+): string {
+   const { defaults, sizes } = SYNONYMS[dialect ?? ""] ?? {};
+   return sizes?.[spelling] ?? spelling + (defaults?.[spelling] ?? "");
 }

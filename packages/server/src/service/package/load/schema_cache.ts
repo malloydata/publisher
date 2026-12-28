@@ -63,6 +63,12 @@ export class SchemaCache<T> {
       this.delete(key);
    }
 
+   /** Drop every entry; a fetch under way is left alone. */
+   forgetAll(): void {
+      this.entries.clear();
+      this.totalBytes = 0;
+   }
+
    private delete(key: string): void {
       const entry = this.entries.get(key);
       if (!entry) return;
@@ -117,15 +123,18 @@ export class SchemaCache<T> {
 }
 
 /**
- * The keys a worker is told to forget (see ForgetSchemasMessage), held while
+ * What a worker is told to forget (see ForgetSchemasMessage), held while
  * a job runs and applied when none does, so no load compiles one model
  * against a table's old columns and the next against its new ones.
  */
 export class DeferredForgets {
    private readonly pending = new Set<string>();
    private readonly running = new Set<string>();
+   private isAllPending = false;
 
-   constructor(private readonly cache: { forget(key: string): void }) {}
+   constructor(
+      private readonly cache: { forget(key: string): void; forgetAll(): void },
+   ) {}
 
    /** Forget `keys` now when no job runs, else once the last one ends. */
    forget(keys: Iterable<string>): void {
@@ -135,6 +144,12 @@ export class DeferredForgets {
       }
    }
 
+   /** Forget everything, as {@link forget}. */
+   forgetAll(): void {
+      if (this.running.size === 0) this.cache.forgetAll();
+      else this.isAllPending = true;
+   }
+
    jobStarted(jobId: string): void {
       this.running.add(jobId);
    }
@@ -142,6 +157,8 @@ export class DeferredForgets {
    jobEnded(jobId: string): void {
       this.running.delete(jobId);
       if (this.running.size > 0) return;
+      if (this.isAllPending) this.cache.forgetAll();
+      this.isAllPending = false;
       for (const key of this.pending) this.cache.forget(key);
       this.pending.clear();
    }

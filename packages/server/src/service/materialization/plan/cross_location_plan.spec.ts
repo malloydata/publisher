@@ -5,8 +5,8 @@
  * P12: a BigQuery build whose reads span two dataset locations fails at the
  * warehouse (no one query reads across locations). The plan reads each
  * dataset a build reads, with the containers a `name=` places tables in, and
- * refuses such a build as `cross_connection_location`, advising an extract
- * of each side into one database. A location it cannot read refuses nothing.
+ * warns of such a build as `cross_connection_location`, advising an extract
+ * of each side into one database. A location it cannot read warns of nothing.
  *
  * Compiled for real, through the plan: BigQuery's dialect from a BigQuery
  * connection whose table schema read answers a fixed schema (nothing reaches
@@ -41,8 +41,6 @@ import {
    targetContainerKey,
    type TargetContainerReading,
 } from "../domain/target_containers";
-import { derivePackagePlan } from "./build_plan";
-import type { BuildPlanPackage } from "../domain/plan_input";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
@@ -103,7 +101,6 @@ const datasetOf = (c: TargetContainer) => c.container.split(".").pop();
  */
 async function planWith(
    readingOf: (c: TargetContainer) => TargetContainerReading,
-   overrides: Partial<BuildPlanPackage> = {},
 ) {
    const asked: TargetContainer[] = [];
    const { duckdb } = duckdbTestConnections();
@@ -124,7 +121,7 @@ async function planWith(
             containers.map((c) => [targetContainerKey(c), readingOf(c)]),
          );
       },
-      ...overrides,
+      getVersionId: () => "1.0.0",
    });
    return { pkg, plan: await compilePackageBuildPlan(pkg), asked };
 }
@@ -136,10 +133,21 @@ const names = (plan: Plan) =>
       .map((s) => s.name)
       .sort();
 
-const refusals = (plan: Plan) =>
-   (plan.annotationFindings ?? []).filter(
-      (f) => f.refused?.reason === "cross_connection_location",
-   );
+/** What a load warns of, and what it still plans, when `readingOf` answers. */
+async function loadedWith(
+   readingOf: (c: TargetContainer) => TargetContainerReading,
+) {
+   const { pkg, asked } = await planWith(readingOf);
+   const { plan, annotationFindings } = await computePackageBuildPlan(pkg);
+   // Each side was asked for, so nothing passes for want of a question.
+   expect(asked.map(datasetOf)).toContain("ds_eu");
+   return {
+      warned: annotationFindings.filter(
+         ({ reason }) => reason === "cross_connection_location",
+      ),
+      planned: Object.values(plan?.sources ?? {}).map(({ name }) => name),
+   };
+}
 
 /** US for `ds_us`, EU for `ds_eu`, US for a `name=` container. */
 const byDataset = (c: TargetContainer): TargetContainerReading =>
@@ -148,40 +156,8 @@ const byDataset = (c: TargetContainer): TargetContainerReading =>
       : { found: true, location: "US" };
 
 describe("P12: a BigQuery build whose reads span two locations", () => {
-   it("reads each dataset a build reads, with the name= containers", async () => {
-      const { asked } = await planWith(byDataset);
-      expect(asked.map(datasetOf).sort()).toEqual(["ds_eu", "ds_us", "out"]);
-      expect(asked.every((c) => c.connectionName === "bq")).toBe(true);
-   });
-
-   it("is refused at plan, naming both locations and advising an extract", async () => {
-      const { plan } = await planWith(byDataset);
-      expect(names(plan)).not.toContain("joined");
-      expect(names(plan)).toContain("solo");
-      const found = refusals(plan);
-      expect(found.map((f) => [f.code, f.subject])).toEqual([
-         ["materialize-not-built", "joined"],
-      ]);
-      expect(found[0].message).toContain('location "US"');
-      expect(found[0].message).toContain('location "EU"');
-      expect(found[0].message).toContain("#(extract) of each side");
-      // No stored table is built over an extract, so it never says to.
-      expect(found[0].message).toContain("query the extracts");
-      expect(found[0].message).not.toContain("build over the extracts");
-      // The wire's refusal record says the same.
-      const derived = derivePackagePlan(plan, null);
-      const wire = Object.values(derived.plan?.refusedSources ?? {}).filter(
-         (r) => r.reason === "cross_connection_location",
-      );
-      expect(wire.map((r) => [r.name, r.tier])).toEqual([
-         ["joined", "database"],
-      ]);
-   });
-
-   it("is planned in a published version, whose load warns", async () => {
-      const { pkg, plan, asked } = await planWith(byDataset, {
-         getVersionId: () => "1.0.0",
-      });
+   it("is planned, and a load reads each dataset and warns, naming both locations", async () => {
+      const { pkg, plan, asked } = await planWith(byDataset);
       // A run's own plan leaves the check to the build.
       expect(asked).toEqual([]);
       expect(names(plan)).toEqual(["joined", "solo"]);
@@ -195,32 +171,37 @@ describe("P12: a BigQuery build whose reads span two locations", () => {
       ).toEqual([
          ["materialize-not-built", "joined", "cross_connection_location"],
       ]);
-      expect(loaded.annotationFindings[0].message).toContain(
-         "a run that builds it fails",
-      );
+      const [{ message }] = loaded.annotationFindings;
+      expect(message).toContain('location "US"');
+      expect(message).toContain('location "EU"');
+      expect(message).toContain("#(extract) of each side");
+      // No stored table is built over an extract, so it never says to.
+      expect(message).toContain("query the extracts");
+      expect(message).not.toContain("build over the extracts");
+      expect(message).toContain("a run that builds it fails");
    });
 
    it("plans a build whose datasets share a location, whatever its case", async () => {
-      const { plan } = await planWith((c) =>
+      const { warned, planned } = await loadedWith((c) =>
          datasetOf(c) === "ds_eu"
             ? { found: true, location: "us" }
             : { found: true, location: "US" },
       );
-      expect(refusals(plan)).toEqual([]);
-      expect(names(plan)).toContain("joined");
+      expect(warned).toEqual([]);
+      expect(planned).toContain("joined");
    });
 
-   it("refuses nothing when a side's location cannot be read (fail open)", async () => {
+   it("warns of nothing when a side's location cannot be read (fail open)", async () => {
       for (const unknown of [
          { unread: true },
          { notFound: true },
          { found: true },
       ] as TargetContainerReading[]) {
-         const { plan } = await planWith((c) =>
+         const { warned, planned } = await loadedWith((c) =>
             datasetOf(c) === "ds_eu" ? unknown : byDataset(c),
          );
-         expect(refusals(plan)).toEqual([]);
-         expect(names(plan)).toContain("joined");
+         expect(warned).toEqual([]);
+         expect(planned).toContain("joined");
       }
    });
 });

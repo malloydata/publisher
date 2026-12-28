@@ -356,6 +356,12 @@ describe("published versions across a restart", () => {
 
       // ---- Second process, same server root. ----
       await server.start();
+      // No contract is kept of a version whose manifest cannot be read, so each start
+      // reads what it reads once more, after it is ready.
+      await poll(async () => {
+         const res = await fetch(`${pkgApi("kept")}?versionId=1.0.0`);
+         return res.ok;
+      }, 60_000);
       // Two server starts (150s each, worst case), two builds (120s each) and
       // a stop backstop: past the file's 300s default for a single test.
    }, 600_000);

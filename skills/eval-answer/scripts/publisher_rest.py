@@ -727,6 +727,20 @@ def report_paths(base: str, environment: str, package: str, version: str | None 
     return [r["path"] for r in got or [] if isinstance(r, dict) and r.get("path")]
 
 
+def notebook_text(base: str, environment: str, package: str, path: str) -> str:
+    """What a served `.malloynb` holds, each cell by its type and text: no model route answers for one, and its report
+    does. "" when the server does not give it."""
+    try:
+        got = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                             f"{urllib.parse.quote(package)}/reports/{urllib.parse.quote(path, safe='')}")
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            raise
+        return ""
+    book = got.get("notebook") if isinstance(got, dict) else None
+    return "\n".join(f">>>{c.get('type')}\n{c.get('text')}" for c in (book or {}).get("notebookCells") or [])
+
+
 def skill_sets(base: str, environment: str, package: str) -> dict[str, str] | None:
     """Each skill set a Publisher serves of a package, with the hash of its files. None when it does not say."""
     try:
@@ -750,6 +764,17 @@ def package_models(base: str, environment: str, package: str,
         d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{_model_query(version, hidden)}")
         out[path] = (d or {}).get("sourceText") or ""
     return out
+
+
+def shown_models(base: str, environment: str, package: str) -> tuple[dict[str, str], bool]:
+    """(package_models, whether the hidden files are among them): a server refuses to show those (400), or shows
+    them only to someone who may edit the package (403)."""
+    try:
+        return package_models(base, environment, package, hidden=True), True
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (400, 403):
+            raise
+        return package_models(base, environment, package), False
 
 
 GIVEN_READ = re.compile(r"\$([A-Za-z_]\w*)")
@@ -1033,9 +1058,10 @@ def package_identity(base: str, environment: str, package: str) -> dict[str, str
 
     Take these rather than computing your own. `sourceContentSha` is a content
     hash over EVERY model path in the package, so it moves when an imported file
-    moves -- which a sha of the one `--model-path` does not. `servedRevision` is
-    minted per load, so it identifies a load rather than content: two loads of
-    identical bytes have different revisions, and it is a poor pin on its own.
+    moves -- which a sha of the one `--model-path` does not. `servedRevision`
+    also moves with the schemas, the bound tables and an upgrade that compiles
+    again, so it is a poor pin on its own. Before 0.31.0 every load had a new
+    one, also of identical bytes: only compare it for equality.
 
     Measured on a live server: bumping `version` in publisher.json does not move
     `sourceContentSha`, and neither does adding a non-model file to the package

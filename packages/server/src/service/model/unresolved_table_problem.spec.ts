@@ -348,6 +348,33 @@ describe("the lookup's error, as the caller reads it", () => {
       expect(explained.problems[1].message).toBe("the remote is down");
    });
 
+   it("reads the connection on a line with an emoji before it", async () => {
+      const line = "/* \u{1F4C8} */ source: orders is bq_demo.table('t')";
+      const from = line.indexOf("bq_demo") - 1;
+      const asked: string[] = [];
+      await explainUnresolvedTables(
+         new MalloyError(BARE, [
+            {
+               message: BARE,
+               code: "failed-to-fetch-table-schema",
+               severity: "error",
+               at: {
+                  url,
+                  range: {
+                     start: { line: 0, character: from },
+                     end: { line: 0, character: from + 18 },
+                  },
+               },
+            },
+         ]),
+         async (name) => {
+            asked.push(name);
+         },
+         () => line,
+      );
+      expect(asked).toEqual(["bq_demo"]);
+   });
+
    for (const [what, quoted] of [
       ["a bearer header", `Authorization: Bearer ${jwt}`],
       ["a bare JWT", `token ${jwt} was refused`],

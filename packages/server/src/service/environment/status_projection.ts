@@ -6,6 +6,7 @@ import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import type { PackageMaterialization } from "../materialization";
 import type { Package } from "../package/package";
+import { valueInPackageFolder } from "../core/compile_root";
 
 type ApiPackageStatusEntry = components["schemas"]["PackageStatusEntry"];
 type ApiPackageServingState = components["schemas"]["PackageServingState"];
@@ -68,7 +69,9 @@ export function servingVerdicts(pkg: Package | undefined): {
       const verdicts = mz.serveVerdicts();
       const summary = mz.servingSummary(verdicts);
       return {
-         ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
+         ...(verdicts.length > 0 && {
+            serveVerdicts: valueInPackageFolder(verdicts, pkg.getPackagePath()),
+         }),
          ...(summary && { materializationSummary: summary }),
       };
    } catch (error) {

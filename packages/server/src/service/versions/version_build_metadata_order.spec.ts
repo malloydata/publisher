@@ -14,6 +14,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { preparedByLoad } from "../../test_helpers/prepared_by_load";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 // Two versions that differ only in build metadata (`1.0.0+a`, `1.0.0+b`) share
@@ -37,11 +38,13 @@ let repo: ResourceRepository;
 function host(): VersionHost<Loaded> {
    const lock = new Mutex();
    return {
-      loadVersion: async (_pkg, _path, version) => ({
-         versionId: version.versionId,
-      }),
+      ...preparedByLoad<Loaded>(
+         () => envPath,
+         async (_pkg, _path, version) => ({
+            versionId: version.versionId,
+         }),
+      ),
       releaseVersion: () => {},
-      bindVersionManifest: async () => {},
       downloaderFor: (_pkg, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
@@ -52,7 +55,6 @@ function host(): VersionHost<Loaded> {
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
-      notePackageScope: () => {},
    };
 }
 

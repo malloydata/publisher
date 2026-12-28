@@ -62,6 +62,8 @@ export function emptyRepository(
       listVersionsByEnvironment: async () => [],
       hasVersions: async () => false,
       getVersion: async () => null,
+      listInputObservations: async () => [],
+      putInputObservations: async () => {},
       ...overrides,
    };
 }

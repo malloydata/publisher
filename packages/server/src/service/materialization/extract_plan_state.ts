@@ -11,9 +11,17 @@
  * as declaring no extract. Only the latest planning lands.
  */
 
+import { AsyncLocalStorage } from "async_hooks";
 import { BuildPlanRefreshingError } from "../../errors";
 import { within } from "../core/deadline";
 import type { PlannedExtract } from "./domain/extract_generation";
+
+/** Work started inside a request that outlives it runs in none of the request's scopes. */
+const outside = AsyncLocalStorage.snapshot();
+
+/** How long after an undecided plan the next is tried, doubling to the most. */
+const AGAIN_AFTER_MS = 5_000;
+const AGAIN_AT_MOST_MS = 60_000;
 
 /** How long a load waits on planning its extracts, as a status read waits (extract_status_cache.ts). */
 const EXTRACT_PLAN_TIMEOUT_MS = 10_000;
@@ -24,6 +32,12 @@ export class ExtractPlanState {
    private seq = 0;
    /** Set while the latest planning outlasts its bound, until it settles. */
    private pending = false;
+   /** Whether a plan has landed, and whether the last planning failed. */
+   private landed = false;
+   private lastFailed = false;
+   /** When {@link again} may next plan, and how long it then waits. */
+   private againAt = 0;
+   private againAfterMs = AGAIN_AFTER_MS;
 
    constructor(
       private readonly packageName: () => string,
@@ -46,6 +60,50 @@ export class ExtractPlanState {
       return this.plan;
    }
 
+   /** The last plan that landed, also while a later one is made. */
+   get last(): readonly PlannedExtract[] | undefined {
+      return this.landed ? this.plan : undefined;
+   }
+
+   /** Whether no plan is in force because its planning failed. */
+   get failedFirst(): boolean {
+      return this.lastFailed && !this.landed;
+   }
+
+   /**
+    * Plan again with `plan` in the background, one at a time and ever less
+    * often: what a plan left undecided ends without a load. The plan in force
+    * stays until this one lands.
+    */
+   again(
+      plan: () => Promise<readonly PlannedExtract[]>,
+      landed: () => Promise<void> = async () => {},
+   ): void {
+      if (this.pending || Date.now() < this.againAt) return;
+      this.againAt = Infinity;
+      const seq = ++this.seq;
+      void outside(async () => {
+         const made = await plan();
+         if (seq !== this.seq) return;
+         this.land(made);
+         await landed();
+      })
+         .catch(this.failed)
+         .finally(() => {
+            this.againAt = Date.now() + this.againAfterMs;
+            this.againAfterMs = Math.min(
+               this.againAfterMs * 2,
+               AGAIN_AT_MOST_MS,
+            );
+         });
+   }
+
+   private land(made: readonly PlannedExtract[]): void {
+      this.plan = made;
+      this.landed = true;
+      this.lastFailed = false;
+   }
+
    /**
     * Plan again with `plan`, waiting at most the bound; past it the plan is
     * pending until this planning settles, unless a later one started.
@@ -62,12 +120,15 @@ export class ExtractPlanState {
             (made) => {
                settled = true;
                if (!latest()) return;
-               this.plan = made;
+               this.land(made);
                this.pending = false;
             },
             (error: unknown) => {
                settled = true;
-               if (latest()) this.pending = false;
+               if (latest()) {
+                  this.pending = false;
+                  this.lastFailed = true;
+               }
                this.failed(error);
             },
          );

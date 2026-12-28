@@ -48,6 +48,8 @@ export interface AuthorImportOptions {
     * so when the variant overlays the declaring file, only `keep` stays there.
     */
    redirect?: { from: string; to: string; keep: ReadonlySet<string> };
+   /** The names that are only other names of `source`, declared in `url`: imported as it. */
+   otherNames?: { names: ReadonlySet<string>; url: string; source: string };
 }
 
 /**
@@ -67,7 +69,7 @@ export function authorNameImports(
    };
    const exported = new Set(model.exports ?? []);
    const byFile = new Map<string, string[]>();
-   const { skip, redirect, alias } = options;
+   const { skip, redirect, alias, otherNames } = options;
    const add = (url: string, item: string, declaredName: string) => {
       const target =
          redirect &&
@@ -79,6 +81,11 @@ export function authorNameImports(
    };
    for (const [name, entry] of Object.entries(model.contents ?? {})) {
       if (skip?.has(name)) continue;
+      if (otherNames?.names.has(name)) {
+         const { url, source } = otherNames;
+         add(url, `${identifier(name)} is ${identifier(source)}`, source);
+         continue;
+      }
       const local = alias?.get(name) ?? name;
       if (exported.has(name)) {
          add(

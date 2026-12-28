@@ -59,8 +59,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "listed",
-            "tableId": "1d052426ed184bc8a61168a601f23fd22ed3cc5dc1372c3ea8d98aababbf8f88"
+            "tableId": "1d052426ed184bc8a61168a601f23fd22ed3cc5dc1372c3ea8d98aababbf8f88",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],

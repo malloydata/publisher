@@ -126,6 +126,12 @@ export class VersionRef {
    }
 }
 
+/**
+ * Stands for the version of a package that has none, and is served from its folder,
+ * where a row or a key has to name one. No published version can have this name.
+ */
+export const UNVERSIONED = "(unversioned)";
+
 /** One package (one version of it) in one environment. */
 export interface PackageRef {
    readonly environment: EnvironmentName;

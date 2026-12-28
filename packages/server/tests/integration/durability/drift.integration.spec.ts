@@ -16,7 +16,7 @@
  *
  *  - drift-ready: the boot reaches PUBLISHER_READY with no load error (the
  *    version still compiles), /status lists the version as `degraded` once
- *    its background check ends, and readiness is 200.
+ *    its inputs are checked, and readiness is 200.
  *  - drift-query: a query on the drifted table's sources answers 409
  *    SOURCE_REFUSED with `load-type-field-missing`, whole-source: one that
  *    reads none of the dropped columns too.
@@ -166,8 +166,10 @@ describe("drift: a column a model uses is dropped from the data", () => {
          throw new Error(`drifted boot: ${JSON.stringify(after)}`);
       }
       drifted = { ready: after.line };
-      // The version's check follows its load (docs/inputs.md, §4).
+      // Its inputs are checked while something uses it (docs/inputs.md, §4).
       const drifting = server;
+      await run(drifting, "siblingOtherTable");
+      await run(drifting, "droppedColumn");
       const degraded = await pollUntil(
          async () => {
             const status = await get(drifting, "/api/v0/status");

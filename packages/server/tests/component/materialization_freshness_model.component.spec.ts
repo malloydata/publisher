@@ -47,6 +47,7 @@ import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -206,13 +207,11 @@ describe("one freshness model for every mechanism, on a standalone server", () =
 
    async function ask(pkgName: string, name: QueryName): Promise<Answer> {
       const pkg = await env.getPackage(parsePackageName(pkgName), false);
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query: QUERIES[name] } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: QUERIES[name] } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: (result.compactResult as Record<string, unknown>[])
             .map(plain)
@@ -459,13 +458,11 @@ source: daily is duckdb.sql("""
             },
          );
          const pkg = await env.getPackage(parsePackageName(name), true);
-         const result = await pkg
-            .getModel("m.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               { query: QUERIES.daily } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
+         const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query: QUERIES.daily } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
          const kind = result.path?.servedBy?.kind ?? "live";
          if (expected === "live") {
             expect(kind).toBe("live");

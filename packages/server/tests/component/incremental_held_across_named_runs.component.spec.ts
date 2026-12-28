@@ -34,6 +34,7 @@ import { serviceOverEnvironment } from "../../src/test_helpers/materialization_s
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -110,13 +111,11 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
    }
 
    async function ask(): Promise<{ rows: unknown; kind?: string }> {
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query: QUERY } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: QUERY } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: JSON.parse(JSON.stringify(result.compactResult)),
          kind: (result.path as { servedBy?: { kind?: string } } | undefined)
@@ -209,7 +208,8 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
          ])}) AS t(id, ts, amt)`,
       );
       runs.third = await build({});
-      await pkg.reloadAllModels(
+      await bindTables(
+         pkg,
          pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       served = await ask();

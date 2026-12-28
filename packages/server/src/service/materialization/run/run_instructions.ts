@@ -29,7 +29,6 @@ import { PACKAGE_SANDBOX_CONNECTION } from "../../connections/connection_config"
 import { pastDeclaredWindow } from "./freshness_stamp";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
-import { fileURLToPath } from "url";
 import {
    entryTable,
    recordedTableKey,
@@ -103,6 +102,7 @@ import {
    storedInputsOnly,
    unskipUnsettled,
 } from "./skip_unchanged_inputs";
+import { diskFile } from "../../core/compile_root";
 
 /**
  * Whose tables an auto-run names (see deriveSelfInstructions). Absent: the
@@ -325,7 +325,7 @@ function modelPathOf(
    const url = parseSourceID(persistSource.sourceID)?.url ?? "";
    if (packagePath && url.startsWith("file:")) {
       try {
-         const file = authorModelPath(fileURLToPath(url));
+         const file = authorModelPath(diskFile(packagePath, url));
          const relative = path.relative(packagePath, file);
          if (
             relative &&

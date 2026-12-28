@@ -12,7 +12,10 @@ import {
    storeRowsMissingRefusal,
    type UnsettledLeftover,
 } from "./store_rows_missing";
-import type { VersionContractStore } from "../../storage/DatabaseInterface";
+import type {
+   VersionBindingStore,
+   VersionContractStore,
+} from "../../storage/DatabaseInterface";
 import {
    enterLoadPhase,
    packageLoadSignal,
@@ -49,6 +52,7 @@ import {
 import {
    BadRequestError,
    ConnectionSaveError,
+   type DestinationInUseError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    internalErrorToHttpError,
@@ -62,8 +66,10 @@ import {
    withFilesystemPath,
    PackageLoadTimeoutError,
 } from "../../errors";
+import { startEnded } from "../../starting";
 import { getOperationalState, markNotReady, markReady } from "./health";
 import { errorCodeOf } from "../../error_code";
+import { withCompileReason } from "../../model_compiles";
 import { formatDuration, logger } from "../../logger";
 import { lazyCounter } from "../../telemetry";
 import {
@@ -122,6 +128,7 @@ import {
    STAGING_DIR_NAME,
    type PackageListingOptions,
    type EnvironmentUpdate,
+   type VersionHolder,
 } from "../environment/environment";
 import {
    builtinDirectoryOwner,
@@ -135,6 +142,8 @@ import {
    takesBuiltinName,
 } from "../logs/builtin_environment";
 import { formatPublishRejections } from "../package/publish_checks";
+import { getPackageLoadWorkerCount } from "../package/load/package_load_pool";
+import { runBounded } from "../materialization/domain/bounded_pool";
 import type { TransientFailure } from "../package/transient_retry";
 import type { Package } from "../package/package";
 import { EnvironmentRegistry, environmentLockKeyOf } from "./environment_node";
@@ -164,7 +173,6 @@ import {
    duckDBMemoryOvercommit,
    warnIfDuckDBMemoryOvercommitted,
 } from "../duckdb/duckdb_memory_budget";
-import type { UnloadCandidate } from "../duckdb/duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -296,6 +304,8 @@ export function unrecoverableEntries(
  *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
  *   entry per package, and one per version (with its `versionId`): its
  *   messages joined, `transient` when any part is.
+ * - A package that is served with no version and could not read a table: as
+ *   one that did not load where none of its files answers, else `stale`.
  * - A version whose rebind or bind failed that way and whose copy has since
  *   gone: an entry with its `versionId` and no `stale`, until the version
  *   loads or binds again.
@@ -308,6 +318,7 @@ export function packageLoadProblems(
       | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
+      | "getUnreadTables"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
@@ -385,6 +396,28 @@ export function packageLoadProblems(
             ? { extractFindings: [...stale.extractFindings] }
             : {}),
       });
+   }
+   for (const unread of environment.getUnreadTables()) {
+      const { packageName, versionId, message, failedAt, serving, retry } =
+         unread;
+      const until =
+         retry && !retry.exhausted
+            ? "while it is tried again"
+            : "until the package is reloaded";
+      add(
+         packageName,
+         {
+            message:
+               unread.secret === true || unread.awaitsCapture
+                  ? message
+                  : `A table or a SQL text that the package reads could not be read, so the files that read it are refused ${until}: ${message}`,
+            failedAt,
+            ...(retry ? transientFields(retry) : {}),
+            ...(unread.awaitsCapture?.transient ? { transient: true } : {}),
+         },
+         versionId,
+         serving,
+      );
    }
    for (const t of transient) {
       if (t.work === "load") continue;
@@ -945,6 +978,16 @@ function storePostgresUrl(): string | undefined {
    return undefined;
 }
 
+/** See {@link EnvironmentStore.setStartWork}. */
+type StartWork = (
+   /** Those registered now, at each read. */
+   environments: ReadonlyMap<EnvironmentKey, Environment>,
+) => Promise<
+   (
+      progress: (now: NonNullable<ServerStatusBody["startup"]>) => void,
+   ) => Promise<void>
+>;
+
 export class EnvironmentStore
    implements
       EnvironmentAdmin,
@@ -955,6 +998,12 @@ export class EnvironmentStore
       LoadedEnvironmentsReader,
       StatusReader
 {
+   /**
+    * Whether the process reports what loaded and exits (check mode), so that a
+    * failed publish is a load error at once and nothing is tried again.
+    */
+   public reportsOnce = false;
+
    public serverRootPath: string;
    /** The environment registry (§1.1), keyed as spelled (registry_keys.ts). */
    private environments: Map<EnvironmentKey, Environment> = new Map();
@@ -1131,7 +1180,9 @@ export class EnvironmentStore
    public start(): Promise<void> {
       if (!this.started) {
          this.started = true;
-         this.settleInitialization(this.initialize());
+         this.settleInitialization(
+            withCompileReason("startup", () => this.initialize()),
+         );
       }
       return this.initialization;
    }
@@ -1271,6 +1322,28 @@ export class EnvironmentStore
    ): void {
       this.readyGate = gate;
    }
+
+   /**
+    * The work on the versions that the rows hold. It is called when the store is
+    * open, before an environment is registered or publishes from the config; what it
+    * answers is awaited once they are registered and before the {@link setReadyGate}
+    * gate, and what that reports is `startup` in `/status`. A throw fails
+    * initialization. Set before {@link start}.
+    */
+   public setStartWork(work: StartWork): void {
+      this.startWork = work;
+   }
+
+   private startWork: StartWork | null = null;
+
+   /** What the environments answer `heldVersions` from. Set before {@link start}. */
+   public setVersionHolder(holder: VersionHolder): void {
+      this.versionHolder = holder;
+   }
+
+   private versionHolder: VersionHolder | undefined;
+   /** Undefined before the versions are counted, and once the server is ready. */
+   private startup: ServerStatusBody["startup"];
 
    private readyGate:
       | ((
@@ -1443,11 +1516,13 @@ export class EnvironmentStore
                mountErrors = failed;
             }
          }
-         for (const configured of packages) {
+         const publishOne = async (
+            configured: (typeof packages)[number],
+         ): Promise<void> => {
             const mountError = mountErrors.get(configured.name);
             if (mountError !== undefined) {
                environment.setPackageMountError(configured.name, mountError);
-               continue;
+               return;
             }
             try {
                if (!versions) {
@@ -1567,8 +1642,10 @@ export class EnvironmentStore
                   },
                );
                // A transient database error is retried in the background,
-               // and reported only once the retries run out.
+               // and reported only once the retries run out. A process that
+               // reports and exits has no later: it reports the first one.
                if (
+                  this.reportsOnce ||
                   !environment.noteConfiguredPublishFailure(
                      configured.name,
                      error,
@@ -1581,7 +1658,18 @@ export class EnvironmentStore
                   );
                }
             }
-         }
+         };
+         // Only the compiles gain from company, so as many as the server has
+         // workers for. One of a package's versions follows the other: a later
+         // one decides on what the earlier one left.
+         const byName = Map.groupBy(packages, ({ name }) => packageKeyOf(name));
+         await runBounded(
+            [...byName.values()].map((versionsOfOne) => async () => {
+               for (const configured of versionsOfOne)
+                  await publishOne(configured);
+            }),
+            getPackageLoadWorkerCount(),
+         );
       } finally {
          await fs.promises
             .rm(mountRoot, { recursive: true, force: true })
@@ -1880,7 +1968,9 @@ export class EnvironmentStore
             stored,
          );
 
-         await environmentInstance.loadRegisteredPackages();
+         await environmentInstance.loadRegisteredPackages({
+            unversionedOnly: true,
+         });
       } catch (error) {
          this.recordEnvironmentInitializationFailure(dbEnvironment.name, error);
       }
@@ -2023,6 +2113,7 @@ export class EnvironmentStore
          }
 
          const repository = this.storageManager.getRepository();
+         const loadVersions = await this.startWork?.(this.environments);
 
          // What was ASKED FOR, which may differ from what loaded.
          let declaredEnvironments = environmentManifest.environments.length;
@@ -2104,10 +2195,20 @@ export class EnvironmentStore
 
          await this.setUpBuiltinEnvironment();
 
+         await loadVersions?.((now) => {
+            this.startup = now;
+         });
+         // Each is held by now, or why it does not load is recorded.
+         await Promise.all(
+            [...this.environments.values()].map((environment) =>
+               environment.loadRegisteredPackages(),
+            ),
+         );
          // Before anything reports ready, so a gate that refuses the boot
          // prints PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
          await this.readyGate?.(this.environments);
          this.isInitialized = true;
+         this.startup = undefined;
          markReady();
          const initializationDuration = performance.now() - initialTime;
          logger.info(
@@ -2124,6 +2225,7 @@ export class EnvironmentStore
          );
          this.emitReadinessLine();
       } catch (error) {
+         startEnded();
          markNotReady();
          // Redacted because initialization errors can carry connection strings.
          this.initError = redactSecrets(messageWithFilesystemCause(error));
@@ -2750,10 +2852,11 @@ export class EnvironmentStore
       const alreadyBound = environment.getVersionService() !== null;
       // Re-establish serve routing when a package loads, from its latest
       // successful materialization — so serving survives a restart, not only
-      // a fresh build. The full entry map is returned; the environment splits
-      // it by tier (database + storage=) in rebindServeBindingsFromLocalStore.
+      // a fresh build. The full entry map is returned; what holds the version
+      // splits it into stored tables and extracts.
       // A version of a `scope: version` package reads only its own runs;
       // everything else reads the package's shared runs.
+      if (this.versionHolder) environment.setVersionHolder(this.versionHolder);
       environment.setRunStoreBindingResolver(
          runStoreBindingResolverFor(repository, environmentId),
       );
@@ -2769,6 +2872,9 @@ export class EnvironmentStore
          // own store (docs/inputs.md, §2).
          ...(versionContractStoreOf(repository)
             ? { contracts: versionContractStoreOf(repository) }
+            : {}),
+         ...(repository.getVersionBinding && repository.putVersionBinding
+            ? { bindings: repository as VersionBindingStore }
             : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
@@ -3499,6 +3605,7 @@ export class EnvironmentStore
          version: SERVER_VERSION,
          bootId: PROCESS_BOOT_ID,
       };
+      if (this.startup) status.startup = this.startup;
       status.versionPromotion = getVersionPromotionMode();
       // The Console's model page. Absent, as from a server that predates the
       // setting, reads as "explorer".
@@ -3595,40 +3702,6 @@ export class EnvironmentStore
          copies += environment.loadedPackageCopiesWithUnopenedSandbox();
       }
       return copies;
-   }
-
-   /**
-    * Every loaded version memory pressure might unload, across environments,
-    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
-    * nothing.
-    */
-   public versionUnloadCandidates(): UnloadCandidate[] {
-      const candidates: UnloadCandidate[] = [];
-      for (const [environmentName, environment] of this.environments) {
-         for (const version of environment.versionUnloadCandidates()) {
-            candidates.push({
-               environmentName,
-               packageName: version.packageName,
-               versionId: version.versionId,
-               lastUsedAt: version.lastUsedAt,
-               mayBeLatest: version.mayBeLatest,
-               pinned: version.pinned,
-            });
-         }
-      }
-      return candidates;
-   }
-
-   /** Unload one loaded version to free its memory (Environment.unloadVersionForMemory). */
-   public unloadVersionForMemory(
-      candidate: Pick<
-         UnloadCandidate,
-         "environmentName" | "packageName" | "versionId"
-      >,
-   ): void {
-      this.environments
-         .get(environmentKeyOf(candidate.environmentName))
-         ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
    /** Why initialization failed, or null when it did not (or has not yet). */
@@ -4067,6 +4140,7 @@ export class EnvironmentStore
                existingEnvironment,
                environmentName,
             );
+            let refusal: DestinationInUseError | undefined;
             const updatedEnvironment = await existingEnvironment.update(
                environment,
                {
@@ -4077,6 +4151,9 @@ export class EnvironmentStore
                         change,
                         syncPlan,
                      ),
+                  onMoveRefused: (error) => {
+                     refusal = error;
+                  },
                },
             );
             this.environments.set(
@@ -4092,6 +4169,7 @@ export class EnvironmentStore
             // Loads its packages, and writes a row for any that has none (a
             // first create whose package row did not save): never over one.
             await this.writePackageRows(updatedEnvironment, environmentId);
+            if (refusal) throw refusal;
             return updatedEnvironment;
          }
          const updatedEnvironment =
@@ -4300,6 +4378,7 @@ export class EnvironmentStore
          );
          // Writes only what the body carried, before memory changes: a readme
          // alone writes the description, and no connection or package.
+         let refusal: DestinationInUseError | undefined;
          const updatedEnvironment = await existingEnvironment.update(
             planned.environment,
             {
@@ -4310,6 +4389,9 @@ export class EnvironmentStore
                      change,
                      planned.plan,
                   ),
+               onMoveRefused: (error) => {
+                  refusal = error;
+               },
             },
          );
          this.environments.set(
@@ -4322,6 +4404,8 @@ export class EnvironmentStore
                planned.environment.connections !== undefined ||
                planned.environment.storageDestinations !== undefined,
          });
+         // The rest of the request stands.
+         if (refusal) throw refusal;
          // v0 answers with the environment's packages loaded, as before.
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
@@ -4600,6 +4684,7 @@ export class EnvironmentStore
       await environment.closeAllConnections();
 
       this.environments.delete(environmentKeyOf(environmentName));
+      this.versionHolder?.releaseAll(environmentName);
       // The folder goes aside before the row (#2345): a crash or a failed
       // remove after the row must not leave package folders under an
       // environment no row names, which the next boot reads as rows the store

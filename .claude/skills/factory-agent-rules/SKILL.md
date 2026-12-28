@@ -111,8 +111,10 @@ name the blocked step in your report.
 The repository is public.
 
 - No deployment names, customer names or metric values; link private evidence by reference.
-- No security framing for a fix ("vulnerability", "exploit", "bypass") until its advisory is
-  approved. Describe the behavior that changed.
+- No security framing for a fix ("vulnerability", "exploit", "bypass") until the maintainer publishes
+  its advisory. Describe the behavior that changed. The PR's "Red first" section shows a neutral test,
+  where one exists; the revealing test and its results stay in the private advisory
+  ([the rule](../../../docs/release-process.md#2-build-the-release-branch)).
 
 ## Repo-specific (Publisher)
 

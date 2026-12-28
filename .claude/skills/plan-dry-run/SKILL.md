@@ -45,7 +45,7 @@ directory and one comment on the plan PR. No pushes, labels or edits to the plan
 1. Run `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md`. Exit 2 means the plan does
    not parse: report what it names first, since nothing can be generated from it. Otherwise note
    each row not ready to start or to land, and each warning (a row crossing domains, a row likely
-   over 100 files, a target date).
+   over 100 files, no target date).
 2. Read the plan end to end, then the code and design docs each row touches
    ([architecture.md](../../../docs/architecture.md), [publisher-v1.md](../../../docs/publisher-v1.md),
    [design/server-structure.md](../../../docs/design/server-structure.md), the API spec,

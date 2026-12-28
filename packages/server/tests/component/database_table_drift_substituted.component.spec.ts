@@ -6,8 +6,7 @@
  * read by Malloy's build-manifest substitution (a rollup, a persisted view, a
  * persisted query), built by a real run and then altered in its warehouse,
  * no longer matches the column contract its build recorded, once the package
- * binds again (`Package.reloadAllModels`, the path a run's commit, a manifest
- * bind and a restart take). Whatever the drift (a wider integer, a zone, a
+ * binds again, as a run's commit, a manifest bind and a restart do. Whatever the drift (a wider integer, a zone, a
  * dropped column, a type Malloy cannot read, a boolean now an integer), the
  * table is left out, never cast or narrowed: every query on it answers live,
  * equal to live's answer read before the first build, and the serve verdict
@@ -38,6 +37,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -291,13 +291,11 @@ interface Answer {
 
 /** The answer to `query` through the package, with what served it. */
 async function ask(f: Fixture, query: string): Promise<Answer> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    const report = result.path as
       | { servedBy?: { kind?: string }; skipped?: unknown }
       | undefined;
@@ -392,7 +390,8 @@ for (const tier of tiers) {
             }
          }
          // The bind every run, manifest and restart takes.
-         await f.pkg.reloadAllModels(
+         await bindTables(
+            f.pkg,
             f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 300_000);
@@ -460,7 +459,6 @@ describe("a stored read that finds its table gone since the bind (the drift hand
    let drop: (() => Promise<void>) | undefined;
    const live: Record<string, Answer> = {};
    let dropped = "";
-   let staleMarks = 0;
    const QUERY = QUERIES["view num"];
    beforeAll(async () => {
       restore = installSettings({
@@ -487,17 +485,6 @@ describe("a stored read that finds its table gone since the bind (the drift hand
          .map((e) => e.physicalTableName)
          .find((t) => t.includes("v_num") || t.includes("q_num"))!;
       await warehouse.runSQL(`DROP TABLE ${dropped}`);
-      // Every drift report marks the build plan stale and derives it again.
-      const plan = (
-         f.pkg.materialization() as unknown as {
-            plan: { markStale(changed?: Iterable<string>): void };
-         }
-      ).plan;
-      const markStale = plan.markStale.bind(plan);
-      plan.markStale = (changed?: Iterable<string>) => {
-         staleMarks++;
-         markStale(changed);
-      };
    }, 300_000);
    afterAll(async () => {
       await f?.cleanup();
@@ -528,10 +515,6 @@ describe("a stored read that finds its table gone since the bind (the drift hand
       }
       // Gone at the rebind's read: unread (not_found), or failed closed.
       expect(["incompatible", "stale", undefined]).toContain(verdict.reason);
-      // And the build plan was derived again, from what the rebind bound.
-      expect(staleMarks).toBeGreaterThan(0);
-      await f.pkg.materialization().plan.whenCurrent(20_000);
-      expect(f.pkg.materialization().plan.isStale()).toBe(false);
       const again = await ask(f, QUERY);
       expect(again.rows).toEqual(live.before.rows);
       expect(again.kind).toBe("live");

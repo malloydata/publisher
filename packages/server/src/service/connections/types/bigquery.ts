@@ -20,7 +20,8 @@ import {
 import { duckdbLiteral, quoteIdentifier } from "../../core/quoting";
 import { federatedSourceAlias } from "./postgres";
 import { BigQuery } from "@google-cloud/bigquery";
-import type { Connection, TableSourceDef } from "@malloydata/malloy";
+import type { Connection } from "@malloydata/malloy";
+import { describeTable } from "../../inputs/schema_reader";
 import { getImpersonatedAuthClient } from "../gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
@@ -533,16 +534,16 @@ async function listTablesForBigQuery(
             names.map(async (tableName) => {
                const tablePath = `${schemaName}.${tableName}`;
                try {
-                  const source = await (
-                     malloyConnection as Connection & {
-                        fetchTableSchema: (
-                           tableKey: string,
-                           tablePath: string,
-                        ) => Promise<TableSourceDef | undefined>;
-                     }
-                  ).fetchTableSchema(tableName, tablePath);
+                  const source = await describeTable(
+                     malloyConnection,
+                     tableName,
+                     tablePath,
+                  );
+                  // A failed read is its message, which holds no fields.
+                  const fields =
+                     typeof source === "object" ? source.fields : undefined;
                   const columns = columnsOfSchema(
-                     source?.fields as SchemaField[] | undefined,
+                     fields as SchemaField[] | undefined,
                   );
                   return { resource: tablePath, columns };
                } catch (error) {

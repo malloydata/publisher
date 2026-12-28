@@ -86,6 +86,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the reads of what a version takes from the warehouse:
+     `GET …/packages/{packageName}/versions/{versionId}/contract`, the version's input contract, and
+     `GET …/packages/{packageName}/versions/{versionId}/inputs`, its inputs and the result of their
+     last check. A host uses them to keep a version's contract and to follow its checks, and an
+     operator to see why a source is refused. Neither returns a row value. They describe your
+     warehouse, so admit the host and operators, and withhold them from other callers.
+     `api-doc.yaml` marks both `x-audience: host`.
    - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
      0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
      it is a governance write: admit it on the host's path only, never from a client
@@ -111,7 +118,7 @@ stands in front of Publisher and does all of the following:
      ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
      tables carry the same mark, so the admin API's table writes refuse them too
      (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
-     sees only this server's records and loaded packages: not an unloaded package bound through a
+     sees only this server's records and loaded packages: not a package that did not load, bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
      relation the connection can see exists (404 `TABLE_NOT_FOUND` against a 409), for any name

@@ -24,7 +24,7 @@ import type {
    MaterializeColumn,
    MaterializeGivenDeclaration,
 } from "../domain/table_plans";
-import { offsetOf } from "../text/malloy_lexer";
+import { textSpan } from "../../core/text_span";
 
 /**
  * Why a given-reading `where:` written anywhere but the materialized source's
@@ -223,11 +223,7 @@ export function writtenSpan(
    term: { code: string; at: readonly TermUse[] },
 ): { start: number; end: number } | undefined {
    if (term.code === "" || term.at.length === 0) return undefined;
-   const uses = term.at.map((use) => ({
-      start: offsetOf(text, use.range.start),
-      end: offsetOf(text, use.range.end),
-   }));
-   if (uses.some((u) => u.start < 0 || u.end < u.start)) return undefined;
+   const uses = term.at.map((use) => textSpan(text, use.range));
    const matches: number[] = [];
    for (
       let at = text.indexOf(term.code);
@@ -235,7 +231,8 @@ export function writtenSpan(
       at = text.indexOf(term.code, at + 1)
    ) {
       const end = at + term.code.length;
-      if (uses.every((u) => u.start >= at && u.end <= end)) matches.push(at);
+      if (uses.every((u) => u && u.start >= at && u.end <= end))
+         matches.push(at);
    }
    if (matches.length !== 1) return undefined;
    return { start: matches[0], end: matches[0] + term.code.length };

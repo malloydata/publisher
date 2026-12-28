@@ -701,6 +701,49 @@ describe("PackageLoadPool (work for the main thread)", () => {
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+   it("drops a busy worker's schemas once its job ends, and waits for no worker", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         `source: s is duckdb.table('kept_t')\n`,
+      );
+      let release: () => void = () => {};
+      let gate = Promise.resolve();
+      const { duckdb, pool, tableFetches, load, tearDown } = await setUp(
+         () => gate,
+      );
+      try {
+         await duckdb.runSQL("create or replace table kept_t as select 1 as a");
+         await duckdb.runSQL("create or replace table held_t as select 1 as a");
+         await load(false);
+         await load(false);
+         // The worker answers the second load.
+         expect(tableFetches).toEqual([["kept_t"]]);
+
+         fs.writeFileSync(
+            path.join(tempDir, "held.malloy"),
+            `source: h is duckdb.table('held_t')\n`,
+         );
+         gate = new Promise<void>((resolve) => (release = resolve));
+         const busy = load(false);
+         while (tableFetches.length < 2) await sleep(5);
+         // Returns while the job is still held.
+         pool.forgetSchemas();
+         release();
+         expect((await busy).models).toHaveLength(2);
+         // The job itself went on with what the worker had.
+         expect(tableFetches).toEqual([["kept_t"], ["held_t"]]);
+
+         await load(false);
+         expect(tableFetches.slice(2).flat().sort()).toEqual([
+            "held_t",
+            "kept_t",
+         ]);
+      } finally {
+         release();
+         await tearDown();
+      }
+   }, 20_000);
+
    it("counts this thread's schema read as background work until it settles, past the load's timeout", async () => {
       fs.writeFileSync(
          path.join(tempDir, "m.malloy"),
@@ -2628,52 +2671,65 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       expect(await pool.stopIdleWorkers()).toBe(0);
    });
 
-   const pass = async () => {
-      const { MalloyConfig } = await import("@malloydata/malloy");
-      return pool.compileServedCopy({
-         packagePath: "/nowhere",
-         environmentName: "env",
-         malloyConfig: new MalloyConfig({ connections: {} }),
-         defaultConnectionName: "duckdb",
-         modelPath: "m.malloy",
-         files: new Map(),
+   it("runs one job at a time once told to, and keeps one worker", async () => {
+      open(4);
+      const busy = () => workers().filter((w) => w.inFlight.size > 0).length;
+      const names = ["a", "b", "c", "d"];
+      const four = Promise.all(names.map((name) => load(name)));
+      await until(() => busy() === 4 && workers().every((w) => w.isReady));
+      pool.oneJobAtATime();
+      let most = 0;
+      const later = names.map(async (name) => {
+         const thread = await load(name);
+         most = Math.max(most, busy());
+         return thread;
       });
-   };
+      // Those that ran go on, and nothing starts beside them.
+      expect(busy()).toBe(4);
+      const before = await four;
+      expect(new Set(before).size).toBe(4);
+      const after = new Set(await Promise.all(later));
+      expect(after.size).toBe(1);
+      expect(before).toContain([...after][0]);
+      expect(most).toBeLessThanOrEqual(1);
+      await until(() => pool.size === 1);
+      expect(said(warn, "exited")).toEqual([]);
+   });
 
-   for (const first of ["the stop", "the cancelled load"] as const) {
-      it(`starts one again for served copies when the last worker went with a cancelled load, ${first} first`, async () => {
-         open(2);
-         await Promise.all([load("a"), load("b")]);
-         const cancel = new AbortController();
-         const loading = load("c", cancel.signal).catch(
-            (e: Error) => e.message,
-         );
-         await until(() => workers().some((w) => w.inFlight.size === 1));
-         let stopping: Promise<number> | undefined;
-         if (first === "the stop") stopping = pool.stopIdleWorkers();
-         cancel.abort(new Error("gone"));
-         stopping ??= pool.stopIdleWorkers();
-         expect(await stopping).toBe(1);
-         expect(await loading).toBe("gone");
-         await until(() => pool.size === 0);
-         expect(await pass()).toBeUndefined();
-         expect(pool.size).toBe(1);
-      });
-   }
+   it("gives workers that are starting their jobs when told to run one at a time", async () => {
+      open(3);
+      const three = Promise.all([load("a"), load("b"), load("c")]);
+      await until(() => workers().length === 3);
+      expect(workers().every((w) => !w.isReady)).toBe(true);
+      pool.oneJobAtATime();
+      expect(new Set(await three).size).toBe(3);
+      await until(() => pool.size === 1);
+   });
 
-   it("starts one again after a served copy found none, for the passes after it", async () => {
-      open(1);
-      // Before any load there was no worker, and a pass makes none.
-      expect(await pass()).toBeUndefined();
-      expect(pool.size).toBe(0);
-      await load();
-      await pool.stopIdleWorkers();
-      expect(await pass()).toBeUndefined();
-      expect(await pass()).toBeUndefined();
-      expect(pool.size).toBe(1);
-      // It has no job, and is left to start.
-      expect(await pool.stopIdleWorkers()).toBe(0);
-      await until(() => workers()[0]?.isReady === true);
+   it("goes on with one job at a time after one ran out of time", async () => {
+      pool = new PackageLoadPool(2, SLOW, { jobTimeoutMs: 10 });
+      pool.oneJobAtATime();
+      let most = 0;
+      const look = setInterval(() => {
+         const busy = workers().filter((w) => w.inFlight.size > 0);
+         most = Math.max(most, busy.length);
+      }, 1);
+      const names = await Promise.all(
+         ["a", "b", "c"].map((name) =>
+            load(name).catch((error: Error) => error.name),
+         ),
+      );
+      clearInterval(look);
+      expect(new Set(names)).toEqual(new Set(["PackageLoadTimeoutError"]));
+      expect(most).toBe(1);
+   });
+
+   it("stops the idle workers at once when told to run one job at a time", async () => {
+      open(3);
+      await Promise.all([load("a"), load("b"), load("c")]);
+      pool.oneJobAtATime();
+      await until(() => pool.size === 1);
+      expect(await load("d")).toStartWith("thread-");
    });
 });
 
@@ -2817,7 +2873,6 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          table: string,
          jobs: Map<string, unknown>,
       ) => { schema?: unknown; error?: string },
-      kind: "load" | "served-copy" = "load",
    ) {
       const pool = Object.create(PackageLoadPool.prototype) as {
          jobs: Map<string, unknown>;
@@ -2845,10 +2900,9 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          pw: { id: number };
          connections: unknown;
          refusal?: unknown;
-         busyConnections?: Map<string, string>;
       } = {
          jobId: "job",
-         kind,
+         kind: "load",
          pw: { id: 0 },
          connections: { lookupConnection: async () => connection },
       };
@@ -2941,22 +2995,6 @@ describe("a schema-for-tables request, read on the main thread one table at a ti
          "t1",
          "t2",
          "t3",
-      ]);
-   });
-
-   it("stops a served copy's pass at its connection's first busy table, without marking it", async () => {
-      const { reply, reads, job } = await ask(
-         () => ({ error: BUSY }),
-         "served-copy",
-      );
-      expect(reads).toEqual([["t0"]]);
-      expect(job.refusal).toBeUndefined();
-      expect(job.busyConnections?.get("pg")).toBe(BUSY);
-      expect(Object.values(reply.errors ?? {})).toEqual([
-         BUSY,
-         BUSY,
-         BUSY,
-         BUSY,
       ]);
    });
 });

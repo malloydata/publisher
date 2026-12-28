@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { PackageMaterialization } from "../materialization/package_materialization";
 import { sourcesIn } from "../../test_helpers/materialization_test_fixtures";
 import {
    afterEach,
@@ -20,14 +19,10 @@ import {
    changedConnectionNames,
    Environment,
 } from "../environment/environment";
-import { backgroundWorkInFlight } from "./background_work";
-import { Package } from "../package/package";
+import type { Package } from "../package/package";
+import { getPackageLoadPool } from "../package/load/package_load_pool";
 import { MaterializationService } from "../materialization/run/materialization_service";
-import {
-   BadRequestError,
-   BuildPlanRefreshingError,
-   BuildPlanUnavailableError,
-} from "../../errors";
+import { BadRequestError } from "../../errors";
 import { compilePackageBuildPlan } from "../materialization/plan/build_plan_compile";
 import { plannedAddressOf } from "../materialization/plan/addressing";
 import { installSettings } from "../../test_helpers/settings_env";
@@ -269,73 +264,6 @@ source: daily_live is daily extend {
 // The review of #1620: a failed re-derivation, the cost of an edit, the wait,
 // and loads an edit overtakes.
 describe("re-deriving after a connection edit", () => {
-   it("a failed re-derivation leaves no pre-edit plan: run creation refuses instead of validating against it", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      const before = planned(v1);
-      expect(before).toHaveLength(1);
-
-      // The re-derivation fails (as a model that no longer compiles would).
-      spyOn(Package.prototype, "refreshBuildPlan").mockImplementationOnce(
-         function (this: Package) {
-            return this.materialization().plan.refresh(async () => {
-               throw new Error("does not compile");
-            });
-         },
-      );
-      await editConnection(env, "data-9");
-      await v1.whenBuildPlanCurrent();
-
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-      expect(v1.getBuildPlan({ mechanism: "stored" })).toBeNull();
-      const err = await serviceOver(env)
-         .createMaterialization("testEnv", PKG, {
-            buildInstructions: [instruction(before[0])],
-         })
-         .catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(BuildPlanUnavailableError);
-   });
-
-   it("a re-derivation over files carrying an invalid annotation fails: no run builds what the load refuses", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      const [before] = planned(v1);
-      v1.markBuildPlanStale();
-      const derived = await v1.materialization().plan.refresh(async () => ({
-         ok: true,
-         durationMs: 0,
-         diagnostics: [],
-         packagePlan: {
-            annotationFindings: [
-               {
-                  route: "@",
-                  outcome: "malformed",
-                  code: "persist-unknown-key",
-                  message: '#(materialize) source "s": `nmae=` is not a key',
-                  model: "m.malloy",
-               },
-            ],
-         } as never,
-      }));
-      expect(derived).toBe(false);
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-      const err = await serviceOver(env)
-         .createMaterialization("testEnv", PKG, {
-            buildInstructions: [instruction(before)],
-         })
-         .catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(BuildPlanUnavailableError);
-   });
-
-   it("a re-derivation of a package that serves an older model than its files fails", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      v1.markBuildPlanStale();
-      const derived = await v1.refreshBuildPlan({ isStale: () => true });
-      expect(derived).toBe(false);
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-   });
-
    it("run creation waits for the re-derivation and validates against the new plan, end to end", async () => {
       const env = await newEnvironment();
       const v1 = (await publish(env, source("1.0.0"))).loaded;
@@ -355,76 +283,34 @@ describe("re-deriving after a connection edit", () => {
       expect(planned(v1)).toEqual(await compiled(v1));
    });
 
-   it("an edit to a connection no persisted source uses re-derives nothing", async () => {
+   it("a burst of edits compiles none of the loaded versions again", async () => {
       const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      const refreshes = spyOn(Package.prototype, "refreshBuildPlan");
+      const makes = spyOn(getPackageLoadPool(), "makeSaves");
+      const loaded: Package[] = [];
+      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+         loaded.push((await publish(env, source(v))).loaded);
+      }
+      // What compiles is counted.
+      expect(makes.mock.calls.length).toBeGreaterThanOrEqual(loaded.length);
+      makes.mockClear();
 
-      await editConnection(env, "data-1", [
+      await editConnection(env, "data-5");
+      await editConnection(env, "data-6", [
          {
             name: "other",
             type: "duckdb",
             duckdbConnection: { setupSQL: "SELECT 1" },
          },
       ]);
-
-      expect(v1.materialization().plan.isStale()).toBe(false);
-      expect(refreshes).not.toHaveBeenCalled();
-      refreshes.mockRestore();
-   });
-
-   it("re-derives at most two packages at once, and a burst of edits costs one more each", async () => {
-      const env = await newEnvironment();
-      const loaded: Package[] = [];
-      for (const v of ["1.0.0", "2.0.0", "3.0.0", "4.0.0"]) {
-         loaded.push((await publish(env, source(v))).loaded);
-      }
-      let running = 0;
-      let peak = 0;
-      let calls = 0;
-      const original = Package.prototype.refreshBuildPlan;
-      const spy = spyOn(
-         Package.prototype,
-         "refreshBuildPlan",
-      ).mockImplementation(async function (this: Package) {
-         calls++;
-         running++;
-         peak = Math.max(peak, running);
-         try {
-            return await original.call(this);
-         } finally {
-            running--;
-         }
-      });
-      await editConnection(env, "data-5");
-      await editConnection(env, "data-6");
       await Promise.all(loaded.map((p) => p.whenBuildPlanCurrent()));
-      spy.mockRestore();
+      // Once what the edits began has ended.
+      await publish(env, source("4.0.0"));
 
-      expect(peak).toBeLessThanOrEqual(2);
-      // Each package once for the first edit, at most once more for the second.
-      expect(calls).toBeLessThanOrEqual(loaded.length * 2);
+      const compiledFor = makes.mock.calls.map(([{ packagePath }]) =>
+         path.basename(packagePath),
+      );
+      expect([...new Set(compiledFor)]).toEqual(["4.0.0"]);
       for (const p of loaded) expect(planned(p)).toEqual(await compiled(p));
-   }, 60_000);
-
-   it("counts a re-derivation as background work while it runs, for the memory governor", async () => {
-      const env = await newEnvironment();
-      const { loaded } = await publish(env, source("1.0.0"));
-      const before = backgroundWorkInFlight();
-      const seen: number[] = [];
-      const original = Package.prototype.refreshBuildPlan;
-      const spy = spyOn(
-         Package.prototype,
-         "refreshBuildPlan",
-      ).mockImplementation(async function (this: Package) {
-         seen.push(backgroundWorkInFlight());
-         return original.call(this);
-      });
-      await editConnection(env, "data-7");
-      await loaded.whenBuildPlanCurrent();
-      spy.mockRestore();
-      expect(seen.length).toBeGreaterThan(0);
-      for (const count of seen) expect(count).toBeGreaterThan(before);
    }, 60_000);
 
    it("a version published while an edit lands derives under the new connection", async () => {
@@ -435,224 +321,6 @@ describe("re-deriving after a connection edit", () => {
       const v2 = (await publishing).loaded;
       await v2.whenBuildPlanCurrent();
       expect(planned(v2)).toEqual(await compiled(v2));
-   });
-
-   it("past the wait's cap, a reader gets BuildPlanRefreshingError rather than the pre-edit plan", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      v1.markBuildPlanStale();
-      const err = await v1.whenBuildPlanCurrent(5).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
-      expect(await v1.refreshBuildPlan()).toBe(true);
-      await v1.whenBuildPlanCurrent(5);
-   });
-});
-
-describe("a failed re-derivation", () => {
-   /** Fail the next re-derivation, as a load-worker timeout would. */
-   function failNextRefresh() {
-      spyOn(Package.prototype, "refreshBuildPlan").mockImplementationOnce(
-         function (this: Package) {
-            return this.materialization().plan.refresh(async () => {
-               throw new Error("load worker timed out");
-            });
-         },
-      );
-   }
-
-   /** The facade's plan lifecycle, whose fields these specs read. */
-   function internals(pkg: Package): {
-      databaseSourceEligibility: unknown;
-      buildPlan: unknown;
-      servingPlan(): unknown;
-      buildConnectionNames: ReadonlySet<string>;
-   } {
-      return (
-         pkg.materialization() as unknown as {
-            plan: ReturnType<typeof internals>;
-         }
-      ).plan;
-   }
-
-   function database(pkg: Package): {
-      eligibleEntityIds: Set<string>;
-      refused: Record<string, string>;
-   } {
-      return (pkg.materialization() as PackageMaterialization).plan
-         .databaseSourceEligibility as {
-         eligibleEntityIds: Set<string>;
-         refused: Record<string, string>;
-      };
-   }
-
-   it("keeps what serving reads, so bindings and a host's rebind keep serving while run creation is refused", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      const state = internals(v1);
-      const planBefore = v1.getBuildPlan({ mechanism: "stored" });
-      const [address] = planned(v1);
-      expect(database(v1).eligibleEntityIds.has(address)).toBe(true);
-
-      failNextRefresh();
-      await editConnection(env, "data-9");
-      await v1.whenBuildPlanCurrent();
-
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-      // No route or run sees the pre-edit plan...
-      expect(v1.getBuildPlan({ mechanism: "stored" })).toBeNull();
-      // ...but binding still matches entries as it did before the edit.
-      expect(state.servingPlan()).toBe(planBefore);
-      // Except a database table on the connection the edit changed: it was
-      // built through that connection as it was, and would be read through it
-      // as it is now, so it serves live until the plan is re-derived.
-      expect(database(v1).eligibleEntityIds.has(address)).toBe(false);
-      expect(database(v1).refused[address]).toContain("connection changed");
-   });
-
-   it("keeps database eligibility for sources on connections the edit did not change", async () => {
-      const duck2 = {
-         name: "duck2",
-         type: "duckdb",
-         duckdbConnection: { setupSQL: "SELECT 2" },
-      };
-      const env = await newEnvironment([duck2]);
-      const v1 = (
-         await publish(
-            env,
-            source(
-               "1.0.0",
-               `##! experimental.persistence
-#(materialize) name="daily"
-source: daily is duck.sql("SELECT 1 AS id, 2 AS amount") -> { select: id, amount }
-#(materialize) name="weekly"
-source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amount }
-`,
-            ),
-         )
-      ).loaded;
-      const addressOf = (name: string) =>
-         Object.values(v1.getBuildPlan()?.sources ?? {}).find(
-            (s) => s.name === name,
-         )!.sourceEntityId;
-      const daily = addressOf("daily");
-      const weekly = addressOf("weekly");
-      expect(database(v1).eligibleEntityIds.has(weekly)).toBe(true);
-
-      failNextRefresh();
-      await editConnection(env, "data-9", [duck2]);
-      await v1.whenBuildPlanCurrent();
-
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-      expect(database(v1).eligibleEntityIds.has(daily)).toBe(false);
-      expect(database(v1).eligibleEntityIds.has(weekly)).toBe(true);
-   });
-
-   it("is not retried when the plan compute itself failed, only when the load pool did", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      // Counted per package: the spy is on the prototype, and other tests'
-      // environments may still have retries pending.
-      const original = Package.prototype.refreshBuildPlan;
-      let calls = 0;
-      const refreshes = spyOn(
-         Package.prototype,
-         "refreshBuildPlan",
-      ).mockImplementation(function (this: Package, ...args) {
-         if (this !== v1) return original.apply(this, args);
-         calls++;
-         if (calls > 1) return original.apply(this, args);
-         return this.materialization().plan.refresh(async () => ({
-            ok: false,
-            error: "Malloy compile failed",
-            durationMs: 0,
-            diagnostics: [],
-            eligibilityRefused: {},
-         }));
-      });
-
-      await editConnection(env, "data-6");
-      await v1.whenBuildPlanCurrent();
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-      expect(v1.materialization().plan.lastRefreshFailedTransiently()).toBe(
-         false,
-      );
-
-      // Past the first backoff (2s): no retry recompiles it.
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
-      expect(calls).toBe(1);
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-      expect(
-         (
-            env as unknown as {
-               planRefreshes: { backoff: Map<unknown, unknown> };
-            }
-         ).planRefreshes.backoff.size,
-      ).toBe(0);
-      refreshes.mockRestore();
-   }, 15_000);
-
-   it("stops retrying a package this environment no longer serves", async () => {
-      const env = await newEnvironment();
-      const gone = {
-         isBuildPlanUnavailable: () => true,
-         getPackageName: () => "gone",
-         getVersionId: () => undefined,
-      };
-      const internals = (
-         env as unknown as {
-            planRefreshes: {
-               scheduleRetry(p: unknown): void;
-               backoff: Map<unknown, unknown>;
-               queued: Map<unknown, unknown>;
-            };
-         }
-      ).planRefreshes;
-      internals.scheduleRetry(gone);
-      expect(internals.backoff.size).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
-      expect(internals.backoff.size).toBe(0);
-      expect(internals.queued.size).toBe(0);
-   }, 15_000);
-
-   it("is retried with backoff, and a successful retry clears the 409", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-
-      failNextRefresh();
-      await editConnection(env, "data-8");
-      await v1.whenBuildPlanCurrent();
-      expect(v1.isBuildPlanUnavailable()).toBe(true);
-
-      // The first retry waits 2s (backoffAfter(1)); no edit or reload needed.
-      const deadline = Date.now() + 15_000;
-      while (v1.isBuildPlanUnavailable() && Date.now() < deadline) {
-         await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(v1.isBuildPlanUnavailable()).toBe(false);
-      expect(planned(v1)).toEqual(await compiled(v1));
-      // Serving reads the derived plan again, not the kept one.
-      expect(internals(v1).servingPlan()).toBe(internals(v1).buildPlan);
-   }, 30_000);
-
-   it("re-derives when a connection a skipped source needed is created", async () => {
-      const env = await newEnvironment();
-      const v1 = (await publish(env, source("1.0.0"))).loaded;
-      // As a source whose connection did not resolve leaves it: named in the
-      // plan's build connections, absent from its sources.
-      internals(v1).buildConnectionNames = new Set(["duck", "late"]);
-      const refreshes = spyOn(Package.prototype, "refreshBuildPlan");
-
-      await editConnection(env, "data-1", [
-         {
-            name: "late",
-            type: "duckdb",
-            duckdbConnection: { setupSQL: "SELECT 1" },
-         },
-      ]);
-      await v1.whenBuildPlanCurrent();
-
-      expect(refreshes).toHaveBeenCalled();
-      refreshes.mockRestore();
    });
 });
 
