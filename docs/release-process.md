@@ -529,12 +529,13 @@ The normal way is `merge-when-green.mjs`. The coordinating agent may merge a PR 
 administrator rights and without asking each time, when it judges that this is right and speeds up development
 ([decision of 2026-12-28](process-decisions/accepted/2026-12-28-the-coordinator-may-merge-into-a-release-branch-as-administrator.md)).
 
-- **Only a PR into `release/**`.** Not `main`, a landing, publishing, `skip_gates`, repository settings or a colleague's
-  PR: those keep their own rules. So does [a batch](#batches-of-prs-that-share-files), and what
-  [the maintainer is asked about](#what-the-agent-decides-and-what-it-asks) is still asked.
-- **It skips waiting, not checking.** At the head being merged, the PR has its independent review with the derived checks
-  passed, and its security review when it touches a [security path](#security-paths). The branch has no Linux or Windows failure that the
-  merge would hide.
+- **Only a PR into `release/**`.** Never `main`, a landing, publishing, `skip_gates`, repository settings or a colleague's
+  PR.
+- **Two existing rules still stand.** PRs that share files merge as [a batch](#batches-of-prs-that-share-files), and what
+  is on [the asked list](#what-the-agent-decides-and-what-it-asks) is still asked.
+- **It skips waiting, not checking.** At the head being merged, `DCO` passed, the independent review and its derived checks
+  passed, and so did the security review when the PR touches a [security path](#security-paths). The branch has no Linux
+  or Windows failure that the merge would hide.
 - **How.** Stop any `merge-when-green.mjs` run on the same PRs first. Then
   `gh pr merge <n> --squash --admin --subject "<title> (#<n>)" --match-head-commit <reviewed sha>`, and check what landed:
   the PR is merged at that head, and the branch's tip is its squash.
@@ -699,9 +700,9 @@ describes, never on a release branch.
 | Quick    | Lint, typecheck, unit tests                                             | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
 | PR       | Full Linux CI, path-filtered, and the security scans                    | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
 | Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
-| Branch   | Full Linux CI, Playwright, the scans, path-filtered suites, Windows     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
+| Branch   | Full Linux CI, Playwright, scans, path-filtered suites, Windows, no Mac | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Dry run  | The landing report against `main`, advisory; no suite and no gate       | Each push to a release branch                                               | a few Linux minutes                                  |
-| Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
+| Heavy    | Windows, the upgrade test, the hammer; the Mac tests on the final code  | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a Linux test machine             |
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
 
@@ -845,7 +846,7 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   fork's branch cannot be dispatched: push its head to a branch here first.
 - **A release branch.** A push run whose diff, from the commit of the last push run that passed, the
   rule matches also runs the Windows suite, as does one with no passed run before it. A run counts as
-  passed here when its Windows jobs passed. It runs no Mac, and its roll-up is named
+  passed here when every job of the Windows suite did. It runs no Mac, and its roll-up is named
   `Platform: (Windows)`, not `Platform: (macOS, Windows)`, so no gate or landing reads it as a Mac pass.
   The landing's platform run on the tip, with both, is dispatched by hand (section 3).
 
@@ -1092,7 +1093,7 @@ that the merged head is the reviewed change moved onto the new tip, and what the
 `release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the
 landing report for that branch, `landing-report.mjs <line> --dry-run`, so a problem surfaces at the
 merge that caused it rather than at the landing.
-- **It runs no gate and no suite.** The branch's own CI runs its suites, macOS and Windows among
+- **It runs no gate and no suite.** The branch's own CI runs its suites, Windows among
   them on an OS-sensitive push ([Windows hazards](#windows-hazards)); the dry run reads those runs at the tip as they
   stand, still going or done, and never reruns or waits for one. It reads the release gates' record
   the same way and never dispatches them: until they are dispatched for the candidate, the report

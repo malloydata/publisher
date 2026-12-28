@@ -1170,6 +1170,28 @@ describe("a platform run is judged by its Windows jobs", () => {
       expect(stateOf([tip, old])).toMatchObject({ state: "red" });
     }
   });
+  it("takes no pass from a run that lists only some of its Windows jobs", () => {
+    const old = at("old", 1, suite(), "success");
+    for (const missing of [win(4), WIN_CLIENTS]) {
+      const but = (jobs: Job[]) => jobs.filter((j) => j.name !== missing);
+      const failed = at("tip", 11, but(suite(ran(mac(1), "failure"))));
+      expect(stateOf([failed, old])).toMatchObject({
+        state: "red",
+        checks: [ROLLUP],
+      });
+      const queuedMac = {
+        ...at("tip", 11, but(suite(queued(mac(1))))),
+        ...GOING,
+      };
+      expect(stateOf([queuedMac]).state).toBe("pending");
+    }
+    expect(windowsPassed([ran(win(1), "success")])).toBe(false);
+  });
+  it("leaves out as a Mac's only a job of the platform suite", () => {
+    const other = "Other / Platform: (macos-x) linux tests";
+    const s = stateOf([at("tip", 11, suite(ran(other, "failure")))]);
+    expect(s.checks).toContain(other);
+  });
   it("reads a run without Macs by its own roll-up, which replaces the other's", () => {
     const only = (over: Job[], result: string) => [
       ...windows().filter((j) => !over.some((x) => x.name === j.name)),

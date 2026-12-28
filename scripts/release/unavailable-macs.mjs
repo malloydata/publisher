@@ -27,6 +27,28 @@ export const GATE_PREFIX = "Gate (macOS, Windows) / ";
 /** What a gate mark's description says when it passed without every Mac. */
 export const NOTE = "Macs unavailable";
 
+/**
+ * Whether `names` hold every Windows job of the suite: the client suites and
+ * each server shard, `server (1/n)` to `server (n/n)`. A run still going, or a
+ * list cut short, can show fewer, and those say nothing of the rest.
+ * cross-platform-tests.yml's matrix is held to this by release-branch-ci.spec.ts.
+ */
+export function everyWindowsJob(names) {
+  const suites = [...names]
+    .map((n) => /Platform: \(windows-[^)]*\) (.+)$/.exec(n)?.[1])
+    .filter(Boolean);
+  const shards = suites
+    .map((s) => /^server \((\d+)\/(\d+)\)/.exec(s))
+    .filter(Boolean);
+  const of = Number(shards[0]?.[2] ?? 0);
+  return (
+    of > 0 &&
+    shards.every((m) => Number(m[2]) === of) &&
+    new Set(shards.map((m) => Number(m[1]))).size === of &&
+    suites.some((s) => s.includes("SDK"))
+  );
+}
+
 /** Job states in which no machine has been given yet. */
 const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 

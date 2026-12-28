@@ -10,6 +10,11 @@ const P = "Cross Platform Tests / Platform: ";
 const MAC = `${P}(macos-latest) server (1/3)`;
 const MAC2 = `${P}(macos-latest) server (2/3)`;
 const WIN = `${P}(windows-latest) server (1/4)`;
+const WINDOWS = [
+  WIN,
+  ...[2, 3, 4].map((n) => `${P}(windows-latest) server (${n}/4)`),
+  `${P}(windows-latest) SDK, Console, skills, examples, scripts, CLI`,
+];
 
 const job = (name: string, conclusion: string, started = true) => ({
   id: 7,
@@ -22,7 +27,7 @@ const job = (name: string, conclusion: string, started = true) => ({
 });
 /** A run's jobs, all passed but those given; null is a machine never given. */
 const suite = (over: Record<string, string | null> = {}) => [
-  ...[MAC, MAC2, WIN].map((n) =>
+  ...[MAC, MAC2, ...WINDOWS].map((n) =>
     over[n] === null
       ? job(n, "cancelled", false)
       : job(n, over[n] ?? "success"),
@@ -76,7 +81,10 @@ describe("the commit a release-branch push compares with", () => {
       jobs: suite({ [MAC]: "cancelled" }),
       notes: ["The job has exceeded the maximum execution time of 45m0s"],
     };
-    const without = [job(WIN, "success"), job(`${P}(Windows)`, "success")];
+    const without = [
+      ...WINDOWS.map((n) => job(n, "success")),
+      job(`${P}(Windows)`, "success"),
+    ];
     for (const run of [
       { jobs: noMac },
       { jobs: suite({ [MAC]: null, [MAC2]: "failure" }) },
@@ -94,5 +102,18 @@ describe("the commit a release-branch push compares with", () => {
       suite({ [WIN]: null }),
     ])
       expect(base({ sha: "red", jobs }, passed)).toBe("passed");
+  });
+
+  it("does not count one that lists only some of its Windows jobs", () => {
+    for (const missing of WINDOWS) {
+      const jobs = suite({ [MAC]: "failure" }).filter(
+        (j) => j.name !== missing,
+      );
+      expect(base({ sha: "part", jobs }, passed)).toBe("passed");
+    }
+    const jobs = [job(WIN, "success")];
+    expect(base({ sha: "part", jobs, status: "in_progress" }, passed)).toBe(
+      "passed",
+    );
   });
 });

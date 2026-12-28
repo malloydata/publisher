@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PATH_FILTERED_WORKFLOWS, WINDOWS_ROLLUP } from "./branch-watch.mjs";
-import { ROLLUP } from "./unavailable-macs.mjs";
+import { everyWindowsJob, ROLLUP } from "./unavailable-macs.mjs";
 
 // CI for release branches (docs/release-process.md, "What runs where"): a PR
 // into release/<minor> runs no CI (its independent reviewer's clean local run
@@ -233,6 +233,11 @@ describe("release branch CI", () => {
       ...[1, 2, 3, 4].map((n) => `windows-latest server (${n}/4)`),
     ];
     expect(jobs(false)).toEqual(windows);
+    // What counts as the whole Windows suite is this matrix, no job less.
+    const names = windows.map((w) => `Platform: (${w.replace(" ", ") ")}`);
+    expect(everyWindowsJob(names)).toBe(true);
+    for (const n of names)
+      expect(everyWindowsJob(names.filter((x) => x !== n))).toBe(false);
     expect(jobs(true)).toEqual([
       ...windows,
       "macos-latest server (1/3)",

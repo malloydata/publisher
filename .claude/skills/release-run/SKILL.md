@@ -219,9 +219,11 @@ Finish everything you can before you ask anything.
   approve or dispatch a consumer's production deploy or rollback.
 - **The admin exception:** as the coordinating agent you may merge a PR into `release/**` with
   administrator rights, past `merge-when-green.mjs`, without asking each time, when you judge it right and it speeds
-  up development. It skips waiting, never the review, the derived checks or the security review, and never
-  covers `main`, a landing, publishing, `skip_gates`, settings, a colleague's PR or a batch. The conditions, the command and what to
-  record:
+  up development. Never `main`, a landing, publishing, `skip_gates`, repository settings or a colleague's PR. Two existing
+  rules still stand: PRs that share files merge as a batch, and what is on the asked list is still asked. It skips
+  waiting, not checking: at the head being merged, `DCO` passed, the independent review and its derived checks passed,
+  and so did the security review on a security path, and the branch has no Linux or Windows failure that the merge
+  would hide. The command and what to record:
   [Merging into a release branch with administrator rights](../../../docs/release-process.md#merging-into-a-release-branch-with-administrator-rights).
 - **The other exceptions:** a patch fix PR is merged into the patch's release branch by the agent, under the
   rule in the `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
@@ -353,7 +355,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
 
 - Never wait on CI. Start `scripts/release/watch-ci.mjs --pr <n>` in the background, and stop;
   its exit wakes you (4: the head moved, watch the new one).
-- No CI on ledger commits: `[skip ci]`. macOS runs in heavy runs only.
+- No CI on ledger commits: `[skip ci]`. The Mac tests run once, on the final code.
 - Never wait for, rerun or poll a Mac job to merge into a release branch. Dispatch the gates, which include the
   Macs, once on the final code
   ([Mac failures that do not hold a release](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).

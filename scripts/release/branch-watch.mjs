@@ -90,7 +90,12 @@ import {
   isTransient,
   TransientError,
 } from "./required-checks.mjs";
-import { GATE_PREFIX, ROLLUP, runJobs } from "./unavailable-macs.mjs";
+import {
+  everyWindowsJob,
+  GATE_PREFIX,
+  ROLLUP,
+  runJobs,
+} from "./unavailable-macs.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -170,7 +175,8 @@ const PLATFORM_PREFIXES = [
   GATE_PREFIX,
 ];
 
-const isMac = (name) => /Platform: \(macos-/.test(name);
+const isMac = (name) =>
+  PLATFORM_PREFIXES.some((p) => name.startsWith(`${p}Platform: (macos-`));
 const isWindows = (name) => /Platform: \(windows-/.test(name);
 const isRollup = (name) =>
   name.endsWith(ROLLUP) || name.endsWith(WINDOWS_ROLLUP);
@@ -278,14 +284,14 @@ function withoutMacs(jobs, prefix) {
 
 /**
  * Whether a platform run passed but for its Macs, from the jobs of all its
- * attempts: it has Windows jobs, each passed in its newest attempt (one that
- * never got a machine, or was skipped, did not), and so did every other job,
- * the Macs and the roll-up aside.
+ * attempts: it has all of its Windows jobs (everyWindowsJob), each passed in its
+ * newest attempt (one that never got a machine, or was skipped, did not), and so
+ * did every other job, the Macs and the roll-up aside.
  */
 export function windowsPassed(jobs, prefix = "") {
   const rest = withoutMacs(jobs, prefix);
   return (
-    rest.some((j) => isWindows(j.name)) &&
+    everyWindowsJob(rest.map((j) => j.name)) &&
     rest.every(
       (j) =>
         j.conclusion === "success" ||
@@ -298,7 +304,8 @@ export function windowsPassed(jobs, prefix = "") {
 function onlyMacsLeft(jobs, prefix = "") {
   const rest = withoutMacs(jobs, prefix);
   return (
-    rest.some((j) => isWindows(j.name)) && rest.every((j) => !!j.conclusion)
+    everyWindowsJob(rest.map((j) => j.name)) &&
+    rest.every((j) => !!j.conclusion)
   );
 }
 
@@ -306,7 +313,7 @@ function onlyMacsLeft(jobs, prefix = "") {
  * A commit's check runs with each platform run's roll-up judged by its Windows
  * jobs: a red one whose Windows jobs passed is neutral, and a run whose Macs
  * still wait or run, so that it has no roll-up yet, gets one as soon as its
- * other jobs are done. Both roll-up names become the one, so that a later run
+ * other jobs are done, and a pending one until then. Both roll-up names become the one, so that a later run
  * of either shape replaces an earlier one. When a run's jobs cannot be read, a red
  * roll-up stays red, and one still missing is an error.
  */
@@ -359,7 +366,8 @@ function judgeByWindows(checks, jobsOf) {
         conclusion: passed ? "neutral" : "failure",
         completed_at: latest(done),
       });
-    }
+    } else if (missing && !rollups.length)
+      out.push({ ...waiting, name, status: "queued", conclusion: null });
     out.push(...macs);
   }
   return out;
