@@ -256,7 +256,7 @@ class NullIsUnknown(unittest.TestCase):
         obj = {"warehouse_billing": "uptime", "usd_per_compute_hour": 3.0}
         usd, how = cm.warehouse_usd(obj, [q(1, 1000)], [{"ms": None, "bytes": None}], 1)
         self.assertIsNone(usd)
-        self.assertIn("0 queries and 1 builds have no time", how)
+        self.assertIn("the time of 1 build is not known", how)
         self.assertIsNotNone(cm.warehouse_usd(obj, [q(1, 1000)], [{"ms": 500, "bytes": None}], 1)[0])
 
     def test_storage_is_unknown_when_its_size_or_its_price_is(self):
@@ -437,7 +437,7 @@ class BilledBytes(unittest.TestCase):
                 {"bytes": 2 ** 40, "count": 1, "cache": 0.0, "ms": 5}]
         usd, note = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live, [], 1.0)
         self.assertIsNone(usd)
-        self.assertIn("1 queries and 0 builds report no bytes, so the cost is not known", note)
+        self.assertIn("the bytes of 1 query are not reported, so the cost is not known", note)
         usd, _ = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live[1:], [], 1.0)
         self.assertAlmostEqual(usd, 6.25)
 

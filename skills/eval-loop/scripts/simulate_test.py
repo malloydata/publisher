@@ -493,6 +493,70 @@ class ModelChanges(unittest.TestCase):
             got, how = sim.choose(rows, [u, p], {**OBJ, "objective": "p95_ms"})
         self.assertEqual([t["name"] for t in got], ["p"], how)
 
+    def test_no_option_named_cheapest_costs_more_than_another_allowed_set_that_was_scored(self):
+        """Over random workloads, prices and sizes, for the exact and the greedy search and every objective: the
+        cheapest is first in one order of every allowed set scored, so none has fewer known dollars."""
+        from unittest import mock
+        import random
+        rnd, real, named, greedy = random.Random(11), sim.score, 0, 0
+        grains, places = ["status", "category", "month"], ["order_items", "users", "events"]
+        for case in range(600):
+            rows = []
+            for i in range(rnd.randint(3, 5)):
+                r = row(f"q{i}", [rnd.choice(grains)], [], rnd.choice([300, 900, 2500, 9000]), count=rnd.choice([1, 5]),
+                        source=rnd.choice(places))
+                r["query_cost_bytes"] = rnd.choice([None, None, 10 ** 8, 5 * 10 ** 10])
+                rows.append(r)
+            tables = []
+            for i in range(rnd.randint(3, 5)):
+                t = {"kind": "rollup", "source": rnd.choice(places), "measures": [], "name": f"t{i}",
+                     "grain": sorted(rnd.sample(grains, rnd.randint(1, 3)))}
+                if rnd.random() < 0.8:
+                    t.update(rows=rnd.choice([100, 40_000]), bytes=rnd.choice([10 ** 4, 10 ** 9, 10 ** 11]))
+                tables.append(t)
+            obj = {**OBJ, "objective": sim.OBJECTIVES[case % len(sim.OBJECTIVES)],
+                   **rnd.choice([{}, {}, {"max_usd_per_day": 2.0}]),
+                   # What each table's build reads, so a set is priced or not by the tables it holds.
+                   "build_bytes": {t["name"]: rnd.choice([10 ** 8, 10 ** 10, 10 ** 11]) for t in tables if rnd.random() < 0.7},
+                   **rnd.choice([{"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25},
+                                 {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25},
+                                 {"warehouse_billing": "uptime", "usd_per_compute_hour": 3.0},
+                                 {"warehouse_billing": "fixed"}]),
+                   **rnd.choice([{}, {"usd_per_gb_month": 0.02}, {"usd_per_gb_month": 0.02}])}
+            if obj["objective"] == "targets":
+                obj["targets"] = {"serving": "warehouse", "freshness_hours": 24.0, "tail_ms": rnd.choice([1000.0, 20000.0]),
+                                  "domain": {}, "lake_slots": 4, "warehouse_slots": 8, "warehouse_serial": False}
+            # In half the cases each set's cost is drawn, known or not, so that every way costs can disagree comes up.
+            scored, drawn = {}, {}
+
+            def score(rows_, ts, obj_, label):
+                got, preds = real(rows_, ts, obj_, label)
+                names = frozenset(t["name"] for t in ts)
+                scored[names] = ts
+                if case % 8 < 4:
+                    if names not in drawn:
+                        drawn[names] = {"usd_per_day": rnd.choice([None, rnd.randint(1, 9)]), "cost_unit": "bytes",
+                                        "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(1, 9)]),
+                                        "warehouse_ms_per_day": rnd.randint(1, 9)}
+                    got = {**got, **drawn[names]}
+                return got, preds
+            limit = rnd.choice([0, sim.EXACT_LIMIT])
+            with mock.patch.object(sim, "score", score), mock.patch.object(sim, "EXACT_LIMIT", limit):
+                opts, _ = sim.options(rows, tables, dict(obj), False)
+            cheap = next((o for o in opts if sim.is_option(o, "cheapest") and o["feasible"]), None)
+            if cheap is None or cheap["usd_per_day"] is None:
+                continue
+            base = score(rows, [], obj, "baseline")[0]
+            full = {**obj, "baseline_cost": sim.today_of(base), "baseline_live_bytes": base["live_bytes_per_day"]}
+            for names, ts in list(scored.items()):
+                if names & set(cheap.get("never_picked") or {}):
+                    continue
+                o = score(rows, ts, full, "x")[0]
+                if o["feasible"] and o["usd_per_day"] is not None:
+                    self.assertLessEqual(cheap["usd_per_day"], o["usd_per_day"], (case, limit, obj["objective"], names))
+            named, greedy = named + 1, greedy + (limit == 0)
+        self.assertGreater(min(greedy, named - greedy), 25, "too few cases reached the check")
+
     def test_the_greedy_search_ends_with_no_table_another_makes_redundant(self):
         # `wide` answers both queries and `narrow` only one: whatever order the
         # search adds them in, the add-then-drop passes end on `wide` alone.
@@ -3193,7 +3257,7 @@ class Pareto(unittest.TestCase):
         rows = [row("a", ["x"], ["total"], 3000, 10)]
         ta = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5}
 
-        def choose(rows_, tables, o, goal, archive=None):
+        def choose(rows_, tables, o, goal, archive=None, pool=None):
             if archive is not None:
                 archive.update(pareto=[{"tables": ["rollup of order_items by x"]}], sets_scored=4)
             return [ta], "picked"

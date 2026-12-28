@@ -634,12 +634,12 @@
                "size": 41846
             },
             "scripts/cost_report.py": {
-               "digest": "sha256:2575599d3537eda282c8c945d8296e685d0382e2186f1723ad484cc0bfd88ef3",
-               "size": 30976
+               "digest": "sha256:bd885972bb58a7a435dd8aa7415681a0bd44c52f1618f09a8ab5d3090d6bb7b4",
+               "size": 31600
             },
             "scripts/costmodel.py": {
-               "digest": "sha256:b81595d75968dd7447e2c0e16c961d6fe61757aaad9d19c161af76201eac0d96",
-               "size": 47597
+               "digest": "sha256:049b3746be27b67668096da080f47b8f6439b58cea5ebc028de9f42e45e4c29f",
+               "size": 48109
             },
             "scripts/definitions.py": {
                "digest": "sha256:7355167d9acf25e25712c2b0ba1899b006356f79bb4137f6f3ff644ee99e8768",
@@ -858,8 +858,8 @@
                "size": 7800
             },
             "scripts/simulate.py": {
-               "digest": "sha256:11e5f1496dd4bda1c1eb20b459e4fd31758a16f13b694c42dae93b131c6db476",
-               "size": 308902
+               "digest": "sha256:28f58650ad03982343ae5b8621578a2701ade76df6f9e3ef315e677a4dcdad9e",
+               "size": 309745
             },
             "scripts/surface_load.py": {
                "digest": "sha256:0dd966dee2ef2cce3b57f9527414f09dced791e65cfadbf3b2419983f93ca4da",

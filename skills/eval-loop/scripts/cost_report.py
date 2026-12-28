@@ -189,10 +189,11 @@ IN_WORDS = {"bytes": "the bytes the warehouse reads", "ms": "the time the databa
 
 
 def cheapest_line(sim: dict[str, Any], cheap: dict[str, Any], picked: bool = False) -> str:
-    """The cheapest option, and what it was compared in: dollars, or for an
-    option with no price the number both have (costmodel.cost_order). None is
-    named when nothing says what some option costs. An option whose range
-    reaches below it is named too: the cheapest is a prediction."""
+    """The cheapest option in one sentence, and in a second the one thing a
+    reader most needs beside it: an option in the table that looks cheaper and
+    may not be picked, else a missing price and what stood in for it, else an
+    option whose range reaches below it. The table of options has the rest.
+    None is named when nothing says what some option costs."""
     every_ = [o for o in sim["options"] if o is not cheap and (o.get("builds") or not o.get("tables"))]
     # Only those a person could take: one a limit rules out is not cheaper for them.
     ran = [o for o in every_ if o.get("feasible")]
@@ -203,21 +204,30 @@ def cheapest_line(sim: dict[str, Any], cheap: dict[str, Any], picked: bool = Fal
         return f"  {named}: cannot say: what {', '.join(o['option'] for o in blank[:3])} costs is not known" + (
             f" ({why})" if why else "")
     what = ("the model as it is" if not cheap.get("tables") else
-            f"{cheap['option']}: {amount(cheap)}, p95 {costmodel.times_text(cheap['p95_after_ms'], cheap['p95_after_ms'])}")
-    rivals = [o for o, u in units if o.get(f"{KEYS[u]}_low") is not None
-              and o[f"{KEYS[u]}_low"] < cheap[KEYS[u]]]
-    less = "".join(f". Option {o['option']} may cost less: {amount(o)}" for o in rivals[:2])
-    # Which options were compared without dollars, in what, and the price that is missing.
-    how = ""
-    for unit, words in IN_WORDS.items():
-        if its := [o for o, u in units if u == unit]:
-            why = next((o["cost_unknown"] for o in [*its, cheap] if o.get("usd_per_day") is None and o.get("cost_unknown")), "")
-            who = "every option" if len(its) == len(units) else ", ".join(o["option"] for o in its[:3]) + (
-                f" and {len(its) - 3} more" if len(its) > 3 else "")
-            how += f". Compared with {who} by {words}, not dollars{f' ({why})' if why else ''}"
-    if how and any(o.get("lake") for o in [*ran, cheap]):
-        how += ". The managed lake's own work is not in that"
-    return (f"  {named}{', as predicted' if rivals else ''}: {what}" + ("" if picked else f"; {NOT_PICKED}") + how + less)
+            ("" if cheap["option"] == "cheapest" else f"{cheap['option']}, ")
+            + f"{amount(cheap)}, p95 {costmodel.times_text(cheap['p95_after_ms'], cheap['p95_after_ms'])}")
+    lower = [o for o, u in units if o.get(f"{KEYS[u]}_low") is not None and o[f"{KEYS[u]}_low"] < cheap[KEYS[u]]]
+    never = cheap.get("never_picked") or {}
+    barred = next(((o, t) for o in lower for t in map(costmodel.candidate_name, o.get("tables") or []) if t in never), None)
+    short = [words for unit, words in IN_WORDS.items() if any(u == unit for _, u in units)]
+    if barred:
+        o, table = barred
+        key = KEYS[costmodel.compared_in(cheap, o)]
+        most = o.get(f"{key}_high")
+        verb = "is forecast to cost less" if most is not None and most < cheap[key] else "may cost less"
+        reason = (f"Option {o['option']} {verb} ({amount(o)}), but the search never picks one of its tables: {table} "
+                  f"({never[table]})")
+    elif short:
+        why = next((o["cost_unknown"] for o in [*(o for o, u in units if u != "usd"), cheap]
+                    if o.get("usd_per_day") is None and o.get("cost_unknown")), "")
+        reason = (f"An option with no price is compared by {', or else '.join(short)}{f' ({why})' if why else ''}"
+                  + ("; the managed lake's own work is not in that" if any(o.get("lake") for o in [*ran, cheap]) else ""))
+    elif lower:
+        reason = f"Option {lower[0]['option']} may cost less: {amount(lower[0])}"
+    else:
+        reason = ""
+    return (f"  {named}{', as predicted' if lower else ''}: {what}" + ("" if picked else f"; {NOT_PICKED}")
+            + (f". {reason}" if reason else ""))
 
 
 def not_counted(sim: dict[str, Any], base: dict[str, Any]) -> list[str]:
@@ -255,7 +265,7 @@ def lines(sim: dict[str, Any]) -> list[str]:
     known = ("measured" if unit == "ms" or how <= {"reported"} else "from dry runs" if how == {dry_run_bytes.DRY_RUN} else
              "partly from dry runs" if dry_run_bytes.DRY_RUN in how else "partly unknown")
     out.append(f"  Today, {known}: the "
-               f"{sum(1 for p in sim['predictions'] if p['option'] == base['option'])} replayed queries, {runs:.3g} runs a "
+               f"{costmodel.counted(sum(1 for p in sim['predictions'] if p['option'] == base['option'])).replace(' ', ' replayed ')}, {runs:.3g} runs a "
                f"day: {said(*now)} a day" + dollars(now_usd, obj))
     out += [f"    {x}" for x in sim.get("log_cost") or []]
     aims = ["cheapest", "closest"] if obj.get("objective") == "targets" else ["fastest"]
@@ -459,7 +469,7 @@ def measured_lines(cost: dict[str, Any] | None) -> list[str]:
             out.append(f"a day's {'bytes read' if unit == 'bytes' else 'database time'}: not measured, since the replay "
                        f"did not report it")
             continue
-        out.append(f"a day's {'bytes read' if unit == 'bytes' else 'database time'}, over the {cost['queries']} queries "
+        out.append(f"a day's {'bytes read' if unit == 'bytes' else 'database time'}, over the {costmodel.counted(cost['queries'])} "
                    f"checked:")
         for part, name in {**PARTS, "day": "the day"}.items():
             r = rows[part]
@@ -471,10 +481,10 @@ def measured_lines(cost: dict[str, Any] | None) -> list[str]:
                      ", below the forecast" if m < r["low"] else ", above the forecast")
             line = (f"  {name}: predicted {text(r['low'], r['high'])}, measured "
                     + (text(m, m) + where if m is not None else "not known"
-                       + (f" ({cost['builds_unreported']} builds not reported)"
+                       + (f" ({costmodel.counted(builds=cost['builds_unreported'])} not reported)"
                           if cost["builds_unreported"] and part in ("builds", "day") else "")))
             if n and n["predicted"] != n["measured"]:
-                line += f" ({n['predicted']} queries forecast here, {n['measured']} ran here)"
+                line += f" ({costmodel.counted(n['predicted'])} forecast here, {n['measured']} ran here)"
             now = r.get("today")
             guess = " (estimated)" if unit == "bytes" and cost["today_basis"] == "estimated" else ""
             out.append(line + (f"; today {text(now, now)}{guess}" + (f", so {share}" if m is not None and (

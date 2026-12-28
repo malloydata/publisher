@@ -243,13 +243,18 @@ class Cheapest(unittest.TestCase):
     def test_a_lake_with_no_price_is_compared_in_bytes(self):
         s, cheap, said = self.line({**BIGQUERY, "table_storage": "lake"})
         self.assertIsNone(cheap["usd_per_day"])
-        self.assertIn("Compared with every option by the bytes the warehouse reads, not dollars "
+        self.assertIn("Option all is forecast to cost less (1.22 TB read a day), but the search never picks one of its "
+                      "tables: checklists (large and unmeasured, so its read time is a guess)", said)
+        cheap["never_picked"] = {}
+        said = cost_report.cheapest_line(s, cheap)
+        self.assertIn("An option with no price is compared by the bytes the warehouse reads "
                       "(lake_usd_per_compute_hour is unset", said)
-        self.assertIn("The managed lake's own work is not in that", said)
+        self.assertIn("the managed lake's own work is not in that", said)
 
     def test_an_unpriced_table_on_an_uptime_warehouse_is_compared_in_time(self):
-        _, cheap, said = self.line({**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0})
-        self.assertIn("Compared with every option by the time the database works, not dollars", said)
+        s, cheap, _ = self.line({**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0})
+        said = cost_report.cheapest_line(s, {**cheap, "never_picked": {}})
+        self.assertIn("An option with no price is compared by the time the database works", said)
         self.assertIn("the storage price is unset", said)
 
     def test_on_a_fixed_bill_nothing_costs_less_than_no_table(self):
@@ -262,13 +267,21 @@ class Cheapest(unittest.TestCase):
 
     def test_with_every_price_it_is_the_fewest_dollars(self):
         _, cheap, said = self.line(BIGQUERY)
-        self.assertNotIn("Compared", said)
+        self.assertNotIn("is compared", said)
 
     def test_an_option_whose_least_is_lower_is_named_beside_it(self):
         s = simulated(replay(), tables(), BIGQUERY)
         said = next(x for x in cost_report.lines(s) if "Cheapest" in x)
         self.assertIn("Cheapest, as predicted: the model as it is", said)
-        self.assertIn("Option all may cost less: 8.16 to 11.9 GB read a day", said)
+        self.assertIn("Option all may cost less (8.16 to 11.9 GB read a day, $0.0466 to $0.0684), but the search never "
+                      "picks one of its tables: checklists (large and unmeasured", said)
+
+    def test_the_line_is_one_sentence_for_the_result_and_one_for_the_reason(self):
+        for obj in (BIGQUERY, self.NO_STORAGE, {**BIGQUERY, "table_storage": "lake"}):
+            _, _, said = self.line(obj)
+            self.assertLessEqual(said.count(". "), 1, said)
+        s, cheap, _ = self.line(BIGQUERY)
+        self.assertNotIn("cheapest,", cost_report.cheapest_line(s, {**cheap, "option": "cheapest"}))
 
     def test_an_option_with_no_known_cost_leaves_the_cheapest_unsaid(self):
         s, cheap, _ = self.line(self.NO_STORAGE)

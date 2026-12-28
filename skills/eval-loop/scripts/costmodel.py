@@ -284,8 +284,8 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         if any(unpriced):
             # A null is "not reported" (a host older than 0.18.12 behind a proxy reports none),
             # never 0: a bill by bytes missing some of them is not known.
-            return None, (f"billed by bytes at {unit}, and {unpriced[0]} queries and {unpriced[1]} "
-                          f"builds report no bytes, so the cost is not known")
+            return None, (f"billed by bytes at {unit}, and the bytes of {counted(*unpriced)} are not reported, so the "
+                          f"cost is not known")
         # Every byte count is known here, and a per-byte price is set.
         usd = sum(scan_usd(q["bytes"], obj, q.get("tables") or 1) * q["count"] * (1 - q["cache"]) for q in live)
         usd += sum(scan_usd(t["bytes"], obj, t.get("tables") or 1) * every(t) for t in builds)
@@ -300,8 +300,8 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     untimed = (sum(1 for q in live if q["ms"] is None), sum(1 for t in builds if t["ms"] is None))
     if any(untimed):
         # A time nobody measured is unknown, never 0 s: a bill by time missing some is not known.
-        return None, (f"billed by {b} at ${rate:g}/hour, and {untimed[0]} queries and {untimed[1]} builds "
-                      f"have no time, so the cost is not known")
+        return None, (f"billed by {b} at ${rate:g}/hour, and the time of {counted(*untimed)} is not known, so the cost "
+                      f"is not known")
     run_ms = sum(q["ms"] * q["count"] * (1 - q["cache"]) for q in live)
     suspend = obj.get("auto_suspend_seconds") or 600.0
     minimum = obj.get("min_resume_seconds") or 60.0
@@ -709,6 +709,17 @@ def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | 
     if need[1] is None:
         return None
     return "about even" if reads < need[1] else "yes"
+
+
+def candidate_name(t: dict[str, Any]) -> str:
+    """The name a search gives a table it leaves out (choose), and the report looks it up by."""
+    return t.get("name") or f"{t['kind']} {t['source']}"
+
+
+def counted(queries: int = 0, builds: int = 0) -> str:
+    """`1 query and 2 builds`: neither named when there is none of it."""
+    said = [f"{queries} {'query' if queries == 1 else 'queries'}"] if queries else []
+    return " and ".join([*said, *([f"{builds} build{'' if builds == 1 else 's'}"] if builds else [])]) or "0 queries"
 
 
 COMPARED_IN = (("usd", "usd_per_day"), ("bytes", "warehouse_bytes_per_day"), ("ms", "warehouse_ms_per_day"))

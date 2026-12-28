@@ -3014,8 +3014,15 @@ EXACT_LIMIT = 12   # candidates tried in every combination: 4,096 scorings, a fe
 
 def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
            obj: dict[str, Any], goal: str = "fastest",
-           archive: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], str]:
+           archive: dict[str, Any] | None = None,
+           pool: dict[frozenset[int], list[dict[str, Any]]] | None = None) -> tuple[list[dict[str, Any]], str]:
     """The set of tables that makes the workload fastest, and how it was found.
+
+    `pool` is every set scored for this simulation, by the ids of its tables:
+    each search adds its own. The cheapest is ordered once over all of them
+    that are allowed (within the limits, and made of candidates), in the exact
+    and the greedy search alike, so no dearer set is named beside a cheaper
+    one that was scored.
 
     Fastest is the objective: `latency` (latency_key: the share of runs over
     `slow_query_ms`, then the p95, the p50 and the mean; between two sets
@@ -3062,11 +3069,13 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                if any(f.get("cannot_tell") for f in reads)
                else "makes no query faster by more than the noise band")
         if why:
-            name = t.get("name") or f"{t['kind']} {t['source']}"
+            name = costmodel.candidate_name(t)
             left_out[name] = why
             could[name] = {r["qid"] for r in mine}
         return why is None
     useful = [t for t in tables if candidate(t)]
+    if archive is not None:
+        archive["left_out"] = left_out
     # A stored copy of a source the live queries read through a join answers
     # nothing itself, and is what lets a stored copy of the joining source
     # answer them.
@@ -3164,20 +3173,29 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         archive["pareto"] = [pareto_point(p_["set"], p_["o"]) for p_ in front]
         archive["sets_scored"] = len(seen)
 
+    def first() -> list[dict[str, Any]] | None:
+        # The first in the order of the sets scored that may be picked: one
+        # over a limit, or with a table that does not earn its place, has no
+        # say in the others' order. All are ordered together, once.
+        sets = [ts for o, ts in list(seen.values()) if o["feasible"] and earned(ts)]
+        best = min(zip(ranked(sets), range(len(sets))), default=None)
+        return None if best is None else sets[best[1]]
+
+    def keep() -> None:
+        if pool is not None:
+            pool.update({ids: ts for ids, (_, ts) in seen.items()})
+
     if len(useful) <= EXACT_LIMIT:
         for mask in range(1 << len(useful)):
             scored([t for i, t in enumerate(useful) if mask >> i & 1])
-        # Only the sets that may be picked: one over a limit, or with a table
-        # that does not earn its place, has no say in the others' order.
-        sets = [ts for o, ts in list(seen.values()) if o["feasible"] and earned(ts)]
-        best = min(zip(ranked(sets), range(len(sets))), default=None)
-        best = None if best is None else sets[best[1]]
+        best = first()
         if best is None:
             return [], "no combination of the candidates meets every limit"
         if not useful:
             return [], ("no table is a candidate: " + "; ".join(f"{n}: {w}" for n, w in left_out.items())
                         if left_out else "no table to choose from")
         record()
+        keep()
         return best, (f"exact: every combination of {len(useful)} candidates tried"
                       + ("" if not gate else "; every table chosen earns its place (min_table_saved_ms_per_day, "
                          "min_table_gain)" if best else "; no set whose tables each earn their place "
@@ -3211,10 +3229,19 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                     (gate and o["feasible"] and not earns(full_o, o, obj)):
                 chosen = rest
                 improved = True
+    if goal == "cheapest":
+        candidates = {id(t) for t in useful}
+        for ids, ts in (pool or {}).items():
+            if ids <= candidates:
+                scored(ts)
+        chosen = first() or []
     ok = scored(chosen)["feasible"]
     record()
+    keep()
     return (chosen if ok else []), (f"greedy over {len(useful)} candidates: not proven the {goal}"
                                    + ("; every table chosen earns its place" if gate and ok else "")
+                                   + (f"; the lowest cost of the {len(seen)} sets scored" if goal == "cheapest" and ok
+                                      else "")
                                    + ("" if ok else "; it found none that meets every limit"))
 
 
@@ -3288,18 +3315,11 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         if priced:
             goals.append(("cheapest", obj, "cheapest"))
         found: list[list[dict[str, Any]]] = []
+        # Every set scored: the options above, and each search's as it runs.
+        # The cheapest is last, and ordered over all of them (choose).
+        pool = {frozenset(id(t) for t in ts): ts for _, ts, _ in sets}
         for name, o, goal in goals:
-            ts, how = choose(rows, tables, o, goal, archive if name == "fastest" else None)
-            if goal == "cheapest" and found:
-                # The greedy search is not proven best, so the cheapest is the
-                # cheapest of everything found, its own pick included.
-                every = [ts, *found]
-                got = [score(rows, x, o, "x")[0] for x in every]
-                fits = [i for i, sc in enumerate(got) if sc["feasible"]] or list(range(len(got)))
-                places = costmodel.cost_order([got[i] for i in fits])
-                best = every[min(zip(places, fits))[1]]
-                if best is not ts:
-                    ts, how = best, how + "; a pick from the fastest search was cheaper"
+            ts, how = choose(rows, tables, o, goal, archive if name == "fastest" else None, pool)
             meets = not targets or score(rows, ts, o, "x")[0]["feasible"]
             if (ts or goal == "cheapest") and meets:
                 sets.append((name, ts, how))
@@ -3341,6 +3361,8 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             o["closest"] = True
         # The fastest set may be another option's too (`also`): the archive
         # is its search's, whichever name the option shows.
+        if is_option(o, "cheapest"):
+            o["never_picked"] = archive.get("left_out") or {}   # tables no search may choose, and why
         if is_option(o, "fastest") and archive.get("pareto") is not None:
             o["pareto"] = archive["pareto"]
             o["sets_scored"] = archive.get("sets_scored")
@@ -4178,7 +4200,7 @@ def dry_run_lines(d: dict[str, Any] | None) -> list[str]:
         return []
     if d.get("skipped"):
         return [f"dry run: skipped: {d['skipped']}. Bytes a query did not report stay unknown"]
-    out = [f"dry run (BigQuery, project {d['project']}): {d['queries']} queries and {d['builds']} builds "
+    out = [f"dry run (BigQuery, project {d['project']}): {costmodel.counted(d['queries'], d['builds'])} "
            f"sized; a query that reported its bytes when it ran keeps that number"]
     c = d.get("cross_check")
     if c:
