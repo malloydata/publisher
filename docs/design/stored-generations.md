@@ -282,7 +282,7 @@ Decided by Kyle on 2026-12-18.
    refused): the two are one rule, that every stored entry carries a generation and an older one is
    refused. Amended 2026-12-20 (D2 of the 0.29.0 plan): the W4 refusal is opt-in in 0.29.0 (the fence) and
    unconditional in 0.30.0. Amended 2026-12-22: the generation-less refusal ships in 0.30.0 too (row R3
-   of the 0.30.0 plan); 0.29.x still accepts such an entry. Amended 2026-12-23: both move to 0.31.0, and 0.30.x behaves as 0.29.x. Amended 2026-12-28: the W4 refusal is unconditional in 0.32.0, and 0.31.x behaves as 0.29.x. Amended 2026-12-27: the refusal of such an entry moves to 1.0.0. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in 1.0.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
+   of the 0.30.0 plan); 0.29.x still accepts such an entry. Amended 2026-12-23: both move to 0.31.0, and 0.30.x behaves as 0.29.x. Amended 2026-12-27: the refusal of such an entry moves to 1.0.0. Amended 2026-12-28: the W4 refusal is unconditional in 0.32.0, and 0.31.x behaves as 0.29.x. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in 1.0.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
    first full rebuild on 0.28.0 it holds none. v1 requires `(address, generation)` on every entry
    from its first release.
 2. **The standalone minter's crash gap.** Accepted for 0.28.0. A build that swapped its table but
