@@ -53,6 +53,10 @@ Write Malloy using only confirmed model names. Load `skill:malloy-queries` for s
 - **Aggregates:** Never put a measure or `min()`/`max()`/`sum()` in `group_by:`. In `calculate:`, measures work only inside window functions (`lag(revenue)`, `sum_cumulative(revenue)`). Never wrap a measure in another aggregate (`max(total_sales)`): aggregate per group first, then take the max in a second stage.
 - **Dates:** Use `?` for date ranges (`order_date ? @2025`); `~` is for strings and fails on Malloy < 0.0.439.
 - **Strings:** Use `concat(a, '-', b)` (not `+`, `++`, `||`). Double-quote strings with apostrophes (`"Joe's Diner"`).
+- **SQL Server models** refuse three things other databases run. Matching text with `~ '%text%'` works everywhere.
+  - No `nest:`. Return a flat list, one row per item with the parent's columns repeated. When the parent must qualify as a whole (orders with at least one X and one Y), find its keys first with `group_by:` and `having:`, then list the items of those keys in a second query. Check that no row limit cut the key list short.
+  - No regular expression (`~ r'text'`).
+  - No true/false output column. Write `is_late is pick 'yes' when <condition> else 'no'`. In `where:`, write a condition by itself, never `= true`; a stored `bit` is a number (`flag = 1`).
 - **Aliasing drops annotations:** `rev is net_revenue_amount` strips `#(doc)`, `# label`, and render tags. Query under the original name and rename only in prose.
 
 **Group by what the question asks for, nothing more.** Extra `group_by:` fields (a code or type alongside a policy, order, or customer) split one entity into multiple rows when multi-valued, breaking row counts. Add a detail column only if it cannot change row count, or run a separate query.
@@ -78,7 +82,7 @@ When the model's view computes a share, the answer is a share. If you adapt it, 
 Call `execute_query` scoped to the discovered environment, package, and model path: either an ad-hoc query (`run: order_items -> { group_by: ...; aggregate: ... }`) or a named source plus view.
 
 - **Running a named view:** always pass the view's source with it. Without its source, Publisher reads it as a top-level query and errors (`Reference to undefined object`, `No queryable query`), which means the source was omitted, not that the view is missing. Re-run with explicit source and model path before concluding a view is empty or abandoning it.
-- **Probe and recover:** probe with small/counting queries first, then run the query you will present. On error, fix what the message names; if it repeats, strip filters/joins/nested views until it compiles and add them back one by one (`skill:malloy-queries` has an error table). Never present results from an unrun query.
+- **Probe and recover:** probe with small/counting queries first, then run the query you will present. On error, fix what the message names and run it again, without asking whether to retry. If it says the database does not support something, change the query's shape. If the error repeats, strip filters/joins/nested views until it compiles and add them back one by one (`skill:malloy-queries` has an error table). Never present results from an unrun query.
 - **Run the answering query last, with full filters and enough `limit:`.** Put probes before it, not after, so the final query returns the actual rows/figures asked for. Set `limit:` above the expected row count (default caps such as 1,000 silently truncate); if a limit warning fires or row count equals your `limit:`, raise it and re-run. Put every filter in the final query; never drop rows by hand.
 
 ## 5. Verify before trusting
