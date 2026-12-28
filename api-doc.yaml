@@ -18998,7 +18998,7 @@ components:
             A stored entry written before 0.28.0 names none: it is still
             read, as a build of its own, counted and logged
             (`deprecated-stored-entry-without-generation`); refusing it is
-            planned for 0.31.0. A host stores and echoes
+            planned for 1.0.0. A host stores and echoes
             whichever it was given. An extract's entry that names its
             generation only as `extract.generation`, a name no longer read, is
             refused: a bind serves nothing from it, and an echoed entry on a
@@ -19892,8 +19892,8 @@ components:
             every stored upstream Publisher writes from 0.28.0 whose entry
             names one, which every entry a 0.28.0 build writes does; a stored
             build instruction requires its generation from 0.28.0. Optional
-            in the schema: an echoed entry without one is accepted through
-            0.30.x, for a stored entry written before 0.28.0 (deprecated,
+            in the schema: an echoed entry without one is accepted until
+            1.0.0, for a stored entry written before 0.28.0 (deprecated,
             `stored-entry-without-generation`), which is named by its
             `builtAt` alone; the build of an extract over a stored entry that
             names neither is refused.
