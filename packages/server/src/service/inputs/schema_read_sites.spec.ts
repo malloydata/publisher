@@ -262,6 +262,9 @@ const READER_SITES: readonly string[] = [
    "service/extracts/extract_binding.ts#ExtractBoundConnection.predictedTarget readSqlSchema",
    "service/extracts/extract_binding.ts#readsRecorded.sql readSqlSchema",
    "service/extracts/extract_binding.ts#readsRecorded.tables readTableSchemas",
+   // The same reads as before, each with a limit: a load's or a check's, for its extracts.
+   "service/extracts/extract_schema_waits.ts#SchemaWaits.reading.sql readSqlSchema",
+   "service/extracts/extract_schema_waits.ts#SchemaWaits.reading.tables readTableSchemas",
    "service/materialization/run/database_schema_capture.ts#capturedDatabaseSchema readTableSchemas",
    "service/materialization/run/live_upstream_types.ts#liveSqlOutput readSqlSchema",
    "service/materialization/run/live_upstream_types.ts#liveSqlOutput uncachedReader",

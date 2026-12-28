@@ -1482,6 +1482,13 @@ A compile check (`compile_model`, or a what-if compile of edited text) describes
 its text adds or changes, all at once, and waits on each origin at most 5 seconds, past which that
 extract is reported as `extract-origin-unreachable` for the check. Every extract the text leaves as
 the load read it reuses the load's describe, so its origin is not asked again.
+Each read of a table's or a SQL text's columns that a check of a file, or of text to append, needs has
+30 seconds. After one that got no answer, the later reads of that connection have one second each, and
+five seconds together, until it answers. A check of a whole package compiles as a load does, so only `packageLoad.jobTimeoutMs`
+limits the reads of that compile: it answers 504 `PACKAGE_LOAD_TIMEOUT`. An extract that a
+file or package check could not check, because its database did not answer, is a warning with the
+code `extract-origin-unreachable` that names the extract and its connection. The check's status does
+not change for it.
 
 A load that fails names each finding as a `<file>:<line>: [<code>] <message>` line, under "The
 package's #(extract) declarations cannot be bound:". A held extract is a `refusedSources` entry only when its

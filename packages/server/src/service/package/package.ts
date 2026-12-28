@@ -4231,7 +4231,7 @@ export class Package implements LoadGatedPackage {
       });
    }
 
-   /** Plan the extracts again in the background, while one is undecided. */
+   /** Plan the extracts again in the background, while one is undecided or the last planning failed. */
    private replanUndecided(): void {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder || this.released) return;
