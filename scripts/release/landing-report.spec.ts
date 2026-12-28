@@ -4,7 +4,11 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { formatBatchRecord, formatGroupMarker, formatMarker } from "./markers.mjs";
+import {
+  formatBatchRecord,
+  formatGroupMarker,
+  formatMarker,
+} from "./markers.mjs";
 import { globToRegex, markerChecks, run } from "./landing-report.mjs";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "landing-report");
@@ -137,7 +141,8 @@ function io(world: World) {
           if (world.specs?.includes(args[2].split(":")[1])) return "";
           throw new Error("no such file");
         }
-        if (cmd === "grep") throw Object.assign(new Error("no match"), { status: 1 });
+        if (cmd === "grep")
+          throw Object.assign(new Error("no match"), { status: 1 });
         if (cmd === "rev-parse")
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
         if (cmd === "merge-base" && args[1] === "--is-ancestor") {
@@ -1106,73 +1111,181 @@ describe("landing-report", () => {
     );
   });
 
-  it("reports a Mac that never ran, and no gap for it, unless a Mac or Windows job failed", () => {
-    const G = "Gate (macOS, Windows) / Platform: ";
+  it("names the Macs a platform run on the tip lacks, and has no gap for them, unless a Windows job lacks", () => {
     const C = "Cross Platform Tests / Platform: ";
-    const job = (prefix: string, os: string, over: object = {}) => ({
-      name: `${prefix}(${os}) server (1/3)`,
+    const job = (name: string, over: object = {}) => ({
+      name: `${C}${name}`,
       status: "completed",
       conclusion: "success",
       run_attempt: 1,
       runner_id: 7,
-      labels: [os],
+      labels: [],
       steps: [{}],
       ...over,
     });
+    const WINDOWS = [
+      ...[1, 2, 3, 4].map((n) => `(windows-latest) server (${n}/4)`),
+      "(windows-latest) SDK, Console",
+    ];
     const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
-    const at = (id: number, workflowName: string) => ({
-      databaseId: id,
-      workflowName,
-      event: "workflow_dispatch",
+    const failed = { conclusion: "failure" };
+    const report = (mac: object, windows: object[]) =>
+      run(
+        ["0.30"],
+        io(
+          release(syncPr("**clean merge, no review needed.**"), {
+            runs: [
+              {
+                databaseId: 8,
+                workflowName: "Cross Platform (macOS, Windows)",
+                event: "workflow_dispatch",
+                status: "completed",
+                conclusion: "failure",
+                createdAt: "2026-12-20T13:00:00Z",
+              },
+              // The release's own Mac tests are no part of the tip's CI.
+              {
+                databaseId: 7,
+                workflowName: "Release Mac tests",
+                event: "workflow_dispatch",
+                status: "completed",
+                conclusion: "failure",
+                createdAt: "2026-12-20T14:00:00Z",
+              },
+            ],
+            jobs: {
+              8: [
+                ...windows,
+                job("(macos-latest) server (1/3)", mac),
+                job("(macos-latest) server (2/3)"),
+                job("(macos-latest) server (3/3), SDK"),
+              ],
+            },
+          }),
+        ).io,
+      );
+    const passed = WINDOWS.map((n) => job(n));
+    for (const [mac, said] of [
+      [failed, "failed"],
+      [lost, "cancelled"],
+      [{ status: "in_progress", conclusion: null }, "running"],
+    ] as const) {
+      const r = report(mac, passed);
+      expect(r.err).not.toContain("not green");
+      expect(r.out).toContain(
+        `failure (Macs not passed: server (1/3) ${said})`,
+      );
+      expect(r.out).not.toContain("Release Mac tests");
+    }
+    for (const windows of [
+      passed.slice(1),
+      [job(WINDOWS[0], failed), ...passed.slice(1)],
+      [job(WINDOWS[0], lost), ...passed.slice(1)],
+    ])
+      expect(report(failed, windows).err).toContain(
+        "not green (Cross Platform (macOS, Windows): failure)",
+      );
+  });
+
+  describe("a gate run that still runs the Macs in its platform gate", () => {
+    const G = "Gate (macOS, Windows) / Platform: ";
+    const job = (name: string, conclusion = "success", over: object = {}) => ({
+      name,
       status: "completed",
-      conclusion: "failure",
-      url: `https://example.test/run/${id}`,
-      createdAt: "2026-12-20T13:00:00Z",
+      conclusion,
+      run_attempt: 1,
+      runner_id: 7,
+      labels: [],
+      steps: [{}],
+      ...over,
     });
-    const report = (mac: object, win: object) =>
+    const lost = { runner_id: 0, steps: [] };
+    const WINDOWS = [1, 2, 3, 4]
+      .map((n) => job(`${G}(windows-latest) server (${n}/4)`))
+      .concat(job(`${G}(windows-latest) SDK, Console`));
+    const rest = (mac: object) => [
+      mac,
+      job(`${G}(macos-latest) server (2/3)`),
+      job(`${G}(macos-latest) server (3/3), SDK`),
+      job(`${G}(macOS, Windows)`, "failure"),
+      job("Gate (macOS, Windows) / Linux server", "skipped"),
+      job("Gate (main thread) / main-thread regression"),
+      job("Gate (upgrade) / upgrade test"),
+      job("Mark the gates"),
+    ];
+    const MAC = `${G}(macos-latest) server (1/3)`;
+    const failed = job(MAC, "failure");
+    const unrun = job(MAC, "cancelled", lost);
+    const mark = (context: string, state: string) => ({
+      context: `publisher/${context}`,
+      state,
+      description: state,
+      url: "https://example.test/run/9",
+    });
+    const others = [mark("main-thread", "success"), mark("upgrade", "success")];
+    const report = (jobs: object[], marks: object[], tree = "tip0000000aaaa") =>
       run(
         ["0.30"],
         io(
           release(syncPr("**clean merge, no review needed.**"), {
             statuses: [],
-            runs: [at(8, "Cross Platform (macOS, Windows)")],
-            gateRuns: [at(9, "Release gates")],
-            jobs: {
-              8: [job(C, "windows-latest", win), job(C, "macos-latest", mac)],
-              9: [job(G, "windows-latest", win), job(G, "macos-latest", mac)],
-            },
+            gateRuns: [
+              {
+                databaseId: 9,
+                event: "workflow_dispatch",
+                status: "completed",
+                conclusion: "failure",
+                url: "https://example.test/run/9",
+                createdAt: "2026-12-20T13:00:00Z",
+              },
+            ],
+            gateRecord: { tree, marks },
+            jobs: { 9: jobs },
           }),
         ).io,
       );
-    const r = report(lost, {});
-    expect(r.err).not.toContain("not green");
-    expect(r.err).not.toContain("the newest gate run");
-    expect(
-      r.out.split("failure (Macs unavailable: server (1/3))"),
-    ).toHaveLength(3);
-    for (const [mac, win] of [
-      [{ conclusion: "failure" }, {}],
-      [lost, lost],
-    ]) {
-      const bad = report(mac, win);
-      expect(bad.err).toContain("not green (Cross Platform (macOS, Windows)");
-      expect(bad.err).toContain("the newest gate run on the tip concluded");
-    }
+
+    it("has no gap for a Mac that failed or never ran, and names it", () => {
+      for (const [mac, said, marks] of [
+        [failed, "failed", [mark("cross-platform", "failure"), ...others]],
+        [unrun, "cancelled", others],
+        [unrun, "cancelled", [mark("cross-platform", "success"), ...others]],
+      ] as const) {
+        const r = report([...WINDOWS, ...rest(mac)], [...marks]);
+        expect(r.err).toBe("nothing flagged");
+        expect(r.code).toBe(0);
+        expect(r.out).toContain(`Macs not passed: server (1/3) ${said}`);
+      }
+    });
+    it("holds on anything but a Mac", () => {
+      const marks = [mark("cross-platform", "failure"), ...others];
+      const all = [...WINDOWS, ...rest(failed)];
+      const but = (name: string, conclusion: string) =>
+        all.map((j) =>
+          (j as { name: string }).name === name ? job(name, conclusion) : j,
+        );
+      for (const jobs of [
+        all.slice(1),
+        but(WINDOWS[0].name, "failure"),
+        but(WINDOWS[0].name, "cancelled"),
+        but("Gate (upgrade) / upgrade test", "failure"),
+        but("Gate (upgrade) / upgrade test", "cancelled"),
+      ]) {
+        const r = report(jobs, marks);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain("the newest gate run on the tip concluded");
+        expect(r.err).toContain("publisher/cross-platform is failure");
+      }
+      // Only the platform mark can be a Mac's; the record is still required.
+      const missing = report(all, marks.slice(0, 2));
+      expect(missing.err).toContain("publisher/upgrade is missing");
+      const other = report(all, marks, "othertree0");
+      expect(other.code).toBe(1);
+      expect(other.err).toContain("publisher/main-thread is missing");
+    });
   });
 
-  describe("a patch on main whose gate run did not pass", () => {
-    const job = (name: string, os: string, over: object = {}) => ({
-      name,
-      status: "completed",
-      conclusion: "success",
-      run_attempt: 1,
-      runner_id: 7,
-      labels: [os],
-      steps: [{}],
-      ...over,
-    });
-    const failed = { conclusion: "failure" };
-    const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+  describe("a patch on main and its gate run", () => {
     const marks = (states: object = {}, said = "success") =>
       Object.entries({
         "publisher/cross-platform": "success",
@@ -1184,83 +1297,52 @@ describe("landing-report", () => {
         state,
         description: context === "publisher/cross-platform" ? said : state,
       }));
-    /** The run's jobs, each overridden by its key; the conclusion and marks as given. */
-    const report = (
-      over: Record<string, object> = {},
-      statuses: unknown[] = marks(),
-      conclusion = "cancelled",
-    ) => {
-      const P = "Gate (macOS, Windows) / Platform: ";
+    const report = (statuses: unknown[], conclusion = "success") => {
+      const at = (
+        databaseId: number,
+        workflowName: string,
+        result: string,
+      ) => ({
+        databaseId,
+        workflowName,
+        event: databaseId === 3 ? "push" : "workflow_dispatch",
+        status: "completed",
+        conclusion: result,
+        createdAt: `2026-12-20T1${databaseId % 5}:00:00Z`,
+      });
       const w = io({
         commits: [squash(101, "c1")],
         prs: [101],
         changed: ["packages/server/src/service/package/package.ts"],
         statuses,
         runs: [
-          {
-            databaseId: 3,
-            workflowName: "Build",
-            event: "push",
-            status: "completed",
-            conclusion: "success",
-            createdAt: "2026-12-20T11:00:00Z",
-          },
-          {
-            databaseId: 9,
-            workflowName: "Release gates",
-            event: "workflow_dispatch",
-            status: "completed",
-            conclusion,
-            createdAt: "2026-12-20T13:00:00Z",
-          },
+          at(3, "Build", "success"),
+          at(9, "Release gates", conclusion),
+          at(8, "Release Mac tests", "failure"),
         ],
-        jobs: {
-          9: [
-            job(
-              `${P}(windows-latest) server (1/3)`,
-              "windows-latest",
-              over.win,
-            ),
-            job(`${P}(macos-latest) server (1/3)`, "macos-latest", {
-              ...lost,
-              ...over.mac,
-            }),
-            job("Gate (upgrade) / upgrade test", "ubuntu-latest", over.upgrade),
-            job(
-              "Gate (main thread) / main-thread regression",
-              "ubuntu-latest",
-              over.thread,
-            ),
-            job("Mark the gates", "ubuntu-latest", over.mark),
-          ],
-        },
       });
       return run(["--patch", "0.29.3", "v0.29.2..abc1234"], w.io);
     };
-    const RED = "not green (Release gates: ";
 
-    it("has no gap when it lacks only Macs that never ran and the marks passed", () => {
-      for (const conclusion of ["cancelled", "failure"]) {
-        const r = report({}, marks(), conclusion);
-        expect(r.err).toBe("nothing flagged");
-        expect(r.code).toBe(0);
-        expect(r.out).toContain(
-          `- Release gates: ${conclusion} (Macs unavailable: server (1/3))`,
-        );
-      }
-      // A gate reused from a run of the same tree ran no job here.
-      expect(report({ upgrade: { conclusion: "skipped" } }).code).toBe(0);
-    });
-    it("holds on a failed job, even under marks an earlier run left", () => {
-      for (const key of ["win", "mac", "upgrade", "thread", "mark"]) {
-        const r = report({ [key]: failed }, marks(), "failure");
-        expect(r.code).toBe(1);
-        expect(r.err).toContain(`${RED}failure)`);
-      }
-      expect(report({ win: lost }).err).toContain(RED);
-      expect(report({ upgrade: { conclusion: "cancelled" } }).err).toContain(
-        RED,
+    it("has no gap for the Mac tests, and names those not passed when marked", () => {
+      const r = report(
+        marks(
+          {},
+          "success; Macs not passed: server (1/3) failed (reused: same tree)",
+        ),
       );
+      expect(r.err).toBe("nothing flagged");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(
+        "- `publisher/cross-platform`: success (Macs not passed: server (1/3) failed (reused: same tree))\n- `publisher/main-thread`: success\n",
+      );
+    });
+    it("holds on a gate run that did not pass, even under marks an earlier run left", () => {
+      for (const conclusion of ["failure", "cancelled"]) {
+        const r = report(marks(), conclusion);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(`not green (Release gates: ${conclusion})`);
+      }
     });
     it("holds on a mark that failed or is missing", () => {
       for (const context of [
@@ -1268,28 +1350,11 @@ describe("landing-report", () => {
         "publisher/main-thread",
         "publisher/upgrade",
       ]) {
-        const bad = report({}, marks({ [context]: "failure" }));
+        const bad = report(marks({ [context]: "failure" }));
         expect(bad.err).toContain(`gate mark ${context} is failure`);
-        expect(bad.err).toContain(RED);
-        const none = report(
-          {},
-          marks().filter((m) => m.context !== context),
-        );
+        const none = report(marks().filter((m) => m.context !== context));
         expect(none.err).toContain(`gate mark ${context} is missing`);
-        expect(none.err).toContain(RED);
       }
-    });
-    it("names the Macs a mark went without, reused or not, and says nothing more of the others", () => {
-      const r = report(
-        {},
-        marks(
-          {},
-          "success; Macs unavailable: server (1/3), server (3/3) (reused: same tree)",
-        ),
-      );
-      expect(r.out).toContain(
-        "- `publisher/cross-platform`: success (Macs unavailable: server (1/3), server (3/3) (reused: same tree))\n- `publisher/main-thread`: success\n",
-      );
     });
   });
 
@@ -1304,7 +1369,7 @@ describe("landing-report", () => {
               {
                 context: "publisher/cross-platform",
                 state: "success",
-                description: "success; Macs unavailable: server (2/3)",
+                description: "success; Macs not passed: server (2/3) waiting",
                 url: "https://example.test/run/2",
               },
             ],
@@ -1313,7 +1378,7 @@ describe("landing-report", () => {
       ).io,
     );
     expect(r.out).toContain(
-      "- `publisher/cross-platform`: success (Macs unavailable: server (2/3))",
+      "- `publisher/cross-platform`: success (Macs not passed: server (2/3) waiting)",
     );
   });
 
@@ -1554,8 +1619,14 @@ describe("landing-report", () => {
     const [C1, C2] = ["c1000000000000", "c2000000000000"];
     const by = (body: string) => ({ ...OWNER, body });
     const GROUP = {
-      verdict: "pass", branch: "release/0.31", base: sha("0"), tree: sha("d"),
-      prs: [{ pr: 101, head: sha("1") }, { pr: 102, head: sha("2") }],
+      verdict: "pass",
+      branch: "release/0.31",
+      base: sha("0"),
+      tree: sha("d"),
+      prs: [
+        { pr: 101, head: sha("1") },
+        { pr: 102, head: sha("2") },
+      ],
       results: { drift: "pass", "spec:a/live.spec.ts": "skipped" },
     };
     const world = (over: object = {}, extra: Partial<World> = {}): World => ({
@@ -1570,7 +1641,10 @@ describe("landing-report", () => {
       heads: { 101: sha("1"), 102: sha("2") },
       comments: {
         101: [by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" }))],
-        102: [by(formatMarker({ kind: "review", sha: sha("2"), tier: "low" })), by(formatGroupMarker({ ...GROUP, ...over }))],
+        102: [
+          by(formatMarker({ kind: "review", sha: sha("2"), tier: "low" })),
+          by(formatGroupMarker({ ...GROUP, ...over })),
+        ],
       },
       trees: { [C2]: sha("d") },
       ...extra,
@@ -1584,64 +1658,128 @@ describe("landing-report", () => {
       expect(r.out.split(said)).toHaveLength(3);
       expect(r.err).not.toContain("group marker");
       const json = JSON.parse(run(["0.31", "--json"], io(world()).io).out);
-      expect(json.prs.map((p: { group: { on: number } }) => p.group.on)).toEqual([102, 102]);
+      expect(
+        json.prs.map((p: { group: { on: number } }) => p.group.on),
+      ).toEqual([102, 102]);
     });
 
     it("needs one security review of the tested tree when two PRs of it change a security path", () => {
       const other = (file: string): World => {
-        const w = world({ prs: [{ pr: 201, head: sha("1") }, GROUP.prs[1]] }, {
-          prs: [201, 102],
-          commits: [{ ...squash(102, "c2"), parents: [C1] }, { ...squash(101, "c1"), subject: "fix: other (#201)", parents: [sha("0")] }],
-          extraPrs: {
-            201: {
-              number: 201, title: "fix: other", url: "https://github.com/owner/repo/pull/201", state: "MERGED", labels: [],
-              headRefOid: sha("1"), mergeCommit: { oid: C1 }, files: [{ path: file }],
+        const w = world(
+          { prs: [{ pr: 201, head: sha("1") }, GROUP.prs[1]] },
+          {
+            prs: [201, 102],
+            commits: [
+              { ...squash(102, "c2"), parents: [C1] },
+              {
+                ...squash(101, "c1"),
+                subject: "fix: other (#201)",
+                parents: [sha("0")],
+              },
+            ],
+            extraPrs: {
+              201: {
+                number: 201,
+                title: "fix: other",
+                url: "https://github.com/owner/repo/pull/201",
+                state: "MERGED",
+                labels: [],
+                headRefOid: sha("1"),
+                mergeCommit: { oid: C1 },
+                files: [{ path: file }],
+              },
             },
           },
-        });
-        w.comments![201] = [by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" }))];
+        );
+        w.comments![201] = [
+          by(formatMarker({ kind: "review", sha: sha("1"), tier: "low" })),
+        ];
         return w;
       };
       const need = `#102, #201: each changes a security path, and #102 has no passing security-review marker of their combined version (<!-- security-review: pass @${sha("d")} -->)`;
       const two = other("packages/server/src/config.ts");
       expect(report(two).err).toContain(need);
-      two.comments![102].push(by(`<!-- security-review: pass @${sha("d")} -->`));
+      two.comments![102].push(
+        by(`<!-- security-review: pass @${sha("d")} -->`),
+      );
       expect(report(two).err).not.toContain("each changes a security path");
-      expect(report(other("docs/a.md")).err).not.toContain("each changes a security path");
+      expect(report(other("docs/a.md")).err).not.toContain(
+        "each changes a security path",
+      );
     });
 
     it("that stopped on a failed security review takes one of the next group's tree, which holds what landed", () => {
       const [c1, c2, c3] = ["1", "2", "3"].map((n) => `c${n}`.padEnd(40, "0"));
-      const prs = [{ pr: 201, head: sha("1") }, { pr: 102, head: sha("2") }, { pr: 103, head: sha("4") }];
-      const review = (c: string) => by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
-      const look = (verdict: string, tree: string) => by(`<!-- security-review: ${verdict} @${sha(tree)} -->`);
-      const said = (...looks: unknown[]) => report(world({}, {
-        commits: [
-          { ...squash(103, "c3"), sha: c3, parents: [c2] },
-          { ...squash(102, "c2"), sha: c2, parents: [c1] },
-          { ...squash(101, "c1"), sha: c1, subject: "fix: other (#201)", parents: [sha("0")] },
-        ],
-        prs: [201, 102, 103], heads: { 102: sha("2"), 103: sha("3") }, mergeCommits: { 102: c2, 103: c3 }, trees: { [c3]: sha("b") },
-        extraPrs: {
-          201: {
-            number: 201, title: "fix: other", url: "https://github.com/owner/repo/pull/201", state: "MERGED", labels: [],
-            headRefOid: sha("1"), mergeCommit: { oid: c1 }, files: [{ path: "packages/server/src/config.ts" }],
-          },
-        },
-        comments: {
-          201: [review("1")], 102: [review("2")],
-          103: [
-            review("3"), by(formatGroupMarker({ ...GROUP, prs, tree: sha("a") })),
-            by(formatGroupMarker({ ...GROUP, base: c2, prs: [{ pr: 103, head: sha("3") }], tree: sha("b") })), ...looks,
-          ],
-        },
-      })).err;
+      const prs = [
+        { pr: 201, head: sha("1") },
+        { pr: 102, head: sha("2") },
+        { pr: 103, head: sha("4") },
+      ];
+      const review = (c: string) =>
+        by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
+      const look = (verdict: string, tree: string) =>
+        by(`<!-- security-review: ${verdict} @${sha(tree)} -->`);
+      const said = (...looks: unknown[]) =>
+        report(
+          world(
+            {},
+            {
+              commits: [
+                { ...squash(103, "c3"), sha: c3, parents: [c2] },
+                { ...squash(102, "c2"), sha: c2, parents: [c1] },
+                {
+                  ...squash(101, "c1"),
+                  sha: c1,
+                  subject: "fix: other (#201)",
+                  parents: [sha("0")],
+                },
+              ],
+              prs: [201, 102, 103],
+              heads: { 102: sha("2"), 103: sha("3") },
+              mergeCommits: { 102: c2, 103: c3 },
+              trees: { [c3]: sha("b") },
+              extraPrs: {
+                201: {
+                  number: 201,
+                  title: "fix: other",
+                  url: "https://github.com/owner/repo/pull/201",
+                  state: "MERGED",
+                  labels: [],
+                  headRefOid: sha("1"),
+                  mergeCommit: { oid: c1 },
+                  files: [{ path: "packages/server/src/config.ts" }],
+                },
+              },
+              comments: {
+                201: [review("1")],
+                102: [review("2")],
+                103: [
+                  review("3"),
+                  by(formatGroupMarker({ ...GROUP, prs, tree: sha("a") })),
+                  by(
+                    formatGroupMarker({
+                      ...GROUP,
+                      base: c2,
+                      prs: [{ pr: 103, head: sha("3") }],
+                      tree: sha("b"),
+                    }),
+                  ),
+                  ...looks,
+                ],
+              },
+            },
+          ),
+        ).err;
       const gap = `#102, #201: each changes a security path, and #103 has no passing security-review marker of their combined version (<!-- security-review: pass @${sha("b")} -->)`;
       expect(said()).toContain(gap);
       expect(said(look("pass", "a"), look("fail", "a"))).toContain(gap);
       expect(said(look("pass", "a"), look("fail", "b"))).toContain(gap);
-      expect(said(look("pass", "a"))).not.toContain("each changes a security path");
-      expect(said(look("fail", "a"), look("pass", "b"))).not.toContain("each changes a security path");
+      expect(said(look("pass", "a"))).not.toContain(
+        "each changes a security path",
+      );
+      expect(said(look("fail", "a"), look("pass", "b"))).not.toContain(
+        "each changes a security path",
+      );
     });
 
     it("that is not of what landed leaves a gap for a PR with no checks of its own", () => {
@@ -1649,51 +1787,95 @@ describe("landing-report", () => {
         ["it is for release/0.29", world({ branch: "release/0.29" })],
         ["#101 did not land straight after", world({ base: sha("9") })],
         ["not the tested eeeeeeeeee", world({ tree: sha("e") })],
-        ["#101 landed at 1111111111, not 3333333333", world({ prs: [{ pr: 101, head: sha("3") }, GROUP.prs[1]] })],
-        ["#103 is not a PR squashed into", world({ prs: [{ pr: 103, head: sha("3") }, GROUP.prs[1]] })],
+        [
+          "#101 landed at 1111111111, not 3333333333",
+          world({ prs: [{ pr: 101, head: sha("3") }, GROUP.prs[1]] }),
+        ],
+        [
+          "#103 is not a PR squashed into",
+          world({ prs: [{ pr: 103, head: sha("3") }, GROUP.prs[1]] }),
+        ],
         ["no group marker names it", world({ verdict: "fail" })],
       ];
       for (const [why, w] of all) {
         const r = report(w);
         expect([why, r.code]).toEqual([why, 1]);
-        expect(r.err).toContain("#102: its review marker names no checks, and ");
+        expect(r.err).toContain(
+          "#102: its review marker names no checks, and ",
+        );
         expect(r.err).toContain(why);
         expect(r.out).not.toContain("checked once as a group");
       }
       const voided = world();
-      voided.comments![102].push(by(formatGroupMarker({ ...GROUP, verdict: "fail" })));
+      voided.comments![102].push(
+        by(formatGroupMarker({ ...GROUP, verdict: "fail" })),
+      );
       expect(report(voided).err).toContain("a newer one voids it");
     });
 
     it("of a group that stopped covers what it landed when the next group starts there, in either order", () => {
-      const [C1, C2, C3] = ["c1000000000000", "c2000000000000", "c3000000000000"];
-      const review = (c: string) => by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
+      const [C1, C2, C3] = [
+        "c1000000000000",
+        "c2000000000000",
+        "c3000000000000",
+      ];
+      const review = (c: string) =>
+        by(formatMarker({ kind: "review", sha: sha(c), tier: "low" }));
       const pr = (n: number) => ({ pr: n, head: sha(String(n - 100)) });
-      const first = by(formatGroupMarker({ ...GROUP, prs: [101, 102, 103].map(pr), tree: sha("a") }));
+      const first = by(
+        formatGroupMarker({
+          ...GROUP,
+          prs: [101, 102, 103].map(pr),
+          tree: sha("a"),
+        }),
+      );
       const after = (order: number[], rest = true): World => {
-        const next = by(formatGroupMarker({ ...GROUP, base: C1.padEnd(40, "0"), prs: order.map(pr), tree: sha("b") }));
-        const comments: Record<number, unknown[]> = { 101: [review("1")], 102: [review("2")], 103: [review("3"), first] };
+        const next = by(
+          formatGroupMarker({
+            ...GROUP,
+            base: C1.padEnd(40, "0"),
+            prs: order.map(pr),
+            tree: sha("b"),
+          }),
+        );
+        const comments: Record<number, unknown[]> = {
+          101: [review("1")],
+          102: [review("2")],
+          103: [review("3"), first],
+        };
         if (rest) comments[order[1]].push(next);
         const c1 = C1.padEnd(40, "0");
-        return world({}, {
-          commits: [
-            { ...squash(order[1], "c3"), sha: C3, parents: [C2] },
-            { ...squash(order[0], "c2"), sha: C2, parents: [c1] },
-            { ...squash(101, "c1"), sha: c1, parents: [sha("0")] },
-          ],
-          prs: [101, 102, 103], heads: { 101: sha("1"), 102: sha("2"), 103: sha("3") }, comments,
-          mergeCommits: { 101: c1, [order[0]]: C2, [order[1]]: C3 },
-          trees: { [C3]: sha("b") },
-        });
+        return world(
+          {},
+          {
+            commits: [
+              { ...squash(order[1], "c3"), sha: C3, parents: [C2] },
+              { ...squash(order[0], "c2"), sha: C2, parents: [c1] },
+              { ...squash(101, "c1"), sha: c1, parents: [sha("0")] },
+            ],
+            prs: [101, 102, 103],
+            heads: { 101: sha("1"), 102: sha("2"), 103: sha("3") },
+            comments,
+            mergeCommits: { 101: c1, [order[0]]: C2, [order[1]]: C3 },
+            trees: { [C3]: sha("b") },
+          },
+        );
       };
-      for (const order of [[102, 103], [103, 102]]) {
+      for (const order of [
+        [102, 103],
+        [103, 102],
+      ]) {
         const r = report(after(order));
         expect(r.err).not.toContain("names no checks");
-        expect(r.out).toContain(`which stopped after landing it; the group on #${order[1]} was tested on top of it`);
+        expect(r.out).toContain(
+          `which stopped after landing it; the group on #${order[1]} was tested on top of it`,
+        );
         expect(r.out.split("checked once as a group")).toHaveLength(4);
       }
       // The rest landed with no group of their own.
-      expect(report(after([103, 102], false)).err).toContain("#101: its review marker names no checks, and the group marker on #103");
+      expect(report(after([103, 102], false)).err).toContain(
+        "#101: its review marker names no checks, and the group marker on #103",
+      );
     });
   });
 

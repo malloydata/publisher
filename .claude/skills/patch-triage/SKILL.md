@@ -152,7 +152,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 2. **Fix, test first.** One PR per issue. Write the test that reproduces the report first, and show
    it fails before the fix (bootstrap the worktree first, as in step 3 of triage). Each PR gets one full independent review and the checks of
    the branch it merges into; into `main`, that includes Windows and macOS (`cross-platform` label) if it
-   is platform-sensitive. Record your own step
+   is platform-sensitive; into the patch's branch, [Macs hold no merge](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release). Record your own step
    as the [ledger section](../../../docs/release-process.md#the-ledger) says, through `release-run`'s
    [Every ledger write](../release-run/SKILL.md#every-ledger-write) chain.
    A **`ci:flake` fix** follows the same red-first rule with a stress run in place of a single
@@ -199,7 +199,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
    `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
    objects before the dispatch, do not release, and stop.
-6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
+6. **Confirm.** Watch the release's Mac tests to their end and open the fix for one that fails
+   ([how](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)). The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
 7. **An open release branch** gets the patch with the minor's own sync of `main`, at the end

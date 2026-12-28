@@ -213,11 +213,19 @@ Finish everything you can before you ask anything.
   in the form it gives. Mark the step `blocked` with the question
   and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
-- **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
+- **Never:** admin actions (one exception, below), cloud permissions, repository settings, merges to `main`, a release
   branch's landing, setting or lifting `hold-release` for a minor, posting a review marker or an
   approval (only the maintainer's main session posts either), anything published in a person's name. Never
   approve or dispatch a consumer's production deploy or rollback.
-- **The exceptions:** a patch fix PR is merged into the patch's release branch by the agent, under the
+- **The admin exception:** as the coordinating agent you may merge a PR into `release/**` with
+  administrator rights, past `merge-when-green.mjs`, without asking each time, when you judge it right and it speeds
+  up development. Never `main`, a landing, publishing, `skip_gates`, repository settings or a colleague's PR. Two existing
+  rules still stand: PRs that share files merge as a batch, and what is on the asked list is still asked. It skips
+  waiting, not checking: at the head being merged, `DCO` passed, the independent review and its derived checks passed,
+  and so did the security review on a security path, and the branch has no Linux or Windows failure that the merge
+  would hide. The command and what to record:
+  [Merging into a release branch with administrator rights](../../../docs/release-process.md#merging-into-a-release-branch-with-administrator-rights).
+- **The other exceptions:** a patch fix PR is merged into the patch's release branch by the agent, under the
   rule in the `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
   branch by the agent with `merge-when-green.mjs`. A minor reaches `main` only by its landing PR,
   approved as the process doc's section 3 says and merged with the maintainer's credentials.
@@ -300,9 +308,11 @@ landing report and open the landing PR while the gates run on the final tip.
   labelled `branch-fix`, with the usual review. After that (and after any push run still going on a
   later commit) the watcher opens the revert as a `branch-fix` PR; merge it after its local checks,
   and the watcher reopens the original PR once the branch is green, or closes the revert if a fix
-  turned it green first. It never reverts a red it cannot bound (a platform failure the earlier
+  turned it green first. It never reverts a red it cannot bound (a Windows failure the earlier
   merges never ran): it opens a `branch-fix` issue and exits 1, as at the 3-hour backstop; then ask
   the maintainer (docs/release-process.md, "The branch watcher").
+- Macs hold no merge into a release branch, no landing and no release. When the watcher's report names a failed Mac job, look at it before the
+  final test runs ([the rule](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
 - The last large PR has merged: sync `main` into the release branch, once, with the
   `sync-release-branch` step (`scripts/release/sync-release-branch.mjs <minor>`), a PR from a
   `sync/<minor>-<first 10 of main's sha>` branch whose head merges that commit into the branch
@@ -340,12 +350,18 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   section 3 describes, `hold-release` set first. After it lands, dispatch the gates on the merge
   commit (`gh workflow run release-gates.yml --ref main -f commit=<merge sha>`), which reuses the
   tip's run by tree; lifting the hold once its marks pass cuts the minor.
+- The Mac tests of the final code (`release-macs.yml`, started by the gates) hold nothing. After the release, watch them
+  until each Mac job has passed, rerun one that got no machine, and open the fix for one that failed
+  ([how](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
 
 ## Cost rules
 
 - Never wait on CI. Start `scripts/release/watch-ci.mjs --pr <n>` in the background, and stop;
   its exit wakes you (4: the head moved, watch the new one).
-- No CI on ledger commits: `[skip ci]`. Windows and macOS run in heavy runs only.
+- No CI on ledger commits: `[skip ci]`. The Mac tests run once per commit the gates test.
+- Never wait for a Mac job to merge into a release branch, land or release. The gate run starts the Mac tests on the
+  commit it gates, once
+  ([Mac failures that do not hold a release](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
 - Rerun failed jobs only. Quarantine a flaky test as the process doc's
   [Costs](../../../docs/release-process.md#costs) says.
 - Each PR: one full independent review, then delta reviews of its fixes, up to the cap in
