@@ -61,7 +61,7 @@ run: source -> view_name
 run: source -> view_name + { limit: 10, where: region = 'US' }
 ```
 
-**Percent of total:** use `all()`, not `parent()`.
+**Percent of total:** `all()`, not `parent()`; SQL Server: `sum_window()`.
 ```malloy
 run: source -> {
   group_by: category
