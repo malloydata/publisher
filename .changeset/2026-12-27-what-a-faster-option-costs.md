@@ -9,3 +9,5 @@ Eval skills: every speed option says what it costs, and you can limit it
 - New limits in `[performance]`: `max_bytes_per_day`, for when you do not know your price, and `free_tib_per_month`. `max_cost_vs_baseline = 1.0` ("no more than today") no longer needs a price.
 - A limit that cannot be checked is never counted as met. When no option fits your limits, the report says which limit stopped each one and shows the closest.
 - Warehouses billed by slots or compute units (BigQuery editions, MotherDuck Pulse) no longer get a dollar estimate, because it cannot be worked out from how long a query runs.
+- `simulate --check` prints the day's bytes and database time as predicted and as measured, for the queries still live, the reads of the tables and the builds. The history app shows an option's bytes a day beside today's, and whether its reads pay for its refreshes.
+- `R end` says how many bytes the run's own replays read.
