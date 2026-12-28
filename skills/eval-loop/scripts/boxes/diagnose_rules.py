@@ -21,6 +21,7 @@ from typing import Any, Iterable
 
 # Measure's: the figure an answer leads with, and what a result holds. Measure is the first box
 # that reads an answer, so the rule lives there and is read here.
+from boxes import score_rules  # Score's: how a route's query is read
 from boxes.measure_rules import (KEY_FIGURE_MIN, answer_figures, answer_values, holds_figure,  # noqa: F401
                                  lead_figure)
 
@@ -157,9 +158,10 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
     "never_asked": {
         "words": "no search asked for it",
         "when": "no target of its kind names it or ranked it in the top ranks with nothing of its source "
-                "above it. When a field of its source was served for the target it ranked best under, or a "
-                "target of another kind whose words share its name returned a field the route reads beside "
-                "it, it goes with that field (the finding says which)",
+                "above it. When a field of its source was served for the target it ranked best under, or the "
+                "field is a dimension the route's query groups by and a measure target that holds every word of "
+                "its name returned a figure the route reads beside it, it goes with that field (the finding "
+                "says which)",
         "code": "NEVER-ASKED", "owner": "model", "edits": ("structure", "describe"),
         "fix": "a field that means the whole thing people name, so nobody has to know the second field (a "
                "dimension; for a figure per group, a measure that already groups by the key); or name the second "
@@ -462,6 +464,7 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
     # returned nothing the route reads, asked for it as that kind.
     needs = list((route or {}).get("needs") or [])
     name = search_words(_leaf(need)[2]) - _KEY_WORDS
+    grouped = score_rules.groups_by((route or {}).get("query"), ":".join(str(need).split(":")[2:]))
     beside: tuple[str, str] | None = None
     for t in targets:
         if can_return(t) or not (name & search_words(t.get("text"))):
@@ -470,7 +473,10 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
         words = f"{t.get('type')} \"{t.get('text')}\""
         read = [x for x in served if any(same(n, x) for n in needs)]
         if read:
-            beside = beside or next(((x, words) for x in read if x.split(":")[1:2] == [source]), None)
+            # A key a figure is grouped by, never any field that shares a word: the target holds every word of
+            # the field's name, and the route's query groups by it.
+            if kind == "dimension" and name <= search_words(t.get("text")) and grouped:
+                beside = beside or next(((x, words) for x in read if x.split(":")[1:2] == [source]), None)
         else:
             return named("asked_other_kind", f"{words} returned "
                          + (f"{', '.join(served[:3])}, which the route does not read" if served else "nothing")

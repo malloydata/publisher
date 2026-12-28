@@ -222,7 +222,8 @@ class Boundaries(unittest.TestCase):
         key, items = "dimension:orders:order_id", "measure:orders:item_count"
         t = [target(0, "measure", "items per order"), target(1, "dimension", "order status")]
         rows = [row(0, 1, items), row(1, 1, "dimension:orders:status")]
-        got = self.cause(key, t, rows, route={"needs": [items, key], "state": "reproduces"})
+        by = "run: orders -> { group_by: order_id aggregate: item_count } -> { aggregate: a is item_count.avg() }"
+        got = self.cause(key, t, rows, route={"needs": [items, key], "state": "reproduces", "query": by})
         self.assertEqual((got["cause"], got["with"]), ("never_asked", items))
         self.assertIn('measure "items per order" returned measure:orders:item_count, which the route reads beside '
                       "this field", got["said"])
@@ -230,13 +231,31 @@ class Boundaries(unittest.TestCase):
         self.assertEqual((owner, d.search_fixable("never_asked", owner)), ("model", ""))
         # Not when the words share only "id", when the target returned nothing the route reads, or when what it
         # returned is on another source.
-        got = self.cause(key, [target(0, "measure", "number of ids")], rows[:1], route={"needs": [items, key]})
+        got = self.cause(key, [target(0, "measure", "number of ids")], rows[:1], route={"needs": [items, key], "query": by})
         self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
-        got = self.cause(key, t, rows, route={"needs": [key]})
+        got = self.cause(key, t, rows, route={"needs": [key], "query": by})
         self.assertEqual(got["cause"], "asked_other_kind")
         other = "measure:shipments:item_count"
-        got = self.cause(key, t, [row(0, 1, other)], route={"needs": [other, key]})
+        got = self.cause(key, t, [row(0, 1, other)], route={"needs": [other, key], "query": by})
         self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
+
+    def test_a_field_that_only_shares_a_word_with_a_figure_does_not_go_with_it(self):
+        """The key rule is for a field the answer groups by and the target names whole. Each of these shares a common
+        word and was read as the figure's grouping key, so a search change was aimed at a field nobody named."""
+        def goes_with(need, target_type, text, came, query):
+            return self.cause(need, [target(0, target_type, text)], [row(0, 1, came)],
+                              route={"needs": [came, need], "query": query})["with"]
+        count, sales = "measure:orders:order_count", "measure:orders:total_sales"
+        for field, text, came in (("order_date", "order count", count), ("order_status", "total order revenue", sales),
+                                  ("total_type", "total sales", sales)):
+            by = f"run: orders -> {{ group_by: {field} aggregate: {came.split(':')[2]} }}"
+            self.assertEqual(goes_with(f"dimension:orders:{field}", "measure", text, came, by), "", field)
+        # A missing measure is nobody's grouping key.
+        self.assertEqual(goes_with(count, "dimension", "order status", "dimension:orders:status",
+                                   "run: orders -> { group_by: status aggregate: order_count }"), "")
+        # Named whole, and read by the query without grouping by it, or with no query to read.
+        for query in ("run: orders -> { where: order_id > 5 aggregate: order_count }", None):
+            self.assertEqual(goes_with("dimension:orders:order_id", "measure", "order count", count, query), "")
 
     def test_server_cut_is_a_pick_the_response_dropped_whatever_another_target_says(self):
         """Wrong rule: read the field's best row. Here its best row says "not picked" for one target, and
