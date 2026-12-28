@@ -1207,10 +1207,52 @@ def option_writers(candidates: Iterable[dict[str, Any]]) -> dict[tuple[str, str]
                 "candidates": len(cs)} for k, cs in by.items()}
 
 
+# How the name of a simulation of tables an agent wrote by hand ends (`simulate --tables`, simulate.sim_label). Its
+# options are not the run's to choose from. templates/history-package/latency.malloy reads the same ending (hand_written).
+HAND_TABLES = "-hand-tables"
+
+
+def hand_written(simulation: str | None) -> bool:
+    """Whether a simulation scored tables an agent wrote by hand, by its name."""
+    return str(simulation or "").endswith(HAND_TABLES)
+
+
+def option_help(options: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
+    """Which of these options help, by name: `faster`, the ones within every limit whose tables are forecast to make a
+    query faster by more than the noise band; `unknown`, the ones within every limit whose tables answer a query and
+    have no forecast that says so. `options` are simulate.py's or the stored rows. Read before any sentence says that
+    no table helps: an option can help and not be the simulation's pick."""
+    out: dict[str, list[str]] = {"faster": [], "unknown": []}
+    for o in options:
+        if not has_tables(o) or str(o.get("feasible")).lower() in ("false", "no") or str(o.get("covered")) in ("0", "0.0"):
+            continue
+        n = o.get("faster_queries")
+        if n in (None, ""):
+            out["unknown"].append(str(o["option"]))
+        elif float(n) > 0:
+            out["faster"].append(str(o["option"]))
+    return out
+
+
+def has_tables(option: dict[str, Any] | None) -> bool:
+    """Whether an option builds any table: false for the model as it is, and for a search that picked none."""
+    return bool(option) and (option.get("kind") or "none") != "none"
+
+
+def option_help_words(found: dict[str, list[str]]) -> str:
+    """option_help in words, the first few options named. Empty when none helps."""
+    def named(xs: list[str]) -> str:
+        return ", ".join(xs[:3]) + (f" and {len(xs) - 3} more" if len(xs) > 3 else "")
+    return "; ".join(filter(None, (
+        found["faster"] and f"forecast to make a query faster within the limits: {named(found['faster'])}",
+        found["unknown"] and f"answers a query, how fast is not known: {named(found['unknown'])}")))
+
+
 def shown_simulation(simulations: Iterable[dict[str, Any]], candidates: Iterable[dict[str, Any]]) -> str | None:
     """The simulation one target's domain pages show: the one whose option
     its newest kept latency change wrote, else its newest simulation
-    (`simulated_at`, then its id). None with no simulation."""
+    (`simulated_at`, then its id) that is not of tables written by hand,
+    when there is another. None with no simulation."""
     writer: dict[str, str] = {}
     for c in candidates:
         if c.get("kind") == "latency" and c.get("kept") and c.get("simulation_id"):
@@ -1218,5 +1260,6 @@ def shown_simulation(simulations: Iterable[dict[str, Any]], candidates: Iterable
     sims = list(simulations)
     if not sims:
         return None
+    sims = [s for s in sims if s["simulation_id"] in writer or not hand_written(s["simulation_id"])] or sims
     return max(sims, key=lambda s: (writer.get(s["simulation_id"], ""), str(s.get("simulated_at") or ""),
                                     s["simulation_id"]))["simulation_id"]

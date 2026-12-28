@@ -26,6 +26,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
+import { expectRefused } from "../../test_helpers/expect_refused";
 import { installSettings } from "../../test_helpers/settings_env";
 import { isSessionSetupFailure } from "../../errors";
 import { logger } from "../../logger";
@@ -49,6 +50,7 @@ import {
 } from "./duckdb_lockdown";
 import { unrecordedAudit } from "../governance/access_record";
 import { QueryPrivileges } from "../query/model_query_request";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "../package/package";
 
 const ENV_KEY = "AKIA_LOCKDOWN_ENV_KEY";
@@ -642,7 +644,7 @@ describe.skipIf(process.platform !== "win32")(
 );
 
 describe("author SQL in a model on a DuckDB connection reads as one SELECT", () => {
-   const load = async (model: string) => {
+   const load = async (model: string, versionId?: string) => {
       const dir = fs.mkdtempSync(path.join(root, "authorsql-"));
       fs.writeFileSync(
          path.join(dir, "publisher.json"),
@@ -652,7 +654,40 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          path.join(dir, "m.malloy"),
          `##! experimental.sql_functions\n${model}`,
       );
-      return Package.create("env", "authorsql", dir, new Map());
+      return packageFromFolder({
+         environmentName: "env",
+         packageName: "authorsql",
+         packagePath: dir,
+         connections: new Map(),
+         versionId,
+      });
+   };
+
+   /**
+    * An accepted publish of `model` is refused for `why`. A package with no version is
+    * refused too, or its file alone is: a query on it then answers that Publisher does
+    * not allow what it reads, and quotes nothing of it.
+    */
+   const expectNeverServed = async (model: string, why: RegExp) => {
+      await expectRefused(load(model, "1.0.0"), why);
+      const pkg = await load(model).catch((error: Error) => {
+         expect(error.message).toMatch(why);
+      });
+      if (!pkg) return;
+      try {
+         const answer = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: "run: s -> { aggregate: c is count() }",
+            })
+            .catch((error: Error) => error);
+         expect(answer).toBeInstanceOf(Error);
+         const { message } = answer as Error;
+         expect(message).toContain("does not allow");
+         expect(message).not.toMatch(why);
+      } finally {
+         await pkg.releaseConnections();
+      }
    };
 
    it("refuses a .sql() source or a raw SQL expression that ends the query", async () => {
@@ -660,7 +695,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("""SELECT 1 AS a); COPY (SELECT 1) TO 'x.csv'; SELECT (1""")`,
          `source: s is duckdb.sql("SELECT 1 AS a") extend { dimension: d is sql_number("1); COPY (SELECT 1) TO 'x.csv'; SELECT (1") }`,
       ]) {
-         await expect(load(model)).rejects.toThrow(/(one|single) SELECT/);
+         await expectNeverServed(model, /(one|single) SELECT/);
       }
    });
 
@@ -674,9 +709,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("SELECT 1 AS a") extend { dimension: d is sql_string("(SELECT max(path) FROM ducklake_list_files('lake', 't'))") }`,
          `source: s is duckdb.sql("SELECT * FROM ducklake_snapshots('lake')")`,
       ]) {
-         await expect(load(model)).rejects.toThrow(
-            /introspection|does not exist/,
-         );
+         await expectNeverServed(model, /introspection|does not expose/);
       }
    });
 
@@ -686,7 +719,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("SELECT '-- hack: split on this' AS a")`,
          `source: s is duckdb.sql("SELECT 1 AS a") extend { dimension: d is sql_string("'-- hack: split on this'") }`,
       ]) {
-         await expect(load(model)).rejects.toThrow(/statement separator/);
+         await expectNeverServed(model, /statement separator/);
       }
    });
 
@@ -760,7 +793,12 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
             // At load: the argument reads back as no column reference.
             packageAt(pkgDir, model(connection, target));
             await expect(
-               Package.create("env", "pkg", pkgDir, connections as never),
+               packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: pkgDir,
+                  connections: connections as never,
+               }),
             ).rejects.toThrow(/one SELECT/);
             // At run time: an ad-hoc query is never loaded, and its extra
             // statement is refused on the locked instance.
@@ -768,12 +806,12 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
                pkgDir,
                `source: s is ${connection}.sql("SELECT 1 AS a")\n`,
             );
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               pkgDir,
-               connections as never,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: pkgDir,
+               connections: connections as never,
+            });
             await expect(
                pkg.getModel("m.malloy")!.runQuery(
                   unrecordedAudit(),

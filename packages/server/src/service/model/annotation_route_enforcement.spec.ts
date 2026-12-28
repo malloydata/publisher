@@ -72,7 +72,7 @@ describe("enforcement", () => {
    });
 });
 
-describe("#(agent-hidden), deprecated, warning until 0.31.0 (D1)", () => {
+describe("#(agent-hidden), deprecated, warning until 0.32.0 (D1)", () => {
    it("warns on a source's mark, and fails nothing", async () => {
       const out = await findings(`#(agent-hidden)\n${RAW}\n`);
       expect(out).toEqual([
@@ -88,7 +88,7 @@ describe("#(agent-hidden), deprecated, warning until 0.31.0 (D1)", () => {
       const [finding] = await findings(`#(agent-hidden)\n${RAW}\n`);
       expect(finding?.message).toContain("is deprecated and has no effect");
       expect(finding?.message).toContain(
-         "0.31.0 refuses a new publish with it, and a version already published keeps loading",
+         "0.32.0 refuses a new publish with it, and a version already published keeps loading",
       );
       expect(finding?.message).toContain("is ignored");
       expect(finding?.rewrite).toContain("remove it");

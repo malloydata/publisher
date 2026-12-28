@@ -28,8 +28,8 @@ query checks**. It does not:
 
 ## Interface
 
-**Public files:** `extract_binding.ts`, `extract_scan.ts` and
-`extract_types.ts`.
+**Public files:** `describe_extract.ts`, `extract_binding.ts`, `extract_places.ts`,
+`extract_scan.ts`, `extract_types.ts`, `glob_re.ts` and `origin_checks.ts`.
 
 Other outside imports are recorded ratchet entries (`MODULE_PUBLIC_ALLOWLIST`)
 or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
@@ -45,7 +45,8 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
 - [`extract_types.ts`](./extract_types.ts): the conversion of an origin
   type to the DuckDB type an extract stores. Used by materialization's build
   (`host.ts`, `run/extract_build.ts`, `run/*_origin_read.ts`).
-- [`describe_extract.ts`](./describe_extract.ts): `describeExtractColumns`.
+- [`describe_extract.ts`](./describe_extract.ts): `describeExtractColumns`, and
+  `describeOutputTypes`, the types that a `.sql()` text gives.
   Used by `package/`, `environment/` and `controller/connection.controller.ts`
   (the describe route, with [`describe_request.ts`](./describe_request.ts)
   and [`proxy_route.ts`](./proxy_route.ts)).
@@ -57,8 +58,14 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   `package/package.ts`.
 - [`extract_route_policy.ts`](./extract_route_policy.ts): used by
   `controller/connection.controller.ts`.
+- [`origin_checks.ts`](./origin_checks.ts): `OriginChecks`, when a served version's
+  extracts are described at their origins again: on a request, and beside a query once
+  the last time is long ago. The findings are kept with the version's last check.
 - [`extract_status_cache.ts`](./extract_status_cache.ts):
   `ExtractStatusCache`, used by `package/package.ts` for `/status`.
+- [`extract_places.ts`](./extract_places.ts): `ExtractPlaces`, held by
+  `environment/version_slot.ts`, answered by `package/package.ts`, and asked
+  by a build (`run/extract_catalog.ts`).
 - [`extract_pin.ts`](./extract_pin.ts),
   [`extract_rerooter.ts`](./extract_rerooter.ts),
   [`extract_rename.ts`](./extract_rename.ts),
@@ -66,8 +73,7 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   modules materialization reads (`binding_lifecycle.ts`,
   `package_materialization.ts`, `plan_lifecycle.ts`,
   `run/extract_build.ts`, `serve/served_copy_*`). `extract_rerooter.ts` is
-  also read by `model/model_runtime.ts` and
-  `package/load/served_copy_compile.ts`, `extract_pin.ts` by
+  also read by `model/model_runtime.ts`, `extract_pin.ts` by
   `query/model_serving.ts`, and `extract_stored_upstreams.ts` by
   `package/package.ts`.
 - [`storage_rewrite.ts`](./storage_rewrite.ts): used by
@@ -112,6 +118,15 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   ([`extract_rename.ts`](./extract_rename.ts)). A target with nothing bound
   is refused (`load-table-unbuilt`); one past `freshness.max` is refused
   (`load-table-expired`).
+- **Place** ([`extract_places.ts`](./extract_places.ts)): where each bound
+  build is, kept by the environment for each version from the build's first
+  bind on. A statement compares it with the settings its own session was
+  opened with, and a build does the same before it extends or copies one. A
+  build elsewhere is lost until another build, though the catalog lists it.
+  Its commit's id is read right after the bind. A published version's are also
+  in its row of `version_bindings`, read before its first bind after a restart. The
+  row also holds the tables of its last manifest, and the keys of the saved models
+  that its bind uses, which a start then does not delete.
 - **Pin** ([`extract_pin.ts`](./extract_pin.ts)): a query pins the binding
   store once. Every statement it runs reads the generations that pin holds,
   and expiry is measured at the query's start.

@@ -20,8 +20,17 @@ export function refuseUnreadableSecret(
    name: string | undefined,
    config: object | undefined,
 ): void {
+   const refused = unreadableSecretOf(name, config);
+   if (refused) throw refused;
+}
+
+/** What {@link refuseUnreadableSecret} throws for `config`, if anything. */
+export function unreadableSecretOf(
+   name: string | undefined,
+   config: object | undefined,
+): ConnectionSecretUnreadableError | undefined {
    const field = unreadableSecretField(config);
-   if (field !== undefined) {
-      throw new ConnectionSecretUnreadableError(name ?? "", field);
-   }
+   return field === undefined
+      ? undefined
+      : new ConnectionSecretUnreadableError(name ?? "", field);
 }

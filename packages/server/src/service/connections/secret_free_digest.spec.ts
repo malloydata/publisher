@@ -450,6 +450,17 @@ describe("a connection's digest hashes no credential", () => {
       );
    });
 
+   it("is what it always was for a setting that holds a link with a Signature", async () => {
+      const server =
+         "https://trino.example.invalid/x?AWSAccessKeyId=AKIAX&Expires=1&Signature=abc";
+      const trinoConnection = { server, catalog: "hive", user: "reader" };
+      expect(
+         await served([{ name: "tr", type: "trino", trinoConnection }]),
+      ).toEqual({
+         tr: "6e7f86ab0f47960a85c6f971ba7805a6a2135d40b984a067e6ff1ab074ae88d6",
+      });
+   });
+
    it("moves when the host or the database changes", async () => {
       const relocatable = CASES.map((c) => c.connection).filter(
          (c) => JSON.stringify(relocated(c)) !== JSON.stringify(c),

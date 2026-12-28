@@ -27,6 +27,7 @@ import {
    loadTempPackage,
    type LoadedTempPackage,
 } from "../../../src/test_helpers/temp_package";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const rowsSql = (cols: string) => `duckdb.sql("""
    select * from (values
@@ -132,8 +133,8 @@ afterAll(async () => {
    await loaded?.cleanup();
 });
 
-function run(file: string, source: string) {
-   const model = loaded.pkg.getModel(file);
+async function run(file: string, source: string) {
+   const model = await heldModel(loaded.pkg, file);
    if (!model) throw new Error(`${file} did not load`);
    return model.runQuery(
       unrecordedAudit(),

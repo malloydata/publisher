@@ -73,7 +73,7 @@ import {
 import {
    readSnapshotTag,
    SNAPSHOT_AUTHOR,
-   type SnapshotTag,
+   type CommitTag,
 } from "../materialization/domain/extract_snapshots";
 import { parseS3Endpoint } from "../connections/gcs_s3_utils";
 import { canonicalSha } from "../core/package_revision";
@@ -480,7 +480,7 @@ export interface CatalogSnapshot {
    author: string | null;
    commitMessage: string | null;
    /** The extract generation this snapshot committed; absent on any other. */
-   extractGeneration?: Pick<SnapshotTag, "address" | "generation">;
+   extractGeneration?: Pick<CommitTag, "address" | "generation">;
 }
 
 /** A load that changed nothing: its counts and mode. It commits no snapshot, so it has no id. */

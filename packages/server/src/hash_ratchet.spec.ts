@@ -295,6 +295,10 @@ function constInitializer(
 
 function framedInput(arg: ts.Expression): boolean {
    if (isFramedText(arg)) return true;
+   if (ts.isParenthesizedExpression(arg)) return framedInput(arg.expression);
+   if (ts.isConditionalExpression(arg)) {
+      return framedInput(arg.whenTrue) || framedInput(arg.whenFalse);
+   }
    if (ts.isIdentifier(arg)) {
       const init = constInitializer(arg, arg.text);
       return init !== undefined && isFramedText(init);
@@ -696,11 +700,12 @@ describe("hash ratchet", () => {
             "function sortKeys(k, x) { return Object.fromEntries(Object.entries(x).sort()); }",
             "JSON.stringify(v, sortKeys);",
             "function t(v) { return Object.keys(v).toSorted().map((k) => t(v[k])).join(); }",
-            // Framed: 5 (sha256Stream is named, so .update counts).
+            // Framed: 6 (sha256Stream is named, so .update counts).
             "sha256Hex(JSON.stringify(x));",
             "sha256Hex(`${a}\\0${b}`);",
             'sha256Hex(parts.join("\\0"));',
             'function f() { const t = a + "\\0" + b; return sha256Hex(t); }',
+            "function u(p) { const t = JSON.stringify(p); return sha256Hex(p ? own(t) : t); }",
             'sha256Stream().update("\\0");',
             "sha256Hex(canonicalJson(x));",
             "sha256Hex(bytes);",
@@ -714,7 +719,7 @@ describe("hash ratchet", () => {
       expect(sitesIn(sf)).toEqual({
          hashCalls: 14,
          encoders: 4,
-         framed: 5,
+         framed: 6,
          spellers: 1,
       });
    });

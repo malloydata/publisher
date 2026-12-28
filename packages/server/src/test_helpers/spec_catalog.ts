@@ -39,7 +39,7 @@ async function onServer(url: string, statement: string): Promise<void> {
  * An empty catalog on this run's backend, unmigrated, and the function that
  * closes it and drops what it made.
  */
-async function openSpecDriver(): Promise<{
+export async function openSpecDriver(): Promise<{
    db: CatalogDriver;
    close: () => Promise<void>;
 }> {

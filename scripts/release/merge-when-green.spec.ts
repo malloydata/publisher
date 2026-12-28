@@ -31,7 +31,7 @@ import {
   syncMergeExtra,
   tipVerdict,
 } from "./merge-when-green.mjs";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fsTree, run as upgradeGuide } from "./upgrade-guide.mjs";
@@ -153,6 +153,14 @@ describe("checksVerdict", () => {
   });
 });
 
+type GateRun = { id: number; sha?: string; title?: string; at?: string; status?: string; jobs: { name: string; status: string; conclusion: string | null; startedAt?: string }[] };
+/** A job of a run as REST gives it, from the bucket `gh pr checks` would show. */
+const jobOf = ({ name, bucket }: { name: string; bucket: string }) => ({
+  name,
+  status: bucket === "pending" ? "queued" : "completed",
+  conclusion: ({ pass: "success", fail: "failure", cancel: "cancelled", skipping: "skipped" } as Record<string, string>)[bucket] ?? null,
+});
+
 type Fixture = {
   state?: string;
   head?: string;
@@ -221,8 +229,16 @@ type Fixture = {
   platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
   /** The macOS and Windows runs at the head: their jobs, by run id. */
   platformRuns?: Record<number, { name: string }[]>;
-  /** The summary of the head's macOS and Windows gate roll-up, when the gate run reused it. */
-  reusedSummary?: string;
+  /** The branch's runs of release-gates.yml; default one at the head, run 9, with the gate jobs in `allChecks`. */
+  gateRuns?: GateRun[];
+  /** Checks of a gate's name that `gh pr checks` lists, from another workflow or App. */
+  forged?: unknown[];
+  /** The gates whose reuse a run posted on the head, and the run each roll-up names. */
+  reusedFrom?: Record<string, number>;
+  /** The read of those runs, or of their jobs, exits 1. */
+  gatesDown?: "runs" | "jobs";
+  /** Commits' trees by sha; default each its own. */
+  trees?: Record<string, string>;
   /** Earlier gate runs, whose jobs are in platformRuns: the commit and branch each tested. */
   earlierRuns?: { id: number; sha: string; branch: string }[];
   /** Who opened the PR, as `gh pr view` names them; default a colleague into main, and the agents' account into a release branch. */
@@ -277,9 +293,31 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       if (fx.dispatchDown) return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
       return { status: 0, stdout: "", stderr: "" };
     }
-    if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=Gate")) {
-      if (fx.reusedSummary === "HTTP 502") return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
-      return tsv(fx.reusedSummary ? [[fx.reusedSummary]] : []);
+    // The branch's gate runs and their jobs. As on GitHub, `gh pr checks` never lists them (below).
+    const gateRuns = fx.gateRuns ??
+      [{ id: 9, jobs: ((fx.allChecks ?? []) as { name: string; bucket: string }[]).filter((c) => c.name.startsWith("Gate (")).map(jobOf) }];
+    if (args[0] === "api" && args[1]?.includes("/release-gates.yml/runs?event=workflow_dispatch&branch=")) {
+      if (fx.gatesDown === "runs") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
+      return tsv(gateRuns.map(({ id, sha = HEAD, title = `Release gates on ${sha}`, at = "2026-12-20T10:00:00Z", status = "completed" }) => [JSON.stringify({ id, sha, title, at, status })]));
+    }
+    if (args[0] === "api" && args[2]?.includes("/jobs?filter=latest")) {
+      if (fx.gatesDown === "jobs") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
+      const id = Number(/runs\/(\d+)\/jobs/.exec(args[2])![1]);
+      // A job starts with its run unless it says otherwise.
+      const of = gateRuns.find((r) => r.id === id)!;
+      return tsv(of.jobs.map((j) => [JSON.stringify({ startedAt: of.at ?? "2026-12-20T10:00:00Z", ...j })]));
+    }
+    if (args[0] === "api" && args[2]?.includes("/check-runs?check_name=Gate")) {
+      expect(args[4]).toContain('.app.slug == "github-actions" and .output.title == "Reused: same tree"');
+      const from = fx.reusedFrom?.[decodeURIComponent(/check_name=([^&]+)/.exec(args[2])![1])];
+      return tsv(from ? [[JSON.stringify({
+        id: 1, url: "https://github.com/o/r/runs/1", // details_url, as GitHub rewrites it
+        said: `Passed in https://github.com/o/r/actions/runs/${from}, a run of a commit with this tree (upgrade test passed from 0.29.0).`,
+      })]] : []);
+    }
+    if (args[0] === "api" && args[1]?.includes("/git/commits/")) {
+      const sha = args[1].split("/").at(-1)!;
+      return tsv([[fx.trees?.[sha] ?? sha]]);
     }
     if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
       const sha = args[1].split("/commits/")[1].split("/")[0];
@@ -369,7 +407,9 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
         : { status: 0, stdout: (fx.files ?? []).map(fileRow).join("\n"), stderr: "" };
     }
     if (sub === "checks" && !args.includes("--required")) {
-      return { status: 8, stdout: JSON.stringify(fx.allChecks ?? [...(fx.checks ?? []), ...scansPass]), stderr: "" };
+      return { status: 8, stdout: JSON.stringify([
+        ...((fx.allChecks ?? [...(fx.checks ?? []), ...scansPass]) as { name: string }[]).filter((c) => !c.name.startsWith("Gate (")), ...(fx.forged ?? []),
+      ]), stderr: "" };
     }
     if (sub === "checks") return { status: 8, stdout: JSON.stringify(fx.checks ?? []), stderr: "" };
     if (fields === "headRefOid") return out({ headRefOid: headSequence?.[views++] ?? fx.head ?? HEAD });
@@ -972,7 +1012,26 @@ describe("landing helpers", () => {
     expect(tipVerdict([...pass, ...scansPass, ...gates]).state).toBe("pass");
     expect(tipVerdict([...pass, ...gates]).state).toBe("pending");
     expect(tipVerdict([...pass, ...scansPass, ...gates.slice(1)]).state).toBe("pending");
+    expect(tipVerdict([...pass, ...scansPass, ...gates.slice(1), scan(gates[0].name, "skipping")]).state).toBe("pending");
     expect(tipVerdict([...pass, ...scansPass, ...gates, scan("CodeRabbit", "fail")]).state).toBe("pass");
+  });
+  it("needs each platform's image scan, whatever a run skipped as a whole is called", () => {
+    const [amd, arm] = scansPass.filter((c) => c.name.startsWith("Trivy image"));
+    const others = scansPass.filter((c) => !c.name.startsWith("Trivy image"));
+    // A draft's run, skipped before its matrix was read: GitHub reports the name as written.
+    const whole = scan("Trivy image scan (built from source, ${{ matrix.platform }})", "skipping");
+    const at = (...c: object[]) => securityChecksVerdict([...others, whole, ...c]);
+    expect(at(amd, arm).state).toBe("pass");
+    expect(at()).toMatchObject({ state: "pending", names: [`${amd.name} (not reported)`, `${arm.name} (not reported)`] });
+    expect(at(amd)).toMatchObject({ state: "pending", names: [`${arm.name} (not reported)`] });
+    expect(at(amd, { ...arm, bucket: "skipping" })).toMatchObject({ state: "pending", names: [`${arm.name} (skipped)`] });
+    expect(at(amd, { ...arm, bucket: "pending" }).state).toBe("pending");
+    expect(at(amd, { ...arm, bucket: "fail" }).state).toBe("fail");
+    // The scans asked for are the ones the workflow runs.
+    const workflow = readFileSync(new URL("../../.github/workflows/image-scan.yml", import.meta.url), "utf8");
+    const job = (Bun.YAML.parse(workflow) as { jobs: { image: { name: string; strategy: { matrix: { include: { platform: string }[] } } } } }).jobs.image;
+    expect(job.name).toBe(whole.name);
+    expect(job.strategy.matrix.include.map((m) => job.name.replace("${{ matrix.platform }}", m.platform)).sort()).toEqual([amd.name, arm.name].sort());
   });
   it("logs an exception only in the PR's own exceptions file", () => {
     const entry = (pr: string) =>
@@ -1034,6 +1093,22 @@ describe("mergeWhenGreen into a release branch", () => {
       ...into, files: ["README.md"], comments: [reviewed, member(`<!-- review: fail @${HEAD} checks: ${ALWAYS_PASS} -->`)],
     });
     expect(failed.merges).toEqual([]);
+  });
+  it("merges with a spec that ran no test, and names it; any other skipped check holds", async () => {
+    const files = ["packages/server/src/live.spec.ts"];
+    const live = { "packages/server/src/live.spec.ts": 'describe.skipIf(!URL)("a", () => { it("b", () => {}); });' };
+    const marker = (checks: string) => member(`<!-- review: pass @${HEAD} tier: low checks: ${checks} -->`);
+    const spec = "spec:packages/server/src/live.spec.ts";
+    const shown = await run({ ...into, files, repo: live, comments: [marker(`${ALWAYS_PASS},${spec}=skipped`)] });
+    expect(shown.result.merged).toEqual([7]);
+    expect(shown.lines).toContain("ran no test: packages/server/src/live.spec.ts");
+    const held = await run({ ...into, files, comments: [marker(`drift=skipped,typecheck=pass,lint=pass,${spec}=pass`)] });
+    expect(held.merges).toEqual([]);
+    expect(held.lines).toContain("records drift as not passed");
+    const repo = { "packages/server/src/live.spec.ts": 'it("a", () => {});' };
+    const claimed = await run({ ...into, files, repo, comments: [marker(`${ALWAYS_PASS},${spec}=skipped`)] });
+    expect(claimed.merges).toEqual([]);
+    expect(claimed.lines).toContain("nothing in it can skip");
   });
   it("needs no CI on the PR but DCO, and waits for or refuses DCO", async () => {
     const ok = await run({ ...into, files: ["README.md"], comments: [reviewed], checks: [dco, { name: "npx test", bucket: "fail", startedAt: "x" }] });
@@ -1120,6 +1195,8 @@ describe("mergeWhenGreen into a release branch", () => {
       `<!-- review: fail @${HEAD.toUpperCase()} -->`,
       `<!-- review: pass @${HEAD} checks: drift=pass, typecheck=pass; lint=pass -->`,
       `<!-- review: pass @${HEAD} local-checks: drift,typecheck,lint,targeted -->`,
+      `<!-- review: pass @${HEAD} checks: lint=fail,lint=pass -->`,
+      `<!-- review: pass @${HEAD} checks: lint=pass,lint=pass -->`,
     ]) {
       expect(markerAtHead({ kind: "review", head: HEAD, comments: [reviewed, member(body)] })).toBe(false);
     }
@@ -1233,7 +1310,7 @@ describe("mergeWhenGreen landing a release branch on main", () => {
   it("needs the branch green at its tip, the release gates included", async () => {
     const commits = ["kylenesbit\tweb-flow"];
     const noGates = await run(
-      { ...landing, commits, reviews: [approve("ada")], allChecks: [...pass, ...scansPass] }, { dryRun: true },
+      { ...landing, commits, reviews: [approve("ada")], allChecks: [...pass, ...scansPass], gateRuns: [] }, { dryRun: true },
     );
     expect(noGates.lines).toContain("Gate (macOS, Windows) / Platform: (macOS, Windows) (not reported)");
     expect(noGates.lines).toContain("gh workflow run release-gates.yml --ref release/0.29");
@@ -1243,6 +1320,122 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const quarantine = scan("Cross Platform Tests / Linux: quarantined tests (not required)", "fail");
     const ok = await run({ ...landing, commits, reviews: [approve("ada")], allChecks: [...tipGreen, quarantine] });
     expect(ok.result.merged).toEqual([7]);
+  });
+  describe("reads the release gates from the runs of release-gates.yml", () => {
+    const ok = gates.map(jobOf);
+    const jobs = (over: Record<number, string>) => gates.map((g, i) => jobOf({ ...g, bucket: over[i] ?? "pass" }));
+    const early = "2026-12-20T09:00:00Z";
+    const late = "2026-12-20T11:00:00Z";
+    const land = async (gateRuns: GateRun[], more: Fixture = {}) =>
+      (await run({ ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], gateRuns, ...more }, { dryRun: true })).lines;
+    const MERGES = "would merge (--merge)";
+    const waitsOn = (lines: string, ...names: string[]) => {
+      expect(lines).toContain("would wait");
+      for (const n of names) expect(lines).toContain(n);
+    };
+    it("though gh pr checks never lists them", async () => {
+      expect(await land([{ id: 9, jobs: ok }])).toContain(MERGES);
+    });
+    it("on exactly the pinned head", async () => {
+      waitsOn(await land([{ id: 9, sha: OLD, jobs: ok }]), ...gates.map((g) => g.name));
+      // Not even at the same tree, unless a run at the head reused it.
+      waitsOn(await land([{ id: 9, sha: OLD, jobs: ok }], { trees: { [OLD]: P1, [HEAD]: P1 } }), gates[0].name);
+      waitsOn(await land([{ id: 9, title: `Release gates on ${OLD}`, jobs: ok }]), gates[0].name);
+    });
+    it("and counts no check of that name from anywhere else, good or bad", async () => {
+      waitsOn(await land([], { forged: gates }), ...gates.map((g) => g.name));
+      expect(await land([{ id: 9, jobs: jobs({ 2: "fail" }) }], { forged: [{ ...gates[2], startedAt: "2099-01-01T00:00:00Z" }] })).toContain("is not green");
+      expect(await land([{ id: 9, jobs: ok }], { forged: [scan(gates[1].name, "fail")] })).toContain(MERGES);
+    });
+    it("and lets each gate's own newest job decide, whichever run was touched last", async () => {
+      const [mid, later] = ["2026-12-20T10:00:00Z", "2026-12-20T12:00:00Z"];
+      // Run 8 passed, run 9 failed a gate, then one job of run 8 ran again: that moves
+      // run 8's start, and its other jobs keep their old times.
+      const again = (n: number, bucket = "pass") =>
+        ({ id: 8, at: later, jobs: jobs({ [n]: bucket }).map((j, i) => ({ ...j, startedAt: i === n ? later : early })) });
+      const failed = { id: 9, at: mid, jobs: jobs({ 1: "fail" }) };
+      expect(await land([again(2), failed])).toContain("is not green");
+      expect(await land([again(1), failed])).toContain(MERGES);
+      expect(await land([again(1, "fail"), { id: 9, at: mid, jobs: ok }])).toContain("is not green");
+      // The same inside a gate: another job's re-run brings a new roll-up, and not a new Windows result.
+      const G = "Gate (macOS, Windows) / ";
+      const [win, mac] = ["windows-latest", "macos-latest"].map((os) => `${G}Platform: (${os}) server (1/3)`);
+      const job = (name: string, bucket: string, startedAt: string) => ({ ...jobOf({ name, bucket }), startedAt });
+      const a = { id: 8, at: later, jobs: [...again(0).jobs, job(win, "pass", early), job(mac, "pass", later)] };
+      const b = { id: 9, at: mid, jobs: [...jobs({ 0: "fail" }), job(win, "fail", mid), job(mac, "pass", mid)] };
+      expect(await land([a, b])).toContain(win);
+      expect(await land([a, b])).toContain("is not green");
+      // Two of one name that started together: the worse one. One with no start time yet is the newest.
+      expect(await land([{ id: 8, at: mid, jobs: ok }, failed])).toContain("is not green");
+      waitsOn(await land([{ id: 8, at: early, jobs: jobs({ 1: "pending" }).map((j, i) => (i === 1 ? { ...j, startedAt: "" } : j)) }, { id: 9, at: later, jobs: ok }]), gates[1].name);
+      // While its roll-up is to come, an older one does not stand.
+      waitsOn(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: later, jobs: [...ok.slice(1), job(win, "pass", later)] }]), gates[0].name);
+    });
+    it("and waits for a run dispatched while an older one still ran", async () => {
+      // Run 8's jobs start after run 9 is dispatched, which is queued behind it.
+      const ran = { id: 8, at: early, jobs: ok.map((j) => ({ ...j, startedAt: "2026-12-20T12:00:00Z" })) };
+      const next = (status: string) => land([ran, { id: 9, at: late, status, jobs: [] }]);
+      for (const status of ["queued", "in_progress"]) waitsOn(await next(status), ...gates.map((g) => g.name));
+      // Cancelled before it began, it decides nothing.
+      expect(await next("completed")).toContain(MERGES);
+    });
+    it("and lets the run that started last decide, a re-run included", async () => {
+      expect(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: late, jobs: jobs({ 1: "fail" }) }])).toContain("is not green");
+      expect(await land([{ id: 8, at: late, jobs: jobs({ 1: "fail" }) }, { id: 9, at: early, jobs: ok }])).toContain("is not green");
+      expect(await land([{ id: 8, at: early, jobs: jobs({ 1: "fail" }) }, { id: 9, at: late, jobs: ok }])).toContain(MERGES);
+      // Newer runs with a gate still going, not begun, or skipped.
+      expect(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: late, jobs: jobs({ 1: "pending" }) }])).toContain(`waits on ${gates[1].name}`);
+      waitsOn(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: late, jobs: [] }]), ...gates.map((g) => g.name));
+      waitsOn(await land([{ id: 8, at: early, jobs: ok }, { id: 9, at: late, jobs: jobs({ 1: "skipping" }) }]), gates[1].name);
+    });
+    it("and waits when they cannot be read", async () => {
+      for (const gatesDown of ["runs", "jobs"] as const) {
+        const lines = await land([{ id: 9, jobs: ok }], { gatesDown, forged: gates });
+        expect(lines).toContain("would wait");
+        expect(lines).toContain("the release gates could not be read");
+      }
+    });
+    it("and reads a reused gate from the run its posted roll-up names", async () => {
+      const [, , upgrade] = gates.map((g) => g.name);
+      const now = (over: Record<number, string> = {}) => ({
+        id: 9, at: late,
+        jobs: [...jobs(over).slice(0, 2), jobOf({ name: "Gate (upgrade)", bucket: "skipping" }), jobOf({ name: "Mark the gates", bucket: "pass" })],
+      });
+      const ran = (over: object = {}) => ({ id: 8, at: early, sha: OLD, jobs: ok, ...over });
+      const at = (gateRuns: GateRun[], more: Fixture = {}) =>
+        land(gateRuns, { trees: { [OLD]: P1, [HEAD]: P1 }, reusedFrom: { [upgrade]: 8 }, ...more });
+      expect(await at([now(), ran()])).toContain(MERGES);
+      expect(await at([now(), ran({ sha: HEAD })])).toContain(MERGES);
+      expect(await at([now(), ran({ jobs: jobs({ 2: "fail" }) })])).toContain("is not green");
+      // Only that gate, and the named run's other results say nothing of this run's.
+      expect(await at([now(), ran({ jobs: jobs({ 0: "fail" }) })])).toContain(MERGES);
+      expect(await at([now({ 0: "fail" }), ran()])).toContain("is not green");
+      // A newer failure on the head is not hidden by reusing an older pass.
+      expect(await at([now(), ran(), { id: 7, at: "2026-12-20T10:00:00Z", jobs: jobs({ 2: "fail" }) }])).toContain("is not green");
+      // Not a run with this tree, nor one of release-gates.yml.
+      waitsOn(await at([now(), ran()], { trees: {} }), upgrade);
+      waitsOn(await at([now(), ran()], { reusedFrom: { [upgrade]: 5 } }), upgrade);
+      // Trees that cannot be read are not the same tree.
+      expect(await at([now(), ran()], { trees: { [OLD]: "", [HEAD]: "" } })).toContain("the release gates could not be read");
+    });
+    it("and finds the reused run where release-gates.yml writes it", () => {
+      const workflow = readFileSync(new URL("../../.github/workflows/release-gates.yml", import.meta.url), "utf8");
+      expect(workflow).toContain('-f "output[title]=Reused: same tree"');
+      expect(workflow).toContain('-f "output[summary]=Passed in $url, a run of a commit with this tree');
+      expect(workflow).toContain("RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}");
+    });
+    it("and takes no gate as reused from a run cancelled before it began, though its mark job passed", async () => {
+      // Every caller is skipped and `Mark the gates` is green, as after a reuse, and nothing was reused.
+      const cancelled = {
+        id: 9, at: late,
+        jobs: [...gates.map((g) => jobOf({ name: g.name.split(" / ")[0], bucket: "skipping" })), jobOf({ name: "Mark the gates", bucket: "pass" })],
+      };
+      for (const sha of [HEAD, OLD]) {
+        waitsOn(await land([cancelled, { id: 8, at: early, sha, jobs: ok }], { trees: { [OLD]: P1, [HEAD]: P1 } }), ...gates.map((g) => g.name));
+      }
+      // A run dispatched after it settles the gates.
+      expect(await land([cancelled, { id: 10, at: "2026-12-20T12:00:00Z", jobs: ok }])).toContain(MERGES);
+    });
   });
   describe("whose tip lacks a Mac", () => {
     const G = "Gate (macOS, Windows) / ";
@@ -1281,21 +1474,42 @@ describe("mergeWhenGreen landing a release branch on main", () => {
       const r = await land(lost, lost, [...rest, rollup, scan(MAC, "cancel")]);
       expect(r.lines).toContain("is not green");
     });
-    it("names the Macs a reused roll-up went without, and lands the same when it cannot read them", async () => {
-      const at = (reusedSummary?: string, more: Fixture = {}) =>
-        run({ ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], reusedSummary, ...more }, { dryRun: true });
-      const passed = (said: string) => `Passed in https://github.com/o/r/actions/runs/5, a run of a commit with this tree (${said}).`;
-      const r = await at(passed("success; Macs unavailable: server (1/3), server (3/3)"));
+    it("names the Macs a reused gate went without, from the run that ran it", async () => {
+      const reused = [...gates.map((g) => ({ ...jobOf(g), name: g.name.split(" / ")[0], conclusion: "skipped" })), jobOf(scan("Mark the gates"))];
+      const ran = [osJob(G, "windows-latest"), osJob(G, "macos-latest", lost), jobOf(rollup), ...gates.slice(1).map(jobOf)];
+      const at = (mac: object) =>
+        run({
+          ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")],
+          gateRuns: [{ id: 9, jobs: reused, at: "2026-12-20T12:00:00Z" }, { id: 8, jobs: ran }],
+          reusedFrom: Object.fromEntries(gates.map((g) => [g.name, 8])),
+          platformRuns: { 8: [osJob(G, "windows-latest"), osJob(G, "macos-latest", mac)], 9: reused },
+        }, { dryRun: true });
+      const r = await at(lost);
       expect(r.lines).toContain("would merge (--merge)");
-      expect(r.lines).toContain("Macs unavailable, so not run: server (1/3), server (3/3); landing approved");
-      for (const said of [undefined, passed("success"), "HTTP 502"]) {
-        const plain = await at(said);
-        expect(plain.lines).toContain("would merge (--merge)");
-        expect(plain.lines).not.toContain("Macs unavailable");
-      }
-      // It never makes a red tip green.
-      const red = await at(passed("success; Macs unavailable: server (1/3)"), { allChecks: [...tipGreen, scan("npx test", "fail")] });
-      expect(red.lines).toContain("is not green");
+      expect(r.lines).toContain(says);
+      expect((await at({ conclusion: "failure" })).lines).toContain("is not green");
+    });
+    it("reads the Macs of the run that decides, not of the one with the highest number", async () => {
+      const late = [osJob(G, "windows-latest"), osJob(G, "macos-latest", lost), jobOf(rollup), ...gates.slice(1).map(jobOf)];
+      const r = await run({
+        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")],
+        gateRuns: [{ id: 9, jobs: gates.map(jobOf) }, { id: 8, at: "2026-12-20T12:00:00Z", jobs: late }],
+        platformRuns: { 8: late, 9: [osJob(G, "windows-latest"), osJob(G, "macos-latest")] },
+      }, { dryRun: true });
+      expect(r.lines).toContain("would merge (--merge)");
+      expect(r.lines).toContain(says);
+    });
+    it("leaves no Mac out when the newest jobs are of two runs", async () => {
+      const at = "2026-12-20T12:00:00Z";
+      const job = (j: { name: string }, startedAt: string) => ({ ...j, startedAt }) as ReturnType<typeof jobOf>;
+      // Run 9 lost its Mac; then run 8's Windows job alone ran again, and passed.
+      const nine = [osJob(G, "windows-latest"), osJob(G, "macos-latest", lost), jobOf(rollup), ...gates.slice(1).map(jobOf)];
+      const eight = [job(osJob(G, "windows-latest"), at), ...[osJob(G, "macos-latest", lost), jobOf(rollup)].map((j) => job(j, "2026-12-20T09:00:00Z"))];
+      const lines = async (gateRuns: GateRun[]) => (await run({
+        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], gateRuns, platformRuns: { 8: eight, 9: nine },
+      }, { dryRun: true })).lines;
+      expect(await lines([{ id: 9, jobs: nine }])).toContain(says);
+      expect(await lines([{ id: 9, jobs: nine }, { id: 8, at, jobs: [...eight, ...gates.slice(1).map(jobOf)] }])).toContain("is not green");
     });
     it("still stops on any other check", async () => {
       const r = await land(lost, {}, [...rest.slice(0, -1), rollup, scan(MAC, "cancel"), scan(gates[2].name, "fail")]);

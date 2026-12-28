@@ -65,7 +65,8 @@ const metricsSuppressed = new AsyncLocalStorage<true>();
  * Run `fn` with every counter and histogram from this module recording
  * nothing, through everything it awaits. For simulated materialization
  * (`simulateBuild`, `Environment.bindSimulation`), whose builds, refusals,
- * binds and served-copy outcomes are of tables that do not exist. Anything
+ * binds and served-copy outcomes are of tables that do not exist. (A model
+ * compile is counted all the same, `recordModelCompile`.) Anything
  * long-lived made inside it that delivers later work in its constructor's
  * context (a Worker, on Node) is made through {@link withMetrics}.
  */

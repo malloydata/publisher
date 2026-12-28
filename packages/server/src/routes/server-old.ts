@@ -57,7 +57,7 @@ import {
 import { processStorageDestinationsOrThrow } from "../service/connections/connection_config";
 import type { EnvironmentAdmin } from "../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../service/core/identity";
-import { requestContractLocation } from "../service/inputs/contract_location";
+import { requestNamedContract } from "../service/inputs/named_contract";
 
 const LEGACY_API_PREFIX = "/api/v0";
 
@@ -424,17 +424,18 @@ export function registerLegacyRoutes(
             // As the /environments route: a reload's input-contract requests
             // (docs/inputs.md, §2), passed only when asked for.
             const strict = booleanParam(req, "strict");
-            const contractLocation = requestContractLocation(
+            const contract = requestNamedContract(
                req.query.contractLocation,
+               req.query.contractHash,
             );
             const get = () =>
-               strict || contractLocation
+               strict || contract
                   ? packageController.getPackage(
                        req.params.projectName,
                        req.params.packageName,
                        reload,
                        versionRefOf(req),
-                       { strict, contractLocation },
+                       { strict, contract },
                     )
                   : packageController.getPackage(
                        req.params.projectName,

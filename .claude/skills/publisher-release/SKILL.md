@@ -75,6 +75,9 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
 
 ## Ship now, or hold
 
+A patch is cut only for a serious problem, and not while a minor is close
+([the rules](../../../docs/release-process.md#4-patch-releases)).
+
 - **What ships next:** read the "Next release" issue, or run
   `node scripts/release/next-release.mjs` for the plan of `HEAD`.
 - **Now, from what already passed:** run the `Release` workflow by hand with task `release`. It

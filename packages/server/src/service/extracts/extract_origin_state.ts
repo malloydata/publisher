@@ -118,6 +118,31 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-unparseable": "text",
 };
 
+/**
+ * The codes that the configuration of the environment's connections can cause, so an
+ * edit of it can end them. `extract-into-invalid` is one only of an `into=` that
+ * names a target: its connection is no managed database.
+ */
+const CONNECTION_CODES: ReadonlySet<string> = new Set<ExtractLoadCode>([
+   "extract-connection-identity-incomplete",
+   "extract-destination-unconfigured",
+   "extract-file-outside-package",
+   "extract-into-invalid",
+   "extract-origin-unconfigured",
+   "extract-origin-unsupported",
+   "extract-table-unqualified",
+]);
+
+/** Whether an edit of the environment's connections can end each of `findings`. */
+export const areOfConnections = (
+   findings: readonly { code: string; into?: unknown }[],
+): boolean =>
+   findings.every(
+      ({ code, into }) =>
+         CONNECTION_CODES.has(code) &&
+         (code !== "extract-into-invalid" || into !== undefined),
+   );
+
 /** What `code` is about. A code no table classifies is this server's bug. */
 export function subjectOf(code: string): FindingSubject {
    const subject = (LOAD_CODE_SUBJECTS as Record<string, FindingSubject>)[code];

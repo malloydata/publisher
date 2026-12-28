@@ -1,0 +1,353 @@
+{
+   "release": "0.30.0",
+   "columns": {
+      "p.d.orders": [
+         [
+            "id",
+            "INT64"
+         ],
+         [
+            "amount",
+            "NUMERIC(12, 4)"
+         ],
+         [
+            "place",
+            "GEOGRAPHY"
+         ]
+      ],
+      "p.d.events_*": [
+         [
+            "id",
+            "INT64"
+         ],
+         [
+            "amount",
+            "NUMERIC"
+         ]
+      ],
+      "p.d.lone": [
+         [
+            "id",
+            "INT64"
+         ],
+         [
+            "amount",
+            "NUMERIC(9, 2)"
+         ]
+      ],
+      "p.d.gone": [
+         [
+            "id",
+            "INT64"
+         ],
+         [
+            "amount",
+            "NUMERIC"
+         ]
+      ]
+   },
+   "listed": [
+      "p.d.orders",
+      "p.d.lone"
+   ],
+   "addresses": {
+      "joined": "6dced433e1594e8bc395dc57babd00141ca822d5f4c6cfcec593db9182b7bf13",
+      "listed": "8693004d5a59d374296a6cc7bc1b70840fc3151e0989691a89f10abecbad4094",
+      "lone_joined": "d1919c963f19ae2ad2145f9c172509a1a73b37b43a9aca8041d4c817856ab9ba",
+      "not_found": "c85c1a62f42a1048c3b824031b3e8712c079fe8b31c20b08442f57e9a8b8422d",
+      "of_file": "eb6b8931c8029e15bdb2d0d6ab9071c8651e13a3e455c8f6a9d0ff1bf3f96848",
+      "text_joins_table": "8a4e24417df9931e3ee1c3430fc909e08a1a8cece0e9f5394dc7e8e019bb4308",
+      "viewed__rollup__id__4280f44a": "cd41e309e32dcf05b47720739fb1df4fc57ce7c0aebb8b09dbe49203f865f0aa",
+      "wildcard": "1325e1c8227860536cfa14474781788a53d269b56cec38bc4a210a12a5540504"
+   },
+   "asked": [
+      "[\"bq\",\"p.d.`events_*`\"]",
+      "[\"bq\",\"p.d.gone\"]",
+      "[\"bq\",\"p.d.orders\"]",
+      "[\"duckdb\",\"data.csv\"]"
+   ],
+   "contract": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-25T00:00:00.000Z",
+      "capturedBy": {
+         "publisher": "0.30.0",
+         "malloy": "0.0.442"
+      },
+      "inputs": [
+         {
+            "connectionName": "bq",
+            "handle": "p.d.`events_*`",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float"
+               }
+            ],
+            "schema": {
+               "type": "table",
+               "name": "bq:p.d.`events_*`",
+               "dialect": "standardsql",
+               "tablePath": "p.d.`events_*`",
+               "connection": "bq",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  }
+               ]
+            }
+         },
+         {
+            "connectionName": "bq",
+            "handle": "p.d.gone",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float"
+               }
+            ],
+            "schema": {
+               "type": "table",
+               "name": "bq:p.d.gone",
+               "dialect": "standardsql",
+               "tablePath": "p.d.gone",
+               "connection": "bq",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  }
+               ]
+            }
+         },
+         {
+            "connectionName": "bq",
+            "handle": "p.d.lone",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "INT64"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "NUMERIC(9, 2)"
+               }
+            ],
+            "schema": {
+               "type": "table",
+               "name": "bq:p.d.lone",
+               "dialect": "standardsql",
+               "tablePath": "p.d.lone",
+               "connection": "bq",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  }
+               ]
+            }
+         },
+         {
+            "connectionName": "bq",
+            "handle": "p.d.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "INT64"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "NUMERIC(12, 4)"
+               },
+               {
+                  "name": "place",
+                  "type": "sql native",
+                  "nativeType": "GEOGRAPHY"
+               }
+            ],
+            "schema": {
+               "type": "table",
+               "name": "bq:p.d.orders",
+               "dialect": "standardsql",
+               "tablePath": "p.d.orders",
+               "connection": "bq",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "place",
+                     "type": "sql native",
+                     "rawType": "geography"
+                  }
+               ]
+            }
+         },
+         {
+            "connectionName": "bq",
+            "handle": "sql:sql://bq/ff973c63-1ceb-5a12-a3d2-84e529d6538d",
+            "kind": "sql",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "integer"
+               },
+               {
+                  "name": "label",
+                  "type": "string"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "sql_select",
+               "name": "sql://bq/ff973c63-1ceb-5a12-a3d2-84e529d6538d",
+               "dialect": "standardsql",
+               "connection": "bq",
+               "selectStr": "SELECT 1 AS id, 'a' AS label",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "label",
+                     "type": "string"
+                  }
+               ]
+            },
+            "selectStr": "SELECT 1 AS id, 'a' AS label"
+         },
+         {
+            "connectionName": "duckdb",
+            "handle": "data.csv",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "BIGINT"
+               },
+               {
+                  "name": "kind",
+                  "type": "string",
+                  "nativeType": "VARCHAR"
+               }
+            ],
+            "schema": {
+               "type": "table",
+               "name": "duckdb:data.csv",
+               "dialect": "duckdb",
+               "tablePath": "data.csv",
+               "connection": "duckdb",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "kind",
+                     "type": "string"
+                  }
+               ]
+            }
+         }
+      ],
+      "upstreamSchemas": {
+         "[\"bq\",\"p.d.`events_*`\"]": {
+            "unread": "not_found"
+         },
+         "[\"bq\",\"p.d.gone\"]": {
+            "unread": "not_found"
+         },
+         "[\"bq\",\"p.d.orders\"]": {
+            "columns": [
+               {
+                  "name": "id",
+                  "nativeType": "INT64"
+               },
+               {
+                  "name": "amount",
+                  "nativeType": "NUMERIC(12, 4)"
+               },
+               {
+                  "name": "place",
+                  "nativeType": "GEOGRAPHY"
+               }
+            ],
+            "dialect": "standardsql"
+         },
+         "[\"duckdb\",\"data.csv\"]": {
+            "columns": [
+               {
+                  "name": "id",
+                  "nativeType": "BIGINT"
+               },
+               {
+                  "name": "kind",
+                  "nativeType": "VARCHAR"
+               }
+            ],
+            "dialect": "duckdb"
+         }
+      }
+   }
+}

@@ -15,8 +15,9 @@
  */
 
 import { type Connection } from "@malloydata/malloy";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import path from "node:path";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "../package/package";
 import {
    GOLDEN_PACKAGES,
@@ -34,10 +35,17 @@ import {
 } from "../../test_helpers/entities_support";
 import { toApiEntities } from "./to_api";
 
-/** Load `golden` as a package, through the worker pool, and run `check` on it. */
+/**
+ * Load `golden` as a package, through the worker pool, and run `check` on it, and on
+ * the package that its listing was made from, which has every model in memory.
+ */
 async function withLoadedPackage(
    golden: GoldenPackage,
-   check: (pkg: Package, packageRoot: string) => Promise<void>,
+   check: (
+      listed: Package,
+      packageRoot: string,
+      served: Package,
+   ) => Promise<void>,
 ): Promise<void> {
    const manifest = {
       name: "entities-spec",
@@ -53,17 +61,30 @@ async function withLoadedPackage(
       }).map(([relpath, contents]) => ({ relpath, contents })),
    );
    const lookup = await ConnectionLookup.getInstance([], ws.dir);
+   const listed: Package[] = [];
+   const internals = Package.prototype as unknown as {
+      computeEntities(this: Package, plans?: unknown): Promise<void>;
+   };
+   const { computeEntities } = internals;
+   const compute = spyOn(internals, "computeEntities").mockImplementation(
+      function (this: Package, plans) {
+         listed.push(this);
+         return computeEntities.call(this, plans);
+      },
+   );
    try {
-      const pkg = await Package.create(
-         "entities-spec",
-         "entities-spec",
-         ws.dir,
-         new Map([
+      const pkg = await packageFromFolder({
+         environmentName: "entities-spec",
+         packageName: "entities-spec",
+         packagePath: ws.dir,
+         connections: new Map([
             ["duckdb", (await lookup.lookupConnection("duckdb")) as Connection],
          ]),
-      );
-      await check(pkg, ws.dir);
+      });
+      expect(listed).toHaveLength(1);
+      await check(listed[0]!, ws.dir, pkg);
    } finally {
+      compute.mockRestore();
       await lookup.dispose();
       await ws.cleanup();
    }
@@ -80,7 +101,7 @@ describe("entities planned in the load worker", () => {
    for (const [name, golden] of Object.entries(GOLDEN_PACKAGES)) {
       if (name === "gates") continue;
       test(`resolve to what the main thread extracts, for the ${name} package`, async () => {
-         await withLoadedPackage(golden, async (pkg, packageRoot) => {
+         await withLoadedPackage(golden, async (pkg, packageRoot, served) => {
             // Every compiled model was planned by the worker.
             expect(pkg.getEntitiesPlannedOnMainThread()).toEqual([]);
 
@@ -97,10 +118,10 @@ describe("entities planned in the load worker", () => {
                   .filter((f) => "model" in f)
                   .map((f) => f.relativePath),
             );
-            expect(JSON.stringify(pkg.getEntities())).toBe(
+            expect(JSON.stringify(served.getEntities())).toBe(
                JSON.stringify(toApiEntities(here.results)),
             );
-            expect(entitiesWarnings(pkg)).toEqual(
+            expect(entitiesWarnings(served)).toEqual(
                here.findings.map((finding) => ({
                   model: finding.modelPath,
                   message: finding.message,
@@ -125,6 +146,7 @@ describe("entities planned in the load worker", () => {
             unprovisional.set(
                file.relativePath,
                await planModelFileEntities(file, {
+                  texts: new Map(),
                   packageRoot: root,
                   connections,
                   provisional: false,

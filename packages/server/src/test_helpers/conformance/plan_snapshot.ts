@@ -32,6 +32,8 @@ import {
 import { deriveSelfInstructions } from "../../service/materialization/run/run_instructions";
 import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
+import type { Package } from "../../service/package/package";
+import { heldModel } from "../spec_environment";
 
 /**
  * The settings profile a plan-diff passes to both sides. Only a base
@@ -209,8 +211,18 @@ export interface PlanSnapshot {
 const PKG = "<pkg>";
 
 /**
+ * The folder every package compiles in (`COMPILE_ROOT`, compile_root.ts),
+ * spelled here so a base checkout from before it still runs this file.
+ */
+const COMPILE_FOLDER = path.resolve(
+   path.sep === "\\" ? "C:\\" : "/",
+   ".compile-root/environment/package/version",
+);
+
+/**
  * `text` with the staged package's path, in every spelling (a path or a file
- * URL, through any symlink, plain or escaped in JSON), as `<pkg>`.
+ * URL, through any symlink, plain or escaped in JSON), as `<pkg>`, and the
+ * folder it compiles in likewise.
  */
 export function normalizer(pkgDir: string): (text: string) => string {
    const forms = new Set<string>();
@@ -220,7 +232,7 @@ export function normalizer(pkgDir: string): (text: string) => string {
    } catch {
       // Gone: its own spelling is the only one to match.
    }
-   for (const dir of [pkgDir, real]) {
+   for (const dir of [pkgDir, real, COMPILE_FOLDER]) {
       for (const form of [pathToFileURL(dir).href, dir]) {
          forms.add(form);
          forms.add(JSON.stringify(form).slice(1, -1));
@@ -328,7 +340,7 @@ async function planStaged(args: {
       );
       const owners = await tableOwnersOf(pkg, norm);
       if (owners) snapshot.tableOwners = owners;
-      snapshot.unboundParameters = unboundParametersOf(pkg, norm);
+      snapshot.unboundParameters = await unboundParametersOf(pkg, norm);
       const wire = pkg.getBuildPlan({ mechanism: "stored" });
       if (!wire) {
          snapshot.planUnavailable = true;
@@ -491,14 +503,7 @@ function autoRunTableNames(
  * still runs this file.
  */
 async function tableOwnersOf(
-   pkg: {
-      getModelPaths(): string[];
-      getModel(
-         modelPath: string,
-      ):
-         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
-         | undefined;
-   },
+   pkg: Package,
    norm: (text: string) => string,
 ): Promise<Record<string, string> | undefined> {
    let ownerOf: ((def: never, contents: never) => string) | undefined;
@@ -512,7 +517,8 @@ async function tableOwnersOf(
    if (ownerOf === undefined) return undefined;
    const out: Record<string, string> = {};
    for (const modelPath of pkg.getModelPaths()) {
-      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
+      const contents =
+         (await heldModel(pkg, modelPath))?.getModelDef()?.contents ?? {};
       for (const def of Object.values(contents)) {
          const id = (def as { sourceID?: unknown; type?: unknown }).sourceID;
          if (
@@ -535,20 +541,14 @@ async function tableOwnersOf(
  * Each source the package's models declare with an unbound parameter (see
  * `unboundParameters`): a declared parameter whose value is unset.
  */
-function unboundParametersOf(
-   pkg: {
-      getModelPaths(): string[];
-      getModel(
-         modelPath: string,
-      ):
-         | { getModelDef(): { contents?: Record<string, unknown> } | undefined }
-         | undefined;
-   },
+async function unboundParametersOf(
+   pkg: Package,
    norm: (text: string) => string,
-): Record<string, string[]> {
+): Promise<Record<string, string[]>> {
    const out: Record<string, string[]> = {};
    for (const modelPath of pkg.getModelPaths()) {
-      const contents = pkg.getModel(modelPath)?.getModelDef()?.contents ?? {};
+      const contents =
+         (await heldModel(pkg, modelPath))?.getModelDef()?.contents ?? {};
       for (const def of Object.values(contents)) {
          const id = (def as { sourceID?: unknown }).sourceID;
          if (typeof id !== "string") continue;

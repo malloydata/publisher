@@ -15,6 +15,7 @@ import { attachedCells } from "../../test_helpers/attached_cells";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "./environment";
 import { parsePackageName } from "../core/identity";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const MODEL = `source: t is duckdb.sql("SELECT 1 AS a") extend { view: v is { select: a } }\n`;
 
@@ -61,7 +62,7 @@ describe("a linear report's tile", () => {
                ),
             }),
          );
-         expect(attachedCells(pkg.getModel("r.malloy")!)).toEqual([]);
+         expect(attachedCells((await heldModel(pkg, "r.malloy"))!)).toEqual([]);
       });
    }
 
@@ -78,8 +79,8 @@ describe("a linear report's tile", () => {
             (w) => w.code === "report-cells-unreadable",
          ),
       ).toEqual([]);
-      expect(attachedCells(pkg.getModel("r.malloy")!).length).toBeGreaterThan(
-         0,
-      );
+      expect(
+         attachedCells((await heldModel(pkg, "r.malloy"))!).length,
+      ).toBeGreaterThan(0);
    });
 });

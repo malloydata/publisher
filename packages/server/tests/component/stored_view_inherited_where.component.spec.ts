@@ -22,6 +22,7 @@ import {
 } from "../../src/test_helpers/conformance/package_runner";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const BASE = `##! experimental.access_modifiers
 
@@ -100,7 +101,7 @@ async function run(
    on: LoadedFixture = fixture!,
    givens?: Record<string, GivenValue>,
 ) {
-   const model = on.pkg.getModel("index.malloy")!;
+   const model = (await heldModel(on.pkg, "index.malloy"))!;
    const result = await model.runQuery(
       unrecordedAudit(),
       { query, ...(givens ? { givens } : {}) },
@@ -204,8 +205,10 @@ source: valid_base is duckdb.table('obs.csv') extend { where: valid = 1 }
       ["an inherited where:", "valid_base", "valid_only", "valid", "1"],
    ] as const) {
       it(`cannot redefine the field ${label} reads`, async () => {
-         const contents = gated!.pkg.getModel("index.malloy")!.getModelDef()!
-            .contents;
+         const contents = (await heldModel(
+            gated!.pkg,
+            "index.malloy",
+         ))!.getModelDef()!.contents;
          const id = (contents[base] as { sourceID?: string }).sourceID;
          expect(id).toStartWith(`${base}@file://`);
          const attack = `source: ${base} is ${published} extend {}

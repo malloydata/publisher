@@ -27,6 +27,7 @@ import {
    unsentUnreadableFields,
 } from "./sealed_values";
 import { storedJson } from "./duckdb/rows";
+import { STORE_MARK_ENVIRONMENT } from "./store_mark";
 
 /**
  * The key of a row's `settings` that names the fields its secret holds, each
@@ -558,11 +559,14 @@ export async function writeSettings(
  * Delete every secret of a connection, destination or sync whose row is gone,
  * and first the syncs of an environment that is. The release before, after a
  * rollback, deletes such a row without its secret, and an environment without
- * its syncs; run at every open, this removes what such a delete left.
+ * its syncs; run at every open, this removes what such a delete left. The
+ * store's mark is a sync of no environment, and stays: never take that
+ * exception into a 0.30.x patch, nor out of a later release (store_mark.ts).
  */
 export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
    await q.run(
-      "DELETE FROM syncs WHERE environment_id NOT IN (SELECT id FROM environments)",
+      "DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
+      [STORE_MARK_ENVIRONMENT],
    );
    // Only refs under the prefixes this release owns: a secret of a kind a
    // later release adds is left alone after a rollback to this one. `left`

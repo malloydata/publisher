@@ -68,15 +68,13 @@ export class ContractSchemas {
             );
             const name = (input.schema as { name?: unknown } | null)?.name;
             const prefix = `${input.connectionName}:`;
-            if (
-               typeof name === "string" &&
-               name.startsWith(prefix) &&
-               name !== prefix + input.handle
-            ) {
-               const asked = inputKey(
-                  input.connectionName,
-                  name.slice(prefix.length),
-               );
+            const paths = [...(input.alsoAskedAs ?? [])];
+            if (typeof name === "string" && name.startsWith(prefix)) {
+               paths.push(name.slice(prefix.length));
+            }
+            for (const path of paths) {
+               if (path === input.handle) continue;
+               const asked = inputKey(input.connectionName, path);
                this.readElsewhere.set(asked, [
                   ...(this.readElsewhere.get(asked) ?? []),
                   input.handle,
@@ -149,8 +147,17 @@ export class ContractSchemas {
       tablePath: string,
       handle: string = tablePath,
    ): { schema: TableSourceDef } | { refused: string } | undefined {
-      const schema = this.tables.get(inputKey(connectionName, handle));
-      if (schema === undefined) return undefined;
+      const held = this.tables.get(inputKey(connectionName, handle));
+      if (held === undefined) return undefined;
+      // A table has one schema, named as Malloy names the read of each path
+      // that the contract holds it for.
+      const readAs = this.readElsewhere.get(
+         inputKey(connectionName, tablePath),
+      );
+      const schema =
+         tablePath === handle || readAs?.includes(handle)
+            ? { ...(held as object), name: `${connectionName}:${tablePath}` }
+            : held;
       const refused = refusedAnswer(schema, {
          type: "table",
          connectionName,

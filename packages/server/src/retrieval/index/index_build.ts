@@ -32,7 +32,7 @@ import type { StoredSourceSummary } from "./source_summaries";
 import { summaryKey } from "./source_summaries";
 import {
    buildCatalog,
-   catalogInputOf,
+   withCatalogInput,
    type Catalog,
    type CatalogNode,
    type CatalogReport,
@@ -191,10 +191,9 @@ export async function buildFcjIndex(args: {
 }): Promise<FcjIndex> {
    const started = Date.now();
    const { db, environmentName, packageName, settings } = args;
-   const catalog = buildCatalog({
-      ...(await catalogInputOf(args.pkgIndex)),
-      unservedCopies: UNSERVED_COPIES,
-   });
+   const catalog = await withCatalogInput(args.pkgIndex, (input) =>
+      buildCatalog({ ...input, unservedCopies: UNSERVED_COPIES }),
+   );
    const searched = [...catalog.nodes.values()];
 
    // Summaries: any model path of the source may carry the stored row.

@@ -98,11 +98,12 @@ source: run_facts is workflow extend {
     aggregate: samples is count(), sampled is sum(sampled)
   } on ls.workflow_run_id = workflow_run_id
   join_one: o is option -> {
-    where: `option` != 'baseline'
+    where: (kind ?? '') != 'none'   -- the model as it is, and a search that picked no table, are no set of tables
     group_by: workflow_run_id
     aggregate:
       options_scored is count()
       options_faster is count() { where: faster_queries > 0 }
+      options_unknown is count() { where: covered > 0 and faster_queries is null }
       options_over_budget is count() { where: build_ms_per_day > max_build_ms_per_day }
   } on o.workflow_run_id = workflow_run_id
   dimension:
@@ -114,6 +115,8 @@ source: run_facts is workflow extend {
     questions_sampled is ls.sampled ?? 0
     options_scored is o.options_scored ?? 0
     options_faster is o.options_faster ?? 0
+    #(doc) Of `options_scored`, the ones whose tables answer a query and whose times are not known.
+    options_unknown is o.options_unknown ?? 0
     options_over_budget is o.options_over_budget ?? 0
 }
 
@@ -370,7 +373,7 @@ source: workflows is workflow extend {
       facts.latency_run_id, facts.measured_hosts,
       facts.measurements_taken, facts.flip_total, facts.steps_stopped, facts.steps_running,
       facts.workflows_done, facts.samples, facts.questions_sampled, facts.options_scored,
-      facts.options_faster, facts.options_over_budget
+      facts.options_faster, facts.options_unknown, facts.options_over_budget
     nest: kinds is {
       group_by: kind_status.kind, kind_status.status, kind_status.reason, kind_status.reason_why
     }

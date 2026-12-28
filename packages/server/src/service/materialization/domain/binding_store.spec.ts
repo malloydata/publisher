@@ -17,7 +17,6 @@ import {
    refusingAt,
    storedHandle,
    underCompilerKeys,
-   withExtracts,
    type RefusingTable,
 } from "./binding";
 import type { FreshnessManifest, ManifestEntry } from "./types";
@@ -120,28 +119,6 @@ describe("the binding store's handles", () => {
       expect(extractEntriesOf(held)).toEqual([]);
    });
 
-   it("replaces a snapshot's extract generations, keeping its stored handles", () => {
-      const before = makeSnapshot(
-         [binding("a")],
-         {},
-         undefined,
-         undefined,
-         undefined,
-         [extract("lake.x", "x__x1")],
-      );
-      const after = withExtracts(before, [extract("lake.y", "y__x2")]);
-      expect(after.bindings).toBe(before.bindings);
-      expect(after.handles.has(storedHandle("h_a"))).toBe(true);
-      expect(after.handles.has("x__x1")).toBe(false);
-      expect(extractEntriesOf(after)?.map((e) => e.extract?.target)).toEqual([
-         "lake.y",
-      ]);
-      // The snapshot it was made from is not moved.
-      expect(extractEntriesOf(before)?.map((e) => e.extract?.target)).toEqual([
-         "lake.x",
-      ]);
-   });
-
    it("builds the snapshot past an extract whose address is not a string, and keeps the entry for the resolver", () => {
       // An address no String() can coerce: its toString and valueOf are no
       // functions, as JSON can produce.
@@ -166,8 +143,6 @@ describe("the binding store's handles", () => {
       expect(bound.handles.has(storedHandle("h_a"))).toBe(true);
       expect(bound.handles.has("x__x1")).toBe(true);
       expect(extractEntriesOf(bound)).toEqual([unreadable, good]);
-      const swapped = withExtracts(makeSnapshot([binding("a")]), [unreadable]);
-      expect(extractEntriesOf(swapped)).toEqual([unreadable]);
    });
 
    it("never lets an extract whose address is a stored handle replace that table's refusal", () => {
@@ -183,15 +158,8 @@ describe("the binding store's handles", () => {
          refusals,
       );
       expect(refusingAt(bound, "r1")?.sourceName).toBe("r");
-      // The commit-time swap holds it apart too.
-      const swapped = withExtracts(
-         makeSnapshot([], {}, undefined, undefined, undefined, [], refusals),
-         [clash],
-      );
-      expect(refusingAt(swapped, "r1")?.sourceName).toBe("r");
       // The extract resolver still reads the entry, and refuses it.
       expect(extractEntriesOf(bound)).toEqual([clash]);
-      expect(extractEntriesOf(swapped)).toEqual([clash]);
    });
 });
 
@@ -343,8 +311,6 @@ describe("compiler keys in conflict", () => {
          KEYS,
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect([...store.conflicts.keys()]).toEqual(["K"]);
-      expect(store.conflicts.get("K")?.addresses).toEqual(["a1", "a2"]);
       expect(store.file(compilerManifest)?.entries.K).toBeUndefined();
       // Outside a pin, the first in plan order still fills it.
       expect(underCompilerKeys(compilerManifest, KEYS).entries.K).toEqual({
@@ -363,8 +329,6 @@ describe("compiler keys in conflict", () => {
          new Map([["a2", refusing("twin", false)]]),
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect([...store.conflicts.keys()]).toEqual(["K"]);
-      expect(store.conflicts.get("K")?.sourceName).toBe("twin");
       expect(store.file(compilerManifest)?.entries.K).toBeUndefined();
    });
 
@@ -375,7 +339,6 @@ describe("compiler keys in conflict", () => {
          KEYS,
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect(store.conflicts.size).toBe(0);
       expect(store.file(compilerManifest)?.entries.K).toEqual({
          tableName: "t1",
       });
@@ -395,7 +358,6 @@ describe("compiler keys in conflict", () => {
          KEYS,
       );
       const { store, compilerManifest } = pin(snapshot, NOW);
-      expect(store.conflicts.size).toBe(0);
       expect(store.file(compilerManifest)?.entries.K).toEqual({
          tableName: "t",
       });
@@ -412,8 +374,11 @@ describe("compiler keys in conflict", () => {
          } as unknown as FreshnessManifest,
          { a2: "K" },
       );
-      const { store } = pin(snapshot, NOW);
-      expect(store.conflicts.get("K")?.addresses).toEqual(["K", "a2"]);
+      const { store, compilerManifest } = pin(snapshot, NOW);
+      // Never a2's, by plan order.
+      expect(store.file(compilerManifest)?.entries.K).toEqual({
+         tableName: "t1",
+      });
    });
 
    it("reads a table past its bound as no table, so no conflict", () => {
@@ -425,7 +390,10 @@ describe("compiler keys in conflict", () => {
          } as unknown as FreshnessManifest,
          KEYS,
       );
-      expect(pin(snapshot, NOW).store.conflicts.size).toBe(0);
+      const { store, compilerManifest } = pin(snapshot, NOW);
+      expect(store.file(compilerManifest)?.entries.K).toEqual({
+         tableName: "t1",
+      });
    });
 });
 

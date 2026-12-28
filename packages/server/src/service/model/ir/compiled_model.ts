@@ -16,7 +16,7 @@
  * Pure: reads only what it is handed.
  */
 
-import type { ModelDef } from "@malloydata/malloy";
+import type { Model, ModelDef } from "@malloydata/malloy";
 
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
@@ -32,6 +32,19 @@ export function modelDefOf<T extends { _modelDef: unknown }>(
  */
 export function modelDefOfModel(model: { _modelDef: ModelDef }): ModelDef {
    return modelDefOf(model);
+}
+
+/**
+ * Has `model` compile queries with `queryModel`, which was built from the same
+ * `ModelDef`. Building one takes long, and nothing in it but the `ModelDef` counts.
+ */
+export function shareQueryModel(
+   model: Model,
+   queryModel: Model["queryModel"],
+): void {
+   // MALLOY-GAP(unfiled): `_loadModelFromModelDef` takes no query model, though
+   // the `Model` it makes does.
+   model["_queryModel"] = queryModel;
 }
 
 /** How many query-shaped sources up {@link upstreamQueryStages} reads. */

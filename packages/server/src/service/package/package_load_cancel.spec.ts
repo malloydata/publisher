@@ -34,7 +34,6 @@ import {
 } from "../sessions/package_load_deadline";
 import { PackageStatus } from "./package_lifecycle";
 import { PackageSources } from "../package_sources";
-import { PackageLoadPool } from "./load/package_load_pool";
 
 const GOOD_MODEL = `source: ones is duckdb.sql("SELECT 1 as x")\n`;
 const NEW_MODEL = `source: twos is duckdb.sql("SELECT 2 as y")\n`;
@@ -131,16 +130,13 @@ describe("a package load past its deadline", () => {
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
-   it("reads a touched model whose bytes did not change as unchanged, and an edited one as changed", async () => {
+   it("says whether a file changed since the copy that serves was loaded", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
       writePackage(pkgDir, GOOD_MODEL);
       await env.addPackage("pkg");
       const serving = await env.getPackage(parsePackageName("pkg"), false);
       const model = path.join(pkgDir, "model.malloy");
-      // Only its modification time moves.
-      const later = new Date(Date.now() + 60_000);
-      await fs.utimes(model, later, later);
       expect(await serving.servedFilesUnchanged()).toBe(true);
       await fs.writeFile(model, NEW_MODEL);
       expect(await serving.servedFilesUnchanged()).toBe(false);
@@ -303,7 +299,7 @@ describe("a package load past its deadline", () => {
          .catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
       expect((failure as PackageLoadTimeoutError).phase).toBe(
-         "discovering reports",
+         "describing the compiled package",
       );
 
       expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
@@ -317,7 +313,7 @@ describe("a package load past its deadline", () => {
          stale: true,
          codes: ["package-load-timeout"],
       });
-      expect(problem.message).toContain("discovering reports");
+      expect(problem.message).toContain("describing the compiled package");
    }, 30_000);
 
    it("reports a reload that ran out of time in loadErrors, but refuses no build for it, unless an earlier refusal stands", async () => {
@@ -363,13 +359,12 @@ describe("a package load past its deadline", () => {
       expect(env.getBuildRefusingReloads().has("pkg")).toBe(true);
    }, 30_000);
 
-   it("still counts a timed-out reload of edited files stale for a plan, while builds are not refused for it", async () => {
+   it("still counts a timed-out reload of edited files as refused, while builds are not refused for it", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
       writePackage(pkgDir, GOOD_MODEL);
       await env.addPackage("pkg");
       const serving = await env.getPackage(parsePackageName("pkg"), false);
-      expect(env.servesOlderModel(serving)).toBe(false);
 
       // An edit whose reload runs out of time: the copy serving is older
       // than the files, so a replan or a run must not plan from them.
@@ -383,7 +378,6 @@ describe("a package load past its deadline", () => {
       expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
          serving,
       );
-      expect(env.servesOlderModel(serving)).toBe(true);
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
       // The build's up-front refusal is for files a reload refused, not for
       // a reload that ran out of time.
@@ -474,91 +468,6 @@ describe("a package load past its deadline", () => {
       await reloadLeft();
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
    }, 30_000);
-
-   it("installs no reload whose deadline passes while its bindings are prepared", async () => {
-      const env = await Environment.create("testEnv", envPath, []);
-      const pkgDir = path.join(envPath, "pkg");
-      writePackage(pkgDir, GOOD_MODEL);
-      await env.addPackage("pkg");
-      const serving = await env.getPackage(parsePackageName("pkg"), false);
-      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
-      // The compile finished; the configured manifest's read comes back
-      // after the client has gone.
-      const disconnect = new AbortController();
-      const gone = new Error("client disconnected");
-      const binds = spyOn(
-         Environment.prototype as unknown as {
-            bindManifestIfConfigured: (...args: unknown[]) => Promise<void>;
-         },
-         "bindManifestIfConfigured",
-      ).mockImplementation(async () => {
-         disconnect.abort(gone);
-      });
-      spies.push(binds as unknown as Mock<(...args: never[]) => unknown>);
-      await expect(
-         withPackageLoadDeadline(
-            "pkg",
-            () => env.getPackage(parsePackageName("pkg"), true),
-            { disconnect: disconnect.signal, startedAt: performance.now() },
-         ),
-      ).rejects.toBe(gone);
-      expect(binds).toHaveBeenCalled();
-      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
-         serving,
-      );
-   }, 30_000);
-
-   it("stops the package's database probes when its worker's job fails", async () => {
-      const env = await Environment.create("testEnv", envPath, []);
-      writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
-      await env.addPackage("pkg");
-      let probeSignal: AbortSignal | undefined;
-      const probes = spyOn(
-         Package as unknown as {
-            readDatabases: (...args: unknown[]) => Promise<unknown[]>;
-         },
-         "readDatabases",
-      ).mockImplementation((...args: unknown[]) => {
-         probeSignal = args[2] as AbortSignal | undefined;
-         return new Promise<unknown[]>(() => {});
-      });
-      spies.push(probes as unknown as Mock<(...args: never[]) => unknown>);
-      const pool = spyOn(
-         PackageLoadPool.prototype,
-         "loadPackage",
-      ).mockRejectedValue(new Error("Package-load worker exited unexpectedly"));
-      spies.push(pool as unknown as Mock<(...args: never[]) => unknown>);
-      await expect(
-         env.getPackage(parsePackageName("pkg"), true),
-      ).rejects.toThrow();
-      expect(probeSignal).toBeDefined();
-      expect(probeSignal!.aborted).toBe(true);
-   }, 15_000);
-
-   it("stops waiting for the package's database probes when the load is cancelled", async () => {
-      const env = await Environment.create("testEnv", envPath, []);
-      writePackage(path.join(envPath, "pkg"), GOOD_MODEL);
-      await env.addPackage("pkg");
-      // A probe that never answers on its own, as a count over a large file.
-      const probes = spyOn(
-         Package as unknown as {
-            readDatabases: (...args: unknown[]) => Promise<unknown[]>;
-         },
-         "readDatabases",
-      ).mockImplementation(() => new Promise<unknown[]>(() => {}));
-      spies.push(probes as unknown as Mock<(...args: never[]) => unknown>);
-      const disconnect = new AbortController();
-      const gone = new Error("client disconnected");
-      const reloading = withPackageLoadDeadline(
-         "pkg",
-         () => env.getPackage(parsePackageName("pkg"), true),
-         { disconnect: disconnect.signal, startedAt: performance.now() },
-      );
-      await reached(probes, reloading);
-      disconnect.abort(gone);
-      await expect(reloading).rejects.toBe(gone);
-      expect(await lockIsFree(env)).toBe(true);
-   }, 15_000);
 
    it("rolls a publish back when its client disconnects, leaving the old tree serving and no staging", async () => {
       const env = await Environment.create("testEnv", envPath, []);

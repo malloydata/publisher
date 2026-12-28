@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
-import { sha256Hex } from "./service/address/digest";
+import { diskFile, isCompileFile } from "./service/core/compile_root";
 
 /**
  * What a package's model is told when it reads a file outside the package.
@@ -212,8 +212,8 @@ function resolveLikeKernelSync(
    }
 }
 
-/** A `file:` URL's path, or the refusal for any other scheme. */
-function filePathOf(url: URL | string): string {
+/** The file on disk a `file:` URL of the package names, or the refusal for any other scheme. */
+function filePathOf(packageRoot: string, url: URL | string): string {
    let parsed: URL;
    try {
       parsed = typeof url === "string" ? new URL(url) : url;
@@ -221,7 +221,7 @@ function filePathOf(url: URL | string): string {
       throw new ImportOutsidePackageError();
    }
    if (parsed.protocol !== "file:") throw new ImportOutsidePackageError();
-   return fileURLToPath(parsed);
+   return diskFile(packageRoot, parsed);
 }
 
 /**
@@ -232,8 +232,9 @@ function filePathOf(url: URL | string): string {
  */
 export function packageRelativePath(
    packageRoot: string,
-   filePath: string,
+   named: string,
 ): string | undefined {
+   const filePath = diskFile(packageRoot, named);
    const inside = (rel: string) =>
       rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
          ? rel.split(path.sep).join("/")
@@ -279,7 +280,7 @@ export async function confinedPackagePath(
    packageRoot: string,
    url: URL | string,
 ): Promise<string> {
-   const filePath = filePathOf(url);
+   const filePath = filePathOf(packageRoot, url);
    let realRoot: string;
    try {
       realRoot = await fs.promises.realpath(packageRoot);
@@ -321,7 +322,7 @@ export function confinedPackagePathSync(
    packageRoot: string,
    url: URL | string,
 ): string {
-   const filePath = filePathOf(url);
+   const filePath = filePathOf(packageRoot, url);
    let realRoot: string;
    try {
       realRoot = fs.realpathSync(packageRoot);
@@ -451,14 +452,15 @@ export function compiledImports(modelDef: unknown): (url: string) => string[] {
  * else ({@link compiledFileUrls}); undefined for any other URL or a file it
  * cannot read. With `packageRoot`, each read is confined to the package by
  * realpath too ({@link readPackageURLSync}), so a file swapped for a link out
- * since the compile is not followed.
+ * since the compile is not followed. A file in `recorded` (the texts the model
+ * compiled from, {@link readCompiledTexts}) is read as that text.
  */
 export function compiledTextReader(
    modelDef: unknown,
    packageRoot?: string,
+   recorded?: ReadonlyMap<string, string>,
 ): (url: string) => string | undefined {
    let allowed: Set<string> | undefined;
-   const recorded = compiledTextsOf(modelDef);
    return (url) => {
       allowed ??= compiledFileUrls(modelDef);
       const href = hrefOf(url);
@@ -476,60 +478,33 @@ export function compiledTextReader(
 }
 
 /**
- * The texts each compiled model was compiled from, by its `modelDef`: what
- * the model serves, whatever its files hold now. A package keeps serving its
- * last good model when a reload or a save fails to compile, and what is
- * compiled over that model (a rollup's or a persisted view's query variant)
- * reads these, not the broken files on disk.
+ * Refuses the import of a package file by the package's own folder (its
+ * absolute path, or `../<its folder>/x.malloy`), which would give the file a
+ * second URL in the compiled model. Every import that keeps to paths inside
+ * the package leads into the compile folder. One that leads out of the package
+ * gets that refusal instead, so this message is only ever about its own files.
  */
-const compiledTexts = new WeakMap<object, ReadonlyMap<string, string>>();
-
-/**
- * Record the texts `modelDef` compiled from: each file `digests` names (by
- * URL, the sha256 of the text the compile read), read again from the
- * package and kept only when every one still hashes to its digest, so a
- * file saved again since the compile is never mistaken for what it read.
- * Returns whether they were recorded.
- */
-export function recordCompiledTexts(
+export async function refuseOwnFolderImport(
    packageRoot: string,
-   modelDef: unknown,
-   digests: ReadonlyMap<string, string>,
-): boolean {
-   if (!modelDef || typeof modelDef !== "object" || digests.size === 0) {
-      return false;
-   }
-   const texts = new Map<string, string>();
-   for (const [url, digest] of digests) {
-      const href = hrefOf(url);
-      if (href === undefined) return false;
-      let text: string;
-      try {
-         text = readPackageURLSync(packageRoot, href);
-      } catch {
-         return false;
-      }
-      if (sha256Hex(text) !== digest) {
-         return false;
-      }
-      texts.set(href, text);
-   }
-   compiledTexts.set(modelDef, texts);
-   return true;
-}
-
-/** The texts {@link recordCompiledTexts} kept for `modelDef`, by href. */
-export function compiledTextsOf(
-   modelDef: unknown,
-): ReadonlyMap<string, string> | undefined {
-   return modelDef && typeof modelDef === "object"
-      ? compiledTexts.get(modelDef)
-      : undefined;
+   url: URL,
+): Promise<void> {
+   if (url.protocol !== "file:" || isCompileFile(fileURLToPath(url))) return;
+   await confinedPackagePath(packageRoot, url);
+   const named = packageRelativePath(packageRoot, fileURLToPath(url));
+   throw new Error(
+      "the import names the package's own folder: write the path from the importing file instead" +
+         (named ? ` (from the package's top folder, "${named}")` : ""),
+   );
 }
 
 /** The URL reader for the models of the package at `packageRoot`; see {@link readPackageURL}. */
 export function packageURLReader(packageRoot: string): URLReader {
-   return { readURL: (url: URL) => readPackageURL(packageRoot, url) };
+   return {
+      readURL: async (url: URL) => {
+         await refuseOwnFolderImport(packageRoot, url);
+         return readPackageURL(packageRoot, url);
+      },
+   };
 }
 
 /**

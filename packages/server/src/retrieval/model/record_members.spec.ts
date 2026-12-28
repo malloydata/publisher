@@ -8,7 +8,7 @@ import { type Connection } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { fakeOf } from "../../test_helpers/store_fakes";
 import { RetrievalRegistry } from "../registry";
@@ -19,7 +19,7 @@ import {
    DEFAULT_FCJ_SETTINGS,
    DEFAULT_PACKAGE_RETRIEVAL,
 } from "../../service/package/package_retrieval_settings";
-import { buildCatalog, catalogInputOf } from "./catalog";
+import { buildCatalog, withCatalogInput } from "./catalog";
 import { registerGetContextTool } from "../../mcp/tools/get_context_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import {
@@ -631,12 +631,12 @@ source: visits is duckdb.sql("""select 7 as cid, {'source': 'google', 'city': 'D
 }
 `,
          );
-         const model = await Model.create(
-            "pkg",
-            dir,
-            "m.malloy",
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "pkg",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          const pkg = {
             listModels: async () => [{ path: "m.malloy" }],
             getModel: (p: string) => (p === "m.malloy" ? model : undefined),
@@ -755,10 +755,9 @@ source: orders is duckdb.sql("""select 7 as customer_id""") extend {
          DEFAULT_PACKAGE_RETRIEVAL,
          ["m.malloy"],
       );
-      const catalog = buildCatalog({
-         ...(await catalogInputOf(f.pkgIndex)),
-         unservedCopies: 3,
-      });
+      const catalog = await withCatalogInput(f.pkgIndex, (input) =>
+         buildCatalog({ ...input, unservedCopies: 3 }),
+      );
       const node = (name: string) =>
          catalog.nodes.get(`dimension:orders@m.malloy:${name}`);
       expect(node("customer.profile")?.dataType).toBe("record");

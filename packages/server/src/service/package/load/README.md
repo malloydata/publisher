@@ -22,13 +22,14 @@ schema cache decide whether a stored table still serves a source
 
 ## Interface
 
-**Public files:** `package_load_pool.ts`.
+**Public files:** `package_load_pool.ts` and `package_load_worker.ts`.
 
-Only [`package_load_pool.ts`](./package_load_pool.ts) is public to other
-modules (`MODULE_PUBLIC`, lint R21):
+[`package_load_pool.ts`](./package_load_pool.ts) (`MODULE_PUBLIC`, lint R21):
 
 - `getPackageLoadPool()` → `PackageLoadPool`, with `loadPackage(job)`,
-  `compileServedCopy(...)`, `stopIdleWorkers()` (the memory governor's release
+  `makeSaves(...)`, `oneJobAtATime()` (for when the server
+  is ready: whatever `packageLoad.workers` says, one job runs from then on, and the
+  other workers stop), `stopIdleWorkers()` (the memory governor's release
   pass, through `currentPackageLoadPool()`) and `shutdown()`. Called by `../package.ts`,
   `service/compile/compile_source.ts`, `service/server_root/health.ts`
   (a lazy import), `boot/main_server.ts` and `boot/load_and_exit.ts`.
@@ -39,42 +40,39 @@ modules (`MODULE_PUBLIC`, lint R21):
 
 Inside `service/package/`, `model.ts`, `package.ts` and
 `package_load_gates.ts` also read [`protocol.ts`](./protocol.ts),
-[`protocol_decode.ts`](./protocol_decode.ts),
-[`served_copy_compile.ts`](./served_copy_compile.ts) and
+[`protocol_decode.ts`](./protocol_decode.ts) and
 [`job_files.ts`](./job_files.ts). `service/model/model_runtime.ts` reads
 [`notebook_cell_wire.ts`](./notebook_cell_wire.ts), a leaf kept apart so it
 need not import the whole protocol.
 
-The worker entry, [`package_load_worker.ts`](./package_load_worker.ts),
-exports nothing: `build.ts` bundles it as its own entry,
-`dist/package_load_worker.mjs`, beside `server.mjs`.
+[`package_metadata.ts`](./package_metadata.ts) reads the package manifest, for the
+worker and for `Package.listVersion`.
+
+[`package_load_worker.ts`](./package_load_worker.ts) exports
+`startPackageLoadWorker(runSavesJob)`. Only the entry of a worker thread,
+[`boot/package_load_worker.ts`](../../../boot/package_load_worker.ts), calls it:
+the job that makes saves ([`compile/saves/`](../../compile/saves/README.md)) is
+handed in there, since it reads the modules a load is made of. `build.ts` bundles
+that entry as `dist/package_load_worker.mjs`, beside `server.mjs`.
 
 ## Domain model
 
 - **Protocol** ([`protocol.ts`](./protocol.ts)). `PACKAGE_LOAD_PROTOCOL_VERSION`,
   and the messages each way: `LoadPackageRequest` / `LoadPackageResult` or
   `LoadPackageError`, `CompileServedCopyRequest` / `CompileServedCopyResult`,
+  `MakeSavesRequest` / `MakeSavesResult` and `ReadInputsRequest` (what they hold is the maker's own),
   the proxy requests (connection metadata, schema fetches, URL reads), and
   worker log, plan-findings and unhandled-rejection messages. A
   `SerializedModel` carries one model's `modelDef` and any per-model
   compile error in-band. Messages are structured-cloned, which keeps
   internal aliasing; `#(authorize)` enforcement depends on it.
 - **Jobs** ([`package_load_pool.ts`](./package_load_pool.ts)). A
-  `LoadPackageJob` or `CompileServedCopyJob`, its cutoff, and the
-  `LoadPackageOutcome` the main thread gets back.
+  `LoadPackageJob` or a job that makes saves, its cutoff, and what the main
+  thread gets back.
 - **Load refusal** ([`load_refusal.ts`](./load_refusal.ts)). A load the
   package's invalid annotations refuse, decided in the worker so the main
   thread never hydrates a package only to refuse it. Its text matches the
   main thread's load gate.
-- **Binding check** ([`run_binding_check.ts`](./run_binding_check.ts)). The
-  job that holds a version's inputs to its contract. A load returns what each
-  input is bound to (`reads`); the job reads those on the main thread and
-  compiles no model, so it holds no worker.
-- **Binding check reads** ([`check_reads.ts`](./check_reads.ts),
-  [`answered_elsewhere.ts`](./answered_elsewhere.ts)). The read bounds of the
-  input binding check: what a read cut short by the deadline leaves unknown,
-  and tables a connection answered at another path. See
-  [`docs/inputs.md`](../../../../../../docs/inputs.md).
 - **Served content sha** ([`served_content_sha.ts`](./served_content_sha.ts)).
   The sha of what a package serves, from the texts the load read.
 
@@ -85,10 +83,11 @@ exports nothing: `build.ts` bundles it as its own entry,
   at a time, after its `ready` handshake; extra jobs queue. A worker's proxy
   RPCs are routed by `jobId` to that job's live `MalloyConfig`. A worker
   that fails to spawn or exits mid-job fails its jobs and is pruned. A job
-  past its limit terminates its worker. A served copy's compile takes only a
-  ready, idle worker with nothing queued, and otherwise compiles inline. On
+  past its limit terminates its worker. On
   a refreshing load, [`schema_refetch.ts`](./schema_refetch.ts) drops and
   refetches each cached schema, sharing refetches between overlapping loads.
+  Once a capture has read tables again (a reload, a publish), every worker
+  drops the schemas it keeps, a busy one when its job ends.
 - **Worker** ([`package_load_worker.ts`](./package_load_worker.ts)). Runs
   only the Malloy compiler. [`job_files.ts`](./job_files.ts) shares one store
   of translations across a load's models, so a file another imports is
@@ -103,9 +102,6 @@ exports nothing: `build.ts` bundles it as its own entry,
   [`protocol_decode.ts`](./protocol_decode.ts) checks a result's envelope on
   arrival (never the IR inside it) and throws `PackageLoadProtocolError` on
   a version mismatch or malformed payload.
-- **Served copy** ([`served_copy_compile.ts`](./served_copy_compile.ts)).
-  Writes the re-rooted files, has a worker compile them, and hydrates the
-  `modelDef` over the copy's own connections.
 - **Persistence.** None. Locks: none; the caller holds whatever package or
   version lock the load needs.
 

@@ -25,8 +25,9 @@ import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { pathToFileURL } from "url";
+import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import type { Binding } from "../materialization/domain/binding";
 import { parseContract } from "../materialization/domain/column_contract";
@@ -101,7 +102,7 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
    tmpDirs.push(dir);
    const file = join(dir, "m.malloy");
    writeFileSync(file, src);
-   const fileUrl = pathToFileURL(file).toString();
+   const fileUrl = compileURL("m.malloy").href;
 
    const duckdb = new DuckDBConnection("duckdb", ":memory:");
    // Materialized tables carry distinct values (region_name 'STORE', amount 99)
@@ -114,7 +115,7 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
    );
    const connMap = new Map<string, DuckDBConnection>([["duckdb", duckdb]]);
 
-   // Register the source under its real file:// URL so the compiled modelDef's
+   // Register the source under the URL a package compiles it under, so the compiled modelDef's
    // locations point at the file liftText reads back from disk.
    const urlReader = new InMemoryURLReader(new Map([[fileUrl, src]]));
    const runtime = new Runtime({
@@ -258,7 +259,12 @@ async function buildGatedModel(): Promise<Model> {
       "CREATE OR REPLACE TABLE regions_mz AS SELECT 'r1' AS region_id, 'STORE' AS region_name",
    );
    const connMap = new Map<string, DuckDBConnection>([["duckdb", duckdb]]);
-   const model = await Model.create("pkg", dir, "m.malloy", connMap);
+   const model = await modelFromFile({
+      packageName: "pkg",
+      packagePath: dir,
+      modelPath: "m.malloy",
+      connections: connMap,
+   });
    model.setServedCopyContext(dir, connMap);
    await recordModelCapabilities(model);
    serveFrom(model, [ORDERS_BINDING, REGIONS_BINDING]);

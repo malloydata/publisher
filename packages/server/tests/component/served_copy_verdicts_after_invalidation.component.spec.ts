@@ -24,6 +24,7 @@ import {
    loadFixture,
 } from "../../src/test_helpers/conformance/package_runner";
 import { installSettings } from "../../src/test_helpers/settings_env";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const DATA = {
    "accounts.csv":
@@ -117,9 +118,11 @@ describe("serve verdicts after a served copy is dropped", () => {
    /** Every model's served copy compiled again on its own, with no query. */
    async function settled(stage: string) {
       const deadline = Date.now() + 30_000;
-      const models = fixture!.pkg
-         .getModelPaths()
-         .map((p) => fixture!.pkg.getModel(p)!);
+      const models = await Promise.all(
+         fixture!.pkg
+            .getModelPaths()
+            .map(async (p) => (await heldModel(fixture!.pkg, p))!),
+      );
       while (models.some((m) => m.servedCopyStale())) {
          if (Date.now() > deadline) {
             throw new Error(`${stage}: the served copy never compiled again`);

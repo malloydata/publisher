@@ -26,7 +26,7 @@ import { routeOfNote } from "../../core/annotations/annotation_reader";
 import { overlayKey } from "../../core/overlay_key";
 import { ParseUtil } from "@malloydata/malloy-tag";
 import { lexAll } from "../../core/malloy_lexer_core";
-import { offsetOf } from "./malloy_lexer";
+import { textSpan } from "../../core/text_span";
 import { SourceMap } from "./source_map";
 
 /** A zero-based range, as a note's `at.range` carries it. */
@@ -107,15 +107,14 @@ export function blankNoteSpans(
    if (!before) return undefined;
    let out = text;
    for (const { text: note, range: r } of notes) {
+      // Read in `text`: a blanked note keeps its length, not its characters.
+      const span = textSpan(text, r);
+      if (!span) return undefined;
       // A source-level note is one line: `#@ …` to the end of its line.
-      if (r.start.line !== r.end.line) return undefined;
-      const lineStart = offsetOf(out, { line: r.start.line, character: 0 });
-      if (lineStart < 0) return undefined;
-      const newline = out.indexOf("\n", lineStart);
-      const lineEnd = newline < 0 ? out.length : newline;
-      const from = lineStart + r.start.character;
-      const to = Math.min(lineStart + r.end.character, lineEnd);
-      if (from > lineEnd || from > to) return undefined;
+      const from = span.start;
+      const newline = text.indexOf("\n", from);
+      if (newline >= 0 && newline < span.end - 1) return undefined;
+      const to = newline < 0 ? span.end : Math.min(span.end, newline);
       const held = out.slice(from, to);
       if (!held.startsWith("#@") || held.trimEnd() !== note.trimEnd()) {
          return undefined;

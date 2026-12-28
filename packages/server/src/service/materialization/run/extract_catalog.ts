@@ -37,6 +37,7 @@ import {
    snapshotsChangingEachSql,
    tagCommitSql,
    taggedSnapshots,
+   type CommitTag,
    type TaggedSnapshot,
 } from "../domain/extract_snapshots";
 import {
@@ -50,6 +51,8 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
+import { buildPlaceDigest } from "../../address/connection_identity";
+import { ExtractPlaces, type NamedBuild } from "../../extracts/extract_places";
 import { resultRows } from "./build_read_cost";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
@@ -81,7 +84,20 @@ export interface Site {
    destinationConnection: ApiConnection;
    environmentPath: string;
    schema: string;
+   /** Where the builds the package has bound are; absent where none is kept. */
+   places?: ExtractPlaces;
 }
+
+/**
+ * Whether a build on `site` may extend or copy `build`, whose commit the
+ * site's own catalog gives: judged as a query's read of it is.
+ */
+export const isHere = (site: Site, build: NamedBuild, commit?: CommitTag) =>
+   (site.places ?? new ExtractPlaces()).standing(
+      build,
+      site.destinationConnection,
+      commit,
+   ) === "here";
 
 /** Destination `name` of `environment`, as a build writes to it. */
 export function siteOf(
@@ -430,7 +446,8 @@ function refuseStaleFence(
  * ({@link withClaimCheck}), refuse a generation already
  * written, rewrite the address's head table (refusing one with no row) and
  * mark it `owner`'s, so a concurrent build of the address cannot also commit,
- * and tag the commit with the generation it writes and this build's `nonce`.
+ * and tag the commit with the generation it writes, this build's `nonce` and
+ * where its files are, from the settings its sessions were opened with.
  * Write-once is decided inside the commit, not only before it.
  */
 export async function claimGeneration(
@@ -471,6 +488,7 @@ export async function claimGeneration(
          writer.nonce,
          boundary,
          fence,
+         buildPlaceDigest(site.destinationConnection),
       ),
    );
 }

@@ -190,6 +190,22 @@ describe("maskedForLog", () => {
 });
 
 describe("the PUBLISHER_INIT_FAILED stderr line", () => {
+   it("masks a link's Signature and says which file and key it was for", () => {
+      const query = `AWSAccessKeyId=AKIAX&Expires=1767225600&Signature=${SECRET}`;
+      for (const host of ["b.s3.amazonaws.com", "files.example.com"]) {
+         const link = `https://${host}/org_1/t.parquet?${query}`;
+         for (const [text, shown] of [
+            [link, `${host}/org_1/t.parquet?AWSAccessKeyId=AKIAX`],
+            [link.replaceAll("&", "&amp;"), host],
+            [`https://log.example/?u=${encodeURIComponent(link)}`, host],
+         ]) {
+            const line = initFailedLine(`${text} (HTTP 403)`);
+            expect(line).not.toContain(SECRET);
+            expect(line).toContain(shown);
+         }
+      }
+   });
+
    it("masks a signed URL's secrets and a Postgres password", () => {
       const line = initFailedLine(
          `${SIGNED}; postgres://admin:hunter2@db.internal/x`,

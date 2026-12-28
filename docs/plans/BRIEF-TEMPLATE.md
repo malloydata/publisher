@@ -20,7 +20,7 @@ incidents, numbers.
 
 ## What ships
 
-One line per future PR row: the feature and the outcome it gives.
+The breaking changes, plus one big theme. One line per future PR row: the feature and the outcome it gives.
 
 -
 
@@ -36,8 +36,8 @@ once it is ready.
 
 ## Out
 
-What this minor explicitly does not do, by name, and where each item goes instead (a patch, a later
-minor, nowhere).
+What this minor explicitly does not do, by name, and where each item goes instead (`main`, when it is
+ready; a later minor; nowhere).
 
 -
 

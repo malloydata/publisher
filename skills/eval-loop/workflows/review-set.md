@@ -10,7 +10,11 @@ never read a holdout or test golden (`concepts.md`, "Who reads which golden"):
 the person opens those in the history app.
 
 Before step 1, your host's setup has pulled the set into `<set>`
-(`pull_set.py`), and `R` defined. This workflow measures nothing.
+(`pull_set.py`), and `R` defined. This workflow measures nothing. With an
+approved set in a repository, pull with `--base <it> --take-waiting`: the
+proposals to review are only in that pull, and a decision here counts once a
+person merges the pull request that takes it in
+(`../reference/set-states.md`, "Where the approved goldens are").
 
 1. `R begin --task review-set --target <target>`.
 2. **Get the decisions from the instruction**, each by its question id. The
@@ -40,8 +44,8 @@ Before step 1, your host's setup has pulled the set into `<set>`
    (`../reference/framework.md`, "Who signs off"). The review agent sees
    neither the edit's diff nor the judges' reasons.
 4. `R end`. Load every CSV `R` printed: `R push`.
-5. Pull the set again and read the counts `pull_set.py` prints: they show
-   the decisions took effect.
+5. Pull the set again the same way and read the counts `pull_set.py` prints:
+   they show the decisions took effect.
 6. Rebuild the app (`build-history-app.md`, "Rebuild the app"), so its
    review page shows what still waits.
 

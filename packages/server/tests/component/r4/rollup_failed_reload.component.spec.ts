@@ -5,7 +5,7 @@
  * A save that does not compile, while the package keeps serving its last
  * good model, through the real package path (load, build, bind, query). A
  * rollup's query variant, and a persisted view's, is compiled over the texts
- * that model compiled from (`recordCompiledTexts`), not the broken files on
+ * that model compiled from (`readCompiledTexts`), not the broken files on
  * disk, so each keeps answering from its table, equal to live, whether its
  * compile cache is warm (compiled before the save) or cold (a first query
  * after it, or after a rebind cleared the cache).

@@ -26,12 +26,12 @@ import {
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
 import {
    BYPASS_AUTHORIZE_HEADER,
    BYPASS_AUTHORIZE_SECRET_ENV,
    readBypassAuthorize,
 } from "../../../src/routes/authorize_bypass_header";
+import { compileURL } from "../../../src/service/core/compile_root";
 import { resetAuthorizeGuardTelemetryForTesting } from "../../../src/service/governance/authorize_metrics";
 import {
    AccessDeniedError,
@@ -39,7 +39,8 @@ import {
    ModelCompilationError,
 } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { Model, ModelPolicy } from "../../../src/service/package/model";
+import { type Model, ModelPolicy } from "../../../src/service/package/model";
+import { modelFromFile } from "../../../src/test_helpers/model_from_file";
 import {
    installSettings,
    withSettings,
@@ -74,7 +75,12 @@ function getConnections(): Map<string, Connection> {
 }
 
 function loadModel(file: string): Promise<Model> {
-   return Model.create("test-pkg", TEST_PKG_DIR, file, getConnections());
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: TEST_PKG_DIR,
+      modelPath: file,
+      connections: getConnections(),
+   });
 }
 
 async function writeModel(filename: string, content: string): Promise<void> {
@@ -2165,23 +2171,21 @@ source: plain is duckdb.table('customers') extend {
             files.map(
                async (f) =>
                   [
-                     pathToFileURL(path.join(TEST_PKG_DIR, f)).toString(),
+                     compileURL(f).href,
                      (await loadModel(f)).getModelDef(),
                   ] as const,
             ),
          ),
       );
-      const model = await Model.create(
-         "test-pkg",
-         TEST_PKG_DIR,
-         entry,
-         getConnections(),
-         {
-            policy: ModelPolicy.fixed({
-               siblingModelDefResolver: (url) => byUrl.get(url),
-            }),
-         },
-      );
+      const model = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: TEST_PKG_DIR,
+         modelPath: entry,
+         connections: getConnections(),
+         policy: ModelPolicy.fixed({
+            siblingModelDefResolver: (url) => byUrl.get(url),
+         }),
+      });
       return model.runQuery(
          unrecordedAudit(),
          { query, givens, responseShape: "full" },

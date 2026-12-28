@@ -4,6 +4,7 @@
 import { QueryClientContext, QueryObserver } from "@tanstack/react-query";
 import { useContext, useEffect, useState } from "react";
 import type { OptionPage, OptionSearch } from "../../hooks/useSuggestOptions";
+import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 /** How long typing has to pause before the server is asked. */
 export const OPTION_SEARCH_DEBOUNCE_MS = 250;
@@ -78,7 +79,7 @@ export function useOptionSearch(
          queryKey: [...search.key, asked],
          queryFn: ({ signal }) => search.run(asked, signal),
          staleTime: SEARCH_STALE_MS,
-         retry: false,
+         ...RETRY_WHILE_STARTING,
          // Offline, a paused search would ignore its cancellation and run on
          // reconnecting; this one is sent, and fails, like any request.
          networkMode: "always",

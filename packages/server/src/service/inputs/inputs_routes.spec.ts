@@ -39,7 +39,7 @@ describe("a reload's input-contract requests", () => {
             "sales",
             true,
             undefined,
-            { strict: true, contractLocation: "gs://host/c.json" },
+            { strict: true, contract: { location: "gs://host/c.json" } },
          ],
       ]);
    });

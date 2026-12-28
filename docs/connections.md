@@ -376,6 +376,15 @@ omit the field to leave them untouched. In the config file, or in rows restored 
 unusable entry is instead dropped with a warning: nothing can be asked to fix it
 there, and one bad entry must not take an environment offline.
 
+**A destination in use is not moved.** A `POST` or `PATCH` that would move a destination while a
+published version reads its tables there answers 409 `DESTINATION_IN_USE`, with those versions in
+`affectedVersions`, and any whose tables could not be looked up. That destination stays as it was, and the rest of the request is applied.
+A move is a new `storage.bucketUrl`, S3 endpoint, Azure account, catalog database, `metadataSchema`
+(unset is `public`) or `destinationSchema` and, where no `storage.bucketUrl` is set, a new host or port of the catalog's
+server. A new password, role or SSL setting is not a move. Archive those versions first, or add the new
+place as a destination of its own. Removing a destination is not refused. Neither is an edit of the
+config file, which is read when the server starts.
+
 ### A managed connection writes with its destination's credentials
 
 A stored source (`#(materialize)`, a rollup) on a `managed` DuckLake

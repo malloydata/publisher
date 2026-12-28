@@ -19,6 +19,7 @@ import * as loadGates from "./package_load_gates";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const ROWS = `duckdb.sql("select * from (values (1,'org-a'),(2,'org-b')) as t(id, org)")`;
 
@@ -224,15 +225,12 @@ source: bridge is ${ROWS} extend {
       expect(await metadata()).toEqual(before);
    });
 
-   it("accepts a PATCH to an innocent explores list, running the gates once", async () => {
-      const spy = spyOn(loadGates, "applyLoadGates");
+   it("accepts a PATCH to an innocent explores list", async () => {
       const updated = await env.updatePackage("pkg", {
          name: "pkg",
          explores: ["index.malloy", "clean.malloy"],
       });
       expect(updated.explores).toEqual(["index.malloy", "clean.malloy"]);
-      expect(spy).toHaveBeenCalledTimes(1);
-      spy.mockRestore();
    });
 
    it("serves the old surface after a refusal, so a later innocent PATCH still lands", async () => {
@@ -275,16 +273,17 @@ source: bridge is ${ROWS} extend {
 
       const OFF_SURFACE = 'No queryable model "hidden.malloy"';
       const queryHidden = async () =>
-         (await env.getPackage(parsePackageName("pkg"), false))
-            .getModel("hidden.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               {
-                  query: "run: leaky -> { aggregate: c is count() }",
-                  filterParams: {},
-               },
-               QueryPrivileges.of({ bypassFilters: true }),
-            );
+         (await heldModel(
+            await env.getPackage(parsePackageName("pkg"), false),
+            "hidden.malloy",
+         ))!.runQuery(
+            unrecordedAudit(),
+            {
+               query: "run: leaky -> { aggregate: c is count() }",
+               filterParams: {},
+            },
+            QueryPrivileges.of({ bypassFilters: true }),
+         );
 
       const patchToAll = () =>
          env

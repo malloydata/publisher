@@ -44,6 +44,7 @@ import type { Package } from "../package/package";
 import { tempBuildPlanPackages } from "../../test_helpers/incremental_test_harness";
 import { computePackageBuildPlan } from "../materialization/plan/build_plan_compile";
 import { loadGateText } from "../materialization/plan/load_gate_text";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
 const HEADER = `##! experimental { persistence composite_sources }\n`;
@@ -543,9 +544,10 @@ describe("the load-versus-refused policy", () => {
       }
 
       async function rows(pkg: Package, query: string): Promise<unknown[]> {
-         const result = await pkg
-            .getModel("model.malloy")!
-            .runQuery(unrecordedAudit(), { query });
+         const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query },
+         );
          return (result as unknown as { compactResult: unknown[] })
             .compactResult;
       }

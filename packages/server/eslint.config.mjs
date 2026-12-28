@@ -228,6 +228,14 @@ const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
 const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
 const MZ_DECLARATION = "service/materialization/plan/declaration";
+// Plan a version's stored tables, and compile the models over them, for the maker
+// of saved models (R10's other exception). The maker runs in the load worker,
+// where index.ts would load a database driver.
+const MZ_FOR_SAVES = new Set([
+   "service/materialization/plan/stored_tables",
+   "service/materialization/written_compile",
+]);
+const SAVES = /^service\/compile\/saves\//;
 // The names of the declaration reader service/extracts may import (R10's
 // exception): the extract scan and the storage= rewrite read a declaration
 // with them.
@@ -241,8 +249,9 @@ const EXTRACTS = /^service\/extracts(\/|$)/;
 // the staged origin rows a build loads, DuckDB's, Databricks' and Trino's
 // type grammars (each build's exact read walks its nested types), the address
 // rename a chained build applies, the rerooter a served copy compiles
-// under, the query pin a bind's background work steps out of, and the
-// join of an extract to its stored upstreams the plan lifecycle makes.
+// under, the query pin a bind's background work steps out of, the join of an
+// extract to its stored upstreams the plan lifecycle makes, and where the
+// bound builds are, which a build that extends or copies one asks.
 const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
    "service/materialization/run/staged_origin_read",
@@ -252,6 +261,7 @@ const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
    "service/extracts/extract_pin",
+   "service/extracts/extract_places",
    "service/extracts/extract_stored_upstreams",
 ]);
 const MZ_FACADE = new Set([
@@ -273,6 +283,7 @@ const TEXT_MAY_IMPORT = (m) =>
    /^service\/model\/ir(\/|$)/.test(m) ||
    m === "service/core/malloy_text" ||
    m === "service/core/overlay_key" ||
+   m === "service/core/compile_root" ||
    m === "service/core/annotations/annotation_reader" ||
    // The annotation bundle's texts, which a variant's view notes read.
    m === "service/core/annotations/annotations" ||
@@ -282,6 +293,9 @@ const TEXT_MAY_IMPORT = (m) =>
    m === "service/core/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
    m === "service/core/source_identity" ||
+   // The one reader of a compiled location's place in a text, a leaf that
+   // imports nothing.
+   m === "service/core/text_span" ||
    // Inspection compiles (rule K-1): pure, they compile and read facts and
    // run nothing; never SQL text.
    m === "service/model/compile_facts";
@@ -326,6 +340,7 @@ const SD_ROOT_ENTRY_POINTS = new Set([
    "boot/check",
    "boot/load_and_exit",
    "boot/instrumentation",
+   "boot/package_load_worker",
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 // The domain R1 and R4 hold: service/**, and the files that left it in the
@@ -391,7 +406,7 @@ export const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
+         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, compile_root.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts, text_span.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",
@@ -441,10 +456,11 @@ export const IMPORT_DIRECTION_RULES = [
             m === MZ_DECLARATION &&
             names !== undefined &&
             names.every((n) => EXTRACTS_DECLARATION_NAMES.has(n))
-         ),
+         ) &&
+         !(SAVES.test(f) && MZ_FOR_SAVES.has(m)),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts)",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts; from service/compile/saves, plan/stored_tables.ts and written_compile.ts)",
    },
    {
       id: "R12",
@@ -452,7 +468,7 @@ export const IMPORT_DIRECTION_RULES = [
       to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
       allowTypeImports: false,
       message:
-         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, databricks_type, trino_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, databricks_type, trino_type, extract_rename, extract_rerooter, extract_pin, extract_places and extract_stored_upstreams",
    },
    {
       id: "H5",
@@ -584,7 +600,6 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
       "SD-P7",
    "controller/watch-mode.controller.ts -> service/environment/environment":
       "SD-P7",
-   "mcp/handler_utils.ts -> service/environment/environment": "SD-P7",
    "usecases/query.ts -> service/environment/environment": "SD-P7",
    "usecases/run_model_query.ts -> service/environment/environment": "SD-P7",
 };
@@ -1075,6 +1090,31 @@ const UNBOUNDED_RUN_SQL = [
    },
 ];
 
+// Only service/inputs/ asks a connection for a schema, and the drivers, which
+// are the ones that answer. src/service/inputs/schema_read_sites.spec.ts holds
+// the same line for a method named in a string, and lists each driver's use.
+const SCHEMA_READ_MESSAGE =
+   "Read a schema through src/service/inputs/schema_reader.ts (readTableSchemas, readSqlSchema, describeTable, describeSelect).";
+const SCHEMA_READ = [
+   {
+      selector:
+         "MemberExpression[property.name=/^(fetchSchemaForTables|fetchSchemaForSQLStruct|fetchTableSchema|fetchSelectSchema)$/]",
+      message: SCHEMA_READ_MESSAGE,
+   },
+   {
+      selector:
+         "ObjectPattern > Property[key.name=/^(fetchSchemaForTables|fetchSchemaForSQLStruct|fetchTableSchema|fetchSelectSchema)$/]",
+      message: SCHEMA_READ_MESSAGE,
+   },
+];
+const SCHEMA_READ_FILES = [
+   "src/service/inputs/**/*.ts",
+   "src/service/connections/connection.ts",
+   "src/service/connections/snowflake_connection.ts",
+   "src/service/connections/sqlserver_connection.ts",
+   "src/service/duckdb/duckdb_lockdown.ts",
+];
+
 export default [
    {
       ignores: [
@@ -1248,13 +1288,29 @@ export default [
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
       // refuses a hand-built file URL (HAND_BUILT_FILE_URL), and a
       // deprecation signalled outside the register
-      // (DEPRECATION_THROUGH_REGISTER).
+      // (DEPRECATION_THROUGH_REGISTER). So is a schema read outside
+      // service/inputs/ (SCHEMA_READ).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
          "src/test_helpers/**",
          "src/service/package/load/test_fixtures/**",
       ],
+      rules: {
+         "no-restricted-syntax": [
+            "error",
+            ...UNBOUNDED_RUN_SQL,
+            ...HAND_BUILT_FILE_URL,
+            ...DEPRECATION_THROUGH_REGISTER,
+            ...SCHEMA_READ,
+         ],
+      },
+   },
+   {
+      // The files that may read a schema (SCHEMA_READ_FILES) keep the block
+      // above without SCHEMA_READ.
+      files: SCHEMA_READ_FILES,
+      ignores: ["src/**/*.spec.ts"],
       rules: {
          "no-restricted-syntax": [
             "error",

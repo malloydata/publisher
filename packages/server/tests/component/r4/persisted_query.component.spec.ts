@@ -36,6 +36,7 @@ import {
    withoutDrillExpression,
 } from "./conformance/drill_expression";
 import { rowDifference } from "./harness";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const TABLE = `duckdb.sql("""
   select * from (values
@@ -304,8 +305,13 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       // Shapes a regroup does not reproduce row for row (the view leg's
       // rule): refused at plan (a nest), or declined by the variant
       // (MISSING_FIELD): no dimension to regroup by.
-      ["a nested result (refused)", "m.malloy", "run: nested", undefined],
-      ["a select: nest (refused)", "m.malloy", "run: select_nest", undefined],
+      ["a nested result (refused)", "m.malloy", "run: nested", "NOT_SERVED"],
+      [
+         "a select: nest (refused)",
+         "m.malloy",
+         "run: select_nest",
+         "NOT_SERVED",
+      ],
       [
          "an aggregate-only query whose having: keeps nothing",
          "m.malloy",
@@ -317,7 +323,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a query over a gated source in another file (refused)",
          "other.malloy",
          "run: elsewhere_gated",
-         undefined,
+         "NOT_SERVED",
          { TENANT: "t1" },
       ],
    ];
@@ -423,7 +429,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
    });
 
    it("keeps the query's own render tags on the result", async () => {
-      const model = fixture.pkg.getModel("m.malloy")!;
+      const model = (await heldModel(fixture.pkg, "m.malloy"))!;
       const run = (malloy: string) =>
          model.runQuery(
             unrecordedAudit(),
@@ -445,7 +451,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       ["a single-query report", "report.malloy"],
    ] as const) {
       it(`serves queryName from ${label}, equal to live`, async () => {
-         const m = fixture.pkg.getModel(model)!;
+         const m = (await heldModel(fixture.pkg, model))!;
          const byName = await m.runQuery(
             unrecordedAudit(),
             { queryName: "by_carrier" } as never,
@@ -459,7 +465,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
    }
 
    it("reports the query's table as kind query, with its table id", async () => {
-      const m = fixture.pkg.getModel("m.malloy")!;
+      const m = (await heldModel(fixture.pkg, "m.malloy"))!;
       const result = await m.runQuery(
          unrecordedAudit(),
          { query: "run: top" } as never,
@@ -480,13 +486,11 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          expect(after.servedBy).not.toBe("query");
          expect(after.servedFrom).not.toBe("database");
          expect(rowDifference(before.rows, after.rows)).toBeUndefined();
-         const result = await fixture.pkg
-            .getModel(model)!
-            .runQuery(
-               unrecordedAudit(),
-               { query: malloy, ...(givens ? { givens } : {}) } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
+         const result = await (await heldModel(fixture.pkg, model))!.runQuery(
+            unrecordedAudit(),
+            { query: malloy, ...(givens ? { givens } : {}) } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
          const considered = result.path?.considered.find(
             (c) => (c.kind as string) === "query",
          );
@@ -586,14 +590,12 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       ],
    ];
 
-   const pathOf = (model: string, malloy: string) =>
-      fixture.pkg
-         .getModel(model)!
-         .runQuery(
-            unrecordedAudit(),
-            { query: malloy } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+   const pathOf = async (model: string, malloy: string) =>
+      (await heldModel(fixture.pkg, model))!.runQuery(
+         unrecordedAudit(),
+         { query: malloy } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
 
    for (const [label, leg, model, malloy, detail] of namedAgain) {
       it(`declines ${label} on the ${leg} leg, equal to live`, async () => {
@@ -658,13 +660,14 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          for (const tenant of ["t1", "t2"]) {
             const malloy = "run: ops_by_tenant";
             const givens = { TENANT: tenant };
-            const result = await fixture.pkg
-               .getModel("m.malloy")!
-               .runQuery(
-                  unrecordedAudit(),
-                  { query: malloy, givens } as never,
-                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-               );
+            const result = await (await heldModel(
+               fixture.pkg,
+               "m.malloy",
+            ))!.runQuery(
+               unrecordedAudit(),
+               { query: malloy, givens } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
             const before = answerOf(
                await loaded.run("m.malloy", malloy, givens),
             );
@@ -677,13 +680,17 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             expect(rows).toEqual(before.rows);
             expect(result.path?.servedBy.kind).toBe("live");
             expect(result.servedFrom ?? null).toBeNull();
-            // Never planned, so the path report has no table to name;
+            // Never planned, so the path report names it without an address;
             // the route counter records the leg's CONTRACT skip (below).
-            expect(
-               result.path?.considered.find(
-                  (c) => (c.kind as string) === "query",
-               ),
-            ).toBeUndefined();
+            const considered = result.path?.considered.find(
+               (c) => (c.kind as string) === "query",
+            );
+            expect(considered).toMatchObject({
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+               code: "refused",
+            });
+            expect(considered).not.toHaveProperty("tableId");
          }
       } finally {
          inner();

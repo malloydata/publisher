@@ -392,15 +392,6 @@ function instanceNow(connection: object): object | undefined {
       : undefined;
 }
 
-/** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
-export function ownedDuckDBCallsInFlight(owner: object): number {
-   let calls = 0;
-   for (const connection of ownedBy.get(owner) ?? []) {
-      calls += inFlight.get(connection) ?? 0;
-   }
-   return calls;
-}
-
 /**
  * Native calls running or queued (waiting on the statement gate) on
  * `connection`; 0 when the count is off (db-duckdb's internals changed shape).
@@ -1297,7 +1288,7 @@ export type DuckDBEviction = "catalog_missing" | "invalidated" | "draining";
 
 /**
  * Retire a wrapper an eviction replaces: log why (a lost DuckLake catalog is
- * logged by its caller, a pool member's retirement is not logged), disown it
+ * logged by its caller; a pool member's or an idle one's is not logged), disown it
  * from `owner`, close it, and hard-close it once idle. Never rejects.
  */
 export function retireEvictedDuckDBConnection(
@@ -1306,7 +1297,7 @@ export function retireEvictedDuckDBConnection(
    logged: {
       connection: string;
       origin: string;
-      reason: DuckDBEviction | "pool_member";
+      reason: DuckDBEviction | "pool_member" | "idle";
       instance?: number;
    },
    close: () => Promise<void> = () => connection.close(),

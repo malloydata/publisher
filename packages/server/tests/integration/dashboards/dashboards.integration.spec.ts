@@ -661,10 +661,8 @@ describe("Dashboard discovery (E2E)", () => {
        * answers 424 here and logs "Preserving existing package directory after failed
        * load", and `Package.create` aborts on the first model error, so the
        * branch that lists an uncompilable dashboard with its error is not
-       * reachable from either ordinary load path. It is reachable only from
-       * `Package.reloadAllModels` (materialization refresh, manifest rebind),
-       * which keeps per-model placeholders. The guard is therefore defensive,
-       * and deliberately not claimed here as pinned.
+       * reachable from a load. The guard is therefore defensive, and
+       * deliberately not claimed here as pinned.
        */
       it("fails the reload rather than inventing a dashboard from a broken include", async () => {
          const include = path.resolve(
