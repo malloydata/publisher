@@ -6,7 +6,7 @@ import { MalloyError } from "@malloydata/malloy";
 import {
    BACK_PRESSURE_SUGGESTIONS,
    classifyToolError,
-   getModelForQuery,
+   mapQuerySetupError,
 } from "./handler_utils";
 import {
    getEnvironmentNotFoundError,
@@ -40,8 +40,6 @@ import {
    DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
-import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/server_root/environment_ports";
 
 /**
  * classifyToolError decides what an agent is told to do about a failure, so
@@ -403,29 +401,24 @@ describe("classifyToolError", () => {
 });
 
 /**
- * getModelForQuery's setup failures, pinned to the exact details each class
+ * mapQuerySetupError's setup failures, pinned to the exact details each class
  * produced: the ones it homes (not-found, version, compile, denial,
  * back-pressure) and the ones it reports as an internal setup fault even
  * though classifyToolError would home them.
  */
-describe("getModelForQuery setup failures", () => {
+describe("mapQuerySetupError", () => {
    const ENV = "env";
    const PKG = "pkg";
    const MODEL = "m.malloy";
    const modelId = `${ENV}/${PKG}/${MODEL}`;
    const LOAD = "executeQuery (load model)";
 
-   async function failWith(error: unknown) {
-      const store = fakeOf<PackageLookup>({
-         getEnvironment: async () => {
-            throw error;
-         },
+   const failWith = async (error: unknown) =>
+      mapQuerySetupError(error, {
+         environmentName: ENV,
+         packageName: PKG,
+         modelPath: MODEL,
       });
-      const result = await getModelForQuery(store, ENV, PKG, MODEL);
-      if (!("error" in result)) throw new Error("expected a failure");
-      expect(result.cause).toBe(error);
-      return result.error;
-   }
 
    const lookup = { environmentName: ENV, availableEnvironments: ["other"] };
    const homed: Array<[string, unknown, ErrorDetails]> = [

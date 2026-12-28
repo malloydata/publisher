@@ -13,6 +13,7 @@ import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
 import { sweepOrphanSecrets } from "../secrets";
+import { STORE_MARK_ENVIRONMENT } from "../store_mark";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import { SyncRepository } from "./SyncRepository";
 
@@ -51,7 +52,10 @@ function seed(list: SyncInput[], environment = "env") {
 }
 
 async function syncRows(): Promise<number> {
-   const [row] = await db.all<{ n: number }>("SELECT count(*) AS n FROM syncs");
+   const [row] = await db.all<{ n: number }>(
+      "SELECT count(*) AS n FROM syncs WHERE environment_id <> ?",
+      [STORE_MARK_ENVIRONMENT],
+   );
    return Number(row.n);
 }
 
@@ -73,7 +77,7 @@ describe("a sync's secrets", () => {
          account_sid: "hunter2-secret",
       });
       const [row] = await db.all<Record<string, unknown>>(
-         "SELECT * FROM syncs",
+         "SELECT * FROM syncs WHERE name = 'a'",
       );
       expect(
          JSON.stringify(row, (_k, v) =>
@@ -101,6 +105,18 @@ describe("a sync's secrets", () => {
       expect(await secretRows()).toHaveLength(1);
       await repository.deleteEnvironment(environmentId);
       expect(await secretRows()).toHaveLength(0);
+   });
+
+   it("are read only through the sync's own ref, never one pointed at another row's", async () => {
+      await seed([sync("a", "made-up-a"), sync("b", "made-up-b")]);
+      await db.run("UPDATE syncs SET secret_ref = ? WHERE name = 'b'", [
+         `syncs/${environmentId}/a`,
+      ]);
+      const [a, b] = await syncRepository.list(environmentId);
+      expect(a.secrets).toEqual({ account_sid: "made-up-a" });
+      expect(a.secretsUnreadable).toBeUndefined();
+      expect(b.secrets).toEqual({});
+      expect(b.secretsUnreadable).toBe(true);
    });
 
    it("are kept by the orphan sweep for a live sync, and removed for one whose row is gone", async () => {
@@ -150,11 +166,11 @@ describe("a sync's secrets", () => {
       }
    });
 
-   it("are refused, not read as text, when stored under a key this release cannot use", async () => {
+   it("are read as plaintext when a release before encryption wrote plaintext over a sealed row, which keeps its key_id", async () => {
       await seed([sync("a")]);
       await db.run("UPDATE secrets SET key_id = 'k1'");
-      await expect(repository.getSync(environmentId, "a")).rejects.toThrow(
-         /encrypted under key k1/,
+      expect((await repository.getSync(environmentId, "a"))?.secrets).toEqual(
+         sync("a").secrets,
       );
    });
 

@@ -38,12 +38,16 @@ function entry(address: string): ManifestEntry {
    } as ManifestEntry;
 }
 
-function run(id: string, entries: ManifestEntry[]): Materialization {
+function run(
+   id: string,
+   entries: ManifestEntry[],
+   version = "1.0.0",
+): Materialization {
    return {
       id,
       environmentId: "env-1",
       packageName: "pkg",
-      version: "1.0.0",
+      version,
       status: "MANIFEST_FILE_READY",
       manifest: {
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
@@ -55,6 +59,44 @@ function run(id: string, entries: ManifestEntry[]): Materialization {
       createdAt: new Date(),
       completedAt: new Date(),
    } as unknown as Materialization;
+}
+
+/** An entry of a table a later release's ingest filled. */
+const landed = (table: string): ManifestEntry =>
+   ({
+      sourceEntityId: table,
+      physicalTableName: `shop.${table}`,
+      connectionName: "lake",
+      destination: "lake",
+      dlt: { digest: "sha256:0" },
+   }) as ManifestEntry;
+
+/** A run that failed after recording it writes `names`: no manifest names them. */
+function failedRun(
+   id: string,
+   names: string[],
+   {
+      version,
+      destination = "lake",
+      extra = {},
+   }: { version?: string; destination?: string; extra?: object } = {},
+): Materialization {
+   const m = run(id, [], version);
+   return {
+      ...m,
+      status: "FAILED",
+      manifest: null,
+      metadata: {
+         ...m.metadata,
+         writes: names.map((physicalTableName) => ({
+            sourceEntityId: `${id}:${physicalTableName}`,
+            physicalTableName,
+            connectionName: "pg",
+            storageDestinationName: destination,
+            ...extra,
+         })),
+      },
+   } as Materialization;
 }
 
 const tables = async (): Promise<string[]> => {
@@ -91,6 +133,7 @@ function harness(
       }),
       versionBuildsSettled: async () => {},
       peekVersion: () => undefined,
+      getPackage: async () => ({ getMalloyConnection: async () => undefined }),
       getMalloyConnection: async () => undefined,
       getStorageDestination: () => lake.destination,
       getEnvironmentPath: () => lake.environmentPath,
@@ -179,6 +222,22 @@ describe("a version reclaim a binding vetoes", () => {
       expect(runs.has("r1")).toBe(false);
    });
 
+   it("leaves the tables a later release's ingest filled, bound or not, and keeps no run for them", async () => {
+      await lake.query(
+         "CREATE SCHEMA lake.shop",
+         "CREATE TABLE lake.shop.orders AS SELECT 1::BIGINT AS id",
+         "CREATE TABLE lake.shop.items AS SELECT 1::BIGINT AS id",
+         `CREATE TABLE lake.main.${FREE}__g1 AS SELECT 1::BIGINT AS id`,
+      );
+      const runs = new Map([
+         ["r1", run("r1", [landed("orders"), landed("items"), entry(FREE)])],
+      ]);
+      const state = { bound: ["shop.orders"], locks: [] as string[] };
+      await harness(runs, state).reclaimVersionTables("e1", "pkg", "1.0.0");
+      expect(await tables()).toEqual(["items", "orders"]);
+      expect(runs.has("r1")).toBe(false);
+   });
+
    it("marks a kept table superseded, so an unarchived version does not bind it", async () => {
       const runs = await twoGenerations();
       const state = { bound: [`${BOUND}__g1`], locks: [] as string[] };
@@ -253,5 +312,164 @@ describe("a version reclaim a binding vetoes", () => {
       // never binds the old version's tables.
       expect(await tables()).toEqual([`${BOUND}__g1`]);
       expect(runs.has("r1")).toBe(false);
+   });
+});
+
+describe("a table a later release's ingest filled, whichever run names it", () => {
+   /** Every table of the lake as `schema.table`. */
+   const placed = async (): Promise<string[]> =>
+      (
+         await lake.query(
+            "SELECT schema_name || '.' || table_name AS t FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY t",
+         )
+      ).map((r) => String(r.t));
+
+   beforeEach(async () => {
+      await lake.query(
+         "CREATE SCHEMA lake.shop",
+         "CREATE TABLE lake.shop.orders AS SELECT 1::BIGINT AS id",
+         // The package's own, sharing only the ingest table's bare name.
+         "CREATE TABLE lake.main.orders AS SELECT 1::BIGINT AS id",
+      );
+   });
+
+   const unbound = () => ({ bound: [] as string[], locks: [] as string[] });
+
+   for (const [spelling, name, destination] of [
+      ["as the ingest's run does", "shop.orders", "lake"],
+      ["through another name of its lake", "shop.orders", "lake2"],
+      ["quoted, in another case", '"Shop"."Orders"', "lake"],
+      ["with its catalog", "lake.shop.orders", "lake"],
+   ]) {
+      it(`is kept when a failed run names it ${spelling}, and the run's own table of the same bare name is dropped`, async () => {
+         const runs = new Map([
+            ["r1", run("r1", [landed("orders")])],
+            ["r2", failedRun("r2", [name, "orders"], { destination })],
+         ]);
+         await harness(runs, unbound()).reclaimVersionTables(
+            "e1",
+            "pkg",
+            "1.0.0",
+         );
+         expect(await placed()).toEqual(["shop.orders"]);
+         expect([...runs.keys()]).toEqual([]);
+      });
+   }
+
+   it("is kept when only a failed run's write marks it, though a copy is bound to it, and holds no run", async () => {
+      const runs = new Map([
+         [
+            "r1",
+            failedRun("r1", ["shop.orders"], {
+               extra: { dlt: { digest: "sha256:0" } },
+            }),
+         ],
+         ["r2", failedRun("r2", ["shop.orders", "orders"])],
+      ]);
+      const state = { bound: ["shop.orders"], locks: [] as string[] };
+      // The binding holds every table of that bare name, the ingest's or not.
+      await harness(runs, state).reclaimVersionTables("e1", "pkg", "1.0.0");
+      expect(await placed()).toEqual(["main.orders", "shop.orders"]);
+      expect(Object.keys(runs.get("r2")?.manifest?.entries ?? {})).toEqual([
+         "r2:orders",
+      ]);
+      expect(runs.has("r1")).toBe(false);
+   });
+
+   for (const order of [
+      ["1.0.0", "2.0.0"],
+      ["2.0.0", "1.0.0"],
+   ]) {
+      it(`is kept as the versions that filled it go one after the other (${order.join(", ")})`, async () => {
+         const runs = new Map([
+            ["r1", run("r1", [landed("orders")])],
+            ["r2", failedRun("r2", ["orders"])],
+            [
+               "r3",
+               failedRun("r3", ["shop.orders"], {
+                  version: "2.0.0",
+                  extra: { dlt: { digest: "sha256:0" } },
+               }),
+            ],
+         ]);
+         const reclaimer = harness(runs, unbound());
+         for (const version of order) {
+            await reclaimer.reclaimVersionTables("e1", "pkg", version);
+            expect(await placed()).toContain("shop.orders");
+         }
+         expect(await placed()).toEqual(["shop.orders"]);
+         expect(runs.size).toBe(0);
+      });
+   }
+
+   it("is kept by a rename away from it, while the package's own renamed table is dropped", async () => {
+      const [ingested, own] = ["orders__p0123abcd", "events__p0123abcd"];
+      await lake.query(
+         `CREATE TABLE lake.shop.${ingested} AS SELECT 1::BIGINT AS id`,
+         `CREATE TABLE lake.main.${own} AS SELECT 1::BIGINT AS id`,
+      );
+      const built = (source: string, physicalTableName: string) =>
+         ({
+            sourceEntityId: source,
+            physicalTableName,
+            connectionName: "pg",
+            storageDestinationName: "lake",
+         }) as ManifestEntry;
+      const unversioned = (m: Materialization, at: number, metadata = {}) =>
+         ({
+            ...m,
+            version: null,
+            scope: null,
+            metadata: { mode: "auto", ...metadata },
+            createdAt: new Date(at),
+            completedAt: new Date(at),
+         }) as unknown as Materialization;
+      const renamed = (source: string, previousName: string, to: string) => ({
+         sourceEntityId: source,
+         previousName,
+         physicalTableName: to,
+         connectionName: "pg",
+         storageDestinationName: "lake",
+      });
+      const runs = new Map([
+         [
+            "old",
+            unversioned(
+               run("old", [
+                  {
+                     ...built("a", `shop.${ingested}`),
+                     dlt: {},
+                  } as ManifestEntry,
+                  built("b", own),
+               ]),
+               1000,
+            ),
+         ],
+         [
+            "now",
+            unversioned(
+               run("now", [built("a", "a_next"), built("b", "b_next")]),
+               2000,
+               {
+                  renamedTables: [
+                     renamed("a", `shop.${ingested}`, "a_next"),
+                     renamed("b", own, "b_next"),
+                  ],
+               },
+            ),
+         ],
+      ]);
+      await harness(runs, unbound()).reclaimRenamedTables(
+         "e1",
+         "pkg",
+         "now",
+         {},
+         async () => true,
+      );
+      expect(await placed()).toEqual([
+         "main.orders",
+         "shop.orders",
+         `shop.${ingested}`,
+      ]);
    });
 });

@@ -23,6 +23,8 @@ import * as path from "path";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import { writeRecordsIn } from "../../src/service/materialization/domain/serving_line";
+import { splitManifestEntries } from "../../src/service/materialization/run/manifest_loader";
+import { bindTables } from "../../src/test_helpers/spec_environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import type {
@@ -114,16 +116,22 @@ describe("an incremental source's boundary, read by the run service", () => {
          (m.manifest as { entries: Record<string, Entry> }).entries,
       ).find((e) => e.sourceName === "events")!;
 
-   /** Bind `run`'s manifest to the package, as a host or a configured location does. */
+   /** Bind `run`'s manifest to the package, as a host does. */
+   async function hostBinds(run: Materialization): Promise<void> {
+      const manifestLocation = path.join(root, `manifest-${run.id}.json`);
+      fs.writeFileSync(manifestLocation, JSON.stringify(run.manifest));
+      await env.updatePackage(PKG, { name: PKG, manifestLocation });
+   }
+
+   /** Bind the tables of `run`'s manifest, and nothing later. */
    async function bindManifestOf(run: Materialization): Promise<void> {
-      const manifestPath = path.join(root, `manifest-${run.id}.json`);
-      fs.writeFileSync(manifestPath, JSON.stringify(run.manifest));
-      const pkg = await env.getPackage(parsePackageName(PKG), false);
-      await (
-         env as unknown as {
-            bindManifest(p: unknown, location: string): Promise<void>;
-         }
-      ).bindManifest(pkg, manifestPath);
+      await bindTables(
+         await env.getPackage(parsePackageName(PKG), false),
+         splitManifestEntries(
+            (run.manifest as { entries: Record<string, never> }).entries,
+            "the run's manifest",
+         ).tableNameManifest,
+      );
    }
 
    /**
@@ -304,7 +312,7 @@ describe("an incremental source's boundary, read by the run service", () => {
       const seed = await build();
       const events = entryOf(seed);
       // The host binds the seed's manifest, as Credible does.
-      await bindManifestOf(seed);
+      await hostBinds(seed);
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       const plan = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.name === "events",

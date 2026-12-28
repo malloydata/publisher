@@ -3,6 +3,8 @@
 
 // A stored row's shape: what the store reads and writes, never the API's.
 
+import type { LastCompile } from "./last_compile";
+
 /** What made a version: docs/publisher-v1.md's `versions.origin`. */
 export type VersionOrigin = "publish" | "republish" | "edit" | "migration";
 
@@ -111,4 +113,7 @@ export type NewVersion = Pick<
     * Whether the publish bound a host manifest, false when absent; and the
     * ref a GitHub clone came from, null when absent.
     */
-   Partial<Pick<Version, "hostOwned" | "gitRef" | "fileManifest">>;
+   Partial<Pick<Version, "hostOwned" | "gitRef" | "fileManifest">> & {
+      /** How the publish's own compile ended; absent when it says nothing of the version's contract. */
+      lastCompile?: LastCompile;
+   };

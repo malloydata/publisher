@@ -1,20 +1,25 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { requestContractLocation } from "../service/inputs/contract_location";
+import { requestNamedContract } from "../service/inputs/named_contract";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
+import { withheldFor } from "../service/inputs/kept_contract";
+import { missingInputsAnswer } from "../service/inputs/missing_inputs";
+import { logger } from "../logger";
 import {
    type ManifestRequest,
    versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
 } from "../service/versions/manifest_location";
 import { components } from "../api";
+import { withCompileReason } from "../model_compiles";
 import {
    BadRequestError,
    ModelNotFoundError,
    PackageNotFoundError,
    PackageVersionError,
+   VersionContractNotFoundError,
 } from "../errors";
 import type {
    ConfigFreezeReader,
@@ -120,7 +125,10 @@ export class VersionController {
          service,
          environmentName,
          packageName,
-         () => versions.setArchived(packageName, version, archived),
+         () =>
+            withCompileReason("placement", () =>
+               versions.setArchived(packageName, version, archived),
+            ),
       );
       return toApiVersion(
          environmentName,
@@ -183,9 +191,13 @@ export class VersionController {
             "`contractLocation` must be a non-empty string; omit it to name none.",
          );
       }
-      const contractLocation = request.legacyPatch
+      const contract = request.legacyPatch
          ? undefined
-         : requestContractLocation(named);
+         : requestNamedContract(
+              named,
+              (body as Record<string, unknown> | null | undefined)
+                 ?.contractHash,
+           );
       // The version's binding record, with its generation (docs/inputs.md,
       // §3, I16): applied with the bind. Absent leaves the record as it is.
       const recorded = (body as Record<string, unknown> | null | undefined)
@@ -203,13 +215,15 @@ export class VersionController {
          environmentName,
          packageName,
          () =>
-            versions.setManifest(
-               packageName,
-               version,
-               manifest.location as string | null,
-               contractLocation,
-               bindingRecord,
-               manifest.preread,
+            withCompileReason("bind", () =>
+               versions.setManifest(
+                  packageName,
+                  version,
+                  manifest.location as string | null,
+                  contract,
+                  bindingRecord,
+                  manifest.preread,
+               ),
             ),
       );
       return environment.describePackage(loaded);
@@ -228,7 +242,10 @@ export class VersionController {
          service,
          environmentName,
          packageName,
-         () => versions.setLatest(packageName, version),
+         () =>
+            withCompileReason("placement", () =>
+               versions.setLatest(packageName, version),
+            ),
       );
       return toApiVersion(environmentName, row, row.versionId);
    }
@@ -321,11 +338,39 @@ export class VersionController {
       );
       if (!held) {
          // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
-         throw new ModelNotFoundError(
-            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no capture of it. The capture load (reload=true&strict=true) captures one.`,
+         throw new VersionContractNotFoundError(
+            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no whole capture of it. A reload with strict=true reads now what it waits for, unless its host named a contract: send the right one as contractLocation, or publish a new version.`,
+            missingInputsAnswer(
+               environment.heldVersion(packageName, row.versionId)?.missing ??
+                  [],
+            ),
          );
       }
-      return { origin: held.origin, ...contractForms(held.contract) };
+      const withheld = withheldFor(held);
+      if (withheld) {
+         logger.warn("The contract of a version is not handed out", {
+            environmentName,
+            packageName,
+            versionId: row.versionId,
+            ...withheld,
+         });
+         throw new VersionContractNotFoundError(
+            `The contract of version ${row.versionId} of package ${packageName} cannot be handed out. Publish a new version.`,
+            [],
+         );
+      }
+      const { kept } = held;
+      return {
+         origin: held.origin,
+         ...contractForms(held.contract),
+         ...(kept
+            ? {
+                 contractFile: kept.file,
+                 contractHash: kept.hash,
+                 capturedAt: kept.capturedAt,
+              }
+            : {}),
+      };
    }
 
    /**
@@ -411,10 +456,9 @@ export class VersionController {
          packageName,
          async () => {
             const row = await versions.getVersion(packageName, version);
-            const loaded = await environment.recheckVersion(
+            const loaded = await environment.checkVersionInputs(
                packageName,
                row.versionId,
-               "route",
             );
             return {
                inputs: loaded.inputsAnswer().inputs ?? [],
@@ -526,13 +570,15 @@ function putLocation(body: unknown, json: boolean): ManifestRequest {
       (key) =>
          key !== "manifestLocation" &&
          key !== "contractLocation" &&
+         // Taken from a host ahead of the release that checks it.
+         key !== "contractHash" &&
          key !== "bindingRecord",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
+            "only `manifestLocation`, `contractLocation`, `contractHash` and `bindingRecord`.",
       );
    }
    return versionManifestRequest(fields.manifestLocation ?? null, {

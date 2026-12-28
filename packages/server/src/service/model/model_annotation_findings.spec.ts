@@ -27,7 +27,11 @@ import {
    writePackageFiles,
 } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import {
+   annotationNearMisses,
+   authoredNotes,
+   givenNotes,
+} from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { Model } from "../package/model";
 import {
@@ -37,7 +41,7 @@ import {
    type FindingCell,
 } from "./model_annotation_findings";
 import { ModelPolicy } from "./model_policy";
-import { Package } from "../package/package";
+import { loadJob } from "../../test_helpers/load_job";
 
 const EXAMPLES = path.resolve(__dirname, "../../../../../examples");
 
@@ -101,7 +105,9 @@ source: nb_more is raw extend {
 
 /** The scan as the main thread ran it on a model's IR. */
 function mainThreadScan(modelDef: ModelDef): AnnotationFinding[] {
-   return annotationNearMisses(authoredNotes(modelDef));
+   return annotationNearMisses(authoredNotes(modelDef), {
+      givens: givenNotes(modelDef),
+   });
 }
 
 /** A model hydrated from `sm`, as a load hydrates it. */
@@ -131,7 +137,7 @@ function bothWays(dir: string, sm: SerializedModel) {
 }
 
 describe("the worker's annotation findings", () => {
-   const loads = usePackageLoadPool();
+   usePackageLoadPool();
    const dirs: string[] = [];
    const duckdbs: DuckDBConnection[] = [];
    afterAll(async () => {
@@ -145,29 +151,13 @@ describe("the worker's annotation findings", () => {
     * load's result otherwise carries none: load_refusal.ts).
     */
    async function loadInWorker(packagePath: string) {
-      const pool = loads.pool;
-      const loadPackage = pool.loadPackage.bind(pool);
-      let outcome: Awaited<ReturnType<typeof loadPackage>> | undefined;
-      pool.loadPackage = async (request) =>
-         (outcome = await loadPackage({
-            ...request,
-            refuseInvalidAnnotations: false,
-         }));
-      try {
-         const { malloyConfig, duckdb } = duckdbMalloyConfig();
-         duckdbs.push(duckdb);
-         const pkg = await Package.create(
-            "env",
-            "pkg",
-            packagePath,
-            malloyConfig,
-         ).catch(() => undefined);
-         await pkg?.releaseConnections();
-      } finally {
-         pool.loadPackage = loadPackage;
-      }
-      expect(outcome).toBeDefined();
-      return outcome!;
+      const { malloyConfig, duckdb } = duckdbMalloyConfig(
+         new DuckDBConnection("duckdb", ":memory:", packagePath),
+      );
+      duckdbs.push(duckdb);
+      return loadJob(packagePath, malloyConfig, {
+         refuseInvalidAnnotations: false,
+      });
    }
 
    async function expectParity(packagePath: string): Promise<string[]> {

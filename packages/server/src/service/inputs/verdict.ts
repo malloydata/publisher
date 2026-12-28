@@ -37,7 +37,7 @@ export interface InputVerdict {
  * with the refusal this server's own check had reached for its handle when
  * the record covered it, or null. Kept by identity: a check that does not
  * finish carries a verdict on as the same object, so what set it carries
- * with it. In memory only, like the verdicts themselves.
+ * with it. In memory only: a stored check holds no host's refusal.
  */
 const recordedVerdicts = new WeakMap<InputVerdict, InputVerdict | null>();
 
@@ -80,22 +80,39 @@ export function ownRefusalOf(verdict: InputVerdict): InputVerdict | undefined {
 }
 
 /**
- * Whether `after` refuses a handle `before` did not: what a query-started
- * re-check must find to count as drift, not the query's own mistake. A
- * version that already held a refusal, re-checked to the same refusals,
- * found nothing new (docs/inputs.md, §4, "At query time").
+ * Whether `verdict` refuses its handle only until a check reads it: no
+ * check found anything wrong with it.
  */
-export function refusesAnyNew(
-   before: ReadonlyMap<string, InputVerdict> | undefined,
-   after: ReadonlyMap<string, InputVerdict> | undefined,
-): boolean {
-   for (const [key, verdict] of after ?? []) {
-      if (
-         verdict.verdict === "refused" &&
-         before?.get(key)?.verdict !== "refused"
-      ) {
-         return true;
-      }
-   }
-   return false;
+export function awaitsCheck(verdict: InputVerdict): boolean {
+   return (
+      verdict.verdict === "refused" &&
+      verdict.findings.length > 0 &&
+      verdict.findings.every((f) => f.code === "load-check-incomplete")
+   );
+}
+
+/** One thing an extract's describe found at its origin (docs/extracts.md, "Findings"). */
+interface OriginCheckFinding {
+   code: string;
+   message: string;
+   why?: string;
+   detail?: string;
+   fix?: components["schemas"]["ExtractFix"][];
+}
+
+/** What a version's last binding check found. */
+export interface InputCheckState {
+   /** When the check ended (ISO 8601). */
+   checkedAt: string;
+   /** The contract it held the inputs to; absent for a version with none. */
+   contract?: string;
+   findings: LoadFinding[];
+   /** The inputs it read, by `inputKey`; absent when nothing was checked. */
+   checked?: string[];
+   /** The `.sql()` inputs a check has ever read here under this contract, by `inputKey`; absent for none. */
+   read?: string[];
+   /** Each input's verdict; absent when nothing is refused (`refuseOnDrift` off). */
+   verdicts?: InputVerdict[];
+   /** What each extract's describe found, by the extract's address: none, when it found nothing. */
+   extracts: Record<string, OriginCheckFinding[]>;
 }

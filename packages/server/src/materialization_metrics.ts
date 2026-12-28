@@ -133,6 +133,7 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unknown-key",
    "index-retired-key",
    "markdown-invalid",
+   "markdown-misplaced",
    "secure-invalid",
    "annotation-walk-incomplete",
    "column-unparseable",
@@ -144,6 +145,8 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   // A retired description spelling on a given: `#(doc)` is the one.
+   "description-deprecated",
    "dbt-retired",
    "ingest-retired",
    "given-control-unknown-key",
@@ -170,6 +173,9 @@ export const ANNOTATION_FINDING_CODES = [
    "deprecated-filters",
    "deprecated-filter",
    "annotation-near-miss",
+   "annotation-access-near-miss",
+   "annotation-rule-in-text",
+   "agent-hidden-deprecated",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
    "annotation-old-key-form",
@@ -276,6 +282,11 @@ export const INCREMENTAL_STEP_REASONS = [
    // boundary describes: a reseed or a delta landed whose manifest the
    // ledger never received.
    "table_rebuilt_since_ledger",
+   // An upstream column's type is not the one the table's last full build
+   // read, or nothing records what that build read (a table built before
+   // 0.30.0 whose entry could not say).
+   "upstream_types_changed",
+   "upstream_types_unrecorded",
    // The delta could not be planned.
    "plan_error",
    // A merge's delta held one `merge_key=` value twice, so it was rolled back.
@@ -291,6 +302,9 @@ export const INCREMENTAL_STEP_REASONS = [
    "head_mismatch",
    // An extract's base generation's snapshot, or its table, is gone.
    "base_snapshot_missing",
+   // An extract's base generation was written before its storage destination
+   // moved to another files path or store.
+   "base_moved",
    // Skips.
    "frontier_unreadable",
    "not_advanced",
@@ -325,12 +339,8 @@ export const MATERIALIZATION_OUTCOMES = [
    "swept",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
-/**
- * Manifest bind outcome: timeout is split out from generic failure on
- * purpose, and `unchanged` is a rebind of the manifest already bound that
- * read and committed nothing.
- */
-type ManifestBindOutcome = "bound" | "failed" | "timeout" | "unchanged";
+/** Manifest bind outcome. */
+type ManifestBindOutcome = "bound" | "failed";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
@@ -387,13 +397,7 @@ void ROUTE_REASONS_COVER_SKIP_REASONS;
 /** `publisher_served_copy_bind_total{scope}`. */
 export const BIND_SCOPES = ["manifest", "source"] as const;
 /** `publisher_served_copy_bind_total{outcome}`, by scope. */
-export const BIND_OUTCOMES = [
-   "bound",
-   "declined",
-   "failed",
-   "timeout",
-   "unchanged",
-] as const;
+export const BIND_OUTCOMES = ["bound", "declined", "failed"] as const;
 /**
  * `publisher_served_copy_outcome_total{outcome}`: a source the served copy
  * serves with part of its copy read as written or left out (`partial`), or
@@ -482,7 +486,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). A finding with more than one code is counted once under each. Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -496,18 +500,15 @@ const incrementalStepCounter = lazyCounter(
 );
 const buildPlanComputeDuration = lazyHistogram(
    "publisher_materialization_build_plan_compute_duration_ms",
-   "Wall-clock duration of compiling a package's build plan at load " +
-      "(Package.buildPlan). Label: computed_in ('worker': the package-load " +
-      "worker, from the compile it already ran; 'main_thread': compiled " +
-      "again on the event loop, when the worker left it).",
+   "Wall-clock duration of deriving a version's build plan while its " +
+      "models are compiled. Label: computed_in ('worker').",
 );
 const buildPlanComputeFailedCounter = lazyCounter(
    "publisher_materialization_build_plan_compute_failed_total",
-   "Package loads whose build plan failed to compute. The ROOT-CAUSE signal for " +
+   "Compiles of a version whose build plan failed to compute. The " +
+      "ROOT-CAUSE signal for " +
       "served_copy_bind{reason='build_plan_unavailable'}, which fires only " +
-      "per declined entry per load -- a package that loads once and is never " +
-      "reloaded ticks that counter once and then sits with its database tier " +
-      "off and a flat total, indistinguishable from healthy.",
+      "per declined entry per bind.",
 );
 const autoLoadCounter = lazyCounter(
    "publisher_materialization_auto_load_total",
@@ -522,15 +523,14 @@ const servedCopyBindCounter = lazyCounter(
    "Serving's binds, once per stored table per bind. Labels: scope " +
       "('manifest': one manifest bind, from REST, auto-load or a rebind; " +
       "'source': one stored table deciding whether it serves), outcome " +
-      "('bound'|'failed'|'timeout'|'unchanged' for a manifest; 'bound'|'declined' " +
+      "('bound'|'failed' for a manifest; 'bound'|'declined' " +
       "for a source), reason ('none' when bound, else why: " +
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
       "'missing_table'; 'unquotable_name'; 'connection_mismatch' when the " +
       "table was built on another connection than its sources read; " +
-      "'address_moved' when its entry's builtAddress is not its key). The " +
-      "served copy's own outcomes " +
-      "are publisher_served_copy_outcome_total.",
+      "'address_moved' when its entry's builtAddress is not its key; " +
+      "'bind_failed' when a step of the bind failed on that table alone).",
 );
 const servedCopyOutcomeCounter = lazyCounter(
    "publisher_served_copy_outcome_total",
@@ -729,9 +729,11 @@ export function recordScheduledFire(
 /**
  * Why a query an extract would answer was refused at serve time: its
  * extract's state (`awaiting_build`, `refused`, `expired`, the 409s: an
- * extract past its bound answers `SOURCE_REFUSED`), what
+ * extract past its bound answers `SOURCE_REFUSED`; an `awaiting_build` one
+ * whose destination moved since its build, a 503), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
- * destination catalog that could not be read (`catalog_unreadable`, a 503).
+ * destination catalog, or a version's manifest, that could not be read
+ * (`catalog_unreadable`, `manifest_unread`, the 503s).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
@@ -740,16 +742,18 @@ export const EXTRACT_REFUSAL_REASONS = [
    "refinement",
    "timezone",
    "catalog_unreadable",
+   "manifest_unread",
 ] as const;
 export type ExtractRefusalReason = (typeof EXTRACT_REFUSAL_REASONS)[number];
 
 const extractRefusalsCounter = lazyCounter(
    "publisher_extract_refusals_total",
    "Queries an extract would answer, refused at serve time. Label: reason " +
-      "('awaiting_build'|'expired'|'refused': the extract's state, a 409; " +
+      "('awaiting_build'|'expired'|'refused': the extract's state, a 409, or a " +
+      "503 where its destination moved since its build; " +
       "'refinement'|'timezone': what the query asked of the copy, " +
       "a 400; 'catalog_unreadable': the destination's catalog could not " +
-      "be read, a 503).",
+      "be read, a 503; 'manifest_unread': nor the version's manifest, a 503).",
 );
 
 /** Record a query an extract would answer, refused at serve time. */
@@ -894,20 +898,26 @@ export function recordBuildReadBytes(
 
 /**
  * Count the coded annotation findings of one package accepted for serving,
- * one increment per finding: `code` is the warning's code, `severity` its
- * severity (`error` or `warn`). An `error` count can only come from a package
+ * one increment per finding and code: `code` is the warning's code, or each
+ * of its `codes` when it has more than one, and `severity` its severity (`error` or `warn`). An `error` count can only come from a package
  * published before its refusal existed, since publish refuses an invalid
  * finding before the package is served.
  */
 export function recordAnnotationFindings(
-   warnings: ReadonlyArray<{ code?: string; severity?: string }>,
+   warnings: ReadonlyArray<{
+      code?: string;
+      codes?: readonly string[];
+      severity?: string;
+   }>,
 ): void {
-   for (const { code, severity } of warnings) {
+   for (const { code, codes, severity } of warnings) {
       if (!code) continue;
-      annotationFindingsCounter().add(1, {
-         code: closedLabel(ANNOTATION_FINDING_CODES, code),
-         severity: severity === "error" ? "error" : "warn",
-      });
+      for (const each of codes ?? [code]) {
+         annotationFindingsCounter().add(1, {
+            code: closedLabel(ANNOTATION_FINDING_CODES, each),
+            severity: severity === "error" ? "error" : "warn",
+         });
+      }
    }
 }
 
@@ -1188,17 +1198,10 @@ export function recordNotRerooted(tier: BuildTier): void {
  * (`publisher_materialization_rebind_total{trigger}`): `store`, the
  * package's loaded copies rebound from the run store (after a run commits, a
  * table is dropped or a run deleted); `lapse`, a
- * bound table's freshness window lapsing; `capability`, a string capability
- * read that re-derived the plan; `catalog`, the bound tables read again after
+ * bound table's freshness window lapsing; `catalog`, the bound tables read again after
  * a stored read failed; `retry`, a retry of the tables a bind left unread.
  */
-export const REBIND_TRIGGERS = [
-   "store",
-   "lapse",
-   "capability",
-   "catalog",
-   "retry",
-] as const;
+export const REBIND_TRIGGERS = ["store", "lapse", "catalog", "retry"] as const;
 export type RebindTrigger = (typeof REBIND_TRIGGERS)[number];
 
 /**
@@ -1250,11 +1253,11 @@ export type SimulationReadOutcome = (typeof SIMULATION_READ_OUTCOMES)[number];
 
 const rebindCounter = lazyCounter(
    "publisher_materialization_rebind_total",
-   "Refreshes of a package's serve bindings outside a load. Labels: trigger " +
-      "('store'|'lapse'|'capability'|'catalog'|'retry'), outcome " +
-      "('success'|'failed'). A failure leaves the bindings as they were: " +
-      "the stored tables a refresh would have served answer live, or stale " +
-      "ones keep serving, until the next bind.",
+   "Refreshes of a package's serve bindings outside a load. Labels: " +
+      "trigger ('store'|'catalog'), outcome ('success'|'failed'). A failure " +
+      "leaves the bindings as they were: the stored tables a refresh would " +
+      "have served answer live, or stale ones keep serving, until the next " +
+      "bind.",
 );
 const tableReadCounter = lazyCounter(
    "publisher_materialization_table_read_total",
@@ -1266,10 +1269,9 @@ const tableReadCounter = lazyCounter(
 );
 const readRetryCounter = lazyCounter(
    "publisher_materialization_read_retry_total",
-   "Retries of the bound tables a bind left unread, with backoff, up to ten " +
-      "tries. Labels: tier ('database'), outcome ('scheduled'|" +
-      "'recovered'|'exhausted'). 'exhausted' means the tables still unread " +
-      "answer live until the next bind; a WARN log names the package.",
+   "Binds that left tables unread. Labels: tier ('database'), outcome " +
+      "('scheduled': some are unread, and are read again until they answer; " +
+      "'recovered': a retry left none unread).",
 );
 const planOmittedCounter = lazyCounter(
    "publisher_materialization_plan_omitted_total",
@@ -1279,6 +1281,7 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
+      "'model_refused'|" +
       "'address_shared_across_connections'|" +
       "'upstream_address_shared_across_connections', else 'other').",
 );

@@ -9,6 +9,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import {
+   makeBuildPlan,
+   makePlanOutcome,
+   okWorkerPlan,
+} from "../../test_helpers/materialization_test_fixtures";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { PackageMaterialization } from "./package_materialization";
 import {
@@ -84,10 +89,75 @@ describe("an extract refused at load, on the package's warnings", () => {
             subject: "geo_extract",
             code: "extract-refused",
             reason: "extract_type_unmapped",
+            neverLive: true,
             severity: "warn",
             message:
                'a.malloy:4: [extract-refused] geo_extract (into="lake.geo") is refused at load: extract-type-unmapped: geo_extract.geo is GEOGRAPHY on bq; no DuckDB type holds it exactly',
          },
+      ]);
+   });
+});
+
+describe("an extract over a stored table no run can build", () => {
+   const warned = async (
+      upstreams: { sourceID: string; origin: string }[],
+      unbuildable: string[],
+   ) => {
+      const sources = Object.fromEntries(
+         upstreams.map(({ sourceID, origin }) => [
+            sourceID,
+            {
+               name: sourceID.split("@")[0],
+               sourceID,
+               sourceEntityId: `${sourceID}_address`,
+               modelPath: "a.malloy",
+               origin,
+               ...(origin === "rollup"
+                  ? { preaggregate: { baseSourceName: "g" } }
+                  : {}),
+            },
+         ]),
+      );
+      const m = facade();
+      await m.plan.load(
+         okWorkerPlan(
+            makePlanOutcome({
+               plan: makeBuildPlan({ sources: sources as never }),
+               annotationFindings: unbuildable.map((plannedSourceID) => ({
+                  code: "materialize-not-built",
+                  message: "No schema.",
+                  plannedSourceID,
+               })) as never,
+            }),
+         ),
+      );
+      await m.plan.refreshExtractPlan(async () => [
+         {
+            ...extract("orders"),
+            queryExpression: "g -> { group_by: id }",
+            reads: [
+               { name: "g", modelPath: "a.malloy", text: "source: g is x" },
+            ],
+         } as PlannedExtract,
+         extract("other"),
+      ]);
+      return m.annotationFindingWarnings().map((w) => w.message);
+   };
+   const NAMED =
+      'No schema. Nor can a run build an extract that reads its table: orders_extract (into="lake.orders").';
+
+   it("is named in that table's warning", async () => {
+      const g = { sourceID: "g@a.malloy", origin: "materialize" };
+      expect(await warned([g], [g.sourceID])).toEqual([NAMED]);
+   });
+
+   it("is named for a rollup only when no rollup of the base can be built", async () => {
+      const r1 = { sourceID: "r1@a.malloy", origin: "rollup" };
+      const r2 = { sourceID: "r2@a.malloy", origin: "rollup" };
+      expect(await warned([r1, r2], [r1.sourceID])).toEqual(["No schema."]);
+      expect(await warned([r1, r2], [r1.sourceID, r2.sourceID])).toEqual([
+         NAMED,
+         NAMED,
       ]);
    });
 });
@@ -143,6 +213,21 @@ describe("a package whose only stored sources are extracts", () => {
                "extract-type-unmapped: geo_extract.geo is GEOGRAPHY on bq; no DuckDB type holds it exactly",
          },
       ]);
+   });
+
+   it("says of an extract that it may be built where the manifest is unread", async () => {
+      const m = await planned();
+      const snapshot = {
+         ...m.binding.snapshot(),
+         manifestUnread: true as const,
+      };
+      m.binding.snapshot = () => snapshot;
+      const item = m.materializationSummary()?.items[0];
+      expect(item).toMatchObject({
+         state: "awaiting_build",
+         reason: "manifest_unread",
+         message: expect.stringContaining("503 PACKAGE_MANIFEST_UNAVAILABLE"),
+      });
    });
 
    it("M-15: previews a serve verdict for each extract its load did not refuse", async () => {
@@ -300,6 +385,69 @@ describe("a package whose only stored sources are extracts", () => {
       expect(Object.keys(served.refusedSources ?? {})).toEqual([
          "geo_extract@a.malloy",
       ]);
+   });
+});
+
+describe("an extract over a stored table the plan refused", () => {
+   it("is refused with a generation bound too, and never reads it", async () => {
+      const m = facade();
+      const refused = {
+         name: "g",
+         sourceID: "g@a.malloy",
+         modelPath: "a.malloy",
+         tier: "database",
+         reason: "address_unresolved",
+         message: "no database gives the column types of its table",
+         origin: "materialize",
+      };
+      await m.plan.load(
+         okWorkerPlan(
+            makePlanOutcome({
+               plan: makeBuildPlan({
+                  sources: {},
+                  refusedSources: { [refused.sourceID]: refused } as never,
+               }),
+            }),
+         ),
+      );
+      const destination = { name: "lake_dest", schema: "extracts" };
+      await m.plan.refreshExtractPlan(async () => [
+         {
+            ...extract("orders"),
+            destination,
+            queryExpression: "g -> { group_by: id }",
+            reads: [
+               { name: "g", modelPath: "a.malloy", text: "source: g is x" },
+            ],
+         } as PlannedExtract,
+      ]);
+      const states = () =>
+         m
+            .materializationSummary()
+            ?.items.filter((i) => i.kind === "extract")
+            .map((i) => i.state);
+      expect(states()).toEqual(["refused"]);
+      (
+         m as unknown as {
+            binding: { extractEntries: Record<string, unknown> };
+         }
+      ).binding.extractEntries = {
+         a: {
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            destination: "lake_dest",
+            dataAsOf: "2026-12-01T00:00:00Z",
+            generation: 1,
+            extract: {
+               target: "lake.orders",
+               address: "orders__x0123456789abcdef",
+               snapshot: 1,
+            },
+         },
+      };
+      expect(states()).toEqual(["refused"]);
+      expect(
+         m.warnings([]).find((w) => w.code === "extract-refused")?.message,
+      ).toContain("the build plan refused g (address_unresolved)");
    });
 });
 

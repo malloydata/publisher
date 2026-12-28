@@ -128,7 +128,9 @@ describe("formatSuccess: the readiness check", () => {
       );
       // The status endpoint answers "serving" over a server that mounted
       // nothing, which is the whole reason the second curl is printed.
-      expect(output).toContain("an empty []");
+      expect(output).toContain('lastCompile with the result "failed"');
+      expect(output).toContain("lastReadFailure");
+      expect(output).toContain("under loadErrors");
    });
 
    test("names the environment the package actually landed in", () => {

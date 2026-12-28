@@ -132,17 +132,48 @@ const DELIBERATE: Record<
    storefront: { becameModels: [], rewritten: ["category-review.malloy"] },
 };
 
+/**
+ * 0.30.0 (D2): a given's helper text is its `#(doc)`, so the bundled
+ * packages moved each `# description="…"` to a `#(doc)` line. A given in the
+ * baseline that had a `description` now carries that `#(doc)` note among its
+ * `annotations` too, and a cell's text spells it `#(doc)`.
+ */
+function docAsDescription(value: unknown): unknown {
+   if (typeof value === "string") {
+      return value.replace(/^# description="(.*)"$/gm, "#(doc) $1");
+   }
+   if (Array.isArray(value)) return value.map(docAsDescription);
+   if (!value || typeof value !== "object") return value;
+   const copy = Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, docAsDescription(v)]),
+   );
+   if (
+      typeof copy.description === "string" &&
+      Array.isArray(copy.annotations)
+   ) {
+      copy.annotations = [`#(doc) ${copy.description}\n`, ...copy.annotations];
+   }
+   return copy;
+}
+
 /** Files left out of the comparison of everything but their layout. */
 const rewrittenIn = (pkg: string) => new Set(DELIBERATE[pkg]?.rewritten ?? []);
 
 /** The baseline with the {@link DELIBERATE} changes applied. */
-function expectedFor(pkg: string, was: Baseline[string]): Baseline[string] {
+function expectedFor(
+   pkg: string,
+   captured: Baseline[string],
+): Baseline[string] {
+   let was = captured;
    const removed = new Set(DELIBERATE[pkg]?.removed ?? []);
    const moved = new Set([
       ...(DELIBERATE[pkg]?.becameModels ?? []),
       ...rewrittenIn(pkg),
       ...removed,
    ]);
+   if (pkg === "storefront") {
+      was = docAsDescription(was) as Baseline[string];
+   }
    if (moved.size === 0) return was;
    return {
       ...was,

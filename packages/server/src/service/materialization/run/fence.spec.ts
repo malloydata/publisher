@@ -21,7 +21,6 @@ import {
 } from "../domain/fence";
 import { passesUnless } from "./warehouse_sql";
 import { withFenceFirst } from "./fence_in_place";
-import { withRolledBackTransaction } from "../../../test_helpers/rolled_back_transaction";
 
 describe("buildInstructions.fence", () => {
    it("is optional: absent or null is no fence", () => {
@@ -316,33 +315,28 @@ describe.skipIf(!POSTGRES_URL)("fence statements on Postgres", () => {
          const newer = await client();
          const older = await client();
          let olderSettled = false;
-         // Wrapped in an object: the body must not await the older write, which
-         // waits for the COMMIT the helper sends only once the body returns.
-         const { olderWrite } = await withRolledBackTransaction(
-            (sql) => newer.query(sql),
-            async () => {
-               for (const s of body(8)) await newer.query(s);
-               // The older worker's write blocks on the row the newer one holds.
-               const olderWrite = older
-                  .query(
-                     body(7)
-                        .map((s) => `${s};`)
-                        .join("\n"),
-                  )
-                  .then(
-                     () => undefined,
-                     (err: unknown) => err,
-                  )
-                  .finally(() => {
-                     olderSettled = true;
-                  });
-               await new Promise((r) => setTimeout(r, 200));
-               // Still waiting on the newer one's row lock, before its COMMIT.
-               expect(olderSettled).toBe(false);
-               return { olderWrite };
-            },
-            { commit: true },
-         );
+         // A failed expectation before the COMMIT leaves the transaction to
+         // afterAll, which ends the client and so rolls it back.
+         await newer.query("BEGIN TRANSACTION");
+         for (const s of body(8)) await newer.query(s);
+         // The older worker's write blocks on the row the newer one holds.
+         const olderWrite = older
+            .query(
+               body(7)
+                  .map((s) => `${s};`)
+                  .join("\n"),
+            )
+            .then(
+               () => undefined,
+               (err: unknown) => err,
+            )
+            .finally(() => {
+               olderSettled = true;
+            });
+         await new Promise((r) => setTimeout(r, 200));
+         // Still waiting on the newer one's row lock, before its COMMIT.
+         expect(olderSettled).toBe(false);
+         await newer.query("COMMIT");
          expect(((await olderWrite) as Error | undefined)?.message).toContain(
             FENCE_STALE_MARKER,
          );
@@ -359,14 +353,10 @@ describe.skipIf(!POSTGRES_URL)("fence statements on Postgres", () => {
       "a crash between the epoch write and the commit leaves the epoch as it was",
       async () => {
          const c = await client();
-         await withRolledBackTransaction(
-            (sql) => c.query(sql),
-            async () => {
-               for (const s of body(20)) await c.query(s);
-               // The session dies before its COMMIT.
-               await c.end();
-            },
-         );
+         await c.query("BEGIN TRANSACTION");
+         for (const s of body(20)) await c.query(s);
+         // The session dies before its COMMIT.
+         await c.end();
          clients.splice(clients.indexOf(c), 1);
          expect(await recorded()).toEqual([8]);
       },

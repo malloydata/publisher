@@ -15,6 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
+import { withCompileReason } from "../../../model_compiles";
 import { redactLocation, redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
@@ -83,7 +84,7 @@ const AUTO_LOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const NOT_SERVED_CONSEQUENCE: Record<ManifestLoadStep, string> = {
    reload:
       "the package's models were not recompiled with this run's tables until its next reload or restart (or, for a published version, a rebind from the store) binds this run's manifest",
-   bind: "the run's database tables are served and its extracts' tables are not, until the package's next reload or restart binds this run's manifest",
+   bind: "none of the run's tables are served, and what was served before still is, until the package's next reload or restart binds this run's manifest",
    timeout:
       "what the package serves is undecided until the load finishes, or its next reload or restart binds this run's manifest; a hung reload holds the package's lock until it returns, so the package's reloads, publishes and PATCHes wait (queries do not)",
 };
@@ -379,7 +380,7 @@ export class ManifestCommitter {
          if (entry.physicalTableName && !entryDestination(entry)) {
             manifestEntries[sourceEntityId] = {
                tableName: entry.physicalTableName,
-               // For dialect quoting at bind (Package.quoteBoundTableNames): the
+               // For dialect quoting at bind (bindDatabaseEntries): the
                // build CREATEd it quoted, so an unquoted read misses on a
                // case-folding engine.
                connectionName: entry.connectionName,
@@ -513,18 +514,31 @@ export class ManifestCommitter {
     * run of the package but `excludeId` recorded, whatever its status: its
     * write records', those of the targets a reclaim dropped, and those its
     * manifest names, committed or not, which a standalone run mints past.
+    * With them, the package's generation marks: the highest any run record
+    * named at each address, kept when the record is deleted. The marks
+    * include `excludeId`'s own, so this is read before the run records any
+    * generation (derivation comes before its targets are recorded). A run
+    * deleted, archived or reclaimed takes its records with it, while the
+    * table it wrote may still carry its build's stamp.
     */
    async writtenGenerations(
       environmentId: string,
       packageName: string,
       excludeId: string,
    ): Promise<WrittenGeneration[]> {
-      const list =
-         (await readRunHistory(this.repository, environmentId, packageName)) ??
-         [];
-      return list
-         .filter((m) => m.id !== excludeId)
-         .flatMap((m) => generationsRecordedBy(m));
+      const [list, marks] = await Promise.all([
+         readRunHistory(this.repository, environmentId, packageName),
+         this.repository.listStoredGenerationMarks?.(
+            environmentId,
+            packageName,
+         ),
+      ]);
+      return [
+         ...(list ?? [])
+            .filter((m) => m.id !== excludeId)
+            .flatMap((m) => generationsRecordedBy(m)),
+         ...(marks ?? []),
+      ];
    }
 
    /**
@@ -750,21 +764,18 @@ export class ManifestCommitter {
       versionId: string,
    ): Promise<void> {
       try {
-         const environmentId = await resolveEnvironmentId(
-            this.repository,
-            environmentName,
-         );
          const environment = await this.deps.host.getEnvironment(
             parseEnvironmentName(environmentName),
             false,
          );
-         await environment.rebindVersionFromStore(
-            packageName,
-            versionId,
-            (reader) => this.boundEntries(environmentId, packageName, reader),
-            // Its own run just committed: nothing rewrites its tables now,
-            // so a transient failure keeps it serving and retries.
-            { onlyIfMoved: true, keepServingOnTransient: true },
+         await withCompileReason("bind", () =>
+            environment.rebindVersionFromStore(
+               packageName,
+               versionId,
+               // Its own run just committed: nothing rewrites its tables now,
+               // so a transient failure keeps it serving and retries.
+               { onlyIfMoved: true, keepServingOnTransient: true },
+            ),
          );
          recordRebind("store", "success");
       } catch (err) {
@@ -832,11 +843,8 @@ export class ManifestCommitter {
          if (versionId !== undefined) {
             // Read and bound under the version's lock; a version that cannot
             // be rebound is unloaded, and binds from the store when next read.
-            await environment.rebindVersionFromStore(
-               packageName,
-               versionId,
-               (reader) =>
-                  this.boundEntries(environmentId, packageName, reader),
+            await withCompileReason("bind", () =>
+               environment.rebindVersionFromStore(packageName, versionId),
             );
             continue;
          }
@@ -846,7 +854,7 @@ export class ManifestCommitter {
             // active, so the read binds no key check of a table it may be
             // rewriting (runStoreBindingResolverFor); one created after the bind
             // forgets what was bound before it writes.
-            await environment.rebindPackageFromStore(packageName, async () => {
+            const read = async () => {
                const { tableNameManifest, extractEntries } =
                   splitManifestEntries(
                      await this.boundEntries(environmentId, packageName),
@@ -856,7 +864,10 @@ export class ManifestCommitter {
                   database: tableNameManifest,
                   extracts: extractEntries,
                };
-            });
+            };
+            await withCompileReason("bind", () =>
+               environment.rebindPackageFromStore(packageName, read),
+            );
          } catch (err) {
             rebound = false;
             logger.warn(

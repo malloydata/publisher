@@ -2,13 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Give memory back under pressure, before the memory governor's refusals
- * have to hold for long (package_memory_governor.ts calls this).
+ * Give memory back: DuckDB's allocator flushed while queries run and once they
+ * stop ({@link startPeriodicDuckDBFlush}), and more under pressure, before the
+ * memory governor's refusals have to hold for long (package_memory_governor.ts
+ * calls {@link releaseDuckDBMemory}).
  *
  * DuckDB keeps what it has read and built up to each instance's
  * `memory_limit`, and on Linux its bundled jemalloc keeps what DuckDB frees
  * until something flushes it. An idle instance gives nothing back on its own.
- * Three releases, cheapest first:
+ * Before DuckDB's own, a pass drops the compiled models that nothing uses: the
+ * queries they are kept for are refused while it runs, and the next one reads
+ * its model from disk. Then it collects the garbage (`collectGarbage`): Bun may not
+ * while the server refuses all work, so the refusals could go on for long. It also
+ * stops the package-load workers that have no job:
+ * the loads they are kept for are refused while it runs, each holds a JS heap
+ * that its idle thread seldom collects, and the next load starts one again.
+ * Then two releases, cheapest first:
  *
  * 1. **Flush the allocator**, every pass. Changing `memory_limit` on any
  *    DuckDB instance ends in DuckDB's `Allocator::FlushAll`, which purges
@@ -31,15 +40,10 @@
  *    configuration is locked (`lock_configuration`), internal statement or
  *    not, and every package sandbox and environment connection is locked: so
  *    in practice this reaches the instances a build or an admin load opens
- *    for itself, and the rest are released only by step 3.
- * 3. **Unload least recently used versions**, under sustained pressure only:
- *    one loaded package version per pass, never its package's `latest`, never
- *    one served within {@link UNLOAD_IDLE_MS}, with a DuckDB call in flight on
- *    its sandbox, or whose package has a build writing in this process. Its
- *    connections close after the usual drain, freeing its sandbox, and the
- *    next request for it loads it again, once the governor admits loads.
+ *    for itself.
  */
 
+import { AsyncResource } from "node:async_hooks";
 import {
    DuckDBInstance,
    type DuckDBConnection as NativeConnection,
@@ -54,6 +58,7 @@ import {
    instanceIdOf,
    isDeadDuckDBInstance,
    isStrandedDuckDBInstance,
+   onDuckDBActivity,
    withFreshDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
@@ -73,16 +78,13 @@ import { assertTestSeam } from "../../test_seam";
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
 const SQUEEZE_MEMORY_LIMIT = "32MB";
 
-/** How long a version must go unserved before memory pressure may unload it. */
-export const UNLOAD_IDLE_MS = 5 * 60_000;
-
 /** The janitor's own `memory_limit`: it holds nothing. */
 const JANITOR_MEMORY_LIMIT = "32MB";
 
-/** Label: action ('flush'|'squeeze'|'unload'). */
+/** Label: action ('periodic_flush'|'drop_models'|'flush'|'squeeze'). */
 const releases = lazyCounter(
    "publisher_memory_releases_total",
-   "Memory releases the memory governor made under pressure. Label: action ('flush': the process's allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored; 'unload': a least recently used package version unloaded).",
+   "Memory releases. Label: action ('periodic_flush': the process's DuckDB allocator flushed while queries run and once after, governor or not. The rest the memory governor makes under pressure: 'drop_models': the compiled models that nothing used dropped from memory, once a pass that found some; 'flush': the same allocator flushed, once a pass; 'squeeze': an idle unlocked DuckDB instance's memory_limit lowered and restored).",
 );
 
 /** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
@@ -417,10 +419,12 @@ interface JanitorConnection {
 /** The janitor: a private one-thread in-memory instance, its connection kept open. */
 async function openJanitor(): Promise<JanitorConnection> {
    // Publisher's own constant statements only, and no data: no file or
-   // network access, no persistent secrets, one thread. The instance is held
-   // by its connection for the process's life.
+   // network access, no persistent secrets, one thread of each kind (DuckDB
+   // 2.0 starts 4 async threads per CPU at create unless told otherwise). The
+   // instance is held by its connection for the process's life.
    const instance = await DuckDBInstance.create(":memory:", {
       threads: "1",
+      async_threads: "1",
       memory_limit: JANITOR_MEMORY_LIMIT,
       enable_external_access: "false",
       autoinstall_known_extensions: "false",
@@ -445,13 +449,15 @@ async function openJanitor(): Promise<JanitorConnection> {
  * open that failed). Each flush sets the janitor's `memory_limit` to the
  * value it has, which ends in DuckDB's `Allocator::FlushAll`, purging every
  * jemalloc arena in the process; a no-op where DuckDB uses the system
- * allocator (macOS, Windows).
+ * allocator (macOS, Windows). One runs at a time: a caller that comes while
+ * one runs gets that one.
  */
 export function allocatorFlusher(
    open: () => Promise<JanitorConnection>,
 ): () => Promise<void> {
    let janitor: Promise<JanitorConnection> | undefined;
-   return async () => {
+   let running: Promise<void> | undefined;
+   const flush = async (): Promise<void> => {
       janitor ??= open();
       let connection: JanitorConnection;
       try {
@@ -464,6 +470,10 @@ export function allocatorFlusher(
          `SET memory_limit = '${escapeSQL(JANITOR_MEMORY_LIMIT)}'`,
       );
    };
+   return () =>
+      (running ??= flush().finally(() => {
+         running = undefined;
+      }));
 }
 
 /** The real janitor opener, for specs that stub the native instance. */
@@ -475,32 +485,88 @@ export function openJanitorForTesting(): Promise<JanitorConnection> {
 /** Flush the process's allocator through the janitor ({@link allocatorFlusher}). */
 export const flushDuckDBAllocator = allocatorFlusher(openJanitor);
 
-/** A loaded version memory pressure might unload. */
-export interface UnloadCandidate {
-   environmentName: string;
-   packageName: string;
-   versionId: string;
-   lastUsedAt: number;
-   /** It may be its package's `latest` (or that is not known here). */
-   mayBeLatest: boolean;
-   /** In-flight work holds it: a DuckDB call on its sandbox, or a build of its package. */
-   pinned: boolean;
+/** While DuckDB queries run, the allocator is flushed at most this often. */
+export const DUCKDB_FLUSH_INTERVAL_MS = 5_000;
+
+/** What the periodic flush runs on; injectable for tests. */
+interface PeriodicFlushDeps {
+   flush(): Promise<void>;
+   onActivity(listener: () => void): () => void;
+   setTimer(run: () => void, ms: number): { unref(): void; cancel(): void };
 }
 
 /**
- * The version to unload, if any: the least recently used one that is not
- * possibly `latest`, not pinned, and unserved for at least `idleMs`. Pure.
+ * Flush DuckDB's allocator every {@link DUCKDB_FLUSH_INTERVAL_MS} while
+ * queries run, and once more a whole interval after the last. DuckDB 2.0's
+ * idle workers no longer give back what others freed, as 1.5's did: idle after
+ * a burst on Linux, the server held 864 to 1166 MiB without this and 732 to
+ * 739 with it, at the same speed (docs/performance.md).
+ *
+ * The last flush waits, since DuckDB's workers hand over their own caches only
+ * after half a second idle: one right behind the last query leaves about 50
+ * MiB. So each query owes two, the next and the one after it. With none owed
+ * there is no timer and no native call. Nothing waits for a flush, which runs
+ * on a native worker through an instance of its own; a failed one is
+ * logged once, and the next tries again. Returns the stop.
  */
-export function pickVersionToUnload(
-   candidates: readonly UnloadCandidate[],
-   now: number,
-   idleMs: number = UNLOAD_IDLE_MS,
-): UnloadCandidate | undefined {
-   return [...candidates]
-      .filter(
-         (c) => !c.mayBeLatest && !c.pinned && now - c.lastUsedAt >= idleMs,
-      )
-      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+export function startPeriodicDuckDBFlush(
+   deps: PeriodicFlushDeps = {
+      flush: flushDuckDBAllocator,
+      onActivity: onDuckDBActivity,
+      setTimer: (run, ms) => {
+         const timer = setTimeout(run, ms);
+         return {
+            unref: () => void timer.unref(),
+            cancel: () => clearTimeout(timer),
+         };
+      },
+   },
+): () => void {
+   // Timers are set in this context, not in that of the query that called, so
+   // they keep nothing of a request alive and hold none of its locks.
+   const context = new AsyncResource("DuckDBPeriodicFlush");
+   let owed = 0;
+   let timer: { cancel(): void } | undefined;
+   let flushing = false;
+   let stopped = false;
+   let failing = false;
+   const arm = (): void => {
+      if (stopped || flushing || timer || owed === 0) return;
+      const set = context.runInAsyncScope(() =>
+         deps.setTimer(() => void run(), DUCKDB_FLUSH_INTERVAL_MS),
+      );
+      set.unref();
+      timer = set;
+   };
+   const run = async (): Promise<void> => {
+      timer = undefined;
+      owed--;
+      flushing = true;
+      try {
+         await deps.flush();
+         releases().add(1, { action: "periodic_flush" });
+         failing = false;
+      } catch (error) {
+         if (!failing) {
+            logger.warn("Could not flush DuckDB's allocator", {
+               errorCode: errorCodeOf(error),
+            });
+         }
+         failing = true;
+      }
+      flushing = false;
+      arm();
+   };
+   const unsubscribe = deps.onActivity(() => {
+      owed = 2;
+      arm();
+   });
+   return () => {
+      stopped = true;
+      unsubscribe();
+      timer?.cancel();
+      timer = undefined;
+   };
 }
 
 /** At most this many instances are squeezed in one pass; the next pass goes on from there. */
@@ -526,34 +592,45 @@ export function rotatedPast(
 
 /** What one release pass did. */
 interface MemoryReleaseOutcome {
+   droppedModels: { values: number; bytes: number };
+   stoppedLoadWorkers: number;
    flushed: boolean;
    squeeze: SqueezeOutcome;
-   unloaded?: Pick<
-      UnloadCandidate,
-      "environmentName" | "packageName" | "versionId"
-   >;
 }
 
 /** What a release pass reaches; injectable for tests. */
 export interface MemoryReleaseDeps {
+   /** Drops the compiled models that nothing uses; answers how many, and the bytes they took. */
+   dropIdleModels(): { values: number; bytes: number };
+   /** Collects the garbage, where the runtime does not while nothing runs. */
+   collectGarbage(): void;
+   /** Stops the package-load workers with no job; answers how many, once they are gone. */
+   stopIdleLoadWorkers(): Promise<number>;
    flush(): Promise<void>;
    squeezeTargets(): Iterable<SqueezeTarget>;
-   /** The loaded versions, with what pins them. */
-   unloadCandidates(): UnloadCandidate[];
-   unload(candidate: UnloadCandidate): void;
-   now(): number;
 }
 
 /**
- * One release pass: flush, squeeze the idle unlocked instances, and, when
- * `unload()` answers true after those (pressure still sustained, sampled
- * afresh), unload one least recently used version.
+ * One release pass: drop the idle compiled models, collect the garbage, stop the
+ * idle package-load workers, flush, squeeze the idle unlocked instances.
  * Counts each release, logs what was released, and never throws.
  */
 export async function releaseDuckDBMemory(
    deps: MemoryReleaseDeps,
-   { unload }: { unload: () => boolean },
 ): Promise<MemoryReleaseOutcome> {
+   const droppedModels = deps.dropIdleModels();
+   if (droppedModels.values > 0) releases().add(1, { action: "drop_models" });
+   const collecting = performance.now();
+   deps.collectGarbage();
+   const collectionMs = Math.round(performance.now() - collecting);
+   let stoppedLoadWorkers = 0;
+   try {
+      stoppedLoadWorkers = await deps.stopIdleLoadWorkers();
+   } catch (error) {
+      logger.warn("Could not stop the idle package-load workers", {
+         errorCode: errorCodeOf(error),
+      });
+   }
    let flushed = false;
    try {
       await deps.flush();
@@ -583,38 +660,17 @@ export async function releaseDuckDBMemory(
    if (squeeze.squeezed > 0) {
       releases().add(squeeze.squeezed, { action: "squeeze" });
    }
-   const outcome: MemoryReleaseOutcome = { flushed, squeeze };
-   let mayUnload = false;
-   try {
-      mayUnload = unload();
-   } catch (error) {
-      // An unreadable answer unloads nothing.
-      logger.warn("Could not decide whether to unload under memory pressure", {
-         errorCode: errorCodeOf(error),
-      });
-   }
-   if (mayUnload) {
-      try {
-         const pick = pickVersionToUnload(deps.unloadCandidates(), deps.now());
-         if (pick) {
-            deps.unload(pick);
-            releases().add(1, { action: "unload" });
-            outcome.unloaded = {
-               environmentName: pick.environmentName,
-               packageName: pick.packageName,
-               versionId: pick.versionId,
-            };
-         }
-      } catch (error) {
-         logger.warn(
-            "Could not unload a package version under memory pressure",
-            {
-               errorCode: errorCodeOf(error),
-            },
-         );
-      }
-   }
+   const outcome: MemoryReleaseOutcome = {
+      droppedModels,
+      stoppedLoadWorkers,
+      flushed,
+      squeeze,
+   };
    logger.info("Released memory under pressure", {
+      droppedModels: droppedModels.values,
+      droppedModelBytes: droppedModels.bytes,
+      collectionMs,
+      stoppedLoadWorkers,
       flushed,
       squeezedInstances: squeeze.squeezed,
       partiallySqueezedInstances: squeeze.partial,
@@ -622,7 +678,6 @@ export async function releaseDuckDBMemory(
       skippedLockedInstances: squeeze.skippedLocked,
       failedInstances: squeeze.failed,
       duckdbFreedBytes: squeeze.freedBytes,
-      ...(outcome.unloaded ? { unloadedVersion: outcome.unloaded } : {}),
    });
    return outcome;
 }

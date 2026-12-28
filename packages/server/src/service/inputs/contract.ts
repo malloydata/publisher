@@ -21,6 +21,7 @@
  * crosses the package-load worker.
  */
 
+import { redactSecrets, redactSecretsDeep } from "../../redaction";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { escapeControl, identifier, stringLiteral } from "../core/malloy_text";
 import {
@@ -35,8 +36,19 @@ import {
    type InputKind,
    type InputRead,
 } from "../model/ir/column_reads";
-import type { InputVerdict } from "./verdict";
+import type { InputCheckState, InputVerdict } from "./verdict";
 import { columnNamed } from "../materialization/domain/column_diff";
+import {
+   isFailedRead,
+   type UnreadReason,
+} from "../materialization/domain/types";
+import {
+   upstreamTableKey,
+   type UpstreamSchemaReading,
+   type UpstreamSchemaReadings,
+   type UpstreamTable,
+} from "../materialization/domain/upstream_schemas";
+import { duckdb1Names, renamedTypes } from "../duckdb/duckdb_type_names";
 import { canonicalJson } from "../address/digest";
 
 /**
@@ -71,6 +83,11 @@ export interface ContractColumn {
    numberKind?: NumberKind;
    /** The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when it was read. */
    nativeType?: string;
+   /**
+    * The warehouse's own type where its text does not read as a type name:
+    * compared as text, and never given to a compiler, since it would reach SQL.
+    */
+   nativeText?: string;
 }
 
 /** One input's contract. */
@@ -93,6 +110,11 @@ export interface InputContract {
    schema?: unknown;
    /** For an `.sql()` source, the SELECT the schema answers. */
    selectStr?: string;
+   /**
+    * For a table, the paths a compile asks for it by, besides its handle and
+    * the one its schema is named for. Absent before 0.31.0.
+    */
+   alsoAskedAs?: string[];
 }
 
 /** A version's contracts, in the machine form. */
@@ -103,7 +125,53 @@ export interface VersionContract {
    /** The release that captured it; absent before 0.26.0. */
    capturedBy?: ContractRelease;
    inputs: InputContract[];
+   /**
+    * The native column types of the upstream tables the version's build plan
+    * reads, as its publish read them, by `upstreamTableKey`: what the tables'
+    * addresses fold, so a plan compiled later, or by a run, names the same
+    * addresses with no catalog read. Only what a catalog said, never a read
+    * that failed. Absent before 0.30.0, and for a version that stores
+    * nothing: a table it does not hold is read live, once
+    * ({@link withUpstreamReadings}).
+    */
+   upstreamSchemas?: UpstreamSchemaReadings;
+   /**
+    * Captured for a publish on 0.31.0 or later: nothing is stored over a column
+    * whose type no database gives, and {@link upstreamSchemas} covers every
+    * table that a planned address holds ({@link keepsUntyped}).
+    */
+   needsTypes?: true;
+   /**
+    * Captured by a release that adds what each extract's own query reads
+    * (from 0.30.1): such a table missing from `inputs` could not be read at
+    * the capture, so no build may read it unchecked. Earlier releases
+    * ignore it.
+    */
+   holdsExtractInputs?: true;
+   /**
+    * With {@link holdsExtractInputs}: the inputs that were read, but whose
+    * schema 0.30.x could not store. No later release writes this: it adds
+    * such an input once it has read it. Until then an extract over one builds
+    * unchecked, with a warning.
+    */
+   unstorable?: InputName[];
 }
+
+/**
+ * Whether a load keeps what is stored over a column whose type no database
+ * gives, and reads types as 0.30.x did, so no address moves at an upgrade: a
+ * version published before 0.31.0 does, also when it is captured only now,
+ * until it is published again. A package with no version never does.
+ */
+export const keepsUntyped = (
+   versionId: string | undefined,
+   inputs: Pick<PackageLoadInputs, "contract" | "isNewPublish"> | undefined,
+): boolean =>
+   versionId !== undefined &&
+   !(inputs?.contract ? inputs.contract.needsTypes : inputs?.isNewPublish);
+
+/** An input by its connection and handle. */
+export type InputName = Pick<InputContract, "connectionName" | "handle">;
 
 /** One field of a Malloy schema, as far as this module reads it. */
 interface SchemaField {
@@ -157,6 +225,36 @@ export function contractColumnOf(
       ...(native !== undefined ? { nativeType: native } : {}),
    };
 }
+
+/**
+ * `nativeType` as DuckDB 1.x named it, which is how the captured schema has
+ * it, so an earlier release reads the contract too.
+ */
+export function asDuckdb1Named(
+   nativeType: string | undefined,
+   handle: string,
+): string | undefined {
+   return nativeType && renamedTypes(nativeType, duckdb1Names({ handle }));
+}
+
+/**
+ * Whether `name` is a column that Malloy adds to a BigQuery table of its own
+ * accord, for a wildcard table or one partitioned by ingestion time. A query
+ * may name it, and the table's own list of columns may lack it.
+ */
+export const isPseudoColumn = (
+   dialect: string | undefined,
+   name: string,
+): boolean =>
+   dialect === "standardsql" &&
+   ["_TABLE_SUFFIX", "_PARTITIONTIME", "_PARTITIONDATE"].includes(name);
+
+/**
+ * Whether `path` is a BigQuery wildcard table, by the rule Malloy's driver has:
+ * no catalog lists one, and a dry run of a read gives its types.
+ */
+export const isWildcardTable = (path: string, dialect: string): boolean =>
+   dialect === "standardsql" && /\*`?$/.test(path);
 
 /** What a capture read, for {@link buildContract}. */
 export interface CapturedSchemas {
@@ -219,8 +317,8 @@ export function buildContract(
             : captured.sql(read.connectionName, read.handle.slice(4));
       if (schema === undefined) continue;
       // A schema a stored contract could not hold (a raw type that does not
-      // read as a type name) is left out: that input compiles live, as one
-      // with no contract does, rather than make the contract unreadable.
+      // read as a type name) is left out, and the contract then says nothing of
+      // that input, rather than make the contract unreadable.
       const shaped = defShape(
          schema,
          read.kind === "sql" ? "sql_select" : "table",
@@ -252,10 +350,13 @@ export function buildContract(
             contractColumnOf(
                f,
                read.kind === "table" && typeof f.name === "string"
-                  ? captured.nativeType(
-                       read.connectionName,
+                  ? asDuckdb1Named(
+                       captured.nativeType(
+                          read.connectionName,
+                          read.handle,
+                          f.name,
+                       ),
                        read.handle,
-                       f.name,
                     )
                   : undefined,
             ),
@@ -492,9 +593,8 @@ export interface UncheckedInputType {
 /**
  * A contract refused because a declared input's type holds a column no
  * `type:` text can declare (a `json` column, say): the check file would leave
- * it out, so the contract is refused whole, and the version compiles live,
- * unchecked (`load-input-type-unchecked`, docs/inputs.md, decided
- * 2026-12-12).
+ * it out, so the contract is refused whole, and the version does not load
+ * (424 `CONTRACT_UNREADABLE`, docs/inputs.md).
  */
 export class ContractTypeUncheckedError extends ContractUnreadableError {
    constructor(
@@ -503,6 +603,18 @@ export class ContractTypeUncheckedError extends ContractUnreadableError {
    ) {
       super(message);
    }
+}
+
+/**
+ * What this release cannot check of a contract, by input and column; undefined for
+ * another error. For callers: a declared input's handle is the author's own.
+ */
+export function uncheckedTypeIn(error: unknown): string | undefined {
+   if (!(error instanceof ContractTypeUncheckedError)) return undefined;
+   const { connectionName, handle, fields } = error.unchecked;
+   return `the declared input ${handle} on ${connectionName} has a type that this release cannot check in ${
+      fields.length === 1 ? "its column" : "its columns"
+   } ${fields.join(", ")}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -548,6 +660,13 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
  */
 export class ContractFormatNewerError extends ContractUnreadableError {}
 
+/** A contract of which this release cannot read `skipped`. For the operator: it names tables. */
+export class ContractInputsUnreadableError extends ContractUnreadableError {
+   constructor(readonly skipped: readonly SkippedContractInput[]) {
+      super(skippedInputsText(skipped));
+   }
+}
+
 /** One input of a contract that {@link decodeContractInputs} left out, and why. */
 export interface SkippedContractInput {
    /** Its place in the contract's `inputs`. */
@@ -555,7 +674,20 @@ export interface SkippedContractInput {
    /** Its handle and connection, when the entry names them. */
    handle?: string;
    connectionName?: string;
+   /** Its handle is the author's own (`virtual('h')::T`), not what a table is called. */
+   isDeclared?: true;
+   /** Names no table. */
    why: string;
+}
+
+/**
+ * What a release could not read of a version's contract. The version reads that from
+ * its database. `why`: for callers.
+ */
+export interface UnreadContract {
+   why: string;
+   /** How many of its inputs. Absent: it could read none of the contract. */
+   inputs?: number;
 }
 
 /** A contract decoded input by input: the inputs that decoded, and those left out. */
@@ -641,6 +773,12 @@ function inputProblem(input: unknown, i: number): string | undefined {
       ) {
          return `inputs[${i}].schema is not the table its handle and connection name`;
       }
+      if (
+         x.alsoAskedAs !== undefined &&
+         !(Array.isArray(x.alsoAskedAs) && x.alsoAskedAs.every(isHandleText))
+      ) {
+         return `inputs[${i}].alsoAskedAs is not a list of paths`;
+      }
       return undefined;
    }
    if (x.kind === "sql") {
@@ -699,9 +837,8 @@ function inputProblem(input: unknown, i: number): string | undefined {
 
 /**
  * `raw` decoded input by input (docs/inputs.md, §2): an input this release
- * cannot read is left out, with why, and the rest are kept, so a load
- * compiles the one left out live, unchecked, and holds the rest to their
- * contract. An input named twice is left out each time: neither entry is
+ * cannot read is left out, with why, and the rest are kept. A version with one
+ * left out does not load. An input named twice is left out each time: neither entry is
  * the input's one baseline. Throws {@link ContractUnreadableError} only
  * when the contract as a whole cannot be read: not an object, no
  * `formatVersion`, no `capturedAt` or no `inputs` list;
@@ -737,13 +874,38 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       if (release) r.capturedBy = release;
       else delete r.capturedBy;
    }
+   if (r.needsTypes !== true) delete r.needsTypes;
+   if (r.upstreamSchemas !== undefined) {
+      const readings = upstreamReadingsOf(r.upstreamSchemas);
+      if (readings) r.upstreamSchemas = readings;
+      else delete r.upstreamSchemas;
+   }
+   // One that names no inputs is dropped, so an extract over what it meant
+   // is refused as any other that is not held.
+   if (
+      r.unstorable !== undefined &&
+      !(
+         Array.isArray(r.unstorable) &&
+         r.unstorable.every(
+            (u) =>
+               isRecord(u) &&
+               isHandleText(u.connectionName) &&
+               isHandleText(u.handle),
+         )
+      )
+   ) {
+      delete r.unstorable;
+   }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];
    const kept: {
       index: number;
       input: InputContract;
       identity: string;
-      named: { handle?: string; connectionName?: string };
+      named: Pick<
+         SkippedContractInput,
+         "handle" | "connectionName" | "isDeclared"
+      >;
    }[] = [];
    const count = new Map<string, number>();
    for (const [index, input] of (r.inputs as unknown[]).entries()) {
@@ -754,7 +916,11 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
          isRecord(input) &&
          isHandleText(input.handle) &&
          isHandleText(input.connectionName)
-            ? { handle: input.handle, connectionName: input.connectionName }
+            ? {
+                 handle: input.handle,
+                 connectionName: input.connectionName,
+                 ...(input.kind === "virtual" && { isDeclared: true as const }),
+              }
             : {};
       // Counted whenever it reads, malformed or not: an input named twice
       // has no one baseline, so a malformed copy leaves the other out too.
@@ -791,10 +957,7 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
          skipped.push({
             index: k.index,
             ...k.named,
-            why:
-               k.named.handle !== undefined
-                  ? `inputs[${k.index}] names input ${k.named.handle} on ${k.named.connectionName} twice`
-                  : `inputs[${k.index}] names an input twice`,
+            why: `inputs[${k.index}] names an input twice`,
          });
       } else {
          inputs.push(k.input);
@@ -823,6 +986,151 @@ export function decodeContract(raw: unknown): VersionContract {
    }
    return contract;
 }
+
+/**
+ * `value` as a reading a catalog gave, or undefined when it is not one. Its
+ * native types are any text, not held to `rawTypeRefusal` as a column's is:
+ * they are hashed, compared and reported, never pasted into SQL, and a type a
+ * catalog really gives can fail that check (a struct past its length limit,
+ * or with a member named `update`). Leaving such a table out would have every
+ * load read it live.
+ */
+function readingOf(value: unknown): UpstreamSchemaReading | undefined {
+   if (!isRecord(value)) return undefined;
+   if (value.unread !== undefined) {
+      // Only what a catalog holds is kept, never a failed read.
+      return typeof value.unread === "string" &&
+         !isFailedRead(value.unread as UnreadReason)
+         ? { unread: value.unread as UnreadReason }
+         : undefined;
+   }
+   if (
+      // An earlier reading, in place of a read that failed.
+      value.standIn !== undefined ||
+      !Array.isArray(value.columns) ||
+      !value.columns.every(
+         (c) =>
+            isRecord(c) &&
+            typeof c.name === "string" &&
+            typeof c.nativeType === "string",
+      ) ||
+      (value.dialect !== undefined && typeof value.dialect !== "string")
+   ) {
+      return undefined;
+   }
+   return {
+      columns: (value.columns as { name: string; nativeType: string }[]).map(
+         ({ name, nativeType }) => ({ name, nativeType }),
+      ),
+      ...(value.dialect !== undefined
+         ? { dialect: value.dialect as string }
+         : {}),
+   };
+}
+
+/**
+ * A contract's `upstreamSchemas` as decoded: one that does not read as a
+ * catalog's reading is left out, so that table is read live, never a reason
+ * to refuse the contract.
+ */
+function upstreamReadingsOf(
+   raw: unknown,
+): Record<string, UpstreamSchemaReading> | undefined {
+   if (!isRecord(raw)) return undefined;
+   const readings = Object.entries(raw).flatMap(([key, value]) => {
+      const reading = readingOf(value);
+      return reading ? [[key, reading] as const] : [];
+   });
+   return readings.length > 0 ? Object.fromEntries(readings) : undefined;
+}
+
+/**
+ * `contract` with those of `readings` it does not hold: a capture's plan
+ * readings, or what an older version's contract lacks, read once. A reading
+ * it holds is never changed, and neither a failed read nor the earlier reading
+ * that stands in for one is kept. `contract` itself when nothing is added.
+ */
+export function withUpstreamReadings(
+   contract: VersionContract,
+   readings: UpstreamSchemaReadings,
+): VersionContract {
+   const held = contract.upstreamSchemas ?? {};
+   const added = Object.entries(readings).flatMap(([key, value]) => {
+      const reading = Object.hasOwn(held, key) ? undefined : readingOf(value);
+      return reading ? [[key, reading] as const] : [];
+   });
+   return added.length === 0
+      ? contract
+      : {
+           ...contract,
+           upstreamSchemas: { ...held, ...Object.fromEntries(added) },
+        };
+}
+
+/** `PackageWarning.code` of the tables whose column types a contract lacks. */
+export const UPSTREAM_TYPES_UNREAD = "upstream-types-unread";
+
+/** The most tables an `upstream-types-unread` warning names. */
+const UNREAD_TABLES_NAMED = 10;
+
+/**
+ * What `upstream-types-unread` says of `tables`, one or more, each name
+ * redacted as a caller's text is: a DuckDB table can be a storage URL, whose
+ * bucket and signature are not for a package's readers.
+ */
+export function upstreamTypesUnreadMessage(
+   tables: readonly UpstreamTable[],
+): string {
+   const named = tables
+      .slice(0, UNREAD_TABLES_NAMED)
+      .map(
+         (t) =>
+            `"${redactSecrets(t.table)}" (connection "${redactSecrets(t.connectionName)}")`,
+      )
+      .join(", ");
+   const more = tables.length - UNREAD_TABLES_NAMED;
+   return (
+      `The version's input contract does not hold the database's column types of ${named}${more > 0 ? ` and ${more} more` : ""}: ` +
+      `they could not be read, or changed while this version loaded. A later load reads them again, and a stored table built from one of these before then may be rebuilt once.`
+   );
+}
+
+/**
+ * The reading of each of `tables`: the contract's where it holds one, and
+ * `read`'s of the rest, which is not called when there is none.
+ */
+export async function readingsThroughContract(
+   contract: Pick<VersionContract, "upstreamSchemas"> | undefined,
+   tables: UpstreamTable[],
+   read: (tables: UpstreamTable[]) => Promise<UpstreamSchemaReadings>,
+): Promise<UpstreamSchemaReadings> {
+   const held = contract?.upstreamSchemas ?? {};
+   const missing = tables.filter(
+      (t) => !Object.hasOwn(held, upstreamTableKey(t)),
+   );
+   const live = missing.length > 0 ? await read(missing) : {};
+   return Object.fromEntries(
+      tables.map((t) => {
+         const key = upstreamTableKey(t);
+         return [key, Object.hasOwn(held, key) ? held[key] : live[key]];
+      }),
+   );
+}
+
+/**
+ * `skipped` as one line for a caller. A table's path, and the text that a `.sql()`
+ * input is named by, are the operator's to see ({@link skippedInputsText}).
+ */
+export const skippedInputsForCallers = (
+   skipped: readonly SkippedContractInput[],
+): string =>
+   skipped
+      .map((s) =>
+         s.handle === undefined || s.isDeclared
+            ? skippedInputsText([s])
+            : `an input on ${s.connectionName} (${s.why})`,
+      )
+      .join("; ");
 
 /** `skipped` as one line, for a finding's `detail.reason` and a log. */
 export function skippedInputsText(
@@ -870,44 +1178,60 @@ export function inputRowsOf(contract: VersionContract): InputRowWire[] {
    }));
 }
 
+/**
+ * `row` as an answer shows it to the operator, its findings too. The last
+ * step, as verdicts and findings are looked up by the exact handle.
+ */
+export function shownInputRow<Row extends InputRowWire>(row: Row): Row {
+   return redactSecretsDeep(row, "operator");
+}
+
 /** What a load is handed, or told, about a published version's contract. */
 export interface PackageLoadInputs {
    /** The stored contract to load with; the load captures none. */
    contract?: VersionContract;
+   /**
+    * With `contract`: this server keeps it, so the load reads the native
+    * types its capture could not, once. A host's is completed by its host.
+    */
+   completes?: true;
    /** False: capture none (a host's version with no contract). */
    capture?: boolean;
    /**
+    * The version is being published now, so its contract is captured with
+    * {@link VersionContract.needsTypes}. Absent for one published before.
+    */
+   isNewPublish?: true;
+   /**
+    * `later`: the load of a version this server already accepted. It checks
+    * no input and describes no extract; its caller starts the check once the
+    * copy serves (docs/inputs.md, §4). Absent, a load held to a contract
+    * checks its inputs before it answers.
+    */
+   check?: "later";
+   /** What the version's last check found: what the copy starts from. */
+   lastCheck?: InputCheckState;
+   /**
     * Why the version's contract could not be read (a recorded location, a
-    * stored contract, the store itself): the load compiles live, checks
-    * nothing, captures none, and reports `load-contract-unreadable`.
+    * stored contract, the store itself), as `load-contract-unreadable` reports it.
     */
    unreadable?: string;
    /**
     * Why a host's version loads with no contract (docs/inputs.md, §2): its
-    * host named no `contractLocation` (`no_location`), or the only contract
-    * here is one this server captured, which a host's version is never held
-    * to (`capture_set_aside`). The load reports `load-contract-absent`.
+    * host named no `contractLocation`. The load reports `load-contract-absent`.
     */
-   contractAbsent?: "no_location" | "capture_set_aside";
+   contractAbsent?: "no_location";
    /**
     * With `contract`, the inputs of the contract this release could not
-    * decode: each compiles live, unchecked, and the load reports
-    * `load-contract-unreadable` naming them; the rest are held to it.
+    * decode, as `load-contract-unreadable` names them. The version does not load.
     */
    skippedInputs?: SkippedContractInput[];
    /**
     * The verdicts of the copy this load replaces: a handle whose check does
-    * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12).
+    * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12), and
+    * so does one not checked yet, with no {@link lastCheck}.
     */
    previousVerdicts?: ReadonlyMap<string, InputVerdict>;
-   /**
-    * A non-strict load of an accepted version with no previous model to keep
-    * serving (a placement, a restart, a manifest bind): a model file that
-    * does not compile is refused, with its importers, and the rest serves;
-    * a failed `index.malloy` refuses the version (docs/inputs.md, §5).
-    * Absent, any compile failure fails the load.
-    */
-   refuseFailedModels?: boolean;
    /**
     * `query` for the re-check a query's warehouse rejection started: its
     * findings carry that phase (docs/inputs.md, §4). Default `load`.
@@ -926,6 +1250,13 @@ export interface PackageLoadInputs {
     * the files they read. Absent: none was kept, and they fold its id.
     */
    versionFiles?: VersionFiles;
+   /**
+    * Called when the load's compile ended with no failed read, whatever it
+    * found. `fromContract`: it read `contract` alone, so its result, a
+    * failure included, is the version's own. Not called by a load that
+    * stopped before it compiled.
+    */
+   onCompiled?: (fromContract: boolean) => void;
 }
 
 /**
@@ -959,14 +1290,4 @@ export function decodeContractForms(raw: unknown): DecodedContract {
       );
    }
    return decodeContractInputs(raw.schema);
-}
-
-/**
- * A declared contract's check file (`check_file.ts`), and which
- * declared input each `source:` line checks.
- */
-export interface CheckFile {
-   text: string;
-   /** The 0-based line of each input's `source:`, with its connection and handle. */
-   sources: { line: number; connectionName: string; handle: string }[];
 }

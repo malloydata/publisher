@@ -42,9 +42,14 @@ import {
    duckdbTableCollations,
 } from "../materialization/domain/collation";
 import { doubledQuoteString, TablePath } from "../core/quoting";
-import { hasUrlScheme } from "../duckdb/duckdb_lockdown";
+import { nameIsFile, namesFile } from "../duckdb/duckdb_file_names";
 import { catalogIO } from "../materialization";
+import {
+   type UntypedAs,
+   untypedAs,
+} from "../materialization/domain/ducklake_type";
 import { assertSingleSelect, serializeSQL } from "../duckdb/single_select";
+import { ServiceUnavailableError } from "../../errors";
 import {
    type DescribeDeadline,
    DescribeTimeoutError,
@@ -80,9 +85,16 @@ export const TO_VARCHAR = {
  * build as its stored type, a value it cannot hold failing the build
  * (duckdb_origin_read.ts): timestamps map to microseconds, and no extract
  * column is a `HUGEINT` or `UHUGEINT`, which DuckLake writes as a double.
+ * A `TIMESTAMPTZ_NS`, DuckDB 2.0's type for a Parquet file's UTC
+ * nanoseconds, is cut to the microsecond, as DuckDB 1.x's reader cut it.
+ * DuckDB 2.0 types an untyped `NULL` (`SELECT NULL AS a`, `error(...)`) as
+ * `"NULL"`; it holds no value, so it is stored as what DuckDB 1.x called it:
+ * `INTEGER`, which a reader declares a number, or `JSON` for a query of a
+ * JSON file (`untypedAs`).
  */
 const NARROWED_TYPES: Readonly<Record<string, string>> = {
    TIMESTAMP_NS: "TIMESTAMP",
+   TIMESTAMPTZ_NS: "TIMESTAMP WITH TIME ZONE",
    HUGEINT: "BIGINT",
    UHUGEINT: "BIGINT",
 };
@@ -92,6 +104,7 @@ export function duckdbOriginType(
    t: DuckdbType,
    text: (top: boolean) => TextComparison,
    top = true,
+   untyped: UntypedAs = "INTEGER",
 ): OriginType {
    switch (t.kind) {
       case "struct":
@@ -100,7 +113,7 @@ export function duckdbOriginType(
             origin: t.text,
             fields: t.fields.map((f) => ({
                name: f.name,
-               type: duckdbOriginType(f.type, text, false),
+               type: duckdbOriginType(f.type, text, false, untyped),
             })),
          };
       case "list":
@@ -111,7 +124,7 @@ export function duckdbOriginType(
          return {
             kind: "list",
             origin: t.text,
-            element: duckdbOriginType(t.element, text, false),
+            element: duckdbOriginType(t.element, text, false, untyped),
             ...(t.size !== undefined ? { size: t.size } : {}),
          };
       case "opaque":
@@ -120,7 +133,8 @@ export function duckdbOriginType(
          return {
             kind: "scalar",
             origin: t.text,
-            duckdb: NARROWED_TYPES[t.name] ?? t.text,
+            duckdb:
+               t.name === "NULL" ? untyped : (NARROWED_TYPES[t.name] ?? t.text),
             ...(t.name === "VARCHAR" ? { text: text(top) } : {}),
          };
    }
@@ -201,6 +215,8 @@ async function assertDuckdbOneSelect(
          "locked-down DuckDB connection",
       );
    } catch (err) {
+      // It could not be checked, which says nothing of the query.
+      if (err instanceof ServiceUnavailableError) throw err;
       throw new Error(
          `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -319,40 +335,6 @@ async function readsIn(
    return { reads, ctes };
 }
 
-const FILE_EXTENSION =
-   /\.(parquet|csv|tsv|json|jsonl|ndjson|xlsx|txt|gz|zst|arrow|avro)$/i;
-/** A glob's characters. */
-const GLOB_CHARS = /[*?[\]{}]/;
-
-/** Whether one name names a file or a URL. */
-function nameIsFile(name: string): boolean {
-   return (
-      hasUrlScheme(name) ||
-      /[\\/]/.test(name) ||
-      GLOB_CHARS.test(name) ||
-      FILE_EXTENSION.test(name)
-   );
-}
-
-/**
- * Whether a DuckDB `.table()` path names a file (or a URL) rather than a
- * table: the path as written, any part of it, or its parts joined with dots
- * unquoted, as DuckDB's replacement scan joins `"x"."csv"` into `x.csv`.
- */
-export function namesFile(tablePath: string): boolean {
-   if (nameIsFile(tablePath)) return true;
-   const parts = tableParts(tablePath);
-   return parts.some(nameIsFile) || nameIsFile(parts.join("."));
-}
-
-/** A table path's parts, unquoted: `db.schema.t` → [db, schema, t]. */
-function tableParts(path: string): string[] {
-   const parts = path.match(/"(?:[^"]|"")*"|[^.]+/g) ?? [path];
-   return parts.map((p) =>
-      p.startsWith('"') ? p.slice(1, -1).replace(/""/g, '"') : p.trim(),
-   );
-}
-
 /**
  * Each output column of `sql` (Malloy's compiled SQL for a DuckDB origin) as
  * `DESCRIBE` types it on `connection`, with the collation each text column
@@ -458,7 +440,7 @@ export async function describeDuckdbColumns(
       }
       out.push({
          name,
-         type: duckdbOriginType(parsed, () => comparison),
+         type: duckdbOriginType(parsed, () => comparison, true, untypedAs(sql)),
          ...(shape?.code !== undefined ? { code: shape.code } : {}),
       });
    }

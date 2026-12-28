@@ -59,6 +59,8 @@ here:
 - [`upstream_schema_read.ts`](./upstream_schema_read.ts): a load's read of the
   native column types of the tables its sources read, used by `Package` and
   the package-load pool.
+- [`live_upstream_types.ts`](./live_upstream_types.ts): the upstream types an
+  incremental refresh compares, read live, used by `Package`.
 - [`target_container_read.ts`](./target_container_read.ts): whether a table's
   container (dataset, schema) exists.
 - [`cron_evaluator.ts`](./cron_evaluator.ts), `parseOwnedTableComment`
@@ -135,6 +137,7 @@ with the same build, drop and key check.
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `materialization_service.ts`        | The run's front door: create, status, stop, drop, the load-time reclaim and resume; takes its collaborators (`RunCollaborators`) through its constructor |
 | `materialization_instructed_run.ts` | A run over host-sent instructions: resolving each instruction, the refusals, the gate each source was cleared by                                         |
+| `input_refusals.ts`                 | What a run may not build because an input is refused, decided before it claims a table, and the entries that stay for it                                 |
 | `run_instructions.ts`               | The instructions a self-instructed run derives, and its table names                                                                                      |
 | `skip_unchanged_inputs.ts`          | Which due tables are built only from stored tables with no new data, and the skip reason                                                                 |
 | `carried_hold.ts`                   | A standalone run's pre-run contract read: which tables it reads and when the run is derived again                                                        |
@@ -179,6 +182,7 @@ with the same build, drop and key check.
 | `incremental_apply.ts`          | Generating and applying a delta: bounds, probes, range replace and merge               |
 | `incremental_delta_strategy.ts` | A database incremental table's bounded delta, or `undefined` for a full rebuild        |
 | `incremental_upstream.ts`       | An incremental extension table's refresh over its parent's table                       |
+| `live_upstream_types.ts`        | The upstream column types a refresh compares with those its last full build recorded   |
 
 #### Extracts
 
@@ -238,6 +242,7 @@ with the same build, drop and key check.
 | `table_claims.ts`        | Which tables an active run writes, so two runs never write one at once (the table lock)              |
 | `table_ownership.ts`     | Who owns a table an auto-run writes at an author's name (the owned-name lock)                        |
 | `table_mark_sql.ts`      | The ownership mark on a table, and reading it back                                                   |
+| `stamped_generations.ts` | A standalone run's generations minted past the build stamps on the tables it replaces                |
 | `table_site.ts`          | Where a table's marks are read: its connection, or a session on its destination                      |
 | `reclaimer.ts`           | Dropping tables no manifest holds, applying the table ledger's rules                                 |
 | `storage_admin.ts`       | A destination's tables outside a build: drop, schema listing, DuckLake file cleanup                  |

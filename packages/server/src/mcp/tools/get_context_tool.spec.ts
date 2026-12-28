@@ -3378,11 +3378,12 @@ describe("list_packages", () => {
    it("lists each environment with its packages", async () => {
       const handler = listHandler(
          storeWith({
-            listPackages: async () => [
-               { name: "ecommerce", description: "Ecommerce demo" },
+            packageRecords: async () => [
+               {
+                  entry: { name: "ecommerce", description: "Ecommerce demo" },
+                  neverPublished: false,
+               },
             ],
-            getFailedPackages: () => new Map(),
-            getStaleCompileErrors: () => new Map(),
          }),
       );
       const { environments } = parse(await handler({}));
@@ -3391,63 +3392,6 @@ describe("list_packages", () => {
             name: "specs",
             packages: [{ name: "ecommerce", description: "Ecommerce demo" }],
          },
-      ]);
-   });
-
-   it("lists a failed package with its load error instead of omitting it", async () => {
-      // listPackages() drops packages that failed to load, which reads as
-      // "does not exist" to an agent. This is the only surface that draws the
-      // distinction, so a broken package must arrive with its reason.
-      const handler = listHandler(
-         storeWith({
-            listPackages: async () => [{ name: "good" }],
-            getFailedPackages: () =>
-               new Map([["broken", "Compile failed: unexpected token"]]),
-            getStaleCompileErrors: () => new Map(),
-         }),
-      );
-      const { environments } = parse(await handler({}));
-      const packages = environments[0].packages;
-      // Alphabetical, so the failed package comes first here.
-      expect(packages).toHaveLength(2);
-      expect(packages[1]).toMatchObject({ name: "good" });
-      expect(packages[0]).toEqual({
-         name: "broken",
-         error: "Compile failed: unexpected token",
-      });
-      // No stale marker: this package is not serving anything at all, which is
-      // the distinction the marker exists to draw.
-      expect("stale" in packages[0]).toBe(false);
-   });
-
-   it("marks a stale package, which listPackages reports as healthy", async () => {
-      // A failed reload keeps the package SERVING, so it comes back from
-      // listPackages looking exactly like a current one. Unmarked, an agent
-      // queries it and gets numbers from the model compiled before the last
-      // save, with nothing to say so.
-      const handler = listHandler(
-         storeWith({
-            listPackages: async () => [
-               { name: "current" },
-               { name: "stale-pkg" },
-            ],
-            getFailedPackages: () => new Map(),
-            getStaleCompileErrors: () =>
-               new Map([
-                  [
-                     "stale-pkg",
-                     {
-                        message: "line 3: missing ')'",
-                        failedAt: "2026-08-13T00:00:00.000Z",
-                     },
-                  ],
-               ]),
-         }),
-      );
-      const { environments } = parse(await handler({}));
-      expect(environments[0].packages).toEqual([
-         { name: "current" },
-         { name: "stale-pkg", error: "line 3: missing ')'", stale: true },
       ]);
    });
 
@@ -3479,9 +3423,7 @@ describe("list_packages", () => {
       // really holds no packages must not carry one.
       const handler = listHandler(
          storeWith({
-            listPackages: async () => [],
-            getFailedPackages: () => new Map(),
-            getStaleCompileErrors: () => new Map(),
+            packageRecords: async () => [],
          }),
       );
       const { environments } = parse(await handler({}));

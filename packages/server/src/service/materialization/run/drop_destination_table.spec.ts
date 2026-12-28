@@ -293,6 +293,18 @@ describe("drop-storage-materialized-table's guards", () => {
       expect(error).toBeInstanceOf(TableNotFoundError);
    });
 
+   it("404s TABLE_NOT_FOUND when only an ingest's table of another schema has the name", async () => {
+      const ingested = entry(`shop.${TABLE}`, { dlt: {} } as object);
+      const error = await refusal(
+         // A deleted version's run, so nothing holds the table.
+         drop([
+            run("1", "MANIFEST_FILE_READY", [ingested], "0.9.0"),
+            run("2", "MANIFEST_FILE_READY", [entry(NEXT)], "2.0.0"),
+         ]),
+      );
+      expect(error).toBeInstanceOf(TableNotFoundError);
+   });
+
    it("refuses a build's staging copy, which goes with its table", async () => {
       const e = entry(TABLE);
       const error = await refusal(
@@ -378,6 +390,26 @@ describe.skipIf(process.platform === "win32")(
       it("answers a retried drop of a failed build's table that is gone, which only its recorded writes name, as absent", async () => {
          expect(await tables()).not.toContain(TABLE);
          expect(await drop([failed], { lake })).toBe("absent");
+      });
+
+      it("404s TABLE_NOT_FOUND for a gone table when only a failed ingest's recorded write, in a schema of its own, has the name", async () => {
+         const ingest = {
+            ...failed,
+            metadata: {
+               [WRITES_KEY]: [
+                  {
+                     sourceEntityId: "a",
+                     physicalTableName: `shop.${TABLE}`,
+                     connectionName: "pg",
+                     storageDestinationName: DEST,
+                     dlt: {},
+                  },
+               ],
+            },
+         } as unknown as Materialization;
+         expect(await refusal(drop([ingest], { lake }))).toBeInstanceOf(
+            TableNotFoundError,
+         );
       });
 
       it("404s TABLE_NOT_FOUND once no run record names it", async () => {

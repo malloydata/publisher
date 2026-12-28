@@ -79,10 +79,10 @@ describe("Package.status: serving and loading", () => {
    } {
       const entered = deferred();
       const gate = deferred();
-      const original = Package.create.bind(Package);
+      const original = Package.ofVersion.bind(Package);
       sinon
-         .stub(Package, "create")
-         .callsFake(async (...args: Parameters<typeof Package.create>) => {
+         .stub(Package, "ofVersion")
+         .callsFake(async (...args: Parameters<typeof Package.ofVersion>) => {
             entered.resolve();
             await gate.promise;
             return original(...args);
@@ -190,16 +190,16 @@ describe("Package.status: serving and loading", () => {
       expect(onStatus?.status?.loading).toBe(true);
       expect(onStatus?.status?.loadingSince).toBeString();
 
-      // The environment resource and the default status report describe the
-      // environment without it: a listed package has always meant one that
-      // can serve here. Only `includeLoading` adds it.
+      // The default status report leaves it out. Only `includeLoading` adds it.
       expect(
-         (await env.serialize()).packages?.map((p) => p.name),
-      ).not.toContain("pkg");
-      expect(
-         (await env.serialize({ includeLoading: true })).packages?.map(
+         (await env.serialize({ operational: true })).packages?.map(
             (p) => p.name,
          ),
+      ).not.toContain("pkg");
+      expect(
+         (
+            await env.serialize({ includeLoading: true, operational: true })
+         ).packages?.map((p) => p.name),
       ).toContain("pkg");
 
       download.resolve();
@@ -762,22 +762,20 @@ describe("Package.status: serving and loading", () => {
       expect(after.location).toBe("gs://bucket/pkg___1.0.1.zip");
    });
 
-   it("clearing a manifest that was never bound does not recompile the package", async () => {
-      // A null manifestLocation from a client that serializes unset fields
-      // has nothing to revert on a package serving live; recompiling every
-      // model to get back to where it already is costs a full load.
+   it("clearing a manifest that was never bound leaves the package serving as it did", async () => {
+      // A client that serializes unset fields sends a null manifestLocation.
       const env = await Environment.create("testEnv", envPath, []);
       const fixture = path.join(rootDir, "fixture");
       await writePackageDir(fixture);
       await env.installPackage("pkg", (stagingPath) =>
          copyDir(fixture, stagingPath),
       );
-      const resident = env.peekPackage("pkg");
-      expect(resident).toBeDefined();
-      const reload = sinon.spy(resident!, "reloadAllModels");
-
+      const before = env.peekPackage("pkg")!;
       await env.updatePackage("pkg", { name: "pkg", manifestLocation: null });
-      expect(reload.called).toBe(false);
+      const after = env.peekPackage("pkg")!;
+      expect(after.getModelPaths()).toEqual(before.getModelPaths());
+      expect(after.getEntities()).toEqual(before.getEntities());
+      expect(after.getOperationalFields().boundManifestUri).toBeNull();
    });
 
    it("applies a metadata PATCH that arrives during a first install once the install lands", async () => {

@@ -89,6 +89,7 @@ function swappingTarget(): MaterializationTarget {
       deltaRange: null,
       owes: null,
       updatedAt: new Date(0),
+      startedAt: null,
    };
 }
 

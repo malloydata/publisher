@@ -18,13 +18,13 @@
  *
  * Per-model compile failures come back in-band on
  * `SerializedModel.compilationError`; whole-package failures come back as
- * `LoadPackageError`, which `Package.loadViaWorker` rewraps as a 503 (there
+ * `LoadPackageError`, which `loadOutcomeOrThrow` rewraps as a 503 (there
  * is no in-process fallback).
  *
- *   main  ──▶ worker:  LoadPackageRequest, CompileServedCopyRequest,
+ *   main  ──▶ worker:  LoadPackageRequest, MakeSavesRequest,
  *                      ShutdownRequest, *Response (correlated by requestId)
  *   worker ──▶ main:   LoadPackageResult | LoadPackageError,
- *                      CompileServedCopyResult, ReadyMessage,
+ *                      MakeSavesResult, ReadyMessage,
  *                      WorkerLogMessage, and the proxy requests
  *                      (connection metadata, schema fetches, non-file URLs)
  *
@@ -37,10 +37,11 @@
 
 import type { VersionFiles } from "../../versions/package_content_hash";
 import type { IndexFreshnessFact } from "../../materialization/domain/freshness_facts";
-import type { CheckFile, VersionContract } from "../../inputs/contract";
-import type { FindingDraft } from "../../inputs/binding_check";
+import type { VersionContract } from "../../inputs/contract";
+import type { CheckRead, FindingDraft } from "../../inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
+import type { DeclaredTexts } from "../../model/declared_texts";
 import type { PhysicalTableRead } from "../../model/physical_table_reads";
 import type {
    AnnotationFinding,
@@ -87,7 +88,7 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 4: every field of a build plan's outcome is sent, so
  * the pool reads none as missing.
  *
- * 5: the served-copy compile job ({@link CompileServedCopyRequest}).
+ * 5: a compile of a model's served copy (gone in 27).
  *
  * 6: the build plan is sent as its `PackagePlan` (its tables, builds and
  * addresses as data), and the pre-aggregation companion fields are gone.
@@ -101,8 +102,7 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  *
  * 9: the target-container read ({@link TargetContainersRequest}).
  *
- * 10: a served-copy compile's `virtualMap`
- * ({@link CompileServedCopyRequest.virtualMap}).
+ * 10: that compile's `virtualMap`.
  *
  * 11: a build plan's findings (`WorkerBuildPlan.diagnostics`), in place of
  * its `digestSkipped`, and each model's sent as collected
@@ -139,8 +139,27 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
  *
  * 22: `SerializedError.isBadRequest`.
+ *
+ * 23: a version's compile answers from its contract in every mode:
+ * `LoadInputsRequest.mode` is gone, a served copy's job carries the
+ * contract, and
+ * `ConnectionMetadata.extractAddresses` names each address's target.
+ *
+ * 24: the binding check runs on the main thread: a load
+ * returns what each input is bound to (`LoadInputsResult.reads`), and
+ * `LoadInputsRequest.unchecked` and `checkFile` and
+ * `LoadInputsResult.checked` are gone.
+ *
+ * 25: the worker sends a {@link WorkerModelCompiledMessage} for each model it
+ * compiles.
+ *
+ * 26: {@link MakeSavesRequest} and {@link ReadInputsRequest}.
+ *
+ * 27: no job compiles a served copy: each is read from what a version saved.
+ *
+ * 28: a {@link ForgetSchemasMessage} with no `keys`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 22;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 28;
 
 /**
  * What a load does about a published version's input contracts
@@ -155,19 +174,10 @@ interface LoadInputsRequest {
    capture?: boolean;
    /**
     * The version's stored contract, in the machine form (docs/inputs.md,
-    * §8). Under `enforce` the compile answers every input it holds from it;
-    * under `observe` the compile reads live, exactly as before contracts,
-    * and the binding check compares what it read with the contract.
+    * §8). The compile answers every input it holds from it, and reads none
+    * of them.
     */
    contract?: VersionContract;
-   /** The check file of the contract's declared inputs, written on the main thread. */
-   checkFile?: CheckFile;
-   /**
-    * The check mode (the `refuseOnDrift` setting): under `observe`, every input compiles live, as
-    * before contracts; under `enforce`, every input the contract holds
-    * compiles against it.
-    */
-   mode?: "observe" | "enforce";
    /** The `contractLargeColumns` setting, read on the main thread. */
    contractLargeColumns?: number;
 }
@@ -178,17 +188,10 @@ export interface LoadInputsResult {
    contract?: VersionContract;
    /** Why a capture that was asked for returned no contract; the load itself stands. */
    captureError?: string;
-   /**
-    * The binding check's findings, for a load handed a contract
-    * (docs/inputs.md, §4); the main thread gives each its `id`. Reported
-    * only: nothing is refused.
-    */
+   /** A capture's findings (docs/inputs.md, §2); the main thread gives each its `id`. */
    findings?: FindingDraft[];
-   /**
-    * The inputs the check read, by connection and handle: one it did not
-    * read (no compiled model reads it) keeps the verdict it had.
-    */
-   checked?: { connectionName: string; handle: string }[];
+   /** Each input the compiled models read: what the binding check reads. */
+   reads?: CheckRead[];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -218,15 +221,16 @@ export interface ConnectionMetadata {
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
    /**
-    * The qualified addresses (`<destination>.<schema>.<address>`, lower
-    * case) the connection answers its package's extract targets at: present
-    * only on a connection bound to the package's extracts. A table answered
+    * The qualified address (`<destination>.<schema>.<address>`) the
+    * connection answers each of its package's extract targets at, as
+    * `[target, address]`, both lower case: present only on a connection
+    * bound to the package's extracts. A table answered
     * at one of these is the extract binder's, which the binding check does
     * not read; any other table answered at another path than the one asked
     * (a DuckLake table read under its catalog, a table a managed connection
     * moves) is an input like any other.
     */
-   extractAddresses?: string[];
+   extractAddresses?: [string, string][];
    /**
     * How the connection moves an ordinary table to its storage destination
     * (`destinationTablePath`): present only on a connection bound to its
@@ -347,7 +351,12 @@ export interface LoadPackageRequest {
     * read (`storedAddressPortOf`), as a run's plan folds them. Absent:
     * unversioned, whose files fold by path.
     */
-   version?: { versionId: string; files?: VersionFiles };
+   version?: {
+      versionId: string;
+      files?: VersionFiles;
+      /** See `StoredAddressPort.keepsUntyped`. */
+      keepsUntyped?: boolean;
+   };
    /**
     * Plan each `publisher` proxy as the host connection it stands for
     * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread
@@ -418,6 +427,8 @@ export interface SerializedModel {
     * discovery slices code out of it. Absent for a file compiled as it is.
     */
    modelCompiledText?: string;
+   /** Of a saved model, {@link DeclaredTexts}. */
+   declaredTexts?: DeclaredTexts[];
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */
@@ -608,6 +619,12 @@ export interface LoadPackageResult {
    refused?: LoadRefusal;
    /** See {@link LoadInputsResult}; present when the request asked about inputs. */
    inputs?: LoadInputsResult;
+   /**
+    * Every schema the compile read came from the contract the request carried:
+    * what the compile found is then the version's own, never the warehouse's
+    * as it is now. Absent otherwise.
+    */
+   compiledFromContract?: true;
 }
 
 /**
@@ -648,6 +665,15 @@ export interface WorkerPlanFindingsMessage {
    type: "plan-findings";
    jobId: string;
    diagnostics: PlanDiagnostic[];
+}
+
+/**
+ * One model compile of the job, sent as it starts, so a job that fails or
+ * times out has counted those it made (`model_compiles.ts`).
+ */
+export interface WorkerModelCompiledMessage {
+   type: "model-compiled";
+   jobId: string;
 }
 
 /**
@@ -726,59 +752,6 @@ interface SerializedErrno {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// The served-copy compile job (main ──▶ worker ──▶ main)
-// ──────────────────────────────────────────────────────────────────────
-
-/**
- * Compile one pass of a model's served copy (served_copy_serve.ts): the
- * package's model over the re-rooted files, read in place of the package's
- * own. The main thread writes the files and hydrates the `modelDef` that
- * comes back; connections are proxied, as for a package load, against the
- * served copy's own connections (the package's, and its storage
- * destinations under their aliases).
- */
-export interface CompileServedCopyRequest {
-   type: "compile-served-copy";
-   requestId: string;
-   /** Absolute path to the package directory on disk. */
-   packagePath: string;
-   /** Scopes the worker's schema cache, as {@link LoadPackageRequest.environmentName}. */
-   environmentName: string;
-   /** The model the copy is of, relative to the package. */
-   modelPath: string;
-   /** The connection an unnamed lookup resolves to. */
-   defaultConnectionName: string | null;
-   /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
-   files: [string, string][];
-   /** See {@link LoadPackageRequest.extractBound}. */
-   extractBound?: { modelPath: string; sha256: string }[];
-   /**
-    * The copy's `virtualMap` (connection -> handle -> table path), which a
-    * `.sql()` source's `%{}` of a re-rooted source reads at compile time.
-    */
-   virtualMap?: [string, [string, string][]][];
-}
-
-/**
- * A served-copy compile's outcome: the compiled `modelDef`, or the compile
- * failure, in-band so the main thread reads it as the inline compile's
- * failure (a `MalloyError` keeps its problems). A failure of the job itself
- * (a timeout, a crash) rejects instead.
- */
-export interface CompileServedCopyResult {
-   type: "compile-served-copy-result";
-   requestId: string;
-   /** The sender's {@link PACKAGE_LOAD_PROTOCOL_VERSION}. */
-   protocolVersion: number;
-   /** Set when the copy compiled. A `ModelDef`, wire-typed `unknown`. */
-   modelDef?: unknown;
-   /** Set when it did not. */
-   error?: SerializedError;
-   /** Wall-clock ms the compile took in the worker. */
-   compileDurationMs: number;
-}
-
-// ──────────────────────────────────────────────────────────────────────
 // Direction: worker ──▶ main (proxy connection metadata)
 // ──────────────────────────────────────────────────────────────────────
 
@@ -813,11 +786,6 @@ export interface SchemaForTablesRequest {
    jobId: string;
    connectionName: string;
    tables: Record<string, string>;
-   /**
-    * The binding check's read (docs/inputs.md, §4): a failure is reported as
-    * a finding, never taken as the load's refusal.
-    */
-   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -837,8 +805,6 @@ export interface SchemaForSqlRequest {
    jobId: string;
    connectionName: string;
    sentence: unknown;
-   /** See {@link SchemaForTablesRequest.diagnostic}. */
-   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -866,11 +832,6 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
-   /**
-    * The binding check's read: each table's catalog read again, and a read
-    * that fails is unknown, never the last reading (docs/inputs.md, §4).
-    */
-   fresh?: true;
    /**
     * The contract capture's read: a table whose read failed and stands on
     * its last reading is omitted, so a capture never records an earlier
@@ -944,11 +905,12 @@ interface ShutdownRequest {
 
 /**
  * Drop these schema-cache entries: another worker refetched them for a
- * refreshing load, so this worker's copies may be stale.
+ * refreshing load, or the main thread read tables again, so this worker's
+ * copies may be stale. No `keys`: every entry.
  */
 export interface ForgetSchemasMessage {
    type: "forget-schemas";
-   keys: string[];
+   keys?: string[];
 }
 
 interface ReadyMessage {
@@ -959,22 +921,61 @@ interface ReadyMessage {
 // Union types for routing
 // ──────────────────────────────────────────────────────────────────────
 
+/**
+ * The saves a package's model files need: compiled, encoded and written on the
+ * worker, which asks for the inputs that the job lacks ({@link ReadInputsRequest}).
+ * What the job, its answer and those inputs hold is between the maker and its
+ * caller (compile/saves/), and each checks what it gets. Answered by a
+ * {@link MakeSavesResult}, or by a {@link LoadPackageError} when the job failed.
+ */
+export interface MakeSavesRequest {
+   type: "make-saves";
+   requestId: string;
+   packagePath: string;
+   /** With `workflows`, a walk of the package's skills and workflows in its place (package_metadata.ts). */
+   job: unknown;
+}
+
+/** Read the inputs that a {@link MakeSavesRequest} lacks: a worker runs no SQL. */
+export interface ReadInputsRequest {
+   type: "read-inputs";
+   requestId: string;
+   jobId: string;
+   missing: unknown;
+}
+
+export interface ReadInputsResponse {
+   type: "read-inputs-response";
+   requestId: string;
+   ok: true;
+   found: unknown;
+}
+
+export interface MakeSavesResult {
+   type: "make-saves-result";
+   requestId: string;
+   /** The sender's {@link PACKAGE_LOAD_PROTOCOL_VERSION}. */
+   protocolVersion: number;
+   answer: unknown;
+}
+
 export type MainToWorkerMessage =
    | LoadPackageRequest
-   | CompileServedCopyRequest
+   | MakeSavesRequest
    | ConnectionMetadataResponse
    | SchemaForTablesResponse
    | SchemaForSqlResponse
    | UpstreamSchemasResponse
    | TargetContainersResponse
    | ReadUrlResponse
+   | ReadInputsResponse
    | RpcErrorResponse
    | ShutdownRequest
    | ForgetSchemasMessage;
 
 export type WorkerToMainMessage =
    | LoadPackageResult
-   | CompileServedCopyResult
+   | MakeSavesResult
    | LoadPackageError
    | ConnectionMetadataRequest
    | SchemaForTablesRequest
@@ -982,7 +983,9 @@ export type WorkerToMainMessage =
    | UpstreamSchemasRequest
    | TargetContainersRequest
    | ReadUrlRequest
+   | ReadInputsRequest
    | WorkerLogMessage
    | WorkerPlanFindingsMessage
+   | WorkerModelCompiledMessage
    | WorkerUnhandledRejectionMessage
    | ReadyMessage;

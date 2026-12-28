@@ -1,0 +1,17 @@
+##! experimental.virtual_source
+source: events is duckdb.table('data/events.parquet') extend {
+  dimension: on_day is at.day
+}
+source: calls is duckdb.table('data/calls.json') extend {
+  dimension: on_day is at.day, b_c is part.b.c::string
+}
+source: read_events is duckdb.sql("""SELECT * FROM read_parquet('data/events.parquet')""")
+source: read_calls is duckdb.sql("""SELECT * FROM read_json('data/calls.json')""")
+source: nulls is duckdb.sql("""
+   SELECT NULL AS n, [] AS e, [NULL] AS l, {'a': NULL} AS s, {'a': NULL, 'b': 1} AS p,
+      [{'a': NULL}] AS r, MAP([], []) AS m
+""")
+type: Event is { at :: timestamptz, id :: number }
+source: typed_events is duckdb.table('data/events.parquet')::Event
+type: Call is { at :: timestamp }
+source: typed_calls is duckdb.table('data/calls.json')::Call

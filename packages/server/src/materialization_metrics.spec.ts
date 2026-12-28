@@ -279,9 +279,10 @@ describe("materialization_metrics", () => {
          "swept",
       ]);
       // 16 (table_rebuilt_since_ledger the newest), plus head_mismatch and
-      // base_snapshot_missing (an extract's), and address_scheme_changed (the
-      // flip's one reseed).
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
+      // base_snapshot_missing and base_moved (an extract's), address_scheme_changed (the
+      // flip's one reseed), and upstream_types_changed and
+      // upstream_types_unrecorded (an upstream column retyped).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(22);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -326,6 +327,22 @@ describe("materialization_metrics", () => {
       ).toEqual([
          { code: "persist-unknown-key", severity: "error" },
          { code: "persist-not-built", severity: "warn" },
+      ]);
+   });
+
+   it("counts an annotation finding with two codes once under each", async () => {
+      recordAnnotationFindings([
+         {
+            code: "annotation-near-miss",
+            codes: ["annotation-near-miss", "annotation-access-near-miss"],
+            severity: "warn",
+         },
+      ]);
+      expect(
+         await harness.collectAttributes("publisher_annotation_findings_total"),
+      ).toEqual([
+         { code: "annotation-near-miss", severity: "warn" },
+         { code: "annotation-access-near-miss", severity: "warn" },
       ]);
    });
 
@@ -382,7 +399,7 @@ describe("materialization_metrics", () => {
 
    it("counts serving's binds by scope, outcome and reason", async () => {
       recordManifestBind("bound");
-      recordManifestBind("timeout");
+      recordManifestBind("failed");
       recordSourceBound();
       recordSourceBound();
       recordSourceDeclined("build_plan_unavailable");
@@ -392,7 +409,7 @@ describe("materialization_metrics", () => {
          await bind({ scope: "manifest", outcome: "bound", reason: "none" }),
       ).toBe(1);
       expect(
-         await bind({ scope: "manifest", outcome: "timeout", reason: "none" }),
+         await bind({ scope: "manifest", outcome: "failed", reason: "none" }),
       ).toBe(1);
       expect(
          await bind({ scope: "source", outcome: "bound", reason: "none" }),
@@ -628,13 +645,7 @@ describe("the routing and bind label vocabularies", () => {
 
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {
       expect([...BIND_SCOPES]).toEqual(["manifest", "source"]);
-      expect([...BIND_OUTCOMES]).toEqual([
-         "bound",
-         "declined",
-         "failed",
-         "timeout",
-         "unchanged",
-      ]);
+      expect([...BIND_OUTCOMES]).toEqual(["bound", "declined", "failed"]);
       expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
          "none",
@@ -644,6 +655,7 @@ describe("the routing and bind label vocabularies", () => {
          "unquotable_name",
          "connection_mismatch",
          "address_moved",
+         "bind_failed",
          "compile_failed",
          "column_types",
          "no_declaration",
@@ -852,7 +864,6 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       expect([...REBIND_TRIGGERS]).toEqual([
          "store",
          "lapse",
-         "capability",
          "catalog",
          "retry",
       ]);
@@ -1035,7 +1046,7 @@ const CODE_FAMILY =
 
 /** The producers of the findings the metric counts: the readers, the registry's placement checks, the D1 note-shape checks, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:core\/annotations\/(?:annotation_reader|annotation_placement|column_note|dbmeta_note|index_note|note_shape_findings)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|annotation_placement|column_note|dbmeta_note|description_note|index_note|note_shape_findings)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1059,7 +1070,7 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.28.0, refusal planned for 0.30.0): logged
+   // A deprecated host input (0.28.0, refusal planned for 0.31.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total.
    "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
@@ -1101,7 +1112,10 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
       ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
-      invalidCodes(),
+      invalidCodes().filter((c) => c.endsWith("-invalid")),
+   // A route that attached somewhere until a release: `#(markdown)`.
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-misplaced`":
+      invalidCodes().filter((c) => c.endsWith("-misplaced")),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
    // assertNoEmptyGates: a gate note with no condition, on either gate route.

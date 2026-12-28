@@ -27,6 +27,8 @@ import {
    type KeySide,
    type KeyType,
 } from "./key_type";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { declaredNotes } from "./declared_notes";
 
 /**
  * The declared source a struct was created from, via `ModelDef.sourceRegistry`
@@ -436,6 +438,78 @@ export function sourceDelta(ext: unknown, base: unknown): SourceDelta {
    };
 }
 
+/** What of a source says which one it is or where it was written, not what it holds. */
+const NAMING_KEYS: ReadonlySet<string> = new Set([
+   "as",
+   "sourceID",
+   "referenceID",
+   "extends",
+   "location",
+   "annotations",
+   "fields",
+   "filterList",
+]);
+
+/** The routes of notes that change nothing a query answers: documentation and chart tags. */
+const ONLY_SAID: ReadonlySet<string | undefined> = new Set(["", '"', "doc"]);
+
+/**
+ * The `sourceID` of the source that `def` is only another name for (`b is a`,
+ * `b is a extend {}`, over any number of such hops), or undefined. Its own
+ * documentation is no difference. An access rule or any other `#(…)` or `#@` note
+ * of its own is one, as are arguments and parameters, which a query can give.
+ */
+export function sourceRenamed(
+   def: unknown,
+   modelDef: { contents?: Readonly<Record<string, unknown>> },
+): string | undefined {
+   let named: string | undefined;
+   let at = def as Record<string, unknown>;
+   for (let hops = 0; hops < 64; hops++) {
+      const edge = sourceBaseEdge(at, modelDef);
+      const base = edge?.def as Record<string, unknown> | undefined;
+      if (!edge?.sourceID || edge.hop === "query" || !base) break;
+      if (!addsNothing(at, base, modelDef)) break;
+      named = edge.sourceID;
+      at = base;
+   }
+   return named;
+}
+
+/** Whether `def`, built on `base`, holds what it holds and no more, as {@link sourceRenamed} reads it. */
+export function addsNothing(
+   def: Record<string, unknown>,
+   base: Record<string, unknown>,
+   { contents = {} }: { contents?: Readonly<Record<string, unknown>> },
+): boolean {
+   const none = (value: unknown) => Object.keys(value ?? {}).length === 0;
+   if (!none(def.arguments) || !none(def.parameters)) return false;
+   const { addsFilter, changed, added } = sourceDelta(def, base);
+   const count = ({ fields }: Record<string, unknown>) =>
+      Array.isArray(fields) ? fields.length : 0;
+   if (
+      addsFilter ||
+      changed.length > 0 ||
+      added.length > 0 ||
+      count(def) !== count(base)
+   ) {
+      return false;
+   }
+   const same = [...new Set([...Object.keys(def), ...Object.keys(base)])].every(
+      (key) =>
+         NAMING_KEYS.has(key) ||
+         def[key] === base[key] ||
+         (none(def[key]) && none(base[key])) ||
+         JSON.stringify(def[key]) === JSON.stringify(base[key]),
+   );
+   return (
+      same &&
+      declaredNotes(def, contents).every(({ text }) =>
+         ONLY_SAID.has(routeOfNote(text)),
+      )
+   );
+}
+
 /**
  * The names of the source's own fields a field's value reads directly, from
  * the compiler's record of its references (a function call records the row
@@ -549,11 +623,28 @@ function orderOf(
    return "unknown";
 }
 
+/**
+ * Whether `def` may be built on `base` with nothing to show it. Malloy
+ * records the base of every definition over a query or `.sql()`, and over a
+ * table a rename's alone: an extension's is inferred, and one that drops or
+ * hides a field, or is written in a query, has none, or another's.
+ */
+export function mayExtendTable(def: unknown, base: unknown): boolean {
+   const [d, b] = [def, base] as (BaseEdgeDef | undefined)[];
+   return (
+      d?.type === "table" &&
+      b?.type === "table" &&
+      d.connection === b.connection &&
+      d.tablePath === b.tablePath
+   );
+}
+
 /** Per compiled model, its source definitions. */
 const sourcesMemo = new WeakMap<object, BaseEdgeDef[]>();
 
 /** Every source definition a model holds, once each. */
-function modelSources(model: BaseEdgeModel | undefined): BaseEdgeDef[] {
+export function modelSources(modelDef: unknown): BaseEdgeDef[] {
+   const model = modelDef as BaseEdgeModel | undefined;
    const cached = model ? sourcesMemo.get(model) : undefined;
    if (cached) return cached;
    const found = collectSources(model);
@@ -694,6 +785,21 @@ function chainReaches(
    return false;
 }
 
+/** The source `entry` of a model is, or that it runs over as a query. */
+export function sourceRunOver(
+   entry: object,
+   modelDef: ModelDef,
+): SourceDef | undefined {
+   const { type, structRef } = entry as { type?: string; structRef?: unknown };
+   const run =
+      type !== "query"
+         ? entry
+         : typeof structRef === "string"
+           ? modelDef.contents[structRef]
+           : structRef;
+   return run && isSourceDef(run as SourceDef) ? (run as SourceDef) : undefined;
+}
+
 /**
  * `roots` and every source their walks reach: the declaration each names
  * ({@link resolveDeclaredSource}) and the source each extends
@@ -755,6 +861,105 @@ export function argumentsOtherThanDefaults(
          );
       })
       .map(([param]) => param);
+}
+
+/**
+ * {@link argumentsOtherThanDefaults} for the parameters `declared` itself
+ * has. A call can bind others too, an extension's own
+ * (`mid(q is 1) is s extend { … }`), which the rows of `declared` never read.
+ */
+export function ownArgumentsOtherThanDefaults(
+   args: unknown,
+   declared: unknown,
+): string[] {
+   const own = parametersOf(declared);
+   return argumentsOtherThanDefaults(args, declared).filter((p) => p in own);
+}
+
+/**
+ * The parameters `structs` bind to other than what `base` is read at, each
+ * once: a source over `base` and every definition between the two
+ * (`SourceMap.definitionsAbove`), since the compiler keeps no argument over a
+ * second definition (`y is s(k is 'q') extend { … }`, `z is y`). `base` is read
+ * at its own defaults, and, where it extends a call and has no parameter of
+ * the name, at what that call binds. The compiler reads a parameter by its
+ * name, so one a definition above declares with another default counts too.
+ */
+export function argumentsBoundOver(
+   structs: readonly unknown[],
+   base: unknown,
+): string[] {
+   const def = base as { parameters?: object; arguments?: object } | undefined;
+   const atRows = { parameters: { ...def?.arguments, ...def?.parameters } };
+   return [
+      ...new Set(
+         structs.flatMap((struct) => [
+            ...argumentsOtherThanDefaults(
+               (struct as { arguments?: unknown } | undefined)?.arguments,
+               atRows,
+            ),
+            ...ownArgumentsOtherThanDefaults(parametersOf(struct), atRows),
+         ]),
+      ),
+   ];
+}
+
+/** The parameters a source declares, by name; empty for one with none. */
+export function parametersOf(def: unknown): Readonly<Record<string, unknown>> {
+   const parameters = (def as { parameters?: unknown } | undefined)?.parameters;
+   return parameters !== null && typeof parameters === "object"
+      ? (parameters as Record<string, unknown>)
+      : {};
+}
+
+/** The keys a compiled definition names another source by. */
+export const SOURCE_NAMES = [
+   "sourceID",
+   "referenceID",
+   "extends",
+   "structRef",
+] as const;
+
+/**
+ * Every place anything `root` reads binds arguments to a source, a join's
+ * and a query's included, each with that source, and the names it reaches
+ * sources by. A source named rather than written in place is `resolve`d.
+ * A call's record has the defaults of its source filled in.
+ */
+export function sourceCallsFrom(
+   root: unknown,
+   resolve: (name: string) => readonly unknown[],
+): { calls: { source: unknown; args: object }[]; named: Set<string> } {
+   const calls: { source: unknown; args: object }[] = [];
+   const call = (source: unknown, args: unknown) => {
+      if (args !== null && typeof args === "object") {
+         calls.push({ source, args });
+      }
+   };
+   const named = new Set<string>();
+   const seen = new Set<unknown>();
+   const pending = [root];
+   while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      const def = node as Record<string, unknown>;
+      call(node, def.arguments);
+      call(
+         typeof def.structRef === "string"
+            ? resolve(def.structRef)[0]
+            : def.structRef,
+         def.sourceArguments,
+      );
+      for (const key of SOURCE_NAMES) {
+         const name = def[key];
+         if (typeof name !== "string" || named.has(name)) continue;
+         named.add(name);
+         pending.push(...resolve(name));
+      }
+      for (const value of Object.values(def)) pending.push(value);
+   }
+   return { calls, named };
 }
 
 /** An IR node as text, its source locations left out: equal when the nodes are. */

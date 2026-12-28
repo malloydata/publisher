@@ -4,6 +4,7 @@
 /// <reference types="bun-types" />
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { DuckDBInstance } from "@duckdb/node-api";
 import fs from "fs";
 import path from "path";
 import {
@@ -81,7 +82,7 @@ const RECREATE_MS = 500;
  * pass.
  */
 async function writeUntilServed(
-   files: Record<string, string>,
+   files: Record<string, string | Buffer>,
    served: () => Promise<boolean>,
    { created = [] as string[], timeoutMs = 25_000 } = {},
 ): Promise<boolean> {
@@ -199,6 +200,28 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
          // Nothing there, not even a dangling link.
       }
       expect(linked).toBe(false);
+   });
+
+   it("answers no contentHash for a package served from its source, which has no version", async () => {
+      const read = async (url: string) => {
+         const res = await fetch(url);
+         expect(res.status).toBe(200);
+         return (await res.json()) as Record<string, unknown>;
+      };
+      const pkg = await read(apiUrl(baseUrl, ""));
+      expect(pkg.name).toBe(PKG_NAME);
+      expect("contentHash" in pkg).toBe(false);
+      const state = await read(apiUrl(baseUrl, "/status"));
+      expect(state.sourceContentSha).toBeString();
+      expect("contentHash" in state).toBe(false);
+      const status = (await read(`${baseUrl}/api/v0/status`)) as {
+         environments: { name: string; packages: { name: string }[] }[];
+      };
+      const entries = status.environments
+         .find((e) => e.name === ENV_NAME)!
+         .packages.filter((p) => p.name === PKG_NAME);
+      expect(entries).toHaveLength(1);
+      expect("contentHash" in entries[0]!).toBe(false);
    });
 
    // ── status lifecycle / validation ─────────────────────────────────
@@ -337,6 +360,68 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       );
       expect(recompiled).toBe(true);
    });
+
+   it.each([
+      ["csv", "FORMAT csv, HEADER"],
+      ["json", "FORMAT json"],
+      ["parquet", "FORMAT parquet"],
+      ["xlsx", "FORMAT xlsx, HEADER true"],
+   ])(
+      "answers the rows of a .%s file that is saved with a column of another type, and no other file",
+      async (type, how) => {
+         const file = path.join(server!.srcDir, "data", `read.${type}`);
+         const bytesOf = async (values: string) => {
+            const at = path.join(server!.srcDir, "..", `made-${type}`);
+            const writer = await DuckDBInstance.create(":memory:");
+            const connection = await writer.connect();
+            if (type === "xlsx") {
+               await connection.run("INSTALL excel; LOAD excel");
+            }
+            await connection.run(
+               `COPY (SELECT * FROM (VALUES ${values}) t(v)) TO '${at}' (${how})`,
+            );
+            connection.closeSync();
+            writer.closeSync();
+            const bytes = fs.readFileSync(at);
+            fs.rmSync(at);
+            return bytes;
+         };
+         const answer = async () => {
+            const res = await fetch(
+               apiUrl(baseUrl, `/models/reads_${type}.malloy/query`),
+               {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                     query: "run: read_file -> { select: v }",
+                     compactJson: true,
+                  }),
+               },
+            );
+            const { result } = (await res.json()) as { result?: string };
+            return (JSON.parse(result ?? "[]") as { v: unknown }[])
+               .map(({ v }) => String(v))
+               .sort();
+         };
+         fs.mkdirSync(path.dirname(file), { recursive: true });
+         fs.writeFileSync(file, await bytesOf("(5), (7)"));
+         const isRead = await writeUntilServed(
+            {
+               [path.join(server!.srcDir, `reads_${type}.malloy`)]:
+                  `source: read_file is duckdb.table('data/read.${type}')\n`,
+            },
+            async () => (await answer()).join() === "5,7",
+         );
+         expect(isRead).toBe(true);
+
+         const isReadAgain = await writeUntilServed(
+            { [file]: await bytesOf("('five'), ('7')") },
+            async () => (await answer()).join() === "7,five",
+         );
+         expect(isReadAgain).toBe(true);
+      },
+      60_000,
+   );
 
    it("reloads on an edit to a file under a skill set no workflow lists", async () => {
       // A .py is let through the watcher only because the package watches the declared set; a model or .md edit reloads regardless.

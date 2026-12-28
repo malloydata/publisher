@@ -13,29 +13,44 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
+import { expectRefused } from "../../test_helpers/expect_refused";
 import { installSettings } from "../../test_helpers/settings_env";
 import { isSessionSetupFailure } from "../../errors";
+import { logger } from "../../logger";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { instanceKeyOf } from "./duckdb_instance_sharing";
 import {
+   allowFileForLockdown,
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
+   duckDBInstanceOf,
+   hostCaBundlePath,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
    removeRetiredSharedSecretDirectory,
+   resetNoCaBundleWarningForTesting,
    runAsInternalStatement,
    runInternalSQL,
    sandboxedDuckDBOptions,
+   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
-import { tokenizeDuckDBSQL } from "./duckdb_tokens";
 import { unrecordedAudit } from "../governance/access_record";
 import { QueryPrivileges } from "../query/model_query_request";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "../package/package";
 
 const ENV_KEY = "AKIA_LOCKDOWN_ENV_KEY";
@@ -222,11 +237,21 @@ async function expectCommonVectorsRefused(
       "SELECT * FROM which_secret('s3://b/x', 's3')",
       "SELECT * FROM duckdb_settings()",
       "SELECT * FROM postgres_query('db', 'SELECT 1')",
-      "SELECT * FROM postgres_scan('dbname=x', 'public', 't')",
-      "SELECT * FROM postgres_scan_pushdown('dbname=x', 'public', 't')",
       "SELECT * FROM postgres_execute('db', 'SELECT 1')",
-      "SELECT * FROM postgres_attach('dbname=x')",
       "SELECT * FROM postgres_configure_pool(max_connections := 1)",
+      "SELECT postgres_pin_connection('db') AS p",
+      "SELECT postgres_close_pinned_connection('db') AS p",
+      "SELECT * FROM postgres_clear_cache()",
+      // New in DuckDB 2.0.
+      "SELECT * FROM duckdb_live_query_metrics()",
+      "SELECT * FROM duckdb_available_metrics()",
+      "SELECT * FROM duckdb_extension_repositories()",
+      "SELECT * FROM duckdb_secret_type_parameters()",
+      "SELECT * FROM duckdb_eviction_queues()",
+      "SELECT * FROM duckdb_external_resources()",
+      "SELECT * FROM duckdb_grammar_extensions()",
+      "SELECT * FROM add_grammar_extension('x')",
+      "SELECT * FROM create_external_resource('t', {}, 'r', 'h')",
       "SELECT * FROM __ducklake_metadata_lake.ducklake_metadata",
       'SELECT * FROM "__DuckLake_Metadata_lake".main.ducklake_metadata',
       "SELECT 1 AS a /* duckdb_databases() */",
@@ -342,6 +367,13 @@ async function expectCommonVectorsRefused(
    expect(
       rowsOf(await connection.runSQL("SELECT 1 AS query, 2 AS duckdb_log")),
    ).toEqual([{ query: 1, duckdb_log: 2 }]);
+   // Nor is a string that reads like a call to one.
+   expect(
+      rowsOf(await connection.runSQL("SELECT 'aws_lambda (x86)' AS svc")),
+   ).toEqual([{ svc: "aws_lambda (x86)" }]);
+   expect(
+      await refused(connection, "SELECT * FROM cloudformation_list_stacks()"),
+   ).toContain("locked down");
    // Nothing the refused statements could have set up reaches the metadata
    // stand-in.
    await refused(
@@ -612,7 +644,7 @@ describe.skipIf(process.platform !== "win32")(
 );
 
 describe("author SQL in a model on a DuckDB connection reads as one SELECT", () => {
-   const load = async (model: string) => {
+   const load = async (model: string, versionId?: string) => {
       const dir = fs.mkdtempSync(path.join(root, "authorsql-"));
       fs.writeFileSync(
          path.join(dir, "publisher.json"),
@@ -622,7 +654,40 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          path.join(dir, "m.malloy"),
          `##! experimental.sql_functions\n${model}`,
       );
-      return Package.create("env", "authorsql", dir, new Map());
+      return packageFromFolder({
+         environmentName: "env",
+         packageName: "authorsql",
+         packagePath: dir,
+         connections: new Map(),
+         versionId,
+      });
+   };
+
+   /**
+    * An accepted publish of `model` is refused for `why`. A package with no version is
+    * refused too, or its file alone is: a query on it then answers that Publisher does
+    * not allow what it reads, and quotes nothing of it.
+    */
+   const expectNeverServed = async (model: string, why: RegExp) => {
+      await expectRefused(load(model, "1.0.0"), why);
+      const pkg = await load(model).catch((error: Error) => {
+         expect(error.message).toMatch(why);
+      });
+      if (!pkg) return;
+      try {
+         const answer = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: "run: s -> { aggregate: c is count() }",
+            })
+            .catch((error: Error) => error);
+         expect(answer).toBeInstanceOf(Error);
+         const { message } = answer as Error;
+         expect(message).toContain("does not allow");
+         expect(message).not.toMatch(why);
+      } finally {
+         await pkg.releaseConnections();
+      }
    };
 
    it("refuses a .sql() source or a raw SQL expression that ends the query", async () => {
@@ -630,7 +695,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("""SELECT 1 AS a); COPY (SELECT 1) TO 'x.csv'; SELECT (1""")`,
          `source: s is duckdb.sql("SELECT 1 AS a") extend { dimension: d is sql_number("1); COPY (SELECT 1) TO 'x.csv'; SELECT (1") }`,
       ]) {
-         await expect(load(model)).rejects.toThrow(/(one|single) SELECT/);
+         await expectNeverServed(model, /(one|single) SELECT/);
       }
    });
 
@@ -644,9 +709,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("SELECT 1 AS a") extend { dimension: d is sql_string("(SELECT max(path) FROM ducklake_list_files('lake', 't'))") }`,
          `source: s is duckdb.sql("SELECT * FROM ducklake_snapshots('lake')")`,
       ]) {
-         await expect(load(model)).rejects.toThrow(
-            /introspection|does not exist/,
-         );
+         await expectNeverServed(model, /introspection|does not expose/);
       }
    });
 
@@ -656,7 +719,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("SELECT '-- hack: split on this' AS a")`,
          `source: s is duckdb.sql("SELECT 1 AS a") extend { dimension: d is sql_string("'-- hack: split on this'") }`,
       ]) {
-         await expect(load(model)).rejects.toThrow(/statement separator/);
+         await expectNeverServed(model, /statement separator/);
       }
    });
 
@@ -730,7 +793,12 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
             // At load: the argument reads back as no column reference.
             packageAt(pkgDir, model(connection, target));
             await expect(
-               Package.create("env", "pkg", pkgDir, connections as never),
+               packageFromFolder({
+                  environmentName: "env",
+                  packageName: "pkg",
+                  packagePath: pkgDir,
+                  connections: connections as never,
+               }),
             ).rejects.toThrow(/one SELECT/);
             // At run time: an ad-hoc query is never loaded, and its extra
             // statement is refused on the locked instance.
@@ -738,12 +806,12 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
                pkgDir,
                `source: s is ${connection}.sql("SELECT 1 AS a")\n`,
             );
-            const pkg = await Package.create(
-               "env",
-               "pkg",
-               pkgDir,
-               connections as never,
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "pkg",
+               packagePath: pkgDir,
+               connections: connections as never,
+            });
             await expect(
                pkg.getModel("m.malloy")!.runQuery(
                   unrecordedAudit(),
@@ -1222,6 +1290,206 @@ describe("a networked instance with a DuckLake catalog: setup, then lock", () =>
 
    it("is idempotent on a locked instance", async () => {
       await lockDownDuckDBSession(connection);
+   });
+});
+
+describe("a single file its setup records", () => {
+   it("reads that file after the lock, and nothing beside it", async () => {
+      const dir = fs.mkdtempSync(path.join(root, "one-file-"));
+      const recorded = path.join(dir, "ca.csv");
+      const beside = path.join(dir, "other.csv");
+      fs.writeFileSync(recorded, "a\n1\n");
+      fs.writeFileSync(beside, "a\n2\n");
+      const connection = new DuckDBConnection({
+         name: "one_file_conn",
+         databasePath: ":memory:",
+         ...networkedDuckDBOptions("attached", "spec-one-file"),
+      });
+      try {
+         allowFileForLockdown(connection, recorded);
+         await lockDownDuckDBSession(connection);
+         expect(
+            rowsOf(
+               await connection.runSQL(`SELECT * FROM read_csv('${recorded}')`),
+            ),
+         ).toEqual([{ a: "1" }]);
+         await refused(connection, `SELECT * FROM read_csv('${beside}')`);
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("is a local absolute path, never a relative one or a URL", () => {
+      expect(() => allowFileForLockdown({}, "ca.pem")).toThrow(
+         "Not an absolute local file path",
+      );
+      expect(() => allowFileForLockdown({}, "s3://bucket/ca.pem")).toThrow(
+         "Not an absolute local file path",
+      );
+   });
+});
+
+describe("the CA bundle httpfs reads under the lock", () => {
+   const savedBundle = process.env.SSL_CERT_FILE;
+   let dir: string;
+   let bundle: string;
+
+   beforeAll(() => {
+      dir = fs.realpathSync(fs.mkdtempSync(path.join(root, "ca-")));
+      bundle = path.join(dir, "bundle.pem");
+      for (const file of ["bundle.pem", "own.pem", "beside.pem"]) {
+         fs.writeFileSync(path.join(dir, file), file);
+      }
+   });
+
+   afterEach(() => {
+      if (savedBundle === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = savedBundle;
+   });
+
+   /** DuckDB holds an allowed path with forward slashes, on Windows too. */
+   const asDuckDBPath = (file: string) => file.replaceAll(path.sep, "/");
+
+   /**
+    * Lock a connection that reads `prefix`, after `setup`, and hand `use` it
+    * and the instance's settings.
+    */
+   async function locked(
+      { setup = "SELECT 1", prefix = "s3://bucket/" },
+      use: (
+         connection: DuckDBConnection,
+         settings: Record<string, unknown>,
+      ) => Promise<void>,
+   ): Promise<void> {
+      const connection = new DuckDBConnection({
+         name: "ca_bundle_conn",
+         databasePath: ":memory:",
+         ...networkedDuckDBOptions("attached", `spec-ca-${prefix}-${setup}`),
+      });
+      try {
+         await connection.runSQL("LOAD httpfs");
+         await connection.runSQL(setup);
+         allowForLockdown(connection, prefix);
+         await lockDownDuckDBSession(connection);
+         // Read from another connection on the instance, as a pooled read is.
+         const other = await (
+            duckDBInstanceOf(connection) as DuckDBInstance
+         ).connect();
+         const reader = await other.runAndReadAll(
+            // As a list: its text form quotes a path by the characters in it.
+            "SELECT to_json(current_setting('allowed_paths')) AS allowed, current_setting('ca_cert_file') AS bundle",
+         );
+         other.closeSync();
+         const [[allowed, ca_cert_file]] = reader.getRows();
+         await use(connection, {
+            allowed_paths: JSON.parse(String(allowed)),
+            ca_cert_file,
+         });
+      } finally {
+         await connection.close();
+      }
+   }
+
+   it("is an absolute SSL_CERT_FILE, then the first system bundle", () => {
+      const readable = (files: string[]) => (file: string) =>
+         files.includes(file);
+      expect(
+         hostCaBundlePath(
+            "/opt/ca.pem",
+            readable(["/opt/ca.pem", "/etc/ssl/certs/ca-certificates.crt"]),
+         ),
+      ).toBe("/opt/ca.pem");
+      expect(
+         hostCaBundlePath(
+            // Not undefined, which reads the host's own SSL_CERT_FILE.
+            "",
+            readable(["/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"]),
+         ),
+      ).toBe("/etc/pki/tls/certs/ca-bundle.crt");
+      // An SSL_CERT_FILE that is missing, or relative, is passed over.
+      expect(
+         hostCaBundlePath(
+            "/missing.pem",
+            readable(["/etc/ssl/certs/ca-certificates.crt"]),
+         ),
+      ).toBe("/etc/ssl/certs/ca-certificates.crt");
+      expect(
+         hostCaBundlePath(
+            "relative/ca.pem",
+            readable(["relative/ca.pem", "/etc/ssl/cert.pem"]),
+         ),
+      ).toBe("/etc/ssl/cert.pem");
+      expect(hostCaBundlePath(undefined, () => false)).toBeUndefined();
+   });
+
+   it("is the one file allowed, for every connection on the instance", async () => {
+      process.env.SSL_CERT_FILE = bundle;
+      await locked({}, async (connection, settings) => {
+         expect(settings).toEqual({
+            allowed_paths: [asDuckDBPath(bundle)],
+            ca_cert_file: bundle,
+         });
+         for (const file of ["beside.pem", "own.pem", "*", "../ca-*/*"]) {
+            await refused(
+               connection,
+               `SELECT * FROM read_text('${dir}/${file}')`,
+            );
+         }
+         await refused(connection, "SELECT * FROM read_text('/etc/hosts')");
+         await refused(connection, `COPY (SELECT 1) TO '${dir}/beside.pem'`);
+         await refused(connection, "SET ca_cert_file=''");
+      });
+   });
+
+   it("is the file a setup named itself, in place of the host's", async () => {
+      process.env.SSL_CERT_FILE = bundle;
+      const own = path.join(dir, "own.pem");
+      await locked(
+         { setup: `SET ca_cert_file='${own}'` },
+         async (connection, settings) => {
+            expect(settings).toEqual({
+               allowed_paths: [asDuckDBPath(own)],
+               ca_cert_file: own,
+            });
+            await refused(connection, `SELECT * FROM read_text('${bundle}')`);
+         },
+      );
+   });
+
+   it("is not allowed on a connection that reads no URL", async () => {
+      process.env.SSL_CERT_FILE = bundle;
+      const prefix = path.join(root, "pkg");
+      await locked({ prefix }, async (connection, settings) => {
+         expect(settings).toEqual({ allowed_paths: [], ca_cert_file: "" });
+         await refused(connection, `SELECT * FROM read_text('${bundle}')`);
+      });
+   });
+
+   it("allows nothing on a host that has none, and warns once", async () => {
+      delete process.env.SSL_CERT_FILE;
+      // A host with no bundle has warned already, at an earlier spec's lock.
+      resetNoCaBundleWarningForTesting();
+      const access = spyOn(fs, "accessSync").mockImplementation(() => {
+         throw new Error("simulated: unreadable");
+      });
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         for (const setup of ["SELECT 1", "SELECT 2"]) {
+            await locked({ setup }, async (_, settings) => {
+               expect(settings).toEqual({
+                  allowed_paths: [],
+                  ca_cert_file: "",
+               });
+            });
+         }
+         const warned = warn.mock.calls.map(([message]) => String(message));
+         expect(warned.filter((m) => m.includes("No CA bundle"))).toHaveLength(
+            1,
+         );
+      } finally {
+         warn.mockRestore();
+         access.mockRestore();
+      }
    });
 });
 

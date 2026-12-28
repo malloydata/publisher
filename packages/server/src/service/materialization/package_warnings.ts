@@ -18,7 +18,6 @@ import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
 import { CLASSIFICATION_COVERAGE } from "../governance/classification";
-import type { Model } from "../package/model";
 import type {
    PackagePlan,
    RefusalNotices,
@@ -36,7 +35,6 @@ import type {
 } from "./plan/freshness_checks";
 import { DUCKLAKE_DATA_INLINING_ON } from "../connections/types/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
-import type { Binding } from "./domain/binding";
 import type { PlannedExtract } from "./domain/extract_generation";
 import {
    INCREMENTAL_CHECK_FAILED_CODE,
@@ -69,13 +67,11 @@ import {
 import {
    NATIVE_SCHEMA_MISSING_CODE,
    type NativeSchemaNotice,
-   nativeSchemaNotices,
 } from "./serve/native_schema_notices";
 import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
-type Models = ReadonlyMap<string, Model>;
 
 /** The code on the warning for a rollup whose build found its join_one key repeated. */
 const ROLLUP_JOIN_ONE_KEY_REPEATED_CODE = "rollup-join-one-key-repeated";
@@ -83,21 +79,67 @@ const ROLLUP_JOIN_ONE_KEY_REPEATED_CODE = "rollup-join-one-key-repeated";
 /**
  * The findings on authored annotations: an unservable one (a valid
  * annotation not built here) is `warn`. A malformed one fails the load, so a
- * serving package carries none; it would be `error`.
+ * serving package carries none; it would be `error`. One on a table the plan
+ * keeps though no run can build it (`plannedSourceID`) names each of
+ * `extracts` that cannot be built for want of it, and says as a refusal does
+ * whether that table, in `sources`, is never answered live.
  */
 export function annotationFindingWarnings(
    findings: readonly PackageAnnotationFinding[],
+   extracts: readonly PlannedExtract[] = [],
+   sources: BuildPlan["sources"] = {},
 ): ApiPackageWarning[] {
+   const unbuildable = new Set(
+      findings.flatMap((f) => f.plannedSourceID ?? []),
+   );
    return findings.map((finding) => ({
       ...(finding.model ? { model: finding.model } : {}),
       ...(finding.subject ? { subject: finding.subject } : {}),
-      message: finding.rewrite
-         ? `${finding.message}; ${finding.rewrite}`
-         : finding.message,
+      message:
+         (finding.rewrite
+            ? `${finding.message}; ${finding.rewrite}`
+            : finding.message) +
+         extractsWithout(finding.plannedSourceID, unbuildable, extracts),
       code: finding.code,
       ...(finding.reason ? { reason: finding.reason } : {}),
+      ...(finding.plannedSourceID
+         ? {
+              neverLive:
+                 finding.plannedSourceID in sources
+                    ? sources[finding.plannedSourceID].neverLive === true
+                    : null,
+           }
+         : {}),
       severity: findingSeverity(finding),
    }));
+}
+
+/**
+ * What the warning on the table `sourceID` adds of the extracts it leaves
+ * unbuilt, or nothing. An extract needs each stored table it reads, but only
+ * one of a base's rollups, so one rollup counts only when no other can be built.
+ */
+function extractsWithout(
+   sourceID: string | undefined,
+   unbuildable: ReadonlySet<string>,
+   extracts: readonly PlannedExtract[],
+): string {
+   if (sourceID === undefined) return "";
+   const names = extracts
+      .filter(({ refusal, storedUpstreams = [] }) => {
+         const read = storedUpstreams.find((u) => u.sourceID === sourceID);
+         if (refusal || !read) return false;
+         return (
+            read.origin !== "rollup" ||
+            storedUpstreams.every(
+               (u) => u.origin !== "rollup" || unbuildable.has(u.sourceID),
+            )
+         );
+      })
+      .map((e) => `${e.label ?? e.queryName} (into="${e.target}")`)
+      .sort();
+   if (names.length === 0) return "";
+   return ` Nor can a run build an extract that reads its table: ${names.join(", ")}.`;
 }
 
 /**
@@ -654,7 +696,8 @@ export function dataInliningWarnings(
  * compile-time gate's refusal is coded by its mechanism with the gate's
  * message verbatim: a rollup's {@link ROLLUP_NOT_BUILT_CODE}, naming
  * its base and grain, with its BASE source as `subject` (its own name is
- * generated). Each carries the record's `reason`.
+ * generated). Each carries the record's `reason`, and always `neverLive`:
+ * null when the plan could not tell, which the record's absence hides.
  */
 export function persistRefusalWarnings(
    plan: BuildPlan | null,
@@ -675,11 +718,16 @@ export function persistRefusalWarnings(
    } = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
+   /** The records whose freshness was not resolved (PackagePlan.neverLiveUnknown). */
+   neverLiveUnknown: ReadonlySet<string> = new Set(),
 ): ApiPackageWarning[] {
    const refused = plan?.refusedSources;
    if (!refused) return [];
    return Object.entries(refused).flatMap(([sourceID, source]) => {
       if (!only(sourceID)) return [];
+      const neverLive = neverLiveUnknown.has(sourceID)
+         ? null
+         : source.neverLive === true;
       const notice = notices[sourceID];
       if (notice) {
          return [
@@ -694,6 +742,7 @@ export function persistRefusalWarnings(
                      : source.message,
                code: notice.code,
                reason: source.reason,
+               neverLive,
                severity: "warn" as const,
             },
          ];
@@ -721,6 +770,7 @@ export function persistRefusalWarnings(
             : source.message,
          code,
          reason: source.reason,
+         neverLive,
          severity: "warn",
       };
       if (source.modelPath) warning.model = source.modelPath;
@@ -849,17 +899,20 @@ export function extractRefusalWarnings(
       const refusal = e.refusal;
       if (!refusal) return [];
       const why = refusal.why ? ` (${refusal.why})` : "";
+      const which = refusal.detail ? `. For its author: ${refusal.detail}` : "";
       return [
          {
             model: e.modelPath,
             subject: e.label ?? e.queryName,
             code: EXTRACT_REFUSED_WARNING_CODE,
             reason: refusal.code.replaceAll("-", "_"),
+            // An extract has no origin to answer from (EXTRACT_FALLBACK).
+            neverLive: true,
             severity: "warn",
             message:
                `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +
                `${e.label ?? e.queryName} (into="${e.target}") is refused at load: ` +
-               `${refusal.code}: ${refusal.message}${why}`,
+               `${refusal.code}: ${refusal.message}${why}${which}`,
          },
       ];
    });
@@ -869,10 +922,14 @@ export function extractRefusalWarnings(
  * Warnings for a model whose served copy leaves sources unserved: it did not
  * compile, or a source could not be re-rooted. Those sources answer live.
  */
-export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
+export function servedCopyWarnings(
+   problemsOf: Iterable<
+      readonly [modelPath: string, problems: readonly ServedCopyProblem[]]
+   >,
+): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
-   for (const [modelPath, model] of models) {
-      for (const p of model.servedCopyProblems() ?? []) {
+   for (const [modelPath, problems] of problemsOf) {
+      for (const p of problems) {
          const subject = p.sourceName ? { subject: p.sourceName } : {};
          warnings.push({
             model: modelPath,
@@ -902,20 +959,14 @@ export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
  * big-integer column, one per source (by sourceID).
  */
 export function nativeSchemaWarnings(
-   bindings: readonly Binding[],
-   models: Models,
-   materializePlans: Record<string, MaterializePlan>,
+   noticesOf: Iterable<
+      readonly [modelPath: string, notices: readonly NativeSchemaNotice[]]
+   >,
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const seen = new Set<string>();
-   for (const [modelPath, model] of models) {
-      const modelDef = model.getModelDef();
-      if (!modelDef) continue;
-      for (const n of nativeSchemaNotices(
-         bindings,
-         modelDef,
-         materializePlans,
-      )) {
+   for (const [modelPath, notices] of noticesOf) {
+      for (const n of notices) {
          if (seen.has(n.sourceID)) continue;
          seen.add(n.sourceID);
          warnings.push({

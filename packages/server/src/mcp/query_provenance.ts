@@ -50,6 +50,8 @@ export interface McpQueryPath {
 /** What `execute_query` adds to its envelope about where the answer came from. */
 export interface QueryProvenance {
    servedFrom: ServedFrom;
+   /** REST's `inputsCheckedAt`. */
+   inputsCheckedAt?: string;
    path?: McpQueryPath;
 }
 
@@ -70,7 +72,7 @@ const SKIP_MESSAGES: Record<SkipReason, string> = {
    ROW_LEVEL_GATE:
       "Answering from it would bypass a row-level gate on the queried source.",
    GRAIN_TOO_COARSE:
-      "The rollup's grain does not cover the query's groups or filters.",
+      "The rollup's grain does not cover the query's groups or filters, or the query passes the table's source an argument other than its default.",
    TIME_ZONE: "It was built in another time zone than the query's.",
    COUNT_SEMANTICS:
       "The query has an aggregate the table cannot reproduce as the live query computes it.",
@@ -157,7 +159,10 @@ export function compactQueryPath(
    );
    if (!skip?.reason) return compact;
    const warning = report.warnings?.find(
-      (w) => w.tableId === skip.tableId && w.code === skip.code,
+      (w) =>
+         skip.tableId !== undefined &&
+         w.tableId === skip.tableId &&
+         w.code === skip.code,
    );
    compact.firstSkip = {
       reason: skip.reason,

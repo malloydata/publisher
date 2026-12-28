@@ -213,7 +213,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
     workload built from logs gives runs a day, which can be a fraction), `qid` and `report`
     (the path of the report the query is a tile of, when the log says; a
     query run with a report's path as its model is read as a tile without
-    it, simulate.py's domains check). The same
+    it, simulate.py's domains check). A rewritten query may say what its caller
+    runs when it returns no rows (`when_empty`): both are then timed. The same
     query, givens and model on two lines is one query whose counts add. With no
     `qid` a query is named by a hash of those three, so the same query has the
     same name in tomorrow's file and the two replays compare.
@@ -248,7 +249,14 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         if report is not None and (not isinstance(report, str) or not report.strip()):
             raise SystemExit(f"Invalid report on {path}:{n}: expected the report's path, such as "
                              f'"sales_dashboard.malloy", got {report!r}. Fix: leave it out when unknown')
+        when_empty = r.get("when_empty")
+        if when_empty is not None and (not isinstance(when_empty, str) or not when_empty.strip()):
+            raise SystemExit(f"Invalid when_empty on {path}:{n}: expected the query the caller runs when this one returns "
+                             f"no rows, got {when_empty!r}. Fix: leave it out when the caller runs none")
         if qid in merged:
+            if merged[qid].get("when_empty") != when_empty:
+                raise SystemExit(f"Invalid when_empty on {path}:{n}: expected the same one on every line of query {qid}, got "
+                                 f"{when_empty!r} after {merged[qid].get('when_empty')!r}. Fix: give each its own qid")
             merged[qid]["count"] += count
         else:
             merged[qid] = {"qid": qid, "tags": r.get("tags") or [], "query": r["query"],
@@ -256,6 +264,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
                            "source": source_of(r["query"])}
             if report:
                 merged[qid]["report"] = report.strip()
+            if when_empty:
+                merged[qid]["when_empty"] = when_empty
         if surface:
             # One query asked from two surfaces is still one query to time;
             # its runs are kept per surface, so the time splits by them.
@@ -433,7 +443,8 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
     private field fails ("is private"), as the cold buster does, so a
     one-stage query also carries the extended form, which time_one falls
     back to when the refined one does not run. A query it cannot apply to at
-    all is marked `as_of_not_applied`, and the summary counts those."""
+    all is marked `as_of_not_applied`, and the summary counts those. A query's
+    `when_empty` text is cut off by its own source's field (`when_empty_cut`)."""
     if not ts:
         return
     lit = as_of_literal(ts)
@@ -443,7 +454,8 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
         if not (src.strip() and field.strip()):
             raise SystemExit(f"Invalid --time-field {f!r}: expected SOURCE=FIELD. Fix: --time-field events=event_ts")
         by_source[src.strip()] = quote_path(field.strip())
-    for q in queries:
+    old = {i: {"query": q["when_empty"]} for i, q in enumerate(queries) if q.get("when_empty")}
+    for q in [*queries, *old.values()]:
         m = SOURCE_RUN.match(q["query"])
         field = by_source.get(m.group(2)) if m else None
         if not field:
@@ -456,6 +468,8 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
         q["as_of_forms"] = ([("refine", f"{q['query'].rstrip()} + {{ where: {field} <= {lit} }}")]
                             if "->" not in q["query"][m.end():] else []) + [("extend", extended)]
         q["as_of_form"], q["sent"] = q["as_of_forms"][0]
+    for i, o in old.items():
+        queries[i]["when_empty_cut"] = {k: v for k, v in o.items() if k != "query"}
 
 
 def materialization_mode(mat: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
@@ -643,6 +657,18 @@ def fmt_empty(rows: list[dict[str, Any]], source_rows: dict[str, int | None]) ->
             f"zeros and nulls, which an aggregate over no data does and so may a true answer, and are timed:",
             *out[:20], *([f"    and {len(out) - 20} more"] if len(out) > 20 else []),
             "    Fix: give the workload values this server has data for (workload_from_logs.py --given NAME=VALUE)"]
+
+
+def fmt_fell_back(queries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[str]:
+    """Whether a query whose caller runs another one on no rows did so here: only a key the table lacks shows it."""
+    asked = [q["qid"] for q in queries if q.get("when_empty")]
+    ran = [r["qid"] for r in rows if r.get("fell_back")]
+    if not asked:
+        return []
+    return [f"  {len(ran)} of {len(asked)} queries with a when_empty returned no rows, so their old text ran too: "
+            f"{', '.join(ran[:8])}" if ran else
+            f"  NOT TESTED: a key the stored table lacks. None of the {len(asked)} queries with a when_empty returned no "
+            f"rows. Fix: add a line whose given names a key newer than the build, and replay the base and this again"]
 
 
 def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) -> list[str]:
@@ -1099,7 +1125,7 @@ def timed_with(a: argparse.Namespace, queries: list[dict[str, Any]], version: di
                                   "boundTables", "boundManifestDigest") if k in mat}
     if "extracts" in mat:
         tables["extracts"] = [[x.get(k) for k in ("source", "state", "generation")] for x in mat["extracts"]]
-    # Not the server's `servedRevision`: it is new for each load, and each replica of a host may say its own.
+    # Not the server's `servedRevision`: before 0.31.0 it is new for each load, and each replica of a host may say its own.
     out = {"model": served_content(a, version, served_sha(a)), "server start": boot, "tables": tables,
            "server": ledger.public_url(a.publisher), "package version": [a.environment, a.package, (version or {}).get("id")],
            "queries": hashlib.sha256(json.dumps(queries, sort_keys=True, default=str).encode()).hexdigest(),
@@ -1640,7 +1666,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     for r in rows:
         if r.get("not_measured"):
             print(f"  not measured: {r['qid']}: {r['not_measured']}")
-    for l in fmt_no_givens(rows) + fmt_empty(rows, s["source_rows"]):
+    for l in fmt_no_givens(rows) + fmt_empty(rows, s["source_rows"]) + fmt_fell_back(queries, rows):
         print(l)
     if s.get("extract_data_as_of"):
         print(f"  answered from extracts: the oldest data was as of {s['extract_data_as_of']}")

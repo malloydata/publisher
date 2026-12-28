@@ -3,7 +3,8 @@
 
 /**
  * Which stored tables build from the original data because a time zone other
- * than UTC is set in what they read (`readsInATimeZone`), for each way a
+ * than UTC is set in what they read (`readsInATimeZone`), or an argument other
+ * than its default reaches a stored source (`readsWithOtherArguments`), for each way a
  * source reads another stored one, in one file and across files: no link to
  * the other table is planned. A base that is a table is used throughout:
  * Malloy records no edge from an extension of one to its base.
@@ -22,6 +23,12 @@ const csv = path.join(dir, "ev.csv").replaceAll("\\", "/");
 fs.writeFileSync(csv, "id,ts\n1,2025-12-31 23:30:00\n");
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+/** The link to another stored table `t` builds over, if any. */
+const linkOf = (t: TablePlan) =>
+   t.materialize?.buildsOver ||
+   t.materialize?.joinedStored ||
+   (t as { overStoredBase?: unknown }).overStoredBase;
+
 /** Plans `files`, and says of each table whether it reads the original data. */
 async function originalsOf(
    files: Record<string, string>,
@@ -29,11 +36,7 @@ async function originalsOf(
    const { c } = await packages.plan(files);
    return Object.fromEntries(
       Object.values(c.tables).map((t: TablePlan) => {
-         const linked =
-            t.materialize?.buildsOver ||
-            t.materialize?.joinedStored ||
-            (t as { overStoredBase?: unknown }).overStoredBase;
-         if (readsOriginals(t)) expect(linked).toBeFalsy();
+         if (readsOriginals(t)) expect(linkOf(t)).toBeFalsy();
          return [t.source.name, readsOriginals(t)];
       }),
    );
@@ -145,4 +148,42 @@ source: over is first -> { select: id, d }
          }),
       ).toEqual({ first: false, over: false });
    });
+});
+
+describe("a stored table over a stored source with a parameter default", () => {
+   const over = (raw: string) => `##! experimental { parameters }
+source: raw is ${raw}
+#(materialize) name="first_t"
+source: first(n::number is 1) is raw extend { where: id >= n }
+source: mid is first extend { dimension: m is 1 }
+source: trimmed is raw extend { except: ts }
+source: own(n::number is 2) is mid extend { dimension: e is 1 }
+source: own_except(n::number is 2) is mid extend { except: ts }
+#(materialize) name="default_t"
+source: at_default is first -> { select: id }
+#(materialize) name="over_own_t"
+source: over_own is own -> { select: id }
+#(materialize) name="dropped_t"
+source: dropped is first(n is 2) extend { except: ts } -> { select: id }
+#(materialize) name="with_default_t"
+source: with_default is first -> { extend: { join_cross: o is first } select: id, o_id is o.id }
+#(materialize) name="with_own_t"
+source: with_own is first -> { extend: { join_cross: o is own } select: id, o_id is o.id }
+#(materialize) name="with_own_except_t"
+source: with_own_except is first -> { extend: { join_cross: o is own_except } select: id, o_id is o.id }
+#(materialize) name="with_dropped_t"
+source: with_dropped is first -> { extend: { join_cross: o is first(n is 2) extend { except: ts } } select: id, o_id is o.id }
+`;
+   for (const [label, raw] of [
+      ["a table", `duckdb.table('${csv}')`],
+      ["SQL", `duckdb.sql("SELECT * FROM '${csv}'")`],
+   ]) {
+      it(`reads it only where no other value reaches it, over ${label}`, async () => {
+         const { c } = await packages.plan({ "m.malloy": over(raw) });
+         const reading = Object.values(c.tables)
+            .filter((t: TablePlan) => linkOf(t))
+            .map((t: TablePlan) => t.source.name);
+         expect(reading.sort()).toEqual(["at_default", "with_default"]);
+      });
+   }
 });

@@ -71,6 +71,7 @@ const target = (
    deltaRange: null,
    owes: null,
    updatedAt: at(0),
+   startedAt: null,
    ...overrides,
 });
 

@@ -21,6 +21,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 // Loading published versions through a real Environment: real packages
 // compiled from real folders, a real registry, and real queries, so what each
@@ -62,7 +63,7 @@ function source(version: string, answer: number): string {
 }
 
 async function answerOf(pkg: Package): Promise<number> {
-   const model = pkg.getModel("model.malloy");
+   const model = await heldModel(pkg, "model.malloy");
    expect(model).toBeDefined();
    const result = await model!.runQuery(unrecordedAudit(), {
       query: "run: numbers -> which_version",
@@ -181,7 +182,7 @@ describe("Environment loading of published versions", () => {
       const env = await newEnvironment();
       const v1 = (await publish(env, source("1.0.0", 1))).loaded;
       await publish(env, source("2.0.0", 2));
-      const create = spyOn(Package, "create");
+      const create = spyOn(Package, "ofVersion");
       try {
          expect(
             await env.getPackage(parsePackageName(PKG), false, {
@@ -205,7 +206,7 @@ describe("Environment loading of published versions", () => {
       await publish(await newEnvironment(), source("2.0.0", 2));
 
       const restarted = await newEnvironment();
-      const create = spyOn(Package, "create");
+      const create = spyOn(Package, "ofVersion");
       try {
          const reads = await Promise.all([
             restarted.getPackage(parsePackageName(PKG)),
@@ -231,6 +232,23 @@ describe("Environment loading of published versions", () => {
       } finally {
          create.mockRestore();
       }
+   });
+
+   it("after a restart, refuses a published version whose model misspells an access rule", async () => {
+      await publish(await newEnvironment(), source("1.0.0", 1));
+      const [model] = fs
+         .readdirSync(envPath, { recursive: true, encoding: "utf8" })
+         .filter((file) => path.basename(file) === "model.malloy");
+      const placed = path.join(envPath, model);
+      // As an earlier release, which only warned about it, left it.
+      fs.writeFileSync(
+         placed,
+         `#(private)\n${fs.readFileSync(placed, "utf8")}`,
+      );
+      const restarted = await newEnvironment();
+      await expect(restarted.getPackage(parsePackageName(PKG))).rejects.toThrow(
+         /model\.malloy line 1: `#\(private\)`.*\[annotation-access-near-miss\]/,
+      );
    });
 
    it("fetches a missing version folder again from where it was published", async () => {
@@ -455,9 +473,9 @@ describe("Environment loading: races, listings and bookkeeping", () => {
       // staging its tree, the delete went first, and found nothing.
       let entered!: () => void;
       const compiling = new Promise<void>((resolve) => (entered = resolve));
-      const create = Package.create.bind(Package);
-      const spy = spyOn(Package, "create").mockImplementationOnce(
-         async (...args: Parameters<typeof Package.create>) => {
+      const create = Package.ofVersion.bind(Package);
+      const spy = spyOn(Package, "ofVersion").mockImplementationOnce(
+         async (...args: Parameters<typeof Package.ofVersion>) => {
             entered();
             await gate;
             return create(...args);
@@ -503,9 +521,9 @@ describe("Environment loading: races, listings and bookkeeping", () => {
       // before the publish has taken the package lock.
       let reachedGate!: () => void;
       const atGate = new Promise<void>((resolve) => (reachedGate = resolve));
-      const create = Package.create.bind(Package);
-      const spy = spyOn(Package, "create").mockImplementationOnce(
-         async (...args: Parameters<typeof Package.create>) => {
+      const create = Package.ofVersion.bind(Package);
+      const spy = spyOn(Package, "ofVersion").mockImplementationOnce(
+         async (...args: Parameters<typeof Package.ofVersion>) => {
             reachedGate();
             await gate;
             return create(...args);
@@ -557,9 +575,9 @@ describe("Environment loading: races, listings and bookkeeping", () => {
       const reached = new Promise<void>(
          (resolve) => (reachedCompile = resolve),
       );
-      const create = Package.create.bind(Package);
-      const spy = spyOn(Package, "create").mockImplementationOnce(
-         async (...args: Parameters<typeof Package.create>) => {
+      const create = Package.ofVersion.bind(Package);
+      const spy = spyOn(Package, "ofVersion").mockImplementationOnce(
+         async (...args: Parameters<typeof Package.ofVersion>) => {
             reachedCompile();
             await gate;
             if (fail) throw new Error("compile failed");
@@ -944,11 +962,13 @@ describe("a version's serving state", () => {
                   "archived",
                   "boundManifestDigest",
                   "boundManifestUri",
+                  "contentHash",
                   "latestVersion",
                   "loaded",
                   "manifestBindingStatus",
                   "name",
                   "resource",
+                  "saved",
                   "status",
                   "versionId",
                ].sort(),

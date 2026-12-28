@@ -12,6 +12,7 @@ import { assertServerApis } from "../boot/server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
 import { PROBES } from "../test_helpers/settings_probes";
+import { keyId } from "../storage/secret_cipher";
 
 /**
  * What each setting gives for each way an operator can set it, today. One
@@ -53,6 +54,12 @@ const fails = (name: string): Expected => ({ fails: name });
 
 /** Embedding settings are off without a key, so their rows set one. */
 const KEY = { EMBEDDING_API_KEY: "sk-test" };
+
+/** Two made-up store secrets keys: 32 bytes counting up from 0, and from 32. */
+const [STORE_KEY, STORE_KEY_PREVIOUS] = [0, 32].map((from) =>
+   Buffer.from(Array.from({ length: 32 }, (_, i) => from + i)).toString("hex"),
+) as [string, string];
+
 /**
  * A `retrieval` block settings/retrieval_config.ts rejects (an unknown LLM provider),
  * holding these embedding keys. The server runs retrieval on its defaults.
@@ -362,13 +369,20 @@ export const CONTRACT: Record<string, Case[]> = {
          ]),
       },
       {
+         name: "a prefix of any other https host",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://files.example.com/c/v1",
+         },
+         expect: value(["https://files.example.com/c/v1"]),
+      },
+      {
          name: "a relative path fails",
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       },
       {
          name: "another scheme fails",
-         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://host/c" },
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "http://host/c" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       },
       {
@@ -384,11 +398,13 @@ export const CONTRACT: Record<string, Case[]> = {
       ...[
          "gs://host//",
          "gs://host/a//b",
-         // An Azure container with no / after it, a SAS token, a host that is
-         // not an account's, a container name Azure refuses.
+         // An Azure container with no / after it, a SAS token, a user name, a
+         // host with no / after it, a container name Azure refuses.
          "https://acct.blob.core.windows.net/contracts",
          "https://acct.blob.core.windows.net/contracts/?sig=x",
-         "https://example.com/contracts/",
+         "https://example.com/contracts/?sig=x",
+         "https://user@example.com/contracts/",
+         "https://example.com",
          "abfss://Contracts@acct.dfs.core.windows.net/",
          // The ADLS Gen2 form is DuckLake storage's, not a contract's.
          "abfss://contracts@acct.dfs.core.windows.net/v1",
@@ -459,44 +475,53 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
       },
    ],
-   "inputs.recheckSweepSeconds": [
-      { name: "unset is 0, off", expect: value(0) },
+   "inputs.checkIntervalSeconds": [
+      { name: "unset is 15 minutes", expect: value(900) },
       {
-         name: "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "900" },
-         expect: value(900),
+         name: "PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS",
+         env: { PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS: "0" },
+         expect: value(0),
       },
       {
-         name: "--inputs-recheck-sweep-seconds",
-         argv: ["--inputs-recheck-sweep-seconds", "600"],
+         name: "--inputs-check-interval-seconds",
+         argv: ["--inputs-check-interval-seconds", "600"],
          expect: value(600),
       },
       {
          name: "the file key",
-         file: { inputs: { recheckSweepSeconds: 300 } },
+         file: { inputs: { checkIntervalSeconds: 300 } },
          expect: value(300),
       },
       {
-         name: "1700000 is the most",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700000" },
-         expect: value(1_700_000),
-      },
-      {
-         name: "above 1700000 is refused, past what a timer can wait",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700001" },
-         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
-      },
-      {
          name: "a negative value is refused",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
-         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
-      },
-      {
-         name: "not a number",
-         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "hourly" },
-         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+         env: { PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS: "-1" },
+         expect: fails("PUBLISHER_INPUTS_CHECK_INTERVAL_SECONDS"),
       },
    ],
+   "inputs.policy": [
+      { name: "unset is standalone", expect: value("standalone") },
+      {
+         name: "PUBLISHER_INPUTS_POLICY",
+         env: { PUBLISHER_INPUTS_POLICY: "host" },
+         expect: value("host"),
+      },
+      {
+         name: "--inputs-policy",
+         argv: ["--inputs-policy", "require"],
+         expect: value("require"),
+      },
+      {
+         name: "the file key",
+         file: { inputs: { policy: "host" } },
+         expect: value("host"),
+      },
+      {
+         name: "any other value fails",
+         env: { PUBLISHER_INPUTS_POLICY: "strict" },
+         expect: fails("PUBLISHER_INPUTS_POLICY"),
+      },
+   ],
+
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {
@@ -2051,6 +2076,45 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS"),
       },
    ],
+   "packageLoad.modelCacheMaxBytes": [
+      // A quarter of the memory, at most 1 GiB.
+      ...[
+         [1, 256],
+         [2, 512],
+         [4, 1024],
+         [64, 1024],
+      ].map(([gibibytes, mebibytes]) => ({
+         name: `unset with ${gibibytes} GiB of memory: ${mebibytes} MiB`,
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(gibibytes! * 2 ** 30) },
+         expect: value(mebibytes! * 2 ** 20),
+      })),
+      ...[0, 1024, 4 * 2 ** 30].map((bytes) => ({
+         name: `PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES=${bytes} wins over the memory`,
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(2 * 2 ** 30),
+            PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: String(bytes),
+         },
+         expect: value(bytes),
+      })),
+      {
+         name: "less than 0 is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: "-1" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES"),
+      },
+   ],
+   "packageLoad.rebuildCompiledModels": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS",
+         env: { PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS: "true" },
+         expect: value(true),
+      },
+      {
+         name: "no boolean",
+         env: { PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS: "again" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_REBUILD_COMPILED_MODELS"),
+      },
+   ],
    "packageLoad.schemaCacheBytes": [
       { name: "unset", expect: value(16 * 1024 * 1024) },
       {
@@ -2411,6 +2475,89 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
       },
    ],
+   "store.secretsKey": [
+      { name: "unset stores secrets as plaintext", expect: value(undefined) },
+      {
+         name: "PUBLISHER_STORE_SECRETS_KEY, 64 hex digits",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: STORE_KEY,
+         },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
+      },
+      {
+         name: "the same key as base64",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: Buffer.from(STORE_KEY, "hex").toString(
+               "base64",
+            ),
+         },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
+      },
+      {
+         name: "16 bytes is too short",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: "11111111111111111111111111111111",
+         },
+         expect: fails("PUBLISHER_STORE_SECRETS_KEY"),
+      },
+      {
+         name: "one repeated byte is refused, saying how to make a key",
+         env: { PUBLISHER_STORE_SECRETS_KEY: "0".repeat(64) },
+         expect: fails(
+            "not a repeated byte or pattern (make one with: openssl rand -base64 32), got (set)",
+         ),
+      },
+      {
+         name: "a repeated character as base64 is refused",
+         env: { PUBLISHER_STORE_SECRETS_KEY: "a".repeat(43) },
+         expect: fails("openssl rand -base64 32"),
+      },
+      {
+         name: "the file refuses the key itself: a secret there is a ${VAR} reference",
+         file: {
+            store: {
+               secretsKey: STORE_KEY,
+            },
+         },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: {
+            MY_KEY: STORE_KEY,
+         },
+         file: { store: { secretsKey: "${MY_KEY}" } },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
+      },
+   ],
+   "store.secretsKeyPrevious": [
+      { name: "unset reads with the current key alone", expect: value([]) },
+      {
+         name: "both keys read",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: STORE_KEY,
+            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: STORE_KEY_PREVIOUS,
+         },
+         expect: value(
+            [
+               keyId(Buffer.from(STORE_KEY, "hex")),
+               keyId(Buffer.from(STORE_KEY_PREVIOUS, "hex")),
+            ].sort(),
+         ),
+      },
+      {
+         name: "one repeated byte is refused",
+         env: { PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: "0".repeat(64) },
+         expect: fails("PUBLISHER_STORE_SECRETS_KEY_PREVIOUS"),
+      },
+      {
+         name: "read alone, for decrypting back to plaintext",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: STORE_KEY_PREVIOUS,
+         },
+         expect: value([keyId(Buffer.from(STORE_KEY_PREVIOUS, "hex"))]),
+      },
+   ],
    "store.postgresUrl": [
       {
          name: "unset keeps the catalog in publisher.db",
@@ -2554,6 +2701,24 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a size",
          env: { PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES: "big" },
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
+      },
+   ],
+   "ducklake.newCatalogFormat": [
+      { name: "unset", expect: value("1.0") },
+      {
+         name: "PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT",
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "1.1" },
+         expect: value("1.1"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "" },
+         expect: value("1.0"),
+      },
+      {
+         name: "an unknown format",
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "2.0" },
+         expect: fails("PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT"),
       },
    ],
    "duckdb.storageReadStats": [

@@ -28,6 +28,7 @@ import {
 import { SKILL_MD } from "../service/skills/skill_files";
 import { classifyToolError } from "./handler_utils";
 import type { PackageUrlScope } from "./package_scope";
+import { packageToAnswer } from "../service/package/load_package";
 
 type SkillsExtensionOperation = "skills/list" | "skills/get" | "resources/read";
 
@@ -82,9 +83,9 @@ export function attachPackageSkills(
             parseEnvironmentName(scope.environment),
             false,
          );
-         const pkg = await environment.getPackage(
+         const pkg = await packageToAnswer(
+            environment,
             parsePackageName(scope.package),
-            false,
          );
          const defaults = pkg.defaultSkills();
          return {

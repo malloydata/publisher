@@ -8,8 +8,9 @@
 // running is cancelled before its staging table is dropped, and an
 // unconfirmed cancel keeps the staging name owed.
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
+import { logger } from "../../../logger";
 import type {
    Materialization,
    MaterializationTarget,
@@ -114,6 +115,7 @@ function target(
       deltaRange: null,
       owes: null,
       updatedAt: new Date(0),
+      startedAt: null,
    };
 }
 
@@ -124,6 +126,8 @@ async function repair(
       committed?: boolean | "unknown";
       inFlight?: string[];
       hostInstructed?: boolean;
+      createdAt?: Date;
+      startedAt?: Date | null;
    } = {},
 ) {
    const writes: MaterializationTargetWrite[] = [];
@@ -133,6 +137,8 @@ async function repair(
          id: "run-1",
          metadata: options.hostInstructed ? { mode: "orchestrated" } : {},
          mode: options.hostInstructed ? "orchestrated" : null,
+         createdAt: options.createdAt,
+         startedAt: options.startedAt ?? null,
       } as unknown as Materialization,
       store: {
          listMaterializationTargets: async () => [t],
@@ -479,7 +485,122 @@ describe("a build whose statement may still run", () => {
    });
 });
 
+describe("the BigQuery job lookup reads only the jobs that can still run", () => {
+   const DAY = 24 * 60 * 60 * 1000;
+   let warn: ReturnType<typeof spyOn<typeof logger, "warn">>;
+   beforeEach(() => {
+      warn = spyOn(logger, "warn").mockImplementation(() => logger);
+   });
+   afterEach(() => {
+      warn.mockRestore();
+   });
+
+   /** A BigQuery connection whose job lookup answers `rows`, or throws. */
+   function bigquery(
+      answer: () => Record<string, unknown>[],
+      tables: Record<string, string> = {},
+   ) {
+      const lookups: string[] = [];
+      const w = fakeWarehouse("standardsql", tables, (sql) => {
+         if (!sql.includes("JOBS_BY_PROJECT")) return undefined;
+         lookups.push(sql);
+         return answer();
+      });
+      Object.assign(w.connection, { location: "US" });
+      return { ...w, lookups };
+   }
+   /** The time a lookup's literal bound names. */
+   const boundOf = (sql: string) => {
+      const m = /AND creation_time >= TIMESTAMP '([^']+)'/.exec(sql);
+      return m ? new Date(m[1]) : undefined;
+   };
+   const WINDOW =
+      "WHERE creation_time >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY) ";
+
+   for (const hostInstructed of [true, false]) {
+      it(`from a day before ${hostInstructed ? "a host-instructed" : "a standalone"} run was created, and never further back than a job can run`, async () => {
+         const createdAt = new Date("2026-12-24T16:02:57.684Z");
+         const w = bigquery(() => []);
+         const { outcome } = await repair(target("building"), w.connection, {
+            hostInstructed,
+            createdAt,
+            startedAt: new Date("2026-12-24T16:03:00.000Z"),
+         });
+         expect(outcome).toBe("settled");
+         expect(w.lookups).toHaveLength(1);
+         // The bare column against a constant: what BigQuery prunes on.
+         expect(w.lookups[0]).toContain(WINDOW);
+         expect(w.lookups[0]).toContain(
+            "AND creation_time >= TIMESTAMP '2026-12-23T16:02:57.684Z' ",
+         );
+      });
+   }
+
+   it("takes the earlier of the run's two times", async () => {
+      const startedAt = new Date("2026-12-24T10:00:00.000Z");
+      const w = bigquery(() => []);
+      await repair(target("building"), w.connection, {
+         createdAt: new Date("2026-12-24T16:00:00.000Z"),
+         startedAt,
+      });
+      expect(boundOf(w.lookups[0])?.getTime()).toBe(startedAt.getTime() - DAY);
+   });
+
+   it("uses the fixed bound alone for a run whose time cannot be read", async () => {
+      for (const createdAt of [undefined, new Date(Number.NaN)]) {
+         const w = bigquery(() => []);
+         await repair(target("building"), w.connection, { createdAt });
+         expect(w.lookups[0]).toContain(WINDOW);
+         expect(boundOf(w.lookups[0])).toBeUndefined();
+      }
+   });
+
+   it("says why BigQuery refused a lookup, by its reason and never its text, and leaves the repair owed", async () => {
+      for (const [errors, reason] of [
+         [[{ reason: "bytesBilledLimitExceeded" }], "bytesBilledLimitExceeded"],
+         [[{ reason: "accessDenied" }], "accessDenied"],
+         // Not one of BigQuery's words: left out.
+         [[{ reason: "Table p:d.t was not found" }], undefined],
+         [undefined, undefined],
+      ] as const) {
+         warn.mockClear();
+         const w = bigquery(
+            () => {
+               throw Object.assign(new Error("a message quoting SELECT 1"), {
+                  code: 400,
+                  errors,
+               });
+            },
+            { [STAGING]: "partial" },
+         );
+         const { outcome } = await repair(target("building"), w.connection, {
+            createdAt: new Date("2026-12-24T16:02:57.684Z"),
+         });
+         expect(outcome).toBe("owed");
+         expect(w.tables).toEqual({ [STAGING]: "partial" });
+         const call = (warn.mock.calls as unknown[][]).find(([message]) =>
+            String(message).startsWith(
+               "Could not find or cancel the statements",
+            ),
+         );
+         expect(call?.[1]).toEqual({
+            runId: "run-1",
+            dialect: "standardsql",
+            code: "400",
+            ...(reason !== undefined ? { reason } : {}),
+         });
+      }
+   });
+});
+
 describe("cancelOrphanedStatements", () => {
+   /** The run the statements are looked up for. */
+   const run = (id: string) => ({
+      id,
+      createdAt: new Date("2026-12-24T16:00:00.000Z"),
+      startedAt: null,
+   });
+
    it("finds a BigQuery run's jobs by their label, in the connection's region, and cancels each", async () => {
       let listed = 0;
       const sql: string[] = [];
@@ -497,7 +618,7 @@ describe("cancelOrphanedStatements", () => {
       expect(
          await cancelOrphanedStatements(
             connection,
-            "Run-7",
+            run("Run-7"),
             {
                connectionName: "bq",
             },
@@ -527,7 +648,7 @@ describe("cancelOrphanedStatements", () => {
       expect(
          await cancelOrphanedStatements(
             connection,
-            "run-7",
+            run("run-7"),
             {
                connectionName: "sf",
             },
@@ -546,7 +667,7 @@ describe("cancelOrphanedStatements", () => {
          },
       } as unknown as MalloyConnection;
       expect(
-         await cancelOrphanedStatements(connection, "r", {
+         await cancelOrphanedStatements(connection, run("r"), {
             connectionName: "d",
          }),
       ).toBe(true);
@@ -558,7 +679,7 @@ describe("cancelOrphanedStatements", () => {
          runSQL: async () => ({ rows: [] }),
       } as unknown as MalloyConnection;
       expect(
-         await cancelOrphanedStatements(connection, "r", {
+         await cancelOrphanedStatements(connection, run("r"), {
             connectionName: "bq",
          }),
       ).toBe(false);

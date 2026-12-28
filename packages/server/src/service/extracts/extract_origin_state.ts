@@ -3,8 +3,8 @@
 
 /**
  * The extract outcome rule (`docs/extracts.md`, Findings), for a
- * hand-written extract and a generated one alike, decided at load the same
- * way standalone and hosted. Every code an extract's load reports is about
+ * hand-written extract and a generated one alike, decided the same way
+ * standalone and hosted, by a load or by the check after one. Every code an extract's load reports is about
  * one of two things ({@link LOAD_CODE_SUBJECTS}):
  *
  * - `text`: what the author wrote, or the configuration. It fails the load,
@@ -20,7 +20,7 @@
  *   when its origin still cannot be reached or described. A host's manifest
  *   keeps naming the generation; a standalone run of every source that
  *   does not build it writes no entry for it, so it is refused once that
- *   manifest binds while a load still finds the finding, while one of named sources carries its entry forward
+ *   manifest binds while a check still finds the finding, while one of named sources carries its entry forward
  *   unless it builds it. Only a prediction's refusal makes it a build
  *   plan `refusedSources` entry.
  *
@@ -117,6 +117,31 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-unknown-key": "text",
    "extract-unparseable": "text",
 };
+
+/**
+ * The codes that the configuration of the environment's connections can cause, so an
+ * edit of it can end them. `extract-into-invalid` is one only of an `into=` that
+ * names a target: its connection is no managed database.
+ */
+const CONNECTION_CODES: ReadonlySet<string> = new Set<ExtractLoadCode>([
+   "extract-connection-identity-incomplete",
+   "extract-destination-unconfigured",
+   "extract-file-outside-package",
+   "extract-into-invalid",
+   "extract-origin-unconfigured",
+   "extract-origin-unsupported",
+   "extract-table-unqualified",
+]);
+
+/** Whether an edit of the environment's connections can end each of `findings`. */
+export const areOfConnections = (
+   findings: readonly { code: string; into?: unknown }[],
+): boolean =>
+   findings.every(
+      ({ code, into }) =>
+         CONNECTION_CODES.has(code) &&
+         (code !== "extract-into-invalid" || into !== undefined),
+   );
 
 /** What `code` is about. A code no table classifies is this server's bug. */
 export function subjectOf(code: string): FindingSubject {

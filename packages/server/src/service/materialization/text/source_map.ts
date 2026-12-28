@@ -365,6 +365,31 @@ export class SourceMap {
    }
 
    /**
+    * `struct` and the definitions it derives from down to `sourceID`, not
+    * included; undefined when the chain does not reach `sourceID`, or this map
+    * does not hold a source between the two. An extension of a call
+    * (`s(k is 'q') extend { … }`) records no hop, so the rest of the chain is
+    * the one this map infers ({@link refinementChain}).
+    */
+   definitionsAbove(struct: unknown, sourceID: string): unknown[] | undefined {
+      const written = this.chainOf(struct);
+      const last = written.at(-1);
+      const chain = last
+         ? [...written, ...this.refinementChain(last).slice(1)]
+         : written;
+      const at = chain.indexOf(sourceID);
+      if (at < 0) return undefined;
+      const own = (struct as MappedSourceDef).sourceID;
+      const out = [struct];
+      for (const id of chain.slice(0, at)) {
+         const def = this.nodesById.get(id)?.def;
+         if (def) out.push(def);
+         else if (id !== own) return undefined;
+      }
+      return out;
+   }
+
+   /**
     * `sourceID` and the sources it refines, nearest first: each next id is
     * the base its predecessor's `extends` or rename names. The walk ends at
     * a query-shaped hop (whose output is rows of its own), at a source with

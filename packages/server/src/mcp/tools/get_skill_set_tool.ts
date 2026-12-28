@@ -24,6 +24,7 @@ import {
    type ListShape,
    type Payload,
 } from "./skill_reply";
+import { packageToAnswer } from "../../service/package/load_package";
 
 const GET_SKILL_SET_DESCRIPTION = `List the skill sets a package serves, fetch one whole, or read one of its files. A skill set is a folder of skills the package author wrote, each a SKILL.md and the files it names; a package's \`default\` set is its own skills, which get_skill already advertises. Other sets are for a workflow that lists them, or a chat that picks one.
 
@@ -132,9 +133,9 @@ export function registerGetSkillSetTool(
             parseEnvironmentName(scope.environment),
             false,
          );
-         const pkg = await environment.getPackage(
+         const pkg = await packageToAnswer(
+            environment,
             parsePackageName(scope.package),
-            false,
          );
          const name = params.skill_set ?? undefined;
          let available: ReturnType<typeof pkg.listSkillSets>;

@@ -10,6 +10,7 @@ import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { HeldVersions } from "../../src/service/start/held_versions";
 import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
@@ -22,6 +23,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -53,16 +55,15 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
    let service: MaterializationService;
    let pkg: Package;
    let table: string;
+   let stopBinds = () => {};
    let address: string;
 
    const ask = async (): Promise<string | undefined> => {
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query: QUERY } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: QUERY } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return (result.path as { servedBy?: { kind?: string } } | undefined)
          ?.servedBy?.kind;
    };
@@ -80,14 +81,6 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
          await new Promise((r) => setTimeout(r, 100));
       }
    };
-   /** The read trigger, as a query's failed read reports its tables. */
-   const readFailed = () =>
-      (
-         pkg.materialization() as unknown as {
-            binding: { onIncompatible(handles: readonly string[]): void };
-         }
-      ).binding.onIncompatible([address]);
-
    beforeAll(async () => {
       restore = installSettings({
          env: {
@@ -124,6 +117,10 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
          [],
       );
       await env.addPackage(PKG);
+      const { versionHolder } = env as unknown as {
+         versionHolder: HeldVersions;
+      };
+      stopBinds = versionHolder.bindEvery(50);
       pkg = await env.getPackage(parsePackageName(PKG), false);
       service = serviceOverEnvironment(
          () => repo,
@@ -150,6 +147,7 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
       await until(async () => (await ask()) === "materialized");
    }, 300_000);
    afterAll(async () => {
+      stopBinds();
       await env?.closeAllConnections().catch(() => undefined);
       await db?.close();
       fs.rmSync(root, { recursive: true, force: true });
@@ -160,96 +158,13 @@ describe("a failed stored read leaves its table unread, never incompatible", () 
    it("fails a read in a swap's rename window closed as unread, then serves once the rebind reads the table back", async () => {
       const warehouse = await env.getMalloyConnection("warehouse");
       await warehouse.runSQL(`ALTER TABLE ${table} RENAME TO ${table}_aside`);
-      readFailed();
+      // The first fails on the table, and has it bound again; both answer live.
+      for (let i = 0; i < 2; i++) expect(await ask()).toBe("live");
       expect(verdictOf()?.reason).not.toBe("incompatible");
       expect(pkg.incompatibleTables().has(address)).toBe(false);
-      expect(await ask()).toBe("live");
       await warehouse.runSQL(`ALTER TABLE ${table}_aside RENAME TO ${table}`);
       await until(async () => (await ask()) === "materialized");
       expect(verdictOf()?.reason).not.toBe("incompatible");
       expect(pkg.incompatibleTables().has(address)).toBe(false);
-   }, 120_000);
-
-   it("keeps a table failed closed when a bind replaced the entries its rebind read, and reads it again", async () => {
-      const mz = (
-         pkg.materialization() as unknown as {
-            binding: {
-               readDatabaseColumns: (...a: unknown[]) => Promise<unknown>;
-               databaseEntries: Record<string, unknown> | undefined;
-               readFailed: ReadonlySet<string>;
-            };
-         }
-      ).binding;
-      const read = mz.readDatabaseColumns.bind(mz);
-      let reads = 0;
-      let failedAfterDiscard: boolean | undefined;
-      mz.readDatabaseColumns = async (...a: unknown[]) => {
-         reads += 1;
-         const out = await read(...a);
-         if (reads === 1) {
-            // A bind lands while the first rebind reads: its read is stale.
-            mz.databaseEntries = { ...mz.databaseEntries };
-            setTimeout(() => {
-               failedAfterDiscard ??= mz.readFailed.has(address);
-            }, 0);
-         }
-         return out;
-      };
-      try {
-         readFailed();
-         await until(async () => (await ask()) === "materialized");
-         expect(reads).toBeGreaterThanOrEqual(2);
-         expect(failedAfterDiscard).toBe(true);
-      } finally {
-         mz.readDatabaseColumns = read;
-      }
-   }, 120_000);
-
-   it("runs overlapping commits one at a time, so none clears the other's pending compile", async () => {
-      const mz = (
-         pkg.materialization() as unknown as {
-            binding: {
-               commit(change: () => void, models?: "installed"): Promise<void>;
-               committing: unknown;
-            };
-         }
-      ).binding;
-      const model = pkg.getModel("m.malloy")! as unknown as {
-         prepareServedCopyOver: (...a: unknown[]) => Promise<unknown>;
-      };
-      const prepare = model.prepareServedCopyOver.bind(model);
-      let release!: () => void;
-      const gate = new Promise<void>((r) => (release = r));
-      let compiles = 0;
-      model.prepareServedCopyOver = async (...a: unknown[]) => {
-         compiles += 1;
-         if (compiles === 1) await gate;
-         return prepare(...a);
-      };
-      try {
-         const order: string[] = [];
-         const first = mz.commit(() => order.push("first"), "installed");
-         const second = mz.commit(() => order.push("second"), "installed");
-         await new Promise((r) => setTimeout(r, 50));
-         // The first is compiling: the second has not begun, and the
-         // models still read the snapshot from before the first.
-         expect(order).toEqual(["first"]);
-         expect(mz.committing).toBeDefined();
-         release();
-         await Promise.all([first, second]);
-         expect(order).toEqual(["first", "second"]);
-         expect(compiles).toBe(2);
-         expect(mz.committing).toBeUndefined();
-      } finally {
-         model.prepareServedCopyOver = prepare;
-      }
-   }, 60_000);
-
-   it("never finds a table incompatible for a read that failed on something else (a permission)", async () => {
-      readFailed();
-      expect(verdictOf()?.reason).not.toBe("incompatible");
-      expect(pkg.incompatibleTables().has(address)).toBe(false);
-      await until(async () => (await ask()) === "materialized");
-      expect(verdictOf()?.reason).not.toBe("incompatible");
    }, 120_000);
 });

@@ -21,7 +21,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import type { UnreadReason } from "./types";
+import { isFailedRead, type UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
 export type UpstreamTableSchema = components["schemas"]["UpstreamTableSchema"];
@@ -36,14 +36,22 @@ export type UpstreamSchemaReading =
          * connection's digest already is.
          */
         dialect?: string;
+        /**
+         * An earlier reading that answers in place of a newer one, which
+         * failed or differs, so no address moves: not what the table holds
+         * now, so never kept in a version's contract. Never folded into an
+         * address.
+         */
+        standIn?: true;
      }
    | {
         /**
-         * Why there are no columns. Permanent, folded into the address as a
-         * stable value: `unparseable` (the dialect gives the table no catalog
-         * to read), `not_found` (the catalog holds no such table: a BigQuery
-         * wildcard table, a table not created yet), `ambiguous` (an unqualified
-         * name the catalog holds in more than one schema). A failed read
+         * Why there are no columns. The catalog's own answer: `unparseable`
+         * (the dialect gives the table no catalog to read), `not_found` (the
+         * catalog holds no such table: one not created yet, or one behind a
+         * proxy that lists it nowhere), `ambiguous` (an unqualified name the
+         * catalog holds in more than one schema). No change of a column's type
+         * would show, so a source that reads one has no address. A failed read
          * ({@link isFailedRead}: the connection, the catalog query or its
          * time bound failed, or the table was not read) is transient, so the
          * plan refuses each source that reads it until a read succeeds.
@@ -63,6 +71,12 @@ export type UpstreamSchemaReading =
          * an address.
          */
         brokerRefused?: true;
+        /**
+         * With a failed read made for a version's inputs: reading again
+         * would be refused again, by Publisher, or by the database for want
+         * of a right to its catalog. Never folded into an address.
+         */
+        refused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */
@@ -242,6 +256,23 @@ export function upstreamTableKey(table: UpstreamTable): string {
 }
 
 /**
+ * Whether the plan does not know the columns of `table`: its read failed, or
+ * `readings` hold nothing of it, since a load takes what the version's contract
+ * holds and reads no database for the rest. A file of the package needs no
+ * reading, as an address holds the file.
+ */
+export function isUnreadTable(
+   table: UpstreamTable,
+   readings: UpstreamSchemaReadings,
+   packageFiles?: ReadonlyMap<string, readonly unknown[]>,
+): boolean {
+   const key = upstreamTableKey(table);
+   const reading = readings[key];
+   if (!reading) return !packageFiles?.get(key)?.length;
+   return "unread" in reading && isFailedRead(reading.unread);
+}
+
+/**
  * The tables a build of a source reading `reads` read, with their readings,
  * as a manifest entry records them (`ManifestEntry.upstreamSchemas`).
  * Undefined when none of them has a reading.
@@ -269,6 +300,36 @@ export function upstreamSchemasOf(
    return out.length === 0 ? undefined : out;
 }
 
+/**
+ * The output columns of a `.sql()` source's schema, as a compile or a live
+ * describe answers it: `rawType` where Malloy kept the warehouse's own type,
+ * else Malloy's.
+ */
+export function sqlOutputColumns(struct: unknown): {
+   columns: { name: string; nativeType: string }[];
+   dialect?: string;
+} {
+   const { fields, dialect } = struct as Record<string, unknown>;
+   const columns = (Array.isArray(fields) ? fields : []).flatMap((f) => {
+      const field = f as Record<string, unknown>;
+      const column = field.as ?? field.name;
+      if (typeof column !== "string" || field.e !== undefined) return [];
+      const nativeType =
+         typeof field.rawType === "string"
+            ? field.rawType
+            : [field.type, field.numberType].filter(Boolean).join(":");
+      return [{ name: column, nativeType: String(nativeType) }];
+   });
+   return typeof dialect === "string" ? { columns, dialect } : { columns };
+}
+
+/**
+ * The live or recorded types of the upstream columns one table's build reads,
+ * in its text address's own fold: what its ledger entry keeps
+ * (`LedgerEntry.upstreamTypes`) and an incremental refresh compares.
+ */
+export type UpstreamTypes = readonly unknown[];
+
 /** What a reading needs of a connection. */
 export type UpstreamReadConnection = Pick<
    Connection,
@@ -276,6 +337,17 @@ export type UpstreamReadConnection = Pick<
 > & {
    getDigest?(): string | Promise<string>;
 };
+
+/** A package's extract-bound view of a managed connection. */
+export interface ExtractBoundView {
+   /** The storage destination's name for the catalog, which the view's table paths carry; absent with no destination. */
+   catalog?: string;
+}
+
+/** The view that connection `connectionName` is; undefined when it is none. */
+export type ExtractBoundLookup = (
+   connectionName: string,
+) => Promise<ExtractBoundView | undefined>;
 
 /**
  * Reads upstream tables' catalog types on the main thread
@@ -305,6 +377,6 @@ export type UpstreamSchemaReader = (args: {
     * read's bound (`readUpstreamSchemas`).
     */
    deadline?: number;
-   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
-   extractBound?: (connectionName: string) => Promise<boolean>;
+   /** A connection that is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: ExtractBoundLookup;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

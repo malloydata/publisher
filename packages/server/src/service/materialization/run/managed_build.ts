@@ -42,12 +42,12 @@ import { managedSearchPathSql } from "../../connections/types/ducklake";
 import {
    managedCatalogRefusal,
    modelTextOutOfScope,
-   moveTableReferences,
+   renameCatalog,
 } from "../../connections/managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { duckdbLiteral, quoteIdentifier, TablePath } from "../../core/quoting";
 import { fileOutsideScope } from "../../connections/same_catalog_tables";
-import { serializeSQL } from "../../duckdb/single_select";
+import { judgeSQL } from "../../duckdb/single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { isSameCatalog, onSameCatalog } from "../domain/same_catalog_build";
 import {
@@ -294,19 +294,7 @@ export async function renameDestinationCatalog(
    alias: string,
    sourceName: string,
 ): Promise<string> {
-   if (!compiledAs || compiledAs.toLowerCase() === alias.toLowerCase()) {
-      return buildSQL;
-   }
-   const from = compiledAs.toLowerCase();
-   const moved = await moveTableReferences(buildSQL, (parts) =>
-      parts.length === 3 && parts[0] === from
-         ? {
-              to: [alias, parts[1], parts[2]]
-                 .map((p) => quoteIdentifier(p, STORAGE_DIALECT))
-                 .join("."),
-           }
-         : { keep: true },
-   );
+   const moved = await renameCatalog(buildSQL, compiledAs, alias);
    if ("refused" in moved) {
       throw new BadRequestError(
          `Cannot materialize source '${sourceName}' on managed connection ` +
@@ -426,7 +414,7 @@ async function namesReadIn(
    selectSQL: string,
    alias: string,
 ): Promise<[string, string][] | undefined> {
-   const parsed = await serializeSQL(selectSQL);
+   const parsed = await judgeSQL(selectSQL);
    if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
    const catalog = alias.toLowerCase();
    const names: [string, string][] = [];

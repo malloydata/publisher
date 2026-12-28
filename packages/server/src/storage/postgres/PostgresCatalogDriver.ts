@@ -13,7 +13,11 @@ import {
 import { ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
 import { Lock, locks } from "../../service/locks";
-import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import {
+   StoreTransactionAbortedError,
+   type CatalogDriver,
+   type CatalogQueries,
+} from "../catalog_driver";
 import type { StoreShape } from "../duckdb/schema_shape";
 import { CatalogReachability, isConnectionFailure } from "./catalog_health";
 import { numberedParams } from "./numbered_params";
@@ -274,13 +278,19 @@ export class PostgresCatalogDriver implements CatalogDriver {
             ? null
             : await this.observed(() => this.pool.connect());
          const client: ClientBase = (held ?? pooled)!;
-         const all = async <R>(query: string, params?: unknown[]) =>
-            (
-               await client.query(
+         let firstFailure: unknown;
+         const all = async <R>(query: string, params?: unknown[]) => {
+            try {
+               const { rows } = await client.query(
                   numberedParams(query),
                   (params ?? []).map(param),
-               )
-            ).rows as R[];
+               );
+               return rows as R[];
+            } catch (error) {
+               firstFailure ??= error;
+               throw error;
+            }
+         };
          const tx: CatalogQueries = {
             run: async (query, params) => {
                await all(query, params);
@@ -303,8 +313,13 @@ export class PostgresCatalogDriver implements CatalogDriver {
          try {
             await client.query("BEGIN");
             const result = await fn(tx);
-            await client.query("COMMIT");
+            const { command } = await client.query("COMMIT");
             this.reachability.succeeded();
+            // Postgres answers the COMMIT of a transaction a failed statement
+            // aborted with the tag ROLLBACK, not with an error.
+            if (command === "ROLLBACK") {
+               throw new StoreTransactionAbortedError(firstFailure);
+            }
             return result;
          } catch (error) {
             if (broken || isConnectionFailure(error)) {

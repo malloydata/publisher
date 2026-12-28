@@ -343,7 +343,8 @@ describe("ConnectionRepository (through the repository)", () => {
          environmentId: env.id,
          name: "pg",
          type: "postgres",
-         config: { host: "h", port: 5432 },
+         // An entry carries its name and type, as every caller writes it.
+         config: { name: "pg", type: "postgres", host: "h", port: 5432 },
       });
       await repo.createConnection({
          environmentId: env.id,

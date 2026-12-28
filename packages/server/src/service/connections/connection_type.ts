@@ -18,6 +18,7 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { assertTestSeam } from "../../test_seam";
 import {
    CONNECTION_TYPE_DIALECTS,
@@ -174,10 +175,19 @@ export function recordConnectionsManagedForTests(
 
 function managedOverrideOf(connection: object): boolean {
    const name = (connection as { name?: unknown }).name;
-   return (
-      typeof name === "string" &&
-      managedOverrides.some((layer) => layer.has(name))
-   );
+   return typeof name === "string" && isOverriddenManaged(name);
+}
+
+function isOverriddenManaged(name: string): boolean {
+   return managedOverrides.some((layer) => layer.has(name));
+}
+
+/** Whether the connection `name` is configured `managed`, by its settings alone. */
+export function isConfiguredManaged(
+   name: string,
+   config: { managed?: boolean } | undefined,
+): boolean {
+   return config?.managed === true || isOverriddenManaged(name);
 }
 
 function overrideOf(connection: object): string | undefined {
@@ -253,18 +263,32 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
-/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
-const configsByName = new WeakMap<
-   object,
-   (connectionName: string) => object | undefined
->();
+/** What a config's connections are read from by name, without a lookup. */
+interface ByName {
+   /** {@link connectionConfigNamed}. */
+   config?: (connectionName: string) => object | undefined;
+   /** {@link connectionAsConfigured}. */
+   asConfigured?: AsConfiguredReader;
+}
+type AsConfiguredReader = (
+   connectionName: string,
+) => Promise<Connection | undefined>;
+
+const configsByName = new WeakMap<object, ByName>();
+
+function recordByName(malloyConfig: object, readers: ByName): void {
+   configsByName.set(malloyConfig, {
+      ...configsByName.get(malloyConfig),
+      ...readers,
+   });
+}
 
 /** Record the configuration of each of `malloyConfig`'s connections, by name. */
 export function recordConnectionConfigs(
    malloyConfig: object,
    configOf: (connectionName: string) => object | undefined,
 ): void {
-   configsByName.set(malloyConfig, configOf);
+   recordByName(malloyConfig, { config: configOf });
 }
 
 /** `child` (a package's config) answers as `parent` (its environment's). */
@@ -272,7 +296,9 @@ export function inheritConnectionConfigs(
    child: object,
    parent: () => object,
 ): void {
-   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+   recordByName(child, {
+      config: (name) => connectionConfigNamed(parent(), name),
+   });
 }
 
 /**
@@ -286,10 +312,33 @@ export function connectionConfigNamed(
 ): object | undefined {
    if (!malloyConfig) return undefined;
    try {
-      return configsByName.get(malloyConfig)?.(connectionName);
+      return configsByName.get(malloyConfig)?.config?.(connectionName);
    } catch {
       return undefined;
    }
+}
+
+/** Record how each of `malloyConfig`'s connections is read as configured. */
+export function recordConnectionsAsConfigured(
+   malloyConfig: object,
+   read: AsConfiguredReader,
+): void {
+   recordByName(malloyConfig, { asConfigured: read });
+}
+
+/**
+ * Connection `connectionName` of `malloyConfig` as its settings alone
+ * describe it: its dialect, digest, recorded type and managed schemas are
+ * those a lookup's carry, and nothing was opened, attached or set up to
+ * read them. For those facts only: it runs no statement. Undefined when the
+ * settings do not hold them all (a `publisher` proxy, whose dialect is its
+ * remote's; a package's own sandbox) or none was recorded: look it up.
+ */
+export async function connectionAsConfigured(
+   malloyConfig: object,
+   connectionName: string,
+): Promise<Connection | undefined> {
+   return configsByName.get(malloyConfig)?.asConfigured?.(connectionName);
 }
 
 /**
@@ -354,6 +403,8 @@ export interface BoundCatalogScope {
    extractSchema: string;
    /** The package's own extract tables in it, lower case. */
    extracts: ReadonlySet<string>;
+   /** The targets that the package declares on the connection, lower case. */
+   targets?: ReadonlySet<string>;
    /**
     * The snapshot each extract table may be read at, when its bound
     * generation names one: a read of it must be `AT (VERSION => <that>)`,
@@ -402,6 +453,20 @@ export function extractScopeOf(
    connection: object | null | undefined,
 ): BoundCatalogScope | undefined {
    return connection ? boundScopes.get(connection)?.() : undefined;
+}
+
+/**
+ * What Publisher's own reads of `connection`'s tables need to know when it is
+ * a package's extract-bound view of a managed connection: `catalog`, the
+ * storage destination's name for the catalog, which the view's table paths
+ * carry. Undefined for any other connection.
+ */
+export function extractBoundView(
+   connection: object,
+): { catalog?: string } | undefined {
+   if (!isExtractBound(connection)) return undefined;
+   const catalog = extractScopeOf(connection)?.catalog;
+   return catalog === undefined ? {} : { catalog };
 }
 
 /** Whether `connection` is a package's extract-bound view of a managed connection. */

@@ -17,7 +17,6 @@ import {
    parseDocAnnotation,
 } from "./field_helpers";
 import path from "path";
-import { fileURLToPath } from "url";
 
 import type {
    Authorize,
@@ -59,7 +58,8 @@ import {
 } from "./explore_walk";
 import { sourceFilterParse } from "./filters";
 import type { Filter } from "./internal_types";
-import { type MalloyGiven, malloyGivenToApi } from "../governance/given";
+import { type MalloyGiven, malloyGivensToApi } from "../governance/given";
+import { diskFile } from "../core/compile_root";
 
 /**
  * Builds a map of source names to their relative model file paths.
@@ -80,7 +80,7 @@ function buildSourceToModelPathMap(
             modelPath = relpath;
          } else if (url.startsWith("file://")) {
             // Extract the file path and make it relative to package root
-            const fullPath = fileURLToPath(url);
+            const fullPath = diskFile(packageRoot, url);
             if (fullPath.startsWith(packageRoot)) {
                modelPath = fullPath
                   .slice(packageRoot.length)
@@ -796,9 +796,7 @@ const checkAuthorizeJoinBypass = (
  *  `_internal`. */
 /** The model's givens, serialized as every other server route serializes them. */
 const extractGivensFromModel = (model: MalloyModel): ApiGiven[] =>
-   [...model.givens.values()].map((given) =>
-      malloyGivenToApi(given as unknown as MalloyGiven),
-   );
+   malloyGivensToApi(model.givens.values() as Iterable<MalloyGiven>);
 
 /**
  * Recurses into join fields the top-level metadata walk (below) never sees —

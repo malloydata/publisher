@@ -157,7 +157,7 @@ describe("issuePassthroughRead — the split's capability probe", () => {
 });
 
 describe("issuePassthroughRead — BigQuery split", () => {
-   it("runs the SELECT inside a labelled script, then scans its result table", async () => {
+   it("runs the SELECT inside a labelled script, then scans its result table through the attachment", async () => {
       const { session, issued } = fakeSession([
          PROBE_OK,
          [{ job_id: "job_parent" }],
@@ -180,8 +180,10 @@ describe("issuePassthroughRead — BigQuery split", () => {
       expect(issued[1]).toContain("SELECT a FROM t");
       // The child is reached through its parent — it is not in the default listing.
       expect(issued[2]).toContain("parentJobId := 'job_parent'");
+      // Scanned through the attachment (`proj` is its handle): under the
+      // lockdown the extension answers only through one.
       expect(read.selectSQL).toBe(
-         "SELECT * FROM bigquery_scan('proj._anon_ds.anon_tbl')",
+         "SELECT * FROM bigquery_scan('proj', 'proj._anon_ds.anon_tbl')",
       );
    });
 

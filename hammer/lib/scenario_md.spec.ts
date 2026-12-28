@@ -685,6 +685,21 @@ describe("scenario grammar: package versions", () => {
       ).toEqual(["version", "seq"]);
    });
 
+   it("takes a harness token in a Rows step's sql, and refuses an unknown one", () => {
+      const rows = (token: string) =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows secret\n\n` +
+               `\`\`\`sql\nSELECT '\${${token}}' AS n\n\`\`\`\n\nExpect:\n\n| n |\n| - |\n| 1 |\n`,
+            "t",
+         );
+      expect(rows("pg.password").steps[0]).toMatchObject({
+         sql: "SELECT '${pg.password}' AS n",
+      });
+      expect(() => rows("pg.passwrod")).toThrow(
+         /unknown substitution "\$\{pg\.passwrod\}" in the sql/,
+      );
+   });
+
    it("refuses an attribute a Rows step does not take", () => {
       expect(() =>
          parseMarkdownForTest(

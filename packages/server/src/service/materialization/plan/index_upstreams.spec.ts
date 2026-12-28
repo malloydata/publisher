@@ -7,21 +7,16 @@
  * fail-closed rules for a source the plan no longer plans.
  */
 import { describe, expect, it } from "bun:test";
-import type {
-   IndexUpstreamsEntry,
-   WorkerIndexReach,
-} from "../domain/index_upstreams";
+import type { IndexUpstreamsEntry } from "../domain/index_upstreams";
 import type { BuildPlan } from "../domain/types";
 import {
    computeRootReaches,
    indexedDataIdentity,
    fieldsReadAny,
    indexReaches,
-   indexReachesYielding,
    planStoresNothing,
    renderIndexes,
    type RootReachInputs,
-   workerRootReaches,
 } from "./index_upstreams";
 import { testFileURL, testSourceID } from "../../../test_helpers/test_file_url";
 
@@ -216,7 +211,7 @@ describe("renderIndexes", () => {
       const extract = (sourceID: string, address: string) => ({
          ...planned({ [sourceID]: address })[sourceID],
          connectionName: "pg",
-         extract: { address } as never,
+         extract: { address, target: `pg.${address}` } as never,
       });
       const e = entry({
          bound: [],
@@ -437,74 +432,6 @@ describe("the reach of each indexed source", () => {
          ["m.malloy\0nope", { unknown: "unresolved_root" }],
       ]);
    });
-
-   it("is what the main thread computes, when the worker's is used (worker and fallback agree)", async () => {
-      const worker = computeRootReaches(
-         [dim("s0", "f"), dim("s1", "f")],
-         countingInputs(2),
-      );
-      const inputs = countingInputs(2);
-      const used = workerRootReaches(
-         { connectionDigests: {}, storesNothing: false, roots: worker },
-         inputs,
-      );
-      expect(used).toBeDefined();
-      const dims = [dim("s0", "f"), dim("s1", "g")];
-      const fromWorker = indexReaches(
-         dims,
-         { ...inputs, plan: null, compilerKeys: {} },
-         used,
-      );
-      // Nothing walked on this thread.
-      expect(inputs.calls.modelDefOf).toBe(0);
-      const fallback = await indexReachesYielding(dims, {
-         ...countingInputs(2),
-         plan: null,
-         compilerKeys: {},
-      });
-      expect(fromWorker).toEqual(fallback);
-   });
-
-   it("is not taken from the worker when its digests or its stored-nothing verdict differ from the plan in force", () => {
-      const roots: [string, never][] = [];
-      const inForce = { connectionDigests: { c: "d1" }, storesNothing: false };
-      expect(
-         workerRootReaches(
-            { connectionDigests: { c: "d1" }, storesNothing: false, roots },
-            inForce,
-         ),
-      ).toBeDefined();
-      const variants: WorkerIndexReach[] = [
-         { connectionDigests: { c: "d2" }, storesNothing: false, roots },
-         { connectionDigests: {}, storesNothing: false, roots },
-         {
-            connectionDigests: { c: "d1", e: "d" },
-            storesNothing: false,
-            roots,
-         },
-         { connectionDigests: { c: "d1" }, storesNothing: true, roots },
-      ];
-      for (const computed of variants) {
-         expect(workerRootReaches(computed, inForce)).toBeUndefined();
-      }
-      expect(workerRootReaches(undefined, inForce)).toBeUndefined();
-   });
-
-   it("on the main thread, walks one source per task, so other work runs between them", async () => {
-      const inputs = countingInputs(5);
-      const seen: number[] = [];
-      const pending = indexReachesYielding(
-         [0, 1, 2, 3, 4].map((i) => dim(`s${i}`, "f")),
-         { ...inputs, plan: null, compilerKeys: {} },
-      );
-      // Queued before the walk starts; each runs between two sources.
-      for (let i = 0; i < 4; i++) {
-         setImmediate(() => seen.push(inputs.calls.modelDefOf));
-      }
-      await pending;
-      expect(inputs.calls.modelDefOf).toBe(5);
-      expect(seen.some((n) => n > 0 && n < 5)).toBe(true);
-   });
 });
 
 describe("planStoresNothing", () => {
@@ -542,7 +469,9 @@ describe("planStoresNothing", () => {
       expect(
          planStoresNothing(
             true,
-            plan({ omittedFiles: [{ file: "m.malloy" } as never] }),
+            plan({
+               omittedFiles: [{ file: testFileURL("p", "m.malloy") } as never],
+            }),
             [],
             {},
             false,

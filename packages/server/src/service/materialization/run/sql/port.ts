@@ -220,10 +220,15 @@ export interface DialectSql {
    readonly unqualifiedSchemaFilter: string;
    /** `DESCRIBE` of any relation a model names, where it is read so. */
    relationDescribe(path: string): string | undefined;
-   /** The catalog queries that read several tables' native column types. */
+   /**
+    * The catalog queries that read several tables' native column types. With
+    * `onlyReadable`, a catalog that lists columns that the login may not read
+    * leaves them out.
+    */
    nativeTypeCatalogBatches(
       tables: readonly CatalogTable[],
       dialect: string,
+      onlyReadable?: boolean,
    ): CatalogBatch[];
    /** The catalog queries that read tables' column collations. */
    collationCatalogBatches(

@@ -1255,6 +1255,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   `## ${sec.header}: the sql must be a read (SELECT or WITH); a write is ## Store`,
                );
             }
+            refuseUnknownTokens(sec.header, sql, "the sql");
             steps.push({
                kind: "rows",
                label: arg.trim(),
@@ -1891,16 +1892,7 @@ function validateSubstitutions(header: string, body: string[]): void {
       const m = raw.match(/^ {0,3}([a-z][a-z0-9_]*)\s*:\s*(.+)$/);
       if (!m) continue;
       const [, key, value] = m;
-      for (const token of value.match(/\$\{([^}]*)\}/g) ?? []) {
-         const name = token.slice(2, -1);
-         if (!(name in HARNESS_TOKENS)) {
-            throw new Error(
-               `## ${header}: unknown substitution "${token}" in "${key}:". Known: ` +
-                  `${Object.keys(HARNESS_TOKENS)
-                     .map((k) => `\${${k}}`)
-                     .join(", ")}`,
-            );
-         }
+      for (const token of refuseUnknownTokens(header, value, `"${key}:"`)) {
          if (!SUBSTITUTED_KEYS.includes(key)) {
             throw new Error(
                `## ${header}: "${key}:" is not substituted, so "${token}" would be ` +
@@ -1910,6 +1902,26 @@ function validateSubstitutions(header: string, body: string[]): void {
          }
       }
    }
+}
+
+/** The `${…}` tokens in `text`, each of which must be a harness token. */
+function refuseUnknownTokens(
+   header: string,
+   text: string,
+   where: string,
+): string[] {
+   const tokens = text.match(/\$\{([^}]*)\}/g) ?? [];
+   for (const token of tokens) {
+      if (!(token.slice(2, -1) in HARNESS_TOKENS)) {
+         throw new Error(
+            `## ${header}: unknown substitution "${token}" in ${where}. Known: ` +
+               `${Object.keys(HARNESS_TOKENS)
+                  .map((k) => `\${${k}}`)
+                  .join(", ")}`,
+         );
+      }
+   }
+   return tokens;
 }
 
 /**
@@ -3384,9 +3396,11 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                }
                // Read-only, so a statement that writes after its SELECT is
                // refused by the database rather than changing the fixture.
-               const rows = await onStore(ctx.storeOf(activeName), step.sql, {
-                  readOnly: true,
-               });
+               const rows = await onStore(
+                  ctx.storeOf(activeName),
+                  substituteHarnessTokens(step.sql, ctx),
+                  { readOnly: true },
+               );
                compareRows(assert, `rows ${step.label}`, step.expect, rows);
                break;
             }

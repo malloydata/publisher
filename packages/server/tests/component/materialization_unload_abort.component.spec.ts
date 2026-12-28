@@ -45,6 +45,7 @@ import {
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 setDefaultTimeout(180_000);
 
@@ -269,9 +270,12 @@ describe("F-42: what retiring a package mid-build leaves in its warehouse", () =
       query: string,
    ): Promise<{ rows: unknown; servedBy?: string }> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const r = await pkg.getModel("m.malloy")!.runQuery(unrecordedAudit(), {
-         query,
-      });
+      const r = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         {
+            query,
+         },
+      );
       return {
          rows: (r as unknown as { compactResult: unknown }).compactResult,
          servedBy: r.path?.servedBy?.kind ?? "live",

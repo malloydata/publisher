@@ -20,6 +20,8 @@ import type { SiblingModelDefResolver } from "../governance/filter_binding_guard
 import type { MaterializedTableCatalog } from "../materialization/serve/query_path";
 import type { Snapshot } from "../materialization/domain/binding";
 import type { ReportLayout } from "../reports/report";
+import type { VersionContract } from "../inputs/contract";
+import { VersionFacts } from "./version_facts";
 
 /** The package's published surface, as an explained refusal describes it:
  *  `indexModel` when the package is curated by its root index.malloy rather
@@ -58,6 +60,8 @@ export interface QueryBoundaryPolicy {
 export interface ModelPolicy {
    /** Who built it; for diagnostics and specs, never for a decision. */
    readonly origin: "standalone" | "fixed" | "package";
+   /** What the owner's version has worked out about its models. */
+   readonly versionFacts: VersionFacts;
    /** Whether discovery accessors curate to the `export {}` closure. */
    discoveryCurationEnabled(): boolean;
    /** The query boundary this file enforces. */
@@ -90,6 +94,8 @@ export interface ModelPolicy {
    reportIncompatible?(handles: readonly string[]): void;
    /** The package version the model is served as, for a log line. */
    versionId?(): string | undefined;
+   /** The version's input contract, which its served copy compiles against. */
+   inputContract?(): VersionContract | undefined;
 }
 
 /**
@@ -141,6 +147,7 @@ function fixedPolicy(
    const tables = fields.materializedTables;
    return Object.freeze({
       origin,
+      versionFacts: new VersionFacts(),
       discoveryCurationEnabled: () => discoveryCuration,
       queryBoundary: () => boundary,
       siblingModelDefResolver: () => sibling,
@@ -182,6 +189,9 @@ export const ModelPolicy = {
  * queries live, as a model hydrated but not yet installed has always been.
  */
 export class PackageModelPolicy {
+   /** The version's, not the policy's: what is worked out once of each of its models. */
+   readonly versionFacts = new VersionFacts();
+
    private discoveryCuration = false;
    private boundaries: ReadonlyMap<string, QueryBoundaryPolicy> | undefined;
    private siblingResolver: SiblingModelDefResolver | undefined;
@@ -192,6 +202,7 @@ export class PackageModelPolicy {
            materializedTables?: () => MaterializedTableCatalog | undefined;
            reportIncompatible?: (handles: readonly string[]) => void;
            versionId?: () => string | undefined;
+           inputContract?: () => VersionContract | undefined;
         }
       | undefined;
 
@@ -203,6 +214,7 @@ export class PackageModelPolicy {
       const live = () => this.current();
       return Object.freeze({
          origin: "package" as const,
+         versionFacts: this.versionFacts,
          discoveryCurationEnabled: () => live().discoveryCuration,
          // A path the package did not decide is refused, never admitted.
          queryBoundary: () =>
@@ -214,17 +226,8 @@ export class PackageModelPolicy {
          reportIncompatible: (handles: readonly string[]) =>
             live().serving?.reportIncompatible?.(handles),
          versionId: () => live().serving?.versionId?.(),
+         inputContract: () => live().serving?.inputContract?.(),
       });
-   }
-
-   /**
-    * Make every model hydrated under this policy read `next` from now on: a
-    * reload that keeps a model it could not recompile installs it beside
-    * models hydrated under `next`, and all of them read the package's one
-    * current policy.
-    */
-   public handOffTo(next: PackageModelPolicy): void {
-      if (next !== this) this.successor = next;
    }
 
    /**
@@ -270,6 +273,8 @@ export class PackageModelPolicy {
       reportIncompatible?: (handles: readonly string[]) => void;
       /** The package version its models are served as, for a log line. */
       versionId?: () => string | undefined;
+      /** The version's input contract, when it is a published one. */
+      inputContract?: () => VersionContract | undefined;
    }): void {
       this.serving = resolvers;
    }

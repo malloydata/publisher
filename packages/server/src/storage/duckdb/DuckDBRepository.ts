@@ -10,9 +10,12 @@ import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
-import type { RunLeasePolicy } from "./run_lease";
+import { createRunLeasePolicy, type RunLeasePolicy } from "./run_lease";
+import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
+import { InputObservationRepository } from "./InputObservationRepository";
+import { VersionBindingRepository } from "./VersionBindingRepository";
 import { VersionContractRepository } from "./VersionContractRepository";
 import { VersionRepository } from "./VersionRepository";
 
@@ -29,13 +32,19 @@ export function createDuckDBRepository(
 ): ResourceRepository {
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
+   const packageLists = new PackageListRepository(db);
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
+   const bindings = new VersionBindingRepository(db);
+   const observations = new InputObservationRepository(db);
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
-   const materializations = new MaterializationRepository(db, lease);
-   const targets = new MaterializationTargetRepository(db);
+   const leasePolicy = lease ?? createRunLeasePolicy();
+   const materializations = new MaterializationRepository(db, leasePolicy);
+   const targets = new MaterializationTargetRepository(db, () =>
+      leasePolicy.now(),
+   );
    const history = new RunHistoryCache();
 
    /**
@@ -89,6 +98,40 @@ export function createDuckDBRepository(
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
 
+      listPackageEntries: (environmentId) => packageLists.list(environmentId),
+      recordVersionCompile: (environmentId, packageName, version, compile) =>
+         packageLists.recordVersionCompile(
+            environmentId,
+            packageName,
+            version,
+            compile,
+         ),
+      recordPackageCompile: (environmentId, packageName, compile, facts) =>
+         packageLists.recordPackageCompile(
+            environmentId,
+            packageName,
+            compile,
+            facts,
+         ),
+      recordFailedFirstPublish: (
+         environmentId,
+         packageName,
+         compile,
+         location,
+      ) =>
+         packageLists.recordFailedFirstPublish(
+            environmentId,
+            packageName,
+            compile,
+            location,
+         ),
+      deleteFailedFirstPublish: (environmentId, packageName, within) =>
+         packageLists.deleteFailedFirstPublish(
+            environmentId,
+            packageName,
+            within,
+         ),
+
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
       getPackageByName: (environmentId, name) =>
@@ -123,6 +166,7 @@ export function createDuckDBRepository(
          versions.setLatest(environmentId, packageName, versionId, onlyIf),
       setVersionArchived: (environmentId, packageName, versionId, archived) =>
          versions.setArchived(environmentId, packageName, versionId, archived),
+      bindVersion: (...bind) => writing(() => versions.bindVersion(...bind)),
       setVersionManifestPath: (
          environmentId,
          packageName,
@@ -160,6 +204,68 @@ export function createDuckDBRepository(
          ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
+      getWholeVersionContract: (environmentId, packageName, versionId) =>
+         contracts.getWhole(environmentId, packageName, versionId),
+      keepWholeVersionContract: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         contract,
+         over,
+      ) =>
+         contracts.keepWhole(
+            [environmentId, packageName, versionId],
+            contentHash,
+            contract,
+            over,
+         ),
+      getContractMark: (environmentId, packageName, versionId) =>
+         contracts.getMark(environmentId, packageName, versionId),
+      getVersionBinding: (environmentId, packageName, versionId) =>
+         bindings.getVersionBinding(environmentId, packageName, versionId),
+      listVersionBindings: () => bindings.listVersionBindings(),
+      putVersionBinding: (environmentId, packageName, versionId, binding) =>
+         bindings.putVersionBinding(
+            environmentId,
+            packageName,
+            versionId,
+            binding,
+         ),
+      getCaptureRequests: (environmentId, packageName, versionId) =>
+         contracts.getRequests(environmentId, packageName, versionId),
+      putCaptureRequests: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         requests,
+         over,
+      ) =>
+         contracts.putRequests(
+            [environmentId, packageName, versionId],
+            contentHash,
+            requests,
+            over,
+         ),
+      nameVersionContract: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         named,
+      ) =>
+         contracts.name(
+            [environmentId, packageName, versionId],
+            contentHash,
+            named,
+         ),
+      listInputObservations: () => observations.listInputObservations(),
+      putInputObservations: (rows) => observations.putInputObservations(rows),
+      getVersionInputChecks: (environmentId, packageName, versionId) =>
+         contracts.getChecks(environmentId, packageName, versionId),
+      putVersionInputChecks: (environmentId, packageName, versionId, checks) =>
+         contracts.putChecks(environmentId, packageName, versionId, checks),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
       setVersionFiles: (environmentId, packageName, versionId, fileManifest) =>
@@ -292,10 +398,13 @@ export function createDuckDBRepository(
             (run) => run ?? undefined,
          ),
       forgetRunHistory: () => history.invalidateAll(),
-      // A lease renewal changes no field a run-history reader folds.
+      // A lease renewal changes no field a run-history reader folds; the
+      // target rows it touches are not part of that history.
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
+      listStoredGenerationMarks: (environmentId, packageName) =>
+         materializations.generationMarks(environmentId, packageName),
       // A target's row is not part of the run history the cache folds.
       writeMaterializationTarget: (write) => targets.write(write),
       writeMaterializationTargets: (writes) => targets.writeAll(writes),

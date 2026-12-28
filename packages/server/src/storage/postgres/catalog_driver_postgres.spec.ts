@@ -6,6 +6,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client } from "pg";
+import { StoreTransactionAbortedError } from "../catalog_driver";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { numberedParams } from "./numbered_params";
 import { initializeSchema } from "../duckdb/schema";
@@ -177,6 +178,31 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
             await driver.all<{ id: number }>("SELECT id FROM tx_t ORDER BY id")
          ).map((r) => r.id),
       ).toEqual([1, 2]);
+   });
+
+   it("fails a transaction whose failed statement was swallowed, and keeps nothing of it", async () => {
+      await driver.run("CREATE TABLE swallowed_t (id INTEGER PRIMARY KEY)");
+      let swallowed: unknown;
+      const outcome = await driver
+         .transaction(async (tx) => {
+            await tx.run("INSERT INTO swallowed_t VALUES (1)");
+            await tx
+               .run("INSERT INTO swallowed_t VALUES (1)")
+               .catch((e: unknown) => {
+                  swallowed = e;
+               });
+         })
+         .catch((e: unknown) => e);
+      expect(outcome).toBeInstanceOf(StoreTransactionAbortedError);
+      expect((outcome as Error).cause).toBe(swallowed);
+      expect(await driver.all("SELECT id FROM swallowed_t")).toEqual([]);
+      // The driver's next transaction is not left inside the aborted one.
+      await driver.transaction((tx) =>
+         tx.run("INSERT INTO swallowed_t VALUES (2)"),
+      );
+      expect(
+         await driver.all<{ id: number }>("SELECT id FROM swallowed_t"),
+      ).toEqual([{ id: 2 }]);
    });
 
    it("tells a duplicate key from any other failure", async () => {

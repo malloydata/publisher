@@ -7,11 +7,13 @@ import * as os from "os";
 import * as path from "path";
 import { backgroundWorkInFlight } from "./background_work";
 import { EnvironmentStore } from "../server_root/environment_store";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../../test_helpers/started_store";
 import type { Environment } from "../environment/environment";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 /**
  * A package whose model does not compile at boot is a /status `loadErrors`
@@ -248,7 +250,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       boot("watched", GOOD);
       const env = await environment();
       const pkg = await env.getPackage(parsePackageName("broken"), false);
-      const before = pkg.getModel("model.malloy");
+      const before = (await heldModel(pkg, "model.malloy"))!.getModelDef();
       fs.writeFileSync(
          path.join(env.packageRoot("broken"), "model.malloy"),
          BROKEN,
@@ -261,9 +263,10 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       const stale = env.getStaleCompileErrors().get("broken")?.message ?? "";
       expect(stale).toContain("model.malloy");
       expectNoServerPaths(stale);
-      // A bind does not install the refused save either.
-      expect(await pkg.reloadAllModels({})).toBe(false);
-      expect(pkg.getModel("model.malloy")).toBe(before);
+      const after = await env.getPackage(parsePackageName("broken"), false);
+      expect((await heldModel(after, "model.malloy"))!.getModelDef()).toEqual(
+         before,
+      );
    });
 
    for (const mode of ["versioned", "watched"] as const) {
@@ -313,7 +316,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
          env.dryRunInstall(
             "other",
             (staging) => fs.promises.cp(from, staging, { recursive: true }),
-            { readVersion: false, describe: () => undefined },
+            { describe: () => undefined },
          ),
       );
       expect(message).toContain("model.malloy");
@@ -329,6 +332,8 @@ describe("load error paths: recompiles, outside paths and every load", () => {
          { "model.malloy": GOOD },
          { manifest: { name: "counted", version: "1.0.0" } },
       );
+      // The check of the version the boot published is counted too.
+      await inputChecksSettled(env, "broken", "1.0.0");
       const before = backgroundWorkInFlight();
       let duringDownload = -1;
       const duringLoad = await env.dryRunInstall(
@@ -337,7 +342,7 @@ describe("load error paths: recompiles, outside paths and every load", () => {
             duringDownload = backgroundWorkInFlight();
             await fs.promises.cp(from, staging, { recursive: true });
          },
-         { readVersion: false, describe: () => backgroundWorkInFlight() },
+         { describe: () => backgroundWorkInFlight() },
       );
       expect(duringDownload).toBeGreaterThan(before);
       expect(duringLoad).toBeGreaterThan(before);
@@ -369,7 +374,7 @@ source: b is raw -> { select: x }
          return env.dryRunInstall(
             "twonamed",
             (staging) => fs.promises.cp(dir, staging, { recursive: true }),
-            { readVersion: true, describe: () => "admitted" },
+            { describe: () => "admitted" },
          );
       };
       expect(await dryRun("version")).toBe("admitted");

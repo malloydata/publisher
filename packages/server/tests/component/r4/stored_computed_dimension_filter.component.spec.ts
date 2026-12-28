@@ -38,6 +38,7 @@ import { serviceOverEnvironment } from "../../../src/test_helpers/materializatio
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../../src/test_helpers/temp_storage";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -164,7 +165,7 @@ describe.skipIf(!url)(
       const served: Record<string, { rows: unknown[]; kind?: string }> = {};
 
       const ask = async (c: Case) => {
-         const result = await pkg.getModel("m.malloy")!.runQuery(
+         const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
             unrecordedAudit(),
             {
                query: c.query,

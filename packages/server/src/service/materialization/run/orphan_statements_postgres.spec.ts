@@ -60,7 +60,7 @@ describe.skipIf(!url)("an interrupted run's statements on Postgres", () => {
       try {
          const stopped = await cancelOrphanedStatements(
             connection,
-            "run-orphan-a",
+            { id: "run-orphan-a", createdAt: new Date(), startedAt: null },
             {
                connectionName: "pg",
                backend: {

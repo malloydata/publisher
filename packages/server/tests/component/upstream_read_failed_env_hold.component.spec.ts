@@ -37,6 +37,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -76,13 +77,11 @@ for (const failure of ["reload", "publish"] as const) {
 
       const ask = async (query: string): Promise<Answer> => {
          try {
-            const result = await pkg
-               .getModel("m.malloy")!
-               .runQuery(
-                  unrecordedAudit(),
-                  { query } as never,
-                  QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-               );
+            const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+               unrecordedAudit(),
+               { query } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
             return {
                rows: result.compactResult,
                kind: result.path?.servedBy?.kind,
@@ -98,16 +97,11 @@ for (const failure of ["reload", "publish"] as const) {
             .serveVerdicts()
             .find((v) => "sourceName" in v && v.sourceName === name);
 
-      const rebind = (ifChanged: boolean) =>
-         pkg.reloadAllModels(
+      const rebind = () =>
+         bindTables(
+            pkg,
             pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
-            { ifChanged },
          );
-
-      const refreshPlan = async () => {
-         pkg.markBuildPlanStale();
-         expect(await pkg.refreshBuildPlan()).toBe(true);
-      };
 
       const build = async (): Promise<Materialization> => {
          const created = await service.createMaterialization(ENV, PKG, {});
@@ -248,24 +242,17 @@ for (const failure of ["reload", "publish"] as const) {
          expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
       });
 
-      it("keeps side serving across a manifest rebind, a recompile of every file and a plan refresh while the read fails", async () => {
-         await rebind(true);
-         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
-         await rebind(false);
-         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
-         await refreshPlan();
+      it("keeps side serving across a manifest rebind while the read fails", async () => {
+         await rebind();
          expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
          expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
       });
 
       it("serves side on at the next rebind once the read succeeds", async () => {
          fault.on = false;
-         await rebind(true);
+         await rebind();
          expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
          expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
-         // A plan refresh keeps it serving.
-         await refreshPlan();
-         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
       });
    });
 }

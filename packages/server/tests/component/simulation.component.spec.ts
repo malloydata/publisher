@@ -48,6 +48,7 @@ import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -156,6 +157,12 @@ const POSTGRES: Warehouse = {
    look: async () => postgresAt("look") as unknown as Look,
 };
 
+/**
+ * The native-type read of the simulated table `typed`, which counts its rows:
+ * none of what the package reads does, and a load needs those reads.
+ */
+const NATIVE = /(^DESCRIBE SELECT|pg_typeof\()[\s\S]*COUNT\(/;
+
 /** The tables `look`'s engine holds now. */
 async function tablesIn(look: Look): Promise<string[]> {
    const sql =
@@ -251,13 +258,11 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          givens?: Record<string, unknown>,
       ) => {
          const audit = unrecordedAudit();
-         const result = await p
-            .getModel("model.malloy")!
-            .runQuery(
-               audit,
-               { query, ...(givens ? { givens } : {}) } as never,
-               QueryPrivileges.of({}),
-            );
+         const result = await (await heldModel(p, "model.malloy"))!.runQuery(
+            audit,
+            { query, ...(givens ? { givens } : {}) } as never,
+            QueryPrivileges.of({}),
+         );
          return { result, audit };
       };
 
@@ -488,7 +493,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
       it("refuses an index query on a source whose table is simulated, as with none built", async () => {
          const p = await pkg();
          await expect(
-            p.getModel("model.malloy")!.runQuery(
+            (await heldModel(p, "model.malloy"))!.runQuery(
                unrecordedAudit(),
                {
                   query: "run: orders_m -> { group_by: region }",
@@ -541,7 +546,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          // The native-type read fails; every other read answers.
          const failing = spyOn(target, "runSQL").mockImplementation(
             async function (this: unknown, sql: string, options?: unknown) {
-               if (/^DESCRIBE SELECT|pg_typeof\(/.test(sql)) {
+               if (NATIVE.test(sql)) {
                   throw new Error("the native read failed");
                }
                return runSQL.call(this, sql, options);
@@ -591,7 +596,6 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
             runSQL: (sql: string, options?: unknown) => Promise<unknown>;
          };
          const runSQL = target.runSQL;
-         const NATIVE = /^DESCRIBE SELECT|pg_typeof\(/;
          // The native-type read runs out of time, as `started` says; every
          // other read answers. Each native read made is counted.
          let started = true;
@@ -675,7 +679,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
       // DuckDB's strings are judged by the live read (Postgres's by the
       // identity read): one that fails answers no column, never throwing.
       if (warehouse === DUCKDB) {
-         it("records a database string whose collation read failed as unread, and reads it again next save", async () => {
+         it("is not loaded again while a collation cannot be read, and is on the next save", async () => {
             (
                env as unknown as {
                   simulationCaches: Map<string, SimulationCache>;
@@ -698,32 +702,22 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
                   return runSQL.call(this, sql, options);
                },
             );
-            let failed: Package;
+            const before = await pkg();
             try {
-               failed = await env.getPackage(parsePackageName("pkg"), true);
+               await expect(
+                  env.getPackage(parsePackageName("pkg"), true),
+               ).rejects.toThrow(/load-check-incomplete/);
             } finally {
                failing.mockRestore();
             }
-            const regionOf = (q: Package) =>
-               mz(q)
-                  .find((t) => t.sourceName === "by_region")!
-                  .contract.columns.find((c) => c.name === "region");
-            expect(regionOf(failed)).toMatchObject({
-               compare: "none",
-               compareFrom: "unread",
-            });
-            expect(
-               failed
-                  .materialization()
-                  .simulatedBuild()!
-                  .notes.some(
-                     (n) =>
-                        n.step === "collations" && n.sourceName === "by_region",
-                  ),
-            ).toBe(true);
-            // Not kept: the next save reads it again.
+            expect(await pkg()).toBe(before);
             const again = await env.getPackage(parsePackageName("pkg"), true);
-            expect(regionOf(again)?.compareFrom).not.toBe("unread");
+            expect(
+               mz(again)
+                  .find((t) => t.sourceName === "by_region")!
+                  .contract.columns.find((c) => c.name === "region")
+                  ?.compareFrom,
+            ).not.toBe("unread");
             expect(again.materialization().simulatedBuild()!.notes).toEqual([]);
          });
       }
@@ -903,13 +897,14 @@ source: base is orders extend {
             const answered: Record<string, unknown> = {};
             const expected: Record<string, unknown> = {};
             for (const [name, { query, kind }] of Object.entries(QUERIES)) {
-               const { servedFrom, path: report } = await p
-                  .getModel("model.malloy")!
-                  .runQuery(
-                     unrecordedAudit(),
-                     { query } as never,
-                     QueryPrivileges.of({}),
-                  );
+               const { servedFrom, path: report } = await (await heldModel(
+                  p,
+                  "model.malloy",
+               ))!.runQuery(
+                  unrecordedAudit(),
+                  { query } as never,
+                  QueryPrivileges.of({}),
+               );
                answered[name] = {
                   servedFrom,
                   kind: report?.servedBy.kind,
@@ -995,13 +990,11 @@ describe("with simulation off", () => {
             "local",
          );
          expect(p.materialization().simulatedBuild()).toBeUndefined();
-         const result = await p
-            .getModel("model.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               { query: QUERY },
-               QueryPrivileges.of({}),
-            );
+         const result = await (await heldModel(p, "model.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query: QUERY },
+            QueryPrivileges.of({}),
+         );
          expect(result.compactResult).toEqual([
             { region: "east", total: 17.5 },
             { region: "west", total: 3.5 },
@@ -1046,13 +1039,11 @@ describe("a watched package with a manifestLocation", () => {
                .simulationManifestWarnings()
                .map((w) => w.code),
          ).toContain("simulation-manifest-bound");
-         const result = await p
-            .getModel("model.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               { query: QUERY },
-               QueryPrivileges.of({}),
-            );
+         const result = await (await heldModel(p, "model.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query: QUERY },
+            QueryPrivileges.of({}),
+         );
          expect(result.path?.servedBy).toEqual({ kind: "live" });
          await env.closeAllConnections().catch(() => undefined);
       } finally {

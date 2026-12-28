@@ -34,6 +34,7 @@ import {
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const TRIPS =
    "id,start_date,station,duration\n" +
@@ -155,7 +156,7 @@ for (const shape of SHAPES) {
          });
       }
 
-      it("raises no served-copy problem in any model", () => {
+      it("raises no served-copy problem in any model", async () => {
          const warnings = (
             fixture?.pkg.getPackageMetadata().warnings ?? []
          ).filter((w) => w.code === "served-copy-not-served");
@@ -163,7 +164,7 @@ for (const shape of SHAPES) {
          for (const model of shape.via) {
             expect([
                model,
-               fixture?.pkg.getModel(model)?.servedCopyProblems(),
+               (await heldModel(fixture?.pkg, model))?.servedCopyProblems(),
             ]).toEqual([model, []]);
          }
       });

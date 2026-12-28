@@ -30,7 +30,6 @@ import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
 import {
-   classifyFetchFailure,
    guardedFetch,
    HttpFetchError,
    httpsGet,
@@ -295,21 +294,6 @@ export class ManifestFetchTimeoutError extends Error {
       );
       this.name = "ManifestFetchTimeoutError";
    }
-}
-
-/**
- * Whether a manifest fetch failed for a reason that passes on its own, so
- * fetching the same location again later can succeed: what
- * {@link classifyFetchFailure} reads as unreachable (a deadline, a 408, 429
- * or 5xx, a network or TLS failure). Never a {@link ManifestUnusableError}
- * (nothing at the location, or not a manifest), which the caller must fix, and
- * never a refusal (401, 403), which a retry meets again.
- */
-export function isTransientManifestFetchError(error: unknown): boolean {
-   return (
-      !(error instanceof ManifestUnusableError) &&
-      classifyFetchFailure(error) === "unreachable"
-   );
 }
 
 /** Thrown when a bounded read passes its byte cap. */
@@ -669,6 +653,9 @@ export function splitManifestEntries(
          // (`generation`, `seededGeneration`, `advances`), what an extension over it
          // compares with the build it last read (incremental_upstream.ts).
          ...(entry.ledger ? { ledger: entry.ledger } : {}),
+         ...(entry.ledger && entry.upstreamSchemas
+            ? { upstreamSchemas: entry.upstreamSchemas }
+            : {}),
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
          ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),

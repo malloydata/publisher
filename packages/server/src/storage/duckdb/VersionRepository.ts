@@ -7,11 +7,12 @@ import {
    refuseVersionDelete,
 } from "../../errors";
 import {
-   CapturedVersionContract,
+   PublishedContract,
    NewVersion,
    OWES_DROPS_KEY,
    PromoteRule,
    Version,
+   VersionBindWrite,
    VersionOrigin,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
@@ -19,9 +20,30 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
 import { retiredManifestPath } from "./PackageRepository";
+import {
+   compileColumns,
+   forgetFailedFirstPublish,
+} from "./PackageListRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
+import {
+   guardedRow,
+   guardRow,
+   keepWholeContract,
+   putCaptureRequests,
+   nameContract,
+} from "./VersionContractRepository";
 
 type Row = Record<string, unknown>;
+
+/**
+ * The tables keyed by a version besides `versions`: each row goes in the
+ * transaction that deletes its version, its package or its environment.
+ */
+export const VERSION_TABLES = [
+   "version_contracts",
+   "version_input_checks",
+   "version_bindings",
+] as const;
 
 /** Whether a `versions.owner` code names a host (decodeOwner's reading). */
 function isHostOwnerCode(code: string | null): boolean {
@@ -129,9 +151,7 @@ export class VersionRepository {
       options: {
          createPackage?: boolean;
          packageDescription?: string | null;
-         contractLocation?: string;
-         capturedContract?: CapturedVersionContract;
-      } = {},
+      } & PublishedContract = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
       return this.db.transaction(async (tx) => {
@@ -165,10 +185,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files, last_compile_result, last_compile_at, last_compile_error)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false, ?)
+                        'publish', NULL, false, ?, CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR))
                 RETURNING *`,
                [
                   versionId,
@@ -190,6 +210,9 @@ export class VersionRepository {
                   environmentId,
                   packageName,
                   version.fileManifest ?? null,
+                  ...(version.lastCompile
+                     ? compileColumns(version.lastCompile)
+                     : [null, null, null]),
                ],
             );
          } catch (err) {
@@ -214,51 +237,12 @@ export class VersionRepository {
             [environmentId, packageName, versionId],
          );
          await pruneOrphanTargets(tx, environmentId);
-         // Where the version's host keeps its contract, with the row: a
-         // capture left for other content is forgotten with it.
-         if (options.contractLocation !== undefined) {
-            await tx.run(
-               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
-                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
-                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
-                   contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
-                   content_hash = excluded.content_hash,
-                   contract_location = excluded.contract_location,
-                   updated_at = excluded.updated_at`,
-               [
-                  environmentId,
-                  packageName,
-                  versionId,
-                  version.contentHash,
-                  options.contractLocation,
-                  now,
-               ],
-            );
-         }
-         // The contract the publish's load captured, with the row: a crash
-         // or a failed write after the commit would otherwise leave the
-         // version with none, and its next load would capture the warehouse
-         // as it is then as its baseline.
-         if (options.capturedContract !== undefined) {
-            const captured = options.capturedContract;
-            await tx.run(
-               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
-                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
-                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
-                   contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
-                   content_hash = excluded.content_hash,
-                   contract = excluded.contract,
-                   updated_at = excluded.updated_at`,
-               [
-                  environmentId,
-                  packageName,
-                  versionId,
-                  version.contentHash,
-                  captured.contract,
-                  now,
-               ],
-            );
-         }
+         await keepPublished(
+            tx,
+            [environmentId, packageName, versionId],
+            version.contentHash,
+            options,
+         );
          // One write of the package's row, so its revision moves once per
          // publish, and not at all for a row this publish inserted. The new
          // version's promoted_at went in with its INSERT.
@@ -284,6 +268,7 @@ export class VersionRepository {
          if (promoted && current !== null) {
             await stampDemoted(tx, environmentId, packageName, current, now);
          }
+         await forgetFailedFirstPublish(tx, environmentId, packageName);
          return { version: mapRow(row!), promoted };
       });
    }
@@ -424,12 +409,14 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
-         // Its input contract (migration 0022) goes in the same commit.
-         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
-            environmentId,
-            packageName,
-            versionId,
-         ]);
+         // What is keyed by it goes in the same commit.
+         for (const table of VERSION_TABLES) {
+            await tx.run(`DELETE FROM ${table} WHERE ${KEY}`, [
+               environmentId,
+               packageName,
+               versionId,
+            ]);
+         }
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -501,8 +488,10 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         // Its versions' input contracts (migration 0022) go in the same commit.
-         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
+         // What is keyed by its versions goes in the same commit.
+         for (const table of VERSION_TABLES) {
+            await tx.run(`DELETE FROM ${table} ${byPackage}`, key);
+         }
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
@@ -513,6 +502,7 @@ export class VersionRepository {
             key,
          );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         await forgetFailedFirstPublish(tx, pkg.environment_id, pkg.name);
          // Last, in the same commit: what the caller keyed by this package
          // (retrieval's rows) goes with the row, or stays with it.
          await within?.(tx);
@@ -542,6 +532,63 @@ export class VersionRepository {
       );
       if (!row) throw versionNotFound(packageName, versionId);
       return mapRow(row);
+   }
+
+   /**
+    * What a host binds the version to, in one transaction. Undefined, and nothing
+    * written, unless it is in service with `contentHash`.
+    */
+   async bindVersion(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      {
+         manifestPath,
+         hostOwned,
+         packageDescription,
+         isLatestIfNone,
+         ...contract
+      }: VersionBindWrite,
+   ): Promise<{ version: Version; promoted: boolean } | undefined> {
+      const key = [environmentId, packageName, versionId] as [
+         string,
+         string,
+         string,
+      ];
+      return this.db.transaction(async (tx) => {
+         const now = new Date().toISOString();
+         const promoted =
+            isLatestIfNone === true &&
+            (await readLatest(tx, environmentId, packageName)) === null;
+         const row = await tx.get<Row>(
+            `UPDATE versions SET revision = coalesce(revision, 1) + 1, promoted_at = coalesce(?, promoted_at), manifest_path = ?, host_owned = ? OR coalesce(host_owned, owner LIKE 'host:%'), owner = CASE WHEN ? AND coalesce(owner, '') NOT LIKE 'host:%' THEN 'host:legacy' ELSE owner END, updated_at = ? WHERE ${KEY} AND content_hash = ? AND archive_status IS DISTINCT FROM 'archive' RETURNING *`,
+            [
+               promoted ? now : null,
+               manifestPath,
+               hostOwned,
+               hostOwned,
+               now,
+               ...key,
+               contentHash,
+            ],
+         );
+         if (!row) return undefined;
+         await keepPublished(tx, key, contentHash, contract);
+         await setOfPackage(
+            tx,
+            environmentId,
+            packageName,
+            {
+               ...(packageDescription !== undefined && {
+                  description: packageDescription,
+               }),
+               ...(promoted && { latest_version: versionId }),
+            },
+            now,
+         );
+         return { version: mapRow(row), promoted };
+      });
    }
 
    /**
@@ -605,6 +652,66 @@ export class VersionRepository {
    }
 }
 
+/** What a publish or a host's bind knows of the version's contract, on its transaction. */
+async function keepPublished(
+   tx: CatalogQueries,
+   key: [environmentId: string, packageName: string, versionId: string],
+   contentHash: string,
+   options: PublishedContract,
+): Promise<void> {
+   const now = new Date().toISOString();
+   // A later capture does not change the one that the version has. This is none: the
+   // version starts from it.
+   if (options.wholeContract !== undefined) {
+      await tx.run(
+         `UPDATE version_contracts SET contract = NULL, contract_location = NULL, contract_file = NULL, contract_hash = NULL WHERE ${KEY}`,
+         key,
+      );
+   }
+   // Where the version's host keeps its contract, with the row: a
+   // capture left for other content is forgotten with it.
+   if (options.contractLocation !== undefined) {
+      const guarded = await guardedRow(tx, key);
+      await tx.run(
+         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+          VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
+          ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+             contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
+             content_hash = excluded.content_hash,
+             contract_location = excluded.contract_location,
+             updated_at = excluded.updated_at`,
+         [...key, contentHash, options.contractLocation, now],
+      );
+      if (guarded) await guardRow(tx, key);
+   }
+   // The contract the publish's load captured, with the row: a crash
+   // or a failed write after the commit would otherwise leave the
+   // version with none, and its next load would capture the warehouse
+   // as it is then as its baseline.
+   if (options.capturedContract !== undefined) {
+      const captured = options.capturedContract;
+      await tx.run(
+         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+          VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
+          ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+             contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
+             content_hash = excluded.content_hash,
+             contract = excluded.contract,
+             updated_at = excluded.updated_at`,
+         [...key, contentHash, captured.contract, now],
+      );
+   }
+   if (options.namedContract !== undefined) {
+      await nameContract(tx, key, contentHash, options.namedContract);
+   }
+   if (options.wholeContract !== undefined) {
+      await keepWholeContract(tx, key, contentHash, options.wholeContract);
+   }
+   if (options.captureRequests !== undefined) {
+      await putCaptureRequests(tx, key, contentHash, options.captureRequests);
+   }
+}
+
 /**
  * The package's `latest`, read inside a transaction. A version is recorded
  * against an existing package row, so a missing one means the package was
@@ -628,6 +735,22 @@ async function readLatest(
       );
    }
    return pkg.latest_version ?? null;
+}
+
+/** Sets `columns` of the package's row in one write; none writes nothing. */
+async function setOfPackage(
+   tx: CatalogQueries,
+   environmentId: string,
+   packageName: string,
+   columns: { description?: string; latest_version?: string },
+   now: string,
+): Promise<void> {
+   const names = Object.keys(columns);
+   if (names.length === 0) return;
+   await tx.run(
+      `UPDATE packages SET revision = coalesce(revision, 1) + 1, ${names.map((name) => `${name} = ?`).join(", ")}, updated_at = ? WHERE environment_id = ? AND name = ?`,
+      [...Object.values(columns), now, environmentId, packageName],
+   );
 }
 
 /** Point `latest` at `next`, stamping when each side changed. */
@@ -722,10 +845,12 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
-   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
+   for (const table of VERSION_TABLES) {
+      await tx.run(`DELETE FROM ${table} ${byPackage}`, [
+         environmentId,
+         packageName,
+      ]);
+   }
    await tx.run(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],
@@ -735,4 +860,5 @@ async function deletePackageRows(
       environmentId,
       packageName,
    ]);
+   await forgetFailedFirstPublish(tx, environmentId, packageName);
 }

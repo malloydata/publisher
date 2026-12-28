@@ -42,6 +42,7 @@ import type {
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../governance/gate_classification";
 import { isRuntimeGivenError } from "../../governance/givens";
+import type { ModelFacts } from "../../model/version_facts";
 import type { ConsideredVariant } from "../../query/query_router";
 import {
    type Binding,
@@ -73,6 +74,8 @@ export interface QueryFacts {
    readonly givens: Record<string, GivenValue> | undefined;
    /** The caller's own compile against the author's model. */
    readonly authorRunnable: QueryMaterializer;
+   /** What the version knows of that model; absent, admission walks it. */
+   readonly kept?: ModelFacts;
 }
 
 /** A leg that may answer a routed query from stored tables. */
@@ -451,7 +454,7 @@ export function canDegradeToLive(
    // A stored table that no longer holds what the query reads (a column or
    // the table gone since the bind): the table is the incompatible one, and
    // live answers, on every leg.
-   if (opts.unbound || isMissingRelation(error)) return true;
+   if (opts.unbound || isStoredSchemaError(error)) return true;
    if (!answer.answer.virtualMap) {
       return answer.answer.storeFailureFallback === "base";
    }
@@ -460,6 +463,17 @@ export function canDegradeToLive(
       isStoredDecimalArithmeticError(error) ||
       isDestinationCatalogUnavailableError(error)
    );
+}
+
+/**
+ * Whether `error` is a stored read finding the table not as its bind found it
+ * ({@link isMissingRelation}): a column or the table itself missing. The
+ * failed-read trigger of the drift handler (`reportIncompatible`), and a
+ * stored answer that degrades to live. A name whose catalog is not attached
+ * is a misbinding, not drift, and is not one.
+ */
+export function isStoredSchemaError(error: unknown): boolean {
+   return isMissingRelation(error);
 }
 
 /**

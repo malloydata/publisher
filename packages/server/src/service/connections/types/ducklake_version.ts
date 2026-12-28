@@ -45,7 +45,12 @@ export const MIN_CATALOG_FORMAT = "1.0";
 export const ENGINE_MAX_FORMAT: ReadonlyArray<{
    engine: { major: number; minor: number };
    maxFormat: string;
-}> = [{ engine: { major: 1, minor: 5 }, maxFormat: "1.0" }];
+}> = [
+   { engine: { major: 1, minor: 5 }, maxFormat: "1.0" },
+   // DuckDB 2.0's DuckLake creates a new catalog at 1.1, and attaches a 1.0
+   // one as it is, without migrating it.
+   { engine: { major: 2, minor: 0 }, maxFormat: "1.1" },
+];
 
 const CATALOG_FORMAT_RE = /^(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?$/;
 

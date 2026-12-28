@@ -39,7 +39,7 @@ not `module_public.mjs`.
   `addPackage`, `installPackage`, `updatePackage`, `deletePackage`,
   `listPackages`, `describePackage`), versions (`bindVersions`,
   `getVersionService`, `rebindVersionFromStore`, `markVersionHostOwned`),
-  inputs (`recheckVersion`, `pushBindingRecord`, `captureVersionContract`),
+  inputs (`recheckVersion`, `pushBindingRecord`, `reloadVersionInputs`),
   connections and destinations (`updateConnections`,
   `setStorageDestinations`, `getMalloyConnection`), `compileSource`, and
   status (`describeForStatus`, `getFailedPackages`, `getStaleCompileErrors`).
@@ -78,10 +78,6 @@ not `module_public.mjs`.
 - **Binding.** What tables a copy compiles over and where they come from:
   [`binding/`](./binding/README.md) holds the bind sites, their policy and
   the one coordinator that moves either tier.
-- **Plan refreshes** ([`plan_refresh_queue.ts`](./plan_refresh_queue.ts)).
-  The queue a connection edit's build-plan refreshes run through, with a
-  concurrency bound, retry with backoff of a re-derivation the load pool
-  failed, and close. Nothing in it outlives the process.
 - **Status snapshot** ([`status_snapshot.ts`](./status_snapshot.ts)). Each
   versioned package's registry rows and `latest`, kept current after every
   write so a `/status` poll reads no database.
@@ -90,8 +86,7 @@ not `module_public.mjs`.
 
 - **Composition.** `environment.ts` and `package_node.ts` are the only
   composers (R18). `version_slot.ts` imports nothing in this directory. The
-  coordinators (`binding/`, `plan_refresh_queue.ts`, `status_snapshot.ts`)
-  import neither each other nor the composers, and hold no aggregate state
+  coordinators (`binding/`, `status_snapshot.ts`) import neither each other nor the composers, and hold no aggregate state
   of their own.
 - **Locks**, outermost first
   ([server-domain.md §2](../../../../../docs/design/server-domain.md#2-locks)):

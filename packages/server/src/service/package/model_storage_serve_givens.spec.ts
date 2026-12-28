@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type { Binding } from "../materialization/domain/binding";
 import { parseContract } from "../materialization/domain/column_contract";
 import { contractFor } from "../../test_helpers/contract_fixture";
-import { malloyGivenToApi } from "../governance/given";
+import { malloyGivensToApi } from "../governance/given";
 import { Model } from "./model";
 import { installSettings } from "../../test_helpers/settings_env";
 import { QueryPrivileges } from "../query/model_query_request";
@@ -107,7 +107,7 @@ async function buildModel(): Promise<Model> {
       // The given surface, as a package load derives it. Not incidental setup:
       // it is what the serve shape declares, so a Model built without it cannot
       // route a given-scoped source at all.
-      givens: Array.from(compiled.givens.values()).map(malloyGivenToApi),
+      givens: malloyGivensToApi(compiled.givens.values()),
       modelInfo: modelDefToModelInfo(modelDef),
    });
    model.setServedCopyContext(files.dir, connMap);

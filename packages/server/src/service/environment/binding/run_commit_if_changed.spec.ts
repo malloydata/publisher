@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A run's commit (`Environment.loadRunManifest`) recompiles the package
- * only when what a compile reads moved, as a host's manifest bind does: the
- * same entries, or entries whose freshness alone moved, bind over the
- * models that serve, and a new table name recompiles (#2746).
+ * A run's commit (`Environment.loadRunManifest`) compiles the models over its
+ * tables once (#2746): entries whose freshness or table name alone moved bind over
+ * the models that serve, which name no table.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
@@ -20,6 +19,7 @@ import type { FreshnessManifest } from "../../materialization/domain/types";
 import { getPackageLoadPool } from "../../package/load/package_load_pool";
 import { QueryPrivileges } from "../../query/model_query_request";
 import type { Package } from "../../package/package";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -38,13 +38,11 @@ const COLUMNS = [
 
 /** `summary`'s total `n`: 1 live, 42 from summary_a, 7 from summary_b. */
 async function total(pkg: Package): Promise<number> {
-   const res = await pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query: "run: summary -> { aggregate: t is n.sum() }" },
-         QueryPrivileges.of({ bypassFilters: true }),
-      );
+   const res = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query: "run: summary -> { aggregate: t is n.sum() }" },
+      QueryPrivileges.of({ bypassFilters: true }),
+   );
    return Number((res.compactResult as unknown as { t: number }[])[0].t);
 }
 
@@ -67,7 +65,7 @@ describe("a run's commit", () => {
 
    /** Commit `entries` as a run would, and count the package compiles it ran. */
    const commit = async (entries: FreshnessManifest): Promise<number> => {
-      const compiles = spyOn(getPackageLoadPool(), "loadPackage");
+      const compiles = spyOn(getPackageLoadPool(), "makeSaves");
       try {
          const outcome = await env.loadRunManifest({
             packageName: "pkg",
@@ -131,9 +129,9 @@ describe("a run's commit", () => {
       expect(await total(pkg)).toBe(42);
    });
 
-   it("that names a new table recompiles, and serves it", async () => {
+   it("that names another table compiles nothing either, and serves it", async () => {
       expect(await commit(database("summary_b", "2026-12-02T00:00:00Z"))).toBe(
-         1,
+         0,
       );
       expect(await total(pkg)).toBe(7);
    });

@@ -14,7 +14,7 @@ import { Stack } from "@mui/material";
 import { AppDialog } from "../AppDialog";
 
 interface EditPackageDialogProps {
-   package: Package;
+   package: Pick<Package, "name" | "description">;
    resourceUri: string;
    onCloseDialog: () => void;
 }

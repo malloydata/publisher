@@ -232,24 +232,24 @@ const EXPECTED: Record<string, { cells: unknown[]; annotations: string[] }> = {
    "notebooks/attached_prose.malloy": {
       cells: [
          def(3, 3, IMPORT),
+         // A statement's `#(doc)` is its description, never cell prose:
+         // `#(markdown)` there warns (`markdown-misplaced`).
          {
             ...def(
                5,
                6,
-               "#(markdown) The region filter.\ngiven: REGION :: filter<string> is f''",
+               "#(doc) The region filter.\ngiven: REGION :: filter<string> is f''",
             ),
-            markdown: "The region filter.",
-            proseLines: [[0, 0]],
+            proseLines: [],
             codeLine: 1,
          },
          {
             ...def(
                8,
                9,
-               "#(markdown) Orders in the US only.\nsource: us_orders is orders extend { where: region = 'US' }",
+               "#(doc) Orders in the US only.\nsource: us_orders is orders extend { where: region = 'US' }",
             ),
-            markdown: "Orders in the US only.",
-            proseLines: [[0, 0]],
+            proseLines: [],
             codeLine: 1,
          },
          query(

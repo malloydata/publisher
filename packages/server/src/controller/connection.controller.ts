@@ -7,12 +7,7 @@ import {
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
 } from "../telemetry";
-import {
-   Connection,
-   getDialect,
-   RunSQLOptions,
-   TableSourceDef,
-} from "@malloydata/malloy";
+import { Connection, getDialect, RunSQLOptions } from "@malloydata/malloy";
 import { PersistSQLResults } from "@malloydata/malloy/connection";
 import { components } from "../api";
 import {
@@ -52,6 +47,7 @@ import {
    runWithQueryTimeout,
 } from "../service/query/query_timeout";
 import { raceStatementAbort } from "../service/connections/statement_cancel";
+import { describeSelect, describeTable } from "../service/inputs/schema_reader";
 import {
    type AccessIdentity,
    withAccessRecord,
@@ -145,6 +141,7 @@ import {
 } from "../service/core/identity";
 import { withPackageSandboxUse } from "../service/duckdb/package_sandbox_use";
 import { columnNamed } from "../service/materialization/domain/column_diff";
+import { packageToAnswer } from "../service/package/load_package";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
@@ -236,9 +233,11 @@ const BIGQUERY_IMPROPER_PATH = /^Improper table path\b/;
 /**
  * DuckDB -- the sandbox, and the Azure and DuckLake connections built on it --
  * rejects rather than resolving empty, so a missing table arrives as a thrown
- * catalog error. These two cover the three shapes it produces for an absent
- * object: a missing table, a missing schema behind a table lookup, and a missing
- * catalog on a three-part path.
+ * catalog error. DuckDB 2.0 words all three shapes of an absent object as
+ * `Catalog Error: Table with name … does not exist`: a missing table, a
+ * missing schema behind a table lookup (`… because schema "s" does not
+ * exist`), and a missing catalog on a three-part path (`… because schema
+ * "c.s" does not exist`; 1.x said `Binder Error: Catalog "c" does not exist`).
  *
  * Deliberately not `Catalog Error: .* does not exist`: DuckDB words a missing
  * EXTENSION the same way ("Table Function with name read_csv does not exist!"),
@@ -251,13 +250,11 @@ const BIGQUERY_IMPROPER_PATH = /^Improper table path\b/;
  */
 const DUCKDB_TABLE_NOT_FOUND =
    /^Catalog Error: Table with name .+ does not exist/;
-const DUCKDB_CATALOG_NOT_FOUND = /^Binder Error: Catalog .+ does not exist/;
 
 function driverErrorToPublisherError(message: string): Error {
    if (
       BIGQUERY_NOT_FOUND.test(message) ||
-      DUCKDB_TABLE_NOT_FOUND.test(message) ||
-      DUCKDB_CATALOG_NOT_FOUND.test(message)
+      DUCKDB_TABLE_NOT_FOUND.test(message)
    ) {
       return new TableNotFoundError(message);
    }
@@ -847,9 +844,9 @@ export class ConnectionController {
       ) {
          return new Set();
       }
-      const pkg = await environment.getPackage(
+      const pkg = await packageToAnswer(
+         environment,
          parsePackageName(packageName),
-         false,
          { versionId },
       );
       return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
@@ -1042,9 +1039,9 @@ export class ConnectionController {
                   `Package "${packageName}" not found in environment "${environmentName}"`,
                );
             }
-            const pkg = await environment.getPackage(
+            const pkg = await packageToAnswer(
+               environment,
                parsePackageName(packageName),
-               false,
                {
                   versionId,
                },
@@ -1062,7 +1059,8 @@ export class ConnectionController {
                   callerSafe: true,
                });
             }
-            const pkg = await environment.getPackage(
+            const pkg = await packageToAnswer(
+               environment,
                parsePackageName(onlyPackage),
             );
             return await pkg.getMalloyConnection(connectionName);
@@ -1103,14 +1101,11 @@ export class ConnectionController {
       resource: string = tablePath,
    ): Promise<ApiTable> {
       try {
-         const source = await (
-            malloyConnection as Connection & {
-               fetchTableSchema: (
-                  tableKey: string,
-                  tablePath: string,
-               ) => Promise<TableSourceDef | string | undefined>;
-            }
-         ).fetchTableSchema(tableKey, tablePath);
+         const source = await describeTable(
+            malloyConnection,
+            tableKey,
+            tablePath,
+         );
          if (!source) {
             throw new TableNotFoundError(`Table ${tablePath} not found`);
          }
@@ -1337,14 +1332,7 @@ export class ConnectionController {
                raceStatementAbort(
                   signal,
                   () =>
-                     (
-                        malloyConnection as Connection & {
-                           fetchSelectSchema: (params: {
-                              connection: string;
-                              selectStr: string;
-                           }) => Promise<unknown>;
-                        }
-                     ).fetchSelectSchema({
+                     describeSelect(malloyConnection, {
                         connection: connectionName,
                         selectStr: sqlStatement,
                      }),

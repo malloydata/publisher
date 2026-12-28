@@ -437,9 +437,9 @@ describe("service/report_manifest given specs (the control contract)", () => {
    });
 
    // The dashboard control row is the ordinary API `Given`, so it must carry the
-   // same `#(description="…")` the model and notebook surfaces carry: the
-   // shipped `GivenInput` renders its helper text from `annotations`. Dropping
-   // it made a dashboard control silently plainer than the same given elsewhere.
+   // same `#(doc)` the model and notebook surfaces carry, both as its
+   // `description` and among its `annotations`. Dropping it made a dashboard
+   // control silently plainer than the same given elsewhere.
    it("carries app-route annotations through, and drops reserved ones", () => {
       const manifest = build(
          facts({
@@ -453,7 +453,7 @@ describe("service/report_manifest given specs (the control contract)", () => {
             ],
             givens: new Map([
                given("REGION", "filter<string>", [
-                  '#(description="Which region") \n',
+                  "#(doc) Which region\n",
                   '# label="Region"\n',
                   '#" a doc comment\n',
                ]),
@@ -461,8 +461,9 @@ describe("service/report_manifest given specs (the control contract)", () => {
          }),
       );
       expect(manifest?.givens[0].annotations).toEqual([
-         '#(description="Which region") \n',
+         "#(doc) Which region\n",
       ]);
+      expect(manifest?.givens[0].description).toBe("Which region");
       // The reserved routes still drive the control contract rather than
       // appearing as annotations.
       expect(manifest?.givens[0].label).toBe("Region");

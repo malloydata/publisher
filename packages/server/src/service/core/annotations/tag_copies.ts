@@ -19,12 +19,7 @@
  * reads them.
  */
 
-import {
-   Annotations,
-   routeOf,
-   tagFromAnnotations,
-   type ModelDef,
-} from "@malloydata/malloy";
+import { Annotations, routeOf, tagFromAnnotations } from "@malloydata/malloy";
 import { TagParser } from "@malloydata/malloy-tag";
 import type {
    ArrayElement,
@@ -301,24 +296,16 @@ function referringRoutes(notes: readonly StableAnnotation[]): Set<string> {
  * Refuse to load a compiled model (its compilation error) that has a tag past
  * the bound anywhere, read with what it inherits as Malloy reads it. Without
  * this, a tag nothing reads at load would fail the queries that read it.
+ * `modelAnnotations` are the `##` lines of the file and of what it imports,
+ * `referring` the model's `annotations` that hold a `$`
+ * (`governance/load_walk.ts` finds them): no other tag needs a count.
  */
 export function assertModelTagCopies(
-   modelDef: ModelDef,
    modelAnnotations: Annotations,
+   referring: Iterable<ConstructorParameters<typeof Annotations>[0]>,
 ): void {
-   // The `##` lines of the file and of what it imports.
    assertTagCopies(modelAnnotations);
-   const seen = new Set<object>();
-   const left: unknown[] = [modelDef];
-   while (left.length > 0) {
-      const next = left.pop();
-      if (typeof next !== "object" || next === null || seen.has(next)) continue;
-      seen.add(next);
-      for (const [key, value] of Object.entries(next)) {
-         if (key !== "annotations") left.push(value);
-         else if (value) assertTagCopies(new Annotations(value));
-      }
-   }
+   for (const value of referring) assertTagCopies(new Annotations(value));
 }
 
 function assertTagCopies(annotations: Annotations): void {

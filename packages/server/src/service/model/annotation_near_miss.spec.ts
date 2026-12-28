@@ -10,6 +10,7 @@ import {
 import { afterAll, describe, expect, it } from "bun:test";
 import {
    ANNOTATION_MALFORMED_ROUTE_CODE,
+   ANNOTATION_ACCESS_NEAR_MISS_CODE,
    ANNOTATION_NEAR_MISS_CODE,
    annotationNearMisses,
    authoredNotes,
@@ -58,9 +59,42 @@ describe("annotationNearMisses", () => {
                : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" },
          );
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
-         expect(finding?.rewrite).toBe(`write \`${meant}\``);
+         expect(finding?.rewrite).toStartWith(`write \`${meant}`);
       });
    }
+
+   it("names the exact line to write for a near miss of #(doc), its text kept, and only warns", () => {
+      const cases: [string, string][] = [
+         ["#(docs) Revenue, net of refunds", "#(doc) Revenue, net of refunds"],
+         ['#(doc "Revenue")', "#(doc) Revenue"],
+         [
+            '#(doc "Net revenue, after refunds")',
+            "#(doc) Net revenue, after refunds",
+         ],
+         ["#(doc 'Revenue')", "#(doc) Revenue"],
+         ["# (doc) Revenue", "#(doc) Revenue"],
+         ["#( doc ) Revenue", "#(doc) Revenue"],
+         [
+            '#(doc "Revenue (net) of refunds")',
+            "#(doc) Revenue (net) of refunds",
+         ],
+         ['#(doc="Net revenue")', "#(doc) Net revenue"],
+         ['#(doc: "Net revenue")', "#(doc) Net revenue"],
+         ["#(doc Net (after tax) revenue)", "#(doc)"],
+         ["##(docs) the model", "##(doc) the model"],
+         ["#|(docs)\nRevenue\n|#", "#|(doc)"],
+         ['#(clasification) "phi.x"', "#(classification)"],
+         ["#(dbtt) x", "#(pipeline)"],
+      ];
+      for (const [text, line] of cases) {
+         const [finding] = scan(text);
+         expect(finding).toMatchObject({
+            code: ANNOTATION_NEAR_MISS_CODE,
+            outcome: "unservable",
+            rewrite: `write \`${line}\``,
+         });
+      }
+   });
 
    it("fails a bare tag that opens with an owned route's name, with the #(route) rewrite", () => {
       const cases: [string, string, string | null][] = [
@@ -450,20 +484,20 @@ describe("annotationNearMisses", () => {
       }
    });
 
-   it("warns, and never refuses, on a glued #(secure), which is read as secure", () => {
+   it("refuses a glued #(secure), which is read as secure", () => {
       for (const text of ["#(secure)x", "##(secure)x"]) {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
          expect(findings[0]).toMatchObject({
             route: "secure",
-            code: ANNOTATION_NEAR_MISS_CODE,
-            outcome: "unservable",
+            code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+            outcome: "malformed",
             rewrite: "put a space after `#(secure)`",
          });
       }
    });
 
-   it("warns, and never refuses, on a governance route spelled near, which is read as the route", () => {
+   it("reports a governance route spelled near, which is read as the route, refusing one about access", () => {
       for (const [text, route] of [
          ['#( classification ) "phi.x"', "classification"],
          ['# (classification) "phi.x"', "classification"],
@@ -479,8 +513,12 @@ describe("annotationNearMisses", () => {
          });
          expect(findings[0]).toMatchObject({
             route,
-            code: ANNOTATION_NEAR_MISS_CODE,
-            outcome: "unservable",
+            ...(route === "secure"
+               ? {
+                    code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+                    outcome: "malformed",
+                 }
+               : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" }),
             rewrite: `write \`#(${route})\``,
          });
          expect(findings[0]?.message).toContain("fails closed");
@@ -647,9 +685,9 @@ source: joiner is other extend {
       expect(
          annotationNearMisses(notes).map((f) => [f.code, f.subject]),
       ).toEqual([
-         [ANNOTATION_NEAR_MISS_CODE, "inc.a"],
-         [ANNOTATION_NEAR_MISS_CODE, "joiner.ext.f"],
-         [ANNOTATION_NEAR_MISS_CODE, "joiner.hidden.c"],
+         [ANNOTATION_ACCESS_NEAR_MISS_CODE, "inc.a"],
+         [ANNOTATION_ACCESS_NEAR_MISS_CODE, "joiner.ext.f"],
+         [ANNOTATION_ACCESS_NEAR_MISS_CODE, "joiner.hidden.c"],
          [MATERIALIZATION_NEAR_MISS_CODE, "joiner.ext.w.b"],
       ]);
    });

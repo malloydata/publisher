@@ -353,10 +353,10 @@ describe("MCP execute_query writes exactly one record", () => {
 });
 
 describe("value search writes exactly one record per lookup", () => {
-   // A pool of its own and the plain model resolver, as a spec's registry has.
+   // A pool of its own and the query path's words, as a spec's registry has.
    const valueQuery: ValueQueryDeps = {
       querySlots: new QuerySlots(),
-      queryModelResolver: undefined,
+      setupWording: undefined,
    };
    const lookup = (store: AccessStore, source: string) =>
       queryDistinctValues(
@@ -643,6 +643,22 @@ describe("raw SQL writes exactly one record, as ungated", () => {
       expect(record.error).not.toContain("hunter2");
    });
 
+   it("no longer serves the legacy GET queryData route, on either scope", async () => {
+      const controller = controllerOver(
+         sinon.stub().resolves({ rows: [{ a: 1 }], totalRows: 1 }),
+      );
+      const app = buildRouteApp({ connectionController: controller });
+      const base = "/api/v0/projects/env";
+      const sql = { sqlStatement: "SELECT a FROM t", options: "" };
+      for (const path of [
+         `${base}/connections/warehouse/queryData`,
+         `${base}/packages/pkg/connections/warehouse/queryData`,
+      ]) {
+         await request(app).get(path).query(sql).expect(404);
+      }
+      expect(records()).toHaveLength(0);
+   });
+
    it("on the legacy routes, carrying the caller and trace the request named", async () => {
       const controller = controllerOver(
          sinon.stub().resolves({ rows: [{ a: 1 }], totalRows: 1 }),
@@ -656,8 +672,8 @@ describe("raw SQL writes exactly one record, as ungated", () => {
       };
       const sql = { sqlStatement: "SELECT a FROM t", options: "" };
       await request(app)
-         .get(`${base}/connections/warehouse/queryData`)
-         .query(sql)
+         .post(`${base}/connections/warehouse/sqlQuery`)
+         .send(sql)
          .set(named)
          .expect(200);
       await request(app)

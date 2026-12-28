@@ -29,8 +29,10 @@ import { authorSqlInventory } from "../model/author_sql_inventory";
 import { authorSqlRefusals } from "../duckdb/duckdb_lockdown";
 import {
    boundCatalogReadsInParse,
-   managedCatalogRefusalInParse,
-   modelTextOutOfScopeInParse,
+   managedCatalogRefusal,
+   extractReadOutOfScopeMessage,
+   managedTextFact,
+   managedTextRefusal,
    moveTableReferences,
 } from "../connections/managed_catalog_scope";
 import { serializeSQL } from "../duckdb/single_select";
@@ -166,33 +168,42 @@ source: s is credible.table('main.customers') extend {
          ]).toEqual([text, []]);
       }
       // Named with its catalog too, as the managed connection compiles it.
+      const catalogNamed = await managedTextFact(
+         "credible",
+         "A .table() source",
+         "SELECT * FROM credible.main.customers",
+      );
       expect(
-         await modelTextOutOfScopeInParse(
-            (await serializeSQL("SELECT * FROM credible.main.customers"))
-               .statements,
-            "credible",
-            publisher,
-         ),
+         managedTextRefusal(catalogNamed, {
+            schemas: new Set(["main"]),
+            publisherSchemas: publisher,
+         }),
       ).toBeUndefined();
    });
 
    it("refuses a destination's table, and any table at a version, in a statement's parse", async () => {
       const outOf = async (sql: string) =>
-         modelTextOutOfScopeInParse(
-            (await serializeSQL(sql)).statements,
-            "credible",
-            new Set(["extracts"]),
+         managedTextRefusal(
+            await managedTextFact("credible", "A .sql() source", sql),
+            {
+               schemas: new Set(["main", "extracts"]),
+               publisherSchemas: new Set(["extracts"]),
+            },
          );
-      expect(await outOf("SELECT * FROM extracts.t")).toBe("'extracts.t'");
+      const refusal = (named: string) =>
+         extractReadOutOfScopeMessage("A .sql() source", "credible", named);
+      expect(await outOf("SELECT * FROM extracts.t")).toBe(
+         refusal("'extracts.t'"),
+      );
       expect(await outOf("SELECT * FROM credible.extracts.t")).toBe(
-         "'credible.extracts.t'",
+         refusal("'credible.extracts.t'"),
       );
       expect(
          await outOf("WITH x AS (SELECT * FROM extracts.t) SELECT * FROM x"),
-      ).toBe("'extracts.t'");
+      ).toBe(refusal("'extracts.t'"));
       expect(
          await outOf("SELECT * FROM main.customers AT (VERSION => 3)"),
-      ).toBe("'main.customers' at another version");
+      ).toBe(refusal("'main.customers' at another version"));
       expect(await outOf("SELECT * FROM main.customers")).toBeUndefined();
       expect(await outOf("SELECT * FROM customers")).toBeUndefined();
    });
@@ -328,10 +339,7 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       // A function of DuckDB's own catalog, on the bound or a managed connection.
       expect("refused" in (await read("SELECT duckdb_api() AS v"))).toBe(true);
       expect(
-         managedCatalogRefusalInParse(
-            (await serializeSQL("SELECT duckdb_api() AS v")).statements,
-            "credible",
-         ),
+         await managedCatalogRefusal("SELECT duckdb_api() AS v", "credible"),
       ).toBe("the function 'duckdb_api'");
       for (const sql of [
          "SELECT * FROM credible.crm.secret",

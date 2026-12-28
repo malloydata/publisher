@@ -120,6 +120,7 @@ function host(
       authorizeReferencedGivenNames: new Set<string>(),
    };
    const h = {
+      factsFor: () => undefined,
       packageName: "p",
       modelPath: "m.malloy",
       governor,
@@ -404,7 +405,7 @@ describe("the query pipeline over a fake leg list", () => {
    });
 
    it("run: a stored run that fails is retried live when every binding it read allows it", async () => {
-      const result = { data: { rowCount: 1 } };
+      const result = { sql: "SELECT 1", data: { rowCount: 1 } };
       const failing = {
          getPreparedResult: async () => {
             throw new Error("store down");
@@ -463,19 +464,22 @@ describe("the query pipeline over a fake leg list", () => {
          () =>
             new DuckLakeCatalogUnavailableError("credible", {
                cause: new Error(
-                  'Binder Error: Catalog "credible" does not exist!',
+                  'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
                ),
             }),
          true,
       ],
       [
          "a bare missing-catalog binder error keeps a binding with no fallback failing",
-         () => new Error('Binder Error: Catalog "credible" does not exist!'),
+         () =>
+            new Error(
+               'Catalog Error: Table with name "credible.main.t" does not exist because schema "credible.main" does not exist.',
+            ),
          false,
       ],
    ] as const) {
       it(`run: ${label}`, async () => {
-         const result = { data: { rowCount: 1 } };
+         const result = { sql: "SELECT 1", data: { rowCount: 1 } };
          const failing = {
             getPreparedResult: async () => {
                throw thrown();
@@ -519,7 +523,7 @@ describe("the query pipeline over a fake leg list", () => {
             expect(done.run.result).toBe(result);
             expect(servedFromOf(done.answer)).toBe("live_fallback");
          } else {
-            await expect(ran).rejects.toThrow(/Catalog "credible"/);
+            await expect(ran).rejects.toThrow(/schema "credible\.main"/);
          }
       });
    }
@@ -626,6 +630,7 @@ describe("the query pipeline over a fake leg list", () => {
       // 2^53 + 1, which live on Postgres answers as 2^53.
       const above = 9007199254740993n;
       const bigResult = () => ({
+         sql: "SELECT 1",
          _queryResult: {
             result: [{ big: above }],
             structs: [
@@ -705,6 +710,53 @@ describe("the query pipeline over a fake leg list", () => {
       // A stored run that failed and was retried live: as the retry ran it.
       const retried = bigResult();
       expect(await bigOf(failing, runs(retried), routed(failing))).toBe(above);
+   });
+
+   it("routedSql: tells a stored answer whose SQL cannot be made or shown from a live one", async () => {
+      const previewOf = (answered: Answer, made: string | Error) => {
+         const fake = host([], {
+            compilationError: () => undefined,
+            modelMaterializer: () => ({}) as never,
+            modelDef: () => ({}) as never,
+            servedCopy: () => undefined as never,
+         });
+         const serving = new ModelServing(fake.host);
+         Object.assign(serving, {
+            admit: async () => admitted,
+            prepare: async () => prepared,
+            route: async () => answered,
+            govern: async () => ({
+               runnable: {
+                  getPreparedResult: async () => {
+                     if (made instanceof Error) throw made;
+                     return { sql: made, connectionName: "pg" };
+                  },
+               },
+            }),
+            permitRefusal: async () => undefined,
+         });
+         return serving.routedSql({} as never, ctxOf().request, NO_PRIVILEGES);
+      };
+      const stored: Answer = {
+         leg: "served",
+         pastEntryPointGate: false,
+         runFailed: false,
+         databaseRead: new Set(),
+         considered: [],
+         answer: answer(),
+      };
+      expect(await previewOf(stored, "SELECT 1")).toEqual({ sql: "SELECT 1" });
+      expect(await previewOf(stored, 'NO SQL "extract target"')).toEqual({
+         sql: undefined,
+      });
+      expect(await previewOf(stored, new Error("not made"))).toEqual({
+         sql: undefined,
+      });
+      const given = Object.assign(new Error("a bad given"), {
+         code: "runtime-given-type",
+      });
+      await expect(previewOf(stored, given)).rejects.toBe(given);
+      expect(await previewOf(LIVE_ANSWER, "SELECT 1")).toBeUndefined();
    });
 
    it("run: each answer takes its own manifest or map", () => {

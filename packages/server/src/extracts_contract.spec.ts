@@ -439,7 +439,7 @@ describe("the extracts contract", () => {
                      ?.description,
                ),
             ).toContain(
-               "an echoed entry without one is accepted through 0.28.x",
+               "an echoed entry without one is accepted through 0.30.x",
             );
          }
          expect(fields.properties?.base?.required).toEqual(["generation"]);
@@ -688,7 +688,10 @@ describe("the extracts contract", () => {
                expect(schemas.ErrorReason.enum).not.toContain(gone);
             }
          } else {
-            expect(schemas.Error.properties).not.toHaveProperty("detail");
+            // It has one again, of a contract that cannot be read, not of an extract.
+            expect(
+               Object.keys(schemas.Error.properties?.detail?.properties ?? {}),
+            ).toEqual(["reason"]);
          }
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
@@ -1309,7 +1312,7 @@ describe("the extracts contract", () => {
       expect(v1.ErrorReason.enum).toContain("EXTRACT_TIMEZONE_REFUSED");
       const d = flat(docs);
       for (const phrase of [
-         "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's):",
+         "Every finding has the outcome below, whenever it is made, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's):",
          "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves |",
          "Every code is in exactly one row: none is decided by default.",
          "An extract names every part itself",
@@ -2823,7 +2826,6 @@ source: orders is pg.table('public.orders') -> {
          "column-unknown-key",
          "column-unparseable",
          "extract-unparseable",
-         "extract-invalid",
       ]) {
          expect(v0.ExtractFindingCode.enum).not.toContain(code);
          expect(v1.ExtractFindingCode.enum).not.toContain(code);

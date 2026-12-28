@@ -42,6 +42,11 @@ export function emptyRepository(
          path: data.path,
       }),
       listPackages: async () => [],
+      listPackageEntries: async () => [],
+      recordVersionCompile: async () => {},
+      recordPackageCompile: async () => {},
+      recordFailedFirstPublish: async () => {},
+      deleteFailedFirstPublish: async () => {},
       ensurePackage: async () => {},
       applyEnvironmentChange: async () => {},
       getPackageByName: async () => null,
@@ -56,6 +61,8 @@ export function emptyRepository(
       listVersionsByEnvironment: async () => [],
       hasVersions: async () => false,
       getVersion: async () => null,
+      listInputObservations: async () => [],
+      putInputObservations: async () => {},
       ...overrides,
    };
 }

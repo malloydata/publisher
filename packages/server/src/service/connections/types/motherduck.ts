@@ -49,16 +49,13 @@ function validateMotherDuckShape(connection: ApiConnection): void {
 function buildMotherDuckEntry(
    connection: NamedConnection,
 ): CoreConnectionEntry {
-   if (!connection.motherduckConnection?.accessToken) {
-      throw new Error("MotherDuck access token is required.");
-   }
-
+   // validateMotherDuckShape requires the token. A connection whose secret the
+   // store could not decrypt has none here, and its lookup refuses it.
+   const { database, accessToken } = connection.motherduckConnection ?? {};
    return {
       is: "duckdb",
-      databasePath: connection.motherduckConnection.database
-         ? `md:${connection.motherduckConnection.database}?attach_mode=single`
-         : "md:",
-      motherDuckToken: connection.motherduckConnection.accessToken,
+      databasePath: database ? `md:${database}?attach_mode=single` : "md:",
+      motherDuckToken: accessToken,
       // Locked after open like any networked reader (duckdb_lockdown.ts).
       ...networkedDuckDBOptions("motherduck", ""),
    };

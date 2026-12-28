@@ -13,14 +13,14 @@ Every refusal in this area names its code and, almost always, the edit that fixe
 |---|---|---|
 | The publish or load fails, `[<code>]` on a line | An annotation mistake or an extract declaration finding: nothing of the package publishes | Fix the line it names |
 | A `*-not-built` warning, or an entry in the plan's `refusedSources` | That source, rollup or view alone is not built; it answers live (from the extract's copy when the reason is `extract_reader_stored`) and the rest serves | Fix what it names, or accept live |
-| 409 `SOURCE_REFUSED` with an `extract-*` finding on an extract's readers | That extract alone was refused at load (types, collations, origin); the rest serves | Fix the column or the origin, then reload the package; on a published version, bump `version` and publish, since a reload answers it unchanged and a rerun keeps it refused. An origin that could not be reached, with a query that still compiles, builds once it answers |
+| 409 `SOURCE_REFUSED` with an `extract-*` finding on an extract's readers | That extract alone was refused at load (types, collations, origin); the rest serves | Fixed at the origin: reload the package, which checks a published version's origins too. Fixed in the extract's query: reload, or on a published version bump `version` and publish, since a reload never takes an edit. An origin that could not be reached, with a query that still compiles, builds once it answers |
 | A run with `failures`, or a source that reads ready and answers live | Only a build could find it (a grant, a dataset, data that breaks a key) | Read the failure's `reason`; `why-live.md` |
 
 ## Fixes that take two steps
 
 - **A `#@ persist` line fails the load** (`persist-retired`): apply the `#(materialize)` line the message gives, in place of the `#@ persist` line, not the key on `#@ persist`. A `#(materialize)` line refused for a key (`needs_qualified_name` on BigQuery) is fixed on that line.
 - **An extract that copies every column**, as a hand-written `#(extract)` of `source: b is a extend {…}` does (`select: *`), and any column the copy cannot hold (GEOGRAPHY, BYTES, JSON, ...) then refuses the extract. List the columns.
-- **A query that reads a rollup through a join answers live with `COUNT_SEMANTICS`.** Each fix (cast the join key to one type, declare the querying source's `primary_key`) can reveal the next reason, and a rollup the publish reused carries no key check until it is rebuilt. After the model is right, rebuild the rollup once.
+- **A query that reads a rollup through a join, or on an extension of the rollup's source, answers live** (since 0.31.0). No change to the join makes it read the rollup. Store the querying source with `inline=`, or declare the measure or the rollup on the source that the query names.
 - **An `#(access_filter)` the source inherits** keeps the same refusal after a regrouping edit. Put `#(materialize)` on a query-shaped source that declares the gate itself (`access-filter.md`).
 
 ## Goals no fix reaches (say so, and offer the nearest thing)

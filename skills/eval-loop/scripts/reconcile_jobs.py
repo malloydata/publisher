@@ -68,9 +68,10 @@ def correlation_ids(rows: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def warmup_ids(rows: list[dict[str, Any]]) -> dict[str, str]:
-    """Each warm-up call's correlation id, to its query."""
-    return {r["warmup_correlation_id"]: r["qid"] for r in rows
-            if isinstance(r.get("warmup_correlation_id"), str) and SAFE_ID.match(r["warmup_correlation_id"])}
+    """Each warm-up call's correlation id, to its query: two for a row that ran a second query (`when_empty`)."""
+    return {cid: r["qid"] for r in rows for cid in [r.get("warmup_correlation_id"), *(
+        c.get("correlation_id") for c in r.get("call_log") or [] if c.get("role") == "warmup")]
+            if isinstance(cid, str) and SAFE_ID.match(cid)}
 
 
 # --------------------------------------------------------------------------- times and tables

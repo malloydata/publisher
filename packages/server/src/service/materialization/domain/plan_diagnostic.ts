@@ -21,8 +21,6 @@ export const PLAN_FINDING_CODES = [
    "connection_unresolved",
    "persist_gate_unclassified",
    "persist_annotation_unparseable",
-   "persist_companion_omitted",
-   "persist_annotations_unread",
    "persist_projection_failed",
    "incremental_declaration_unread",
    "refused_source_unaddressable",
@@ -35,6 +33,11 @@ export const PLAN_FINDING_CODES = [
    "cross_file_parent_not_rerooted",
    "cross_file_columns_differ",
    "companion_failed",
+   // The whole plan failed on one model file, which this names.
+   "plan_failed_on_model",
+   // The declared freshness of a file's refused declarations was not read, so
+   // their warnings carry `neverLive: null`.
+   "refused_freshness_unread",
    "persist_columns_underived",
    "rollup_base_copy_failed",
    "rollups_from_warehouse",

@@ -26,6 +26,7 @@
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
+import { fieldNameOf, fieldsOf, isAggregateExpression } from "./fields";
 
 /** The raw `_query` of a prepared query, duck-typed. */
 export interface IrQueryLike {
@@ -84,7 +85,12 @@ export async function readPreparedQuery(runnable: {
 export async function runTargetSourceOf(runnable: {
    getPreparedQuery(): Promise<unknown>;
 }): Promise<string | undefined> {
-   return structRefName((await readPreparedQuery(runnable)).structRef);
+   return viewRunTarget(await readPreparedQuery(runnable));
+}
+
+/** {@link runTargetSourceOf} of a query already prepared. */
+export function viewRunTarget(view: PreparedQueryView): string | undefined {
+   return structRefName(view.structRef);
 }
 
 /**
@@ -96,7 +102,11 @@ export async function runTargetSourceOf(runnable: {
  * tiles and the probe compiler (`../probe_compiler.ts`) all read it here.
  */
 export function queryGivenUsageIds(prepared: unknown): string[] | undefined {
-   const usage = preparedQueryView(prepared).query?.givenUsage;
+   return givenUsageIds(preparedQueryView(prepared));
+}
+
+function givenUsageIds({ query }: PreparedQueryView): string[] | undefined {
+   const usage = query?.givenUsage;
    if (!Array.isArray(usage)) return undefined;
    return usage
       .map((g) => (g as { id?: unknown } | null)?.id)
@@ -132,6 +142,84 @@ export function resolveStructRefSource<T = SourceDef>(
       return entry && isSourceDef(entry) ? (entry as unknown as T) : undefined;
    }
    return ref && typeof ref === "object" ? (ref as T) : undefined;
+}
+
+/**
+ * Every struct the compiled query of `view` holds or names, at any depth: its
+ * own source, a join's, and those of each query it reads, embeds or nests.
+ */
+export function structsHeldBy({
+   query,
+   modelDef,
+}: PreparedQueryView): SourceDef[] {
+   const out: SourceDef[] = [];
+   const seen = new Set<unknown>();
+   const next: unknown[] = [query];
+   while (next.length > 0) {
+      const node = next.pop();
+      if (node === null || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      const { type, fields, structRef } = node as Record<string, unknown>;
+      if (typeof type === "string" && Array.isArray(fields)) {
+         out.push(node as SourceDef);
+      }
+      if (typeof structRef === "string") {
+         next.push(resolveStructRef(structRef, modelDef));
+      }
+      next.push(...Object.values(node));
+   }
+   return out;
+}
+
+/**
+ * The givens {@link queryGivenUsageIds} lists for `view`, each by its declared
+ * name, or its id where the model does not name it; undefined with no list.
+ */
+export function givensUsedBy(view: PreparedQueryView): string[] | undefined {
+   return givenUsageIds(view)?.map(
+      (id) => view.modelDef?.givens?.[id]?.name ?? id,
+   );
+}
+
+/**
+ * The names of the givens the compiled query of `view` reaches, by name:
+ * those its stages and its sources read, and those of each field or join
+ * whose name one of those reads. A field no name reaches is not counted; one
+ * that only shares a name is.
+ */
+export function givensReachedByName({
+   query,
+   modelDef,
+}: PreparedQueryView): string[] {
+   const names = new Set<string>();
+   const givens = new Set<string>();
+   for (let before = -1; before < names.size; ) {
+      before = names.size;
+      const seen = new Set<unknown>();
+      const next: unknown[] = [query];
+      while (next.length > 0) {
+         const node = next.pop();
+         if (node === null || typeof node !== "object" || seen.has(node)) {
+            continue;
+         }
+         seen.add(node);
+         const { fields, ...rest } = node as Record<string, unknown>;
+         if (rest.node === "given") givens.add(String(rest.refName));
+         if (Array.isArray(rest.path)) {
+            for (const name of rest.path) names.add(String(name));
+         }
+         if (typeof rest.structRef === "string") {
+            next.push(resolveStructRef(rest.structRef, modelDef));
+         }
+         if (Array.isArray(fields)) {
+            for (const field of fields as { as?: string; name?: string }[]) {
+               if (names.has(field.as ?? field.name ?? "")) next.push(field);
+            }
+         }
+         next.push(...Object.values(rest));
+      }
+   }
+   return [...givens];
 }
 
 /**
@@ -672,6 +760,13 @@ export interface QueryStages {
     * of its own.
     */
    relations: Record<string, unknown>[];
+   /**
+    * Every source and join its stages read, one a query computes included,
+    * each with the arguments bound where it is read.
+    */
+   reads: { source: Record<string, unknown>; arguments: unknown[] }[];
+   /** The query-shaped sources this query is the one of, outermost first; none for the caller's. */
+   within: Record<string, unknown>[];
 }
 
 /**
@@ -695,16 +790,18 @@ export function queriesRun(
    const visit = (
       v: PreparedQueryView,
       gates: ReadonlySet<string> | undefined,
+      within: Obj[],
    ): void => {
       const relations: Obj[] = [];
-      out.push({ view: v, relations });
+      const reads: QueryStages["reads"] = [];
+      out.push({ view: v, relations, reads, within });
       const active = activeJoinPaths(v.pipeline);
       const reached = (path: readonly string[], name: string) =>
          active === undefined ||
          gates === undefined ||
          active.has(JSON.stringify(path)) ||
          gates.has(name);
-      const inner = (query: IrQueryLike): void => {
+      const inner = (query: IrQueryLike, of?: Obj): void => {
          if (seen.has(query)) return;
          seen.add(query);
          // `query` without the source it reads, whose zones are not its own.
@@ -719,10 +816,12 @@ export function queriesRun(
                modelDef: v.modelDef,
             },
             gates,
+            of ? [...within, of] : within,
          );
       };
-      const relation = (struct: Obj): void => {
-         if (struct.query) return inner(struct.query as IrQueryLike);
+      const relation = (struct: Obj, call?: unknown): void => {
+         reads.push({ source: struct, arguments: [struct.arguments, call] });
+         if (struct.query) return inner(struct.query as IrQueryLike, struct);
          relations.push(struct);
          // An `.sql()` source's embeds, a composite's members.
          for (const part of [
@@ -746,12 +845,12 @@ export function queriesRun(
       const input = (v.compositeResolvedSourceDef ??
          resolveStructRefSource(v.structRef, modelDef)) as Obj | undefined;
       if (input) {
-         relation(input);
+         relation(input, v.query?.sourceArguments);
          joins(input.fields, []);
       }
       for (const stage of objectsOf(v.pipeline)) joins(stage.extendSource, []);
    };
-   visit(view, gateNames);
+   visit(view, gateNames, []);
    return out;
 }
 
@@ -1035,4 +1134,144 @@ export function sourceFieldJoinReads(
       if (!readsJoin(name, 0)) return "none";
       return f.expressionType === "scalar" ? "scalar" : "aggregate";
    };
+}
+
+interface MeasureField {
+   type?: unknown;
+   e?: unknown;
+   expressionType?: unknown;
+   pipeline?: unknown;
+   path?: unknown;
+   join?: unknown;
+}
+
+/**
+ * Whether the query computes a measure that it defines itself: not one of its
+ * source's, nor of the views it reads. `called` is the view it runs, if any.
+ */
+export function definesOwnMeasure(
+   view: PreparedQueryView,
+   struct: unknown,
+   called?: string,
+): boolean {
+   const views = new Map<string, unknown>();
+   for (const field of fieldsOf<MeasureField>(struct)) {
+      const name = fieldNameOf(field);
+      if (field.type === "turtle" && name !== undefined) {
+         views.set(name, field.pipeline);
+      }
+   }
+   return definesMeasure(
+      view.pipeline,
+      called === undefined ? undefined : views.get(called),
+      views,
+      0,
+   );
+}
+
+/**
+ * Whether the first stage of `pipeline`, or of a nest in it, defines a measure
+ * that the view it was written from (`from`) does not. A compiled query holds
+ * a view expanded, so a view's own measures stand among the query's. A later
+ * stage reads the previous one's output, not the source's rows.
+ */
+function definesMeasure(
+   pipeline: unknown,
+   from: unknown,
+   views: ReadonlyMap<string, unknown>,
+   depth: number,
+   /** What the stages around this one define for it, by name. */
+   outer: ReadonlyMap<string | undefined, MeasureField> = new Map(),
+): boolean {
+   if (depth > 64) return false;
+   const theirs = new Map(
+      firstStageFields(from).map((field) => [fieldNameOf(field), field]),
+   );
+   // By name: a stage that defines a measure in its `extend:` reads it by one.
+   const fromView = new Set(firstStageExtends(from).map(fieldNameOf));
+   const defined = new Map([
+      ...outer,
+      ...firstStageExtends(pipeline)
+         .map((field) => [fieldNameOf(field), field] as const)
+         .filter(([name]) => !fromView.has(name)),
+   ]);
+   return firstStageFields(pipeline).some((given) => {
+      let field = given;
+      if (given.type === "fieldref") {
+         const read = refName(given);
+         const own = read === undefined ? undefined : defined.get(read);
+         if (!own) return false;
+         field = own;
+      }
+      const name = fieldNameOf(field);
+      const inView = theirs.get(name);
+      if (field.type === "turtle") {
+         return definesMeasure(
+            field.pipeline,
+            inView?.pipeline ??
+               (name === undefined ? undefined : views.get(name)),
+            views,
+            depth + 1,
+            defined,
+         );
+      }
+      return (
+         inView === undefined &&
+         (isAggregateExpression(field.expressionType) ||
+            computesAggregate(field.e))
+      );
+   });
+}
+
+function firstStageFields(pipeline: unknown): MeasureField[] {
+   const first = Array.isArray(pipeline) ? pipeline[0] : undefined;
+   const fields = (first as { queryFields?: unknown } | undefined)?.queryFields;
+   return Array.isArray(fields) ? (fields as MeasureField[]) : [];
+}
+
+/** What the first stage of `pipeline` adds to its source with `extend:`. */
+function firstStageExtends(pipeline: unknown): MeasureField[] {
+   const first = Array.isArray(pipeline) ? pipeline[0] : undefined;
+   const added = (first as { extendSource?: unknown } | undefined)
+      ?.extendSource;
+   return Array.isArray(added) ? (added as MeasureField[]) : [];
+}
+
+/** The name of a reference to a field of the stage's own source, no join's. */
+function refName({ path }: MeasureField): string | undefined {
+   return Array.isArray(path) && path.length === 1
+      ? String(path[0])
+      : undefined;
+}
+
+/**
+ * The sources that a query on `struct` joins, at any depth, its first stage's
+ * own joins included, and reads a field through: every one when what the query
+ * reads is not known.
+ */
+export function joinedSources(
+   struct: unknown,
+   view: PreparedQueryView,
+): unknown[] {
+   const out = new Set<unknown>();
+   const visit = (
+      fields: readonly MeasureField[],
+      usage: string[][] | undefined,
+   ) => {
+      for (const field of fields) {
+         if (typeof field.join !== "string" || out.has(field)) continue;
+         const name = fieldNameOf(field);
+         const through = usage
+            ?.filter((path) => path[0] === name)
+            .map((path) => path.slice(1));
+         if (through?.length === 0) continue;
+         out.add(field);
+         visit(fieldsOf<MeasureField>(field), through);
+      }
+   };
+   visit(
+      [...fieldsOf<MeasureField>(struct), ...firstStageExtends(view.pipeline)],
+      queryFieldUsagePaths(view),
+   );
+   return [...out];
 }

@@ -26,11 +26,13 @@
  * file's row count, which does run a statement, is `raw_table_facts.ts`.
  */
 
-import type {
+import {
+   type Connection,
+   type LookupConnection,
    PersistSource,
-   PreparedQuery,
-   PreparedResult,
-   QueryMaterializer,
+   type PreparedQuery,
+   type PreparedResult,
+   type QueryMaterializer,
 } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { computeSqlFingerprint } from "../entities/dim_index_entity_id";
@@ -113,6 +115,19 @@ export function readMetadata<F extends MetadataFacts>(
       }),
    );
 }
+
+/**
+ * `probe` as a version's file holds it, for {@link probeSaved} alone: it is
+ * neither run nor shown.
+ */
+export function savedProbe(probe: ProbeSql): string {
+   const sql = probeTexts.get(probe);
+   if (sql === undefined) throw new Error("not a probe of this module");
+   return sql;
+}
+
+/** The probe that {@link savedProbe} gave `text` of. */
+export const probeSaved = (text: string): ProbeSql => probeOf(text);
 
 /** A probe's identity, for a map key or a set: its SQL's sha256, hex. */
 export function probeKey(probe: ProbeSql): string {
@@ -249,5 +264,23 @@ export function persistBuildIdOf(
 ): string {
    // MALLOY-GAP: `persistedTableFor` keys a struct by `_compileSQL`, which
    // Malloy exposes no public form of; moved here from text/persist_build_ids.ts.
-   return persist.makeBuildId(digest, persist._compileSQL({}));
+   return buildIdOf(persist, digest, persist._compileSQL({}));
 }
+
+/**
+ * {@link persistBuildIdOf} for a source whose compiled SQL was saved: `sql` is its
+ * build target's, and its connection may have another digest than when it was saved.
+ */
+export async function buildIdOver(
+   connections: LookupConnection<Connection>,
+   { connectionName, sql }: { connectionName: string; sql: string },
+): Promise<string> {
+   const connection = await connections.lookupConnection(connectionName);
+   return buildIdOf(PersistSource.prototype, connection.getDigest(), sql);
+}
+
+const buildIdOf = (
+   source: Pick<PersistSource, "makeBuildId">,
+   digest: string,
+   sql: string,
+) => source.makeBuildId(digest, sql);

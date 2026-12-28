@@ -50,6 +50,7 @@ import {
    parseMarkdownOpener,
 } from "./notebook";
 import {
+   isReportEligiblePath,
    readReportTag,
    reportName,
    type ReportLayout,
@@ -59,11 +60,16 @@ import {
    readGivenControlSpec,
    type MalloyGivenApi,
    collectGivenRefs,
+   gateGivenSource,
    givensInReadOrder,
    suggestGivenLookup,
    suggestGivenNames,
    type SuggestGivenLookup,
 } from "../governance/given";
+import {
+   givenNoteReader,
+   type GivenNoteReader,
+} from "../core/annotations/description_note";
 import {
    docCommentText,
    docCommentTitleAndDescription,
@@ -612,6 +618,34 @@ export interface ReportModelFacts {
    suggestGivens: SuggestGivenLookup;
 }
 
+/**
+ * {@link readReportModelFacts} of a checked model: its surfaced givens are those
+ * a query accepts, and its gates are the effective ones on both routes, so a
+ * suggest over a gated source learns which givens its gates read.
+ */
+export function reportFactsOf(
+   modelPath: string,
+   modelDef: ModelDef,
+   {
+      givens = [],
+      sources = [],
+   }: {
+      givens?: readonly { name?: string }[];
+      sources?: Parameters<typeof gateGivenSource>[0];
+   },
+): ReportModelFacts {
+   return readReportModelFacts(
+      modelPath,
+      modelDef,
+      givens.flatMap(({ name }) => (name === undefined ? [] : [name])),
+      new Map(
+         sources.flatMap(({ name }) =>
+            name ? [[name, gateGivenSource(sources, name) ?? []] as const] : [],
+         ),
+      ),
+   );
+}
+
 /** The givens one compiled tile query depends on. */
 export interface CompiledTileGivens {
    /**
@@ -938,12 +972,13 @@ function buildGivenSpecs(
 ): ReportGivenSpec[] {
    const declarations = facts.givens;
    const specs: ReportGivenSpec[] = [];
+   const read = givenNoteReader();
    for (const name of new Set(names)) {
       const declaration = declarations.get(name);
       // Referenced but not imported by the entry file: not bindable, so no
       // control. `lintReport` names it.
       if (!declaration) continue;
-      specs.push(givenSpec(declaration, facts));
+      specs.push(givenSpec(declaration, facts, read));
    }
    return specs;
 }
@@ -951,8 +986,9 @@ function buildGivenSpecs(
 function givenSpec(
    declaration: ReportGivenDeclaration,
    facts: ReportModelFacts,
+   read: GivenNoteReader,
 ): ReportGivenSpec {
-   const control = readGivenControlSpec(declaration.annotations);
+   const control = readGivenControlSpec(declaration.annotations, read);
    // Which givens the suggest query must carry to run (a gated or scoped
    // source's). An unresolvable target is left without names; the lint reports it.
    if (control.suggest) {
@@ -975,9 +1011,11 @@ function givenSpec(
       ...(declaration.required ? { required: true } : {}),
       // The `#(…)` app route only, deliberately narrower than the model surface
       // (`malloyGivenToApi` also carries `#<doc>`, `#[doc]`, `#{doc}`). `#(` is
-      // what `GivenInput` reads, and the narrowing is permanent: Credible's app
+      // what `GivenInput` reads (its `#(doc)`, also read into `description`
+      // by `readGivenControlSpec`), and the narrowing is permanent: Credible's app
       // consumes this field from another repo, so widening it reintroduces a
-      // bug this repo cannot see. `(markdown)` is cell prose, not control help.
+      // bug this repo cannot see. `(markdown)` is cell prose, not control help,
+      // and on a given nothing reads it (`markdown-misplaced`).
       annotations: declaration.annotations.filter(
          (text) => /^##?\(/.test(text) && !isMarkdownNote(text),
       ),
@@ -989,6 +1027,42 @@ function givenSpec(
 /** A compiled file's report tag, by the one reader (`report.ts`) over its own model-level notes. */
 export function factsReportTag(facts: ReportModelFacts): ReportTag {
    return readReportTag(facts.modelAnnotations);
+}
+
+/** What a `.malloy` file is as a report. */
+export type ReportReading =
+   /** No report: it has no tag, or it lies where none can be. */
+   | { status: "none" }
+   /** Its tag makes no report. */
+   | { status: "invalid" }
+   /** A grid that lists no tiles. */
+   | { status: "tileless" }
+   | {
+        status: "served";
+        layout: ReportLayout;
+        /** Absent: the file does not compile. */
+        manifest?: ServedReportManifest;
+     };
+
+/**
+ * What the file at `modelPath` is as a report, by its `tag` and, once it has
+ * compiled, its `facts`. A loaded package and a saved model both ask here, so
+ * they serve the same reports. Throws when its manifest cannot be built.
+ */
+export function reportReadingOf(
+   modelPath: string,
+   tag: ReportTag,
+   facts?: ReportModelFacts,
+): ReportReading {
+   if (!isReportEligiblePath(modelPath) || tag.status === "none")
+      return { status: "none" };
+   if (tag.status !== "report") return { status: "invalid" };
+   const { layout } = tag;
+   if (!facts) return { status: "served", layout };
+   const manifest = buildReportManifest(facts);
+   return manifest
+      ? { status: "served", layout, manifest }
+      : { status: "tileless" };
 }
 
 /**

@@ -16,7 +16,7 @@ import * as os from "os";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { registerGetContextTool } from "./get_context_tool";
-import { sliceRange } from "../../retrieval/model/package_entities";
+import { textAt } from "../../service/core/text_span";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 
 const MODEL = `source: orders is duckdb.sql("select 'CA' as state, 1 as amt") extend {
@@ -29,34 +29,6 @@ const MODEL = `source: orders is duckdb.sql("select 'CA' as state, 1 as amt") ex
     aggregate: total
   }
 }`;
-
-describe("sliceRange", () => {
-   const text = "alpha\nbravo\ncharlie";
-   it("takes a single-line range", () => {
-      expect(
-         sliceRange(text, {
-            start: { line: 1, character: 1 },
-            end: { line: 1, character: 4 },
-         }),
-      ).toBe("rav");
-   });
-   it("spans lines, keeping the newlines", () => {
-      expect(
-         sliceRange(text, {
-            start: { line: 0, character: 1 },
-            end: { line: 2, character: 3 },
-         }),
-      ).toBe("lpha\nbravo\ncha");
-   });
-   it("returns undefined for a range past the end", () => {
-      expect(
-         sliceRange(text, {
-            start: { line: 0, character: 0 },
-            end: { line: 9, character: 0 },
-         }),
-      ).toBeUndefined();
-   });
-});
 
 describe("a view's definition (compiler contract)", () => {
    let duckdb: DuckDBConnection;
@@ -111,7 +83,7 @@ describe("a view's definition (compiler contract)", () => {
    });
 
    it("carries a location covering its own definition", () => {
-      const sliced = sliceRange(
+      const sliced = textAt(
          fs.readFileSync(modelPath, "utf8"),
          fieldNamed("by_state").location.range,
       );
@@ -276,7 +248,7 @@ describe("a view's definition on the card", () => {
       expect(view?.code).toContain("group_by: state");
       // What reading the file now would have produced, so this fails loudly
       // if the reader ever falls back to disk.
-      const fromDisk = sliceRange(
+      const fromDisk = textAt(
          edited,
          /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
          ((def.contents["orders"] as any).fields as any[]).find(

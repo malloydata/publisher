@@ -63,7 +63,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/duckdb/duckdb_hard_close.ts -> failedDisconnects": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> handleInstance": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> inFlight": "SD-P8",
-   "service/duckdb/duckdb_hard_close.ts -> invalidationOff": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> lastDetachedHandle": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> liveStreams": "SD-P8",
    "service/duckdb/duckdb_hard_close.ts -> onDrained": "SD-P8",
@@ -121,8 +120,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/duckdb/duckdb_spill.ts -> spillRefusals": "SD-P8",
    "service/duckdb/duckdb_statement_gate.ts -> gates": "SD-P8",
    "service/model/compile_facts.ts -> probeTexts": "SD-P8",
-   "service/environment/environment.ts -> Environment.openEnvironments":
-      "SD-P7",
    "service/connections/gcp_impersonation.ts -> impersonatedClients": "SD-P8",
    "service/connections/types/snowflake_session.ts -> timedOutStatements":
       "SD-P8",
@@ -155,7 +152,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/model/ir/source_graph.ts -> renamedSignatures": "SD-P8",
    "service/model/ir/source_graph.ts -> sourcesMemo": "SD-P8",
    "service/package/join_bypass.ts -> gatesMemo": "SD-P8",
-   "service/package/load/package_load_pool.ts -> cachedCheckLogged": "SD-P8",
    "service/package/load/package_load_pool.ts -> connectionGenerations":
       "SD-P8",
    "service/package/load/package_load_pool.ts -> pendingExtractAdoptions":
@@ -175,7 +171,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/materialization/run/upstream_schema_read.ts -> lastReadings":
       "SD-P8",
    "service/materialization/serve/query_walks.ts -> walks": "SD-P8",
-   "service/materialization/serve/scope_facts.ts -> recorded": "SD-P8",
    "service/materialization/serve/scope_facts.ts -> tablesMemo": "SD-P8",
    "service/materialization/serve/served_copy_lanes.ts -> compileInputs":
       "SD-P8",
@@ -183,14 +178,9 @@ export const MODULE_STATE_ALLOWLIST = {
       "SD-P8",
    "service/materialization/serve/served_copy_serve.ts -> knownRerootFailures":
       "SD-P8",
-   "service/materialization/serve/source_capability.ts -> compiled": "SD-P8",
-   "service/materialization/serve/source_capability.ts -> reading": "SD-P8",
-   "service/materialization/serve/source_capability.ts -> recorded": "SD-P8",
    "service/materialization/serve/view_variants.ts -> warnedFailures": "SD-P8",
    "service/materialization/serve_verdicts.ts -> copyGenerations": "SD-P8",
    "service/materialization/serve_verdicts.ts -> sourceMaps": "SD-P8",
-   "service/materialization/text/author_model.ts -> liftContextByModel":
-      "SD-P8",
    "service/connections/mysql_session_guard.ts -> guarded": "SD-P8",
    "service/core/annotations/motly.ts -> envDropsWarned": "SD-P8",
    "service/duckdb/package_sandbox_use.ts -> lastQueryOfInstance": "SD-P8",
@@ -230,5 +220,4 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/skills/package_skills.ts -> rowsOfSet": "SD-P8",
    "storage/StorageManager.ts -> remoteCatalogFailures": "SD-P8",
    "storage/duckdb/run_lease.ts -> trackedRunIds": "SD-P8",
-   "utils.ts -> compiledTexts": "SD-P8",
 };

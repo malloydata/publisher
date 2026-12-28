@@ -124,6 +124,118 @@ describe("check mode", () => {
       expect(server!.output()).not.toContain("listening at");
    });
 
+   it("prints what a publish refuses for the tables and SQL texts it reads, and what a server with no login says", async () => {
+      const refused = source("refused", {
+         "refused.malloy": 'source: s is duckdb.sql("SELECT * FROM nowhere")\n',
+      });
+      const absent = source("absent", {
+         "absent.malloy": "source: s is duckdb.table('nowhere')\n",
+      });
+      const away = source("away", {
+         "away.malloy": "source: s is warehouse.table('public.orders')\n",
+      });
+      const { code, stdout } = await check({
+         config: {
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV,
+                  packages: [
+                     { name: "refused", location: refused },
+                     { name: "absent", location: absent },
+                     { name: "away", location: away },
+                  ],
+                  connections: [
+                     {
+                        name: "warehouse",
+                        type: "postgres",
+                        postgresConnection: {
+                           host: "127.0.0.1",
+                           port: await getFreePort(),
+                           userName: "nobody",
+                           databaseName: "none",
+                        },
+                     },
+                  ],
+               },
+            ],
+         },
+      });
+      expect(code).toBe(1);
+      const lines = findingsOnly(stdout);
+      const of = (name: string) =>
+         lines.filter((line) => line.includes(`${ENV}/${name}`));
+      // The refusal, and, compiled where it is, which line reads it.
+      expect(of("refused").join()).toMatch(/\(load-sql-refused\)/);
+      expect(of("refused").join()).toMatch(/refused\.malloy:1:\d+: error: /);
+      expect(of("absent").join()).toMatch(/\(load-table-missing\)/);
+      expect(of("absent").join()).toMatch(/absent\.malloy:1:\d+: error: /);
+      // It is not tried again: the check reports it and fails.
+      expect(of("away").join()).toMatch(
+         /Connection 'warehouse' could not .*public\.orders.*ECONNREFUSED/,
+      );
+      expect(lines).toHaveLength(5);
+   });
+
+   it("fails when the only package's connection does not answer", async () => {
+      const away = source("away", {
+         "away.malloy": "source: s is warehouse.table('public.orders')\n",
+      });
+      const { code, stderr } = await check({
+         config: {
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV,
+                  packages: [{ name: "away", location: away }],
+                  connections: [
+                     {
+                        name: "warehouse",
+                        type: "postgres",
+                        postgresConnection: {
+                           host: "127.0.0.1",
+                           port: await getFreePort(),
+                           userName: "nobody",
+                           databaseName: "none",
+                        },
+                     },
+                  ],
+               },
+            ],
+         },
+      });
+      expect(code).toBe(1);
+      expect(summary(stderr)).toEqual([
+         "PUBLISHER_CHECK_FAILED environments=1 packages=0 load_errors=1 errors=1 warnings=0",
+      ]);
+   });
+
+   it("says load-sql-refused of a SQL text that its database refuses", async () => {
+      const refused = source("refused", {
+         "refused.malloy": 'source: s is duckdb.sql("SELECT nope(1) AS n")\n',
+      });
+      const { code, stdout } = await check({
+         config: config([{ name: "refused", location: refused }]),
+      });
+      expect(code).toBe(1);
+      expect(findingsOnly(stdout).join()).toContain("load-sql-refused");
+   });
+
+   it("says load-sql-refused, and which column, of a SQL text with a column that has no name", async () => {
+      const unnamed = source("unnamed", {
+         "unnamed.malloy":
+            'source: s is duckdb.sql("SELECT 1 AS n, COUNT(*) FROM (SELECT 1)")\n',
+      });
+      const { code, stdout } = await check({
+         preload: path.join(import.meta.dir, "preload", "unnamed_column.ts"),
+         config: config([{ name: "unnamed", location: unnamed }]),
+      });
+      expect(code).toBe(1);
+      expect(findingsOnly(stdout).join()).toMatch(
+         /column 2\b.*\(load-sql-refused\)/,
+      );
+   });
+
    it("exits 0 when every package loads, and writes nothing into the server root", async () => {
       const good = source("good", { "good.malloy": GOOD });
       const { code, stdout, stderr } = await check({

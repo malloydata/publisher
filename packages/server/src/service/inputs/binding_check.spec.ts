@@ -7,10 +7,10 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "../package/package";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -19,18 +19,15 @@ import {
    checkDeclaredPrecision,
    checkIncomplete,
    checkInferred,
-   checkReadInput,
-   declaredDrafts,
    extractUnavailableFinding,
-   incompleteInputCount,
    inputCheckMode,
    loadFindingId,
    nothingServable,
    setInputCheckModeForTests,
    statusFinding,
-   nativeChange,
    type LoadFinding,
 } from "./binding_check";
+import { nativeChange } from "./native_relation";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 import { typeDeclaration } from "../materialization";
 import { withSettings } from "../../test_helpers/settings_env";
@@ -41,33 +38,37 @@ const temp = writeTempPackage(
    {
       "orders.malloy": `##! experimental.virtual_source
 type: EventT is { n :: number, s :: string }
-source: orders is duckdb.table('data/orders.parquet')
-source: events is duckdb.virtual('data/events.parquet')::EventT
-source: gone is duckdb.table('data/gone.parquet')
+source: orders is wh.table('orders')
+source: events is wh.virtual('events')::EventT
+source: gone is wh.table('gone')
 `,
    },
    { name: "shop" },
 );
-const data = path.join(temp.dir, "data");
 const loaded: Package[] = [];
-let writer: DuckDBConnection;
+const wh = new DuckDBConnection("wh", path.join(temp.dir, "wh.duckdb"));
 
-/** Write `select` to `data/<name>.parquet`. */
-async function parquet(name: string, select: string): Promise<void> {
-   await writer.runSQL(
-      `COPY (${select}) TO '${path.join(data, `${name}.parquet`)}' (FORMAT PARQUET)`,
+const table = (name: string, select: string) =>
+   wh.runSQL(`CREATE OR REPLACE TABLE ${name} AS ${select}`);
+
+function connections(): MalloyConfig {
+   const config = new MalloyConfig({ connections: {} });
+   config.wrapConnections(
+      () => new FixedConnectionMap(new Map([["wh", wh]]), "wh"),
    );
+   return config;
 }
 
 async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      temp.dir,
-      new MalloyConfig({ connections: {} }),
-      false,
-      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: connections(),
+      versionId: "1.0.0",
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
+   });
    loaded.push(pkg);
    return pkg;
 }
@@ -78,26 +79,46 @@ const codes = (findings: readonly LoadFinding[], handle: string) =>
       .map((f) => [f.code, f.severity, f.detail?.tableColumns])
       .sort();
 
+/** An input of the `virtual('<handle>')::T` of a version that 0.30.x captured. */
+const declared = (
+   handle: string,
+   columns: { name: string; type: string }[],
+): VersionContract["inputs"][number] => ({
+   connectionName: "wh",
+   handle,
+   kind: "virtual",
+   origin: "declared",
+   columns,
+   schema: { fields: columns },
+});
+
 let contract: VersionContract;
-// A table read's handle is its table path as Malloy canonicalizes it.
-const ORDERS = "'data/orders.parquet'";
-const GONE = "'data/gone.parquet'";
+const ORDERS = "orders";
+const GONE = "gone";
 
 beforeAll(async () => {
-   fs.mkdirSync(data, { recursive: true });
-   writer = new DuckDBConnection("writer", ":memory:");
-   await parquet(
+   await table(
       "orders",
       "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
    );
-   await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
-   await parquet("gone", "SELECT 1 AS k");
-   contract = (await load()).getInputContract()!;
+   await table("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+   await table("gone", "SELECT 1 AS k");
+   const captured = (await load()).getInputContract()!;
+   contract = {
+      ...captured,
+      inputs: [
+         ...captured.inputs,
+         declared("events", [
+            { name: "n", type: "number" },
+            { name: "s", type: "string" },
+         ]),
+      ],
+   };
 });
 
 afterAll(async () => {
    for (const p of loaded) await p.releaseConnections();
-   await writer.close();
+   await wh.close();
    temp.cleanup();
 });
 
@@ -128,12 +149,12 @@ describe("the binding check, observe mode", () => {
    });
 
    it("reports each change with its code, and refuses nothing", async () => {
-      await parquet(
+      await table(
          "orders",
          // id widened, amount widened, region retyped, rate dropped.
          "SELECT 1::BIGINT AS id, 2.5::DECIMAL(18,2) AS amount, 7 AS region",
       );
-      await parquet("events", "SELECT 9007199254740993::BIGINT AS n");
+      await table("events", "SELECT 9007199254740993::BIGINT AS n");
       try {
          const pkg = await load({ contract });
          const findings = pkg.getInputFindings();
@@ -142,10 +163,10 @@ describe("the binding check, observe mode", () => {
             ["load-type-field-missing", "error", ["rate"]],
             ["load-type-field-widened", "warn", ["id", "amount"]],
          ]);
-         // The declared type, checked by its check file: s is gone, and a
+         // The declared type: s is gone, and a
          // declared number reads a bigint.
          const events = findings.filter(
-            (f) => f.detail?.virtualName === "data/events.parquet",
+            (f) => f.detail?.virtualName === "events",
          );
          expect(events.map((f) => f.code).sort()).toEqual([
             "load-type-field-missing",
@@ -160,7 +181,8 @@ describe("the binding check, observe mode", () => {
          const first = findings[0];
          expect(first.location?.sourceName).toBeDefined();
          expect(first.detail?.provider).toBe("runtime-default");
-         expect(first.phase).toBe("load");
+         // The check was asked for after the load.
+         expect(first.phase).toBe("query");
          // Observe mode: the version loaded and serves every source.
          expect(
             pkg
@@ -179,12 +201,12 @@ describe("the binding check, observe mode", () => {
             "load-type-field-widened",
          ]);
       } finally {
-         await parquet(
+         await table(
             "orders",
             "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
          );
-         await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
-         await parquet("gone", "SELECT 1 AS k");
+         await table("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+         await table("gone", "SELECT 1 AS k");
       }
    });
 });
@@ -199,12 +221,14 @@ describe("a declared input over a warm schema cache", () => {
             "c.malloy": `##! experimental.virtual_source
 type: T is { n :: number }
 source: s is wh.virtual('t')::T
+source: other is wh.table('u')
 `,
          },
          { name: "warm" },
       );
       const wh = new DuckDBConnection("wh", path.join(dir.dir, "wh.db"));
       await wh.runSQL("CREATE TABLE t AS SELECT 1::INTEGER AS n");
+      await wh.runSQL("CREATE TABLE u AS SELECT 1::INTEGER AS k");
       const config = () => {
          const c = new MalloyConfig({ connections: {} });
          c.wrapConnections(
@@ -213,20 +237,27 @@ source: s is wh.virtual('t')::T
          return c;
       };
       const loadWarm = async (inputs?: PackageLoadInputs) => {
-         const pkg = await Package.create(
-            "env",
-            "warm",
-            dir.dir,
-            config(),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "warm",
+            packagePath: dir.dir,
+            connections: config(),
+            versionId: "1.0.0",
+            contract: inputs?.contract,
+            ...(inputs?.check === "later" && { isUnchecked: true }),
+         });
          loaded.push(pkg);
          return pkg;
       };
       try {
-         const captured = (await loadWarm()).getInputContract()!;
-         // A load with the contract warms the worker's schema cache.
+         const own = (await loadWarm()).getInputContract()!;
+         const captured = {
+            ...own,
+            inputs: [
+               ...own.inputs,
+               declared("t", [{ name: "n", type: "number" }]),
+            ],
+         };
          expect(
             (await loadWarm({ contract: captured })).getInputFindings(),
          ).toEqual([]);
@@ -252,21 +283,20 @@ describe("two declarations of one virtual() handle", () => {
             "v.malloy": `##! experimental.virtual_source
 type: A is { n :: number, s :: string }
 type: B is { n :: string }
-source: a is duckdb.virtual('data/events.parquet')::A
-source: b is duckdb.virtual('data/events.parquet')::B
+source: a is wh.virtual('events')::A
+source: b is wh.virtual('events')::B
 `,
          },
          { name: "conflict" },
       );
       try {
-         const pkg = await Package.create(
-            "env",
-            "conflict",
-            dir.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0" },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "conflict",
+            packagePath: dir.dir,
+            connections: connections(),
+            versionId: "1.0.0",
+         });
          loaded.push(pkg);
          const conflicts = pkg
             .getInputFindings()
@@ -285,13 +315,13 @@ source: b is duckdb.virtual('data/events.parquet')::B
 
 describe("a column the table gained after publish", () => {
    it("is reported as info, naming the column, on the load's answer", async () => {
-      await parquet(
+      await table(
          "orders",
          "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate, 'n' AS note",
       );
       // A declared contract names its columns on purpose: a column outside
       // its type is never one.
-      await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s, 2 AS extra");
+      await table("events", "SELECT 1::INTEGER AS n, 'a' AS s, 2 AS extra");
       const warn = spyOn(logger, "warn");
       try {
          const pkg = await load({ contract });
@@ -323,11 +353,11 @@ describe("a column the table gained after publish", () => {
          ]);
       } finally {
          warn.mockRestore();
-         await parquet(
+         await table(
             "orders",
             "SELECT 1::INTEGER AS id, 2.5::DECIMAL(10,2) AS amount, 'x' AS region, 1.5::DOUBLE AS rate",
          );
-         await parquet("events", "SELECT 1::INTEGER AS n, 'a' AS s");
+         await table("events", "SELECT 1::INTEGER AS n, 'a' AS s");
       }
    });
 
@@ -336,39 +366,34 @@ describe("a column the table gained after publish", () => {
          {
             "t.malloy": `##! experimental.virtual_source
 type: ItemT is { id :: number }
-source: typed is duckdb.table('data/items.parquet')::ItemT
-source: plain is duckdb.table('data/stock.parquet')
+source: typed is wh.table('items')::ItemT
+source: plain is wh.table('stock')
 `,
          },
          { name: "typed" },
       );
-      const dir = path.join(typed.dir, "data");
-      fs.mkdirSync(dir, { recursive: true });
-      const write = (name: string, select: string) =>
-         writer.runSQL(
-            `COPY (${select}) TO '${path.join(dir, `${name}.parquet`)}' (FORMAT PARQUET)`,
-         );
       const create = (inputs?: PackageLoadInputs) =>
-         Package.create(
-            "env",
-            "typed",
-            typed.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         ).then((p) => {
+         packageFromFolder({
+            environmentName: "env",
+            packageName: "typed",
+            packagePath: typed.dir,
+            connections: connections(),
+            versionId: "1.0.0",
+            contract: inputs?.contract,
+            ...(inputs?.check === "later" && { isUnchecked: true }),
+         }).then((p) => {
             loaded.push(p);
             return p;
          });
       try {
-         await write("items", "SELECT 1::INTEGER AS id, 'x' AS label");
-         await write("stock", "SELECT 1::INTEGER AS id");
+         await table("items", "SELECT 1::INTEGER AS id, 'x' AS label");
+         await table("stock", "SELECT 1::INTEGER AS id");
          const captured = (await create()).getInputContract()!;
-         await write(
+         await table(
             "items",
             "SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty",
          );
-         await write("stock", "SELECT 1::INTEGER AS id, 2 AS qty");
+         await table("stock", "SELECT 1::INTEGER AS id, 2 AS qty");
          const findings = (
             await create({ contract: captured })
          ).getInputFindings();
@@ -391,34 +416,32 @@ source: plain is duckdb.table('data/stock.parquet')
          {
             "a.malloy": `##! experimental.virtual_source
 type: ItemT is { id :: number }
-source: items is duckdb.table('data/items.parquet')::ItemT
+source: items is wh.table('items')::ItemT
 `,
-            "b.malloy": "source: items is duckdb.table('data/items.parquet')\n",
+            "b.malloy": "source: items is wh.table('items')\n",
          },
          { name: "twice" },
       );
-      const dir = path.join(pkg.dir, "data");
-      fs.mkdirSync(dir, { recursive: true });
-      const write = (select: string) =>
-         writer.runSQL(
-            `COPY (${select}) TO '${path.join(dir, "items.parquet")}' (FORMAT PARQUET)`,
-         );
       const create = (inputs?: PackageLoadInputs) =>
-         Package.create(
-            "env",
-            "twice",
-            pkg.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-         ).then((p) => {
+         packageFromFolder({
+            environmentName: "env",
+            packageName: "twice",
+            packagePath: pkg.dir,
+            connections: connections(),
+            versionId: "1.0.0",
+            contract: inputs?.contract,
+            ...(inputs?.check === "later" && { isUnchecked: true }),
+         }).then((p) => {
             loaded.push(p);
             return p;
          });
       try {
-         await write("SELECT 1::INTEGER AS id, 'x' AS label");
+         await table("items", "SELECT 1::INTEGER AS id, 'x' AS label");
          const captured = (await create()).getInputContract()!;
-         await write("SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty");
+         await table(
+            "items",
+            "SELECT 1::INTEGER AS id, 'x' AS label, 2 AS qty",
+         );
          const findings = (
             await create({ contract: captured })
          ).getInputFindings();
@@ -480,6 +503,48 @@ source: items is duckdb.table('data/items.parquet')::ItemT
       expect(checkInferred(input, live("id"), ["s"])).toEqual([]);
    });
 
+   it("says what to write when DuckDB SQL picks its columns by a pattern", () => {
+      const why = (selectStr: string, dialect: string) =>
+         checkInferred(
+            {
+               ...input,
+               kind: "sql",
+               selectStr,
+               schema: { ...input.schema, dialect },
+            },
+            live("memo"),
+            ["s"],
+         )[0].why;
+      const picks = "SELECT * ~ 'memo|id' FROM t";
+      expect(why(picks, "duckdb")).toContain("write `COLUMNS('x')` instead");
+      expect(why(picks, "postgres")).not.toContain("COLUMNS");
+      expect(why("SELECT * FROM t", "duckdb")).not.toContain("COLUMNS");
+   });
+
+   it("says to name the expression when DuckDB SQL left the column unnamed", () => {
+      const why = (name: string, publisher: string, dialect = "duckdb") =>
+         checkInferred(
+            {
+               ...input,
+               kind: "sql",
+               selectStr: "SELECT trim(n) FROM t",
+               columns: [{ name, type: "string" }],
+               schema: { dialect, fields: [{ name, type: "string" }] },
+            },
+            live('"trim"(n)'),
+            ["s"],
+            [],
+            { publisher },
+         )[0].why;
+      const old = 'main."trim"(n)';
+      const says = "give the expression a name, as in `trim(name) AS name`";
+      expect(why(old, "0.29.6")).toContain(says);
+      expect(why("order-id", "0.29.6")).not.toContain(says);
+      // The table's own change, not the release's.
+      expect(why(old, "0.30.0")).not.toContain(says);
+      expect(why(old, "0.29.6", "postgres")).not.toContain(says);
+   });
+
    it("is not a column whose name only changed case", () => {
       expect(checkInferred(input, live("ID", "Memo"), ["s"])).toEqual([]);
    });
@@ -496,10 +561,8 @@ source: items is duckdb.table('data/items.parquet')::ItemT
 
 describe("the binding check, enforced", () => {
    it("reports a missing table on a version that compiles from its contract", async () => {
-      // Observe mode compiles a changed input live, so a dropped table fails
-      // the compile, as it does today; under enforce the version compiles
-      // from its contract and the check names it.
-      fs.rmSync(path.join(data, "gone.parquet"));
+      // The version compiles from its contract and the check names the table.
+      await wh.runSQL("DROP TABLE gone");
       setInputCheckModeForTests("enforce");
       try {
          const pkg = await load({ contract });
@@ -508,7 +571,7 @@ describe("the binding check, enforced", () => {
          ]);
       } finally {
          setInputCheckModeForTests(undefined);
-         await parquet("gone", "SELECT 1 AS k");
+         await table("gone", "SELECT 1 AS k");
       }
    });
 });
@@ -626,28 +689,6 @@ describe("the binding check's rules", () => {
       ).toContain("load-type-field-mismatch");
    });
 
-   it("redacts a declared input's compile message before it reaches a finding", () => {
-      const [draft] = declaredDrafts(
-         {
-            connectionName: "wh",
-            handle: "amounts",
-            kind: "virtual",
-            origin: "declared",
-            columns: [{ name: "amt", type: "number" }],
-         },
-         [
-            {
-               code: "user-type-type-mismatch",
-               message:
-                  "could not read postgres://reader:hunter2@db.example/warehouse",
-            },
-         ],
-         ["s"],
-      );
-      expect(draft.why).toContain("could not read");
-      expect(draft.why).not.toContain("hunter2");
-   });
-
    it("warns a declared number over a wide Snowflake NUMBER, not a narrow one", () => {
       const input = {
          connectionName: "wh",
@@ -760,40 +801,6 @@ describe("the binding check's rules", () => {
    });
 });
 
-describe("the incomplete-inputs count", () => {
-   it("counts each input once, however many sources read it", () => {
-      const input = {
-         connectionName: "duckdb",
-         handle: "orders",
-         kind: "table" as const,
-         origin: "inferred" as const,
-         columns: [],
-      };
-      const finished = (drafts: ReturnType<typeof checkIncomplete>) =>
-         drafts.map(
-            (d, i) =>
-               ({
-                  ...d,
-                  id: String(i),
-                  phase: "load",
-                  detectedAt: "t",
-               }) as LoadFinding,
-         );
-      const two = finished(checkIncomplete(input, ["structure"], ["a", "b"]));
-      expect(two).toHaveLength(2);
-      expect(incompleteInputCount(two)).toBe(1);
-      // A declared read of the same handle is another input.
-      const declared = finished(
-         checkIncomplete(
-            { ...input, kind: "virtual", origin: "declared" },
-            ["structure"],
-            ["c"],
-         ),
-      );
-      expect(incompleteInputCount([...two, ...declared])).toBe(2);
-   });
-});
-
 describe("a version with nothing servable, as /status reports it", () => {
    it("keeps its own wording, not a read failure's", () => {
       const draft = nothingServable();
@@ -884,37 +891,6 @@ describe("a check that could not read all of an input", () => {
       expect(finding.why).toContain("its native types");
       expect(finding.detail?.virtualName).toBe("orders");
    });
-
-   it("compares nothing of an inferred input whose native types were not read, so it refuses nothing", () => {
-      const input = {
-         connectionName: "duckdb",
-         handle: "orders",
-         kind: "table" as const,
-         origin: "inferred" as const,
-         columns: [{ name: "amount", type: "number" as const }],
-      };
-      // Its columns were read and `amount` now reads as a string, but its
-      // native types were not: the check did not finish, so the handle
-      // keeps its verdict (decided item 24).
-      const live = {
-         schema: { fields: [{ name: "amount", type: "string" }] },
-         incomplete: ["native" as const],
-      };
-      const checked = checkReadInput(input, live, ["orders"], ["orders"]);
-      expect(checked.findings.map((f) => f.code)).toEqual([
-         "load-check-incomplete",
-      ]);
-      expect(checked.declared).toBe(false);
-      // Read whole, the same change is drift.
-      expect(
-         checkReadInput(
-            input,
-            { schema: live.schema },
-            ["orders"],
-            ["orders"],
-         ).findings.map((f) => f.code),
-      ).toEqual(["load-type-field-mismatch"]);
-   });
 });
 
 describe("a capture the contract decoder would refuse", () => {
@@ -927,14 +903,13 @@ describe("a capture the contract decoder would refuse", () => {
          { name: `nested${depth}` },
       );
       try {
-         const loaded = await Package.create(
-            "env",
-            `nested${depth}`,
-            pkg.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0" },
-         );
+         const loaded = await packageFromFolder({
+            environmentName: "env",
+            packageName: `nested${depth}`,
+            packagePath: pkg.dir,
+            connections: connections(),
+            versionId: "1.0.0",
+         });
          await loaded.releaseConnections();
          return loaded;
       } finally {
@@ -956,23 +931,18 @@ describe("a capture's surface", () => {
    it("is every column a source holds when the package has no query boundary (explores: [])", async () => {
       const pkg = writeTempPackage(
          {
-            "m.malloy": `source: t is duckdb.table('orders.parquet')\n`,
+            "m.malloy": `source: t is wh.table('orders')\n`,
          },
          { manifest: { name: "open", explores: [] } },
       );
-      fs.copyFileSync(
-         path.join(data, "orders.parquet"),
-         path.join(pkg.dir, "orders.parquet"),
-      );
       try {
-         const loaded = await Package.create(
-            "env",
-            "open",
-            pkg.dir,
-            new MalloyConfig({ connections: {} }),
-            false,
-            { versionId: "1.0.0" },
-         );
+         const loaded = await packageFromFolder({
+            environmentName: "env",
+            packageName: "open",
+            packagePath: pkg.dir,
+            connections: connections(),
+            versionId: "1.0.0",
+         });
          await loaded.releaseConnections();
          const table = loaded
             .getInputContract()

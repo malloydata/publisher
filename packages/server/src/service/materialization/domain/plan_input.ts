@@ -9,7 +9,8 @@
  * Implemented by `Package` and the materialization service; read by the
  * planner (plan/build_plan.ts) and the host port (host.ts).
  *
- * Types only.
+ * Types only, but {@link modelsOfTables}, which says whether a plan asks for
+ * its {@link StoredAddressPort} at all.
  */
 
 import type { ColumnContract } from "./column_contract";
@@ -49,6 +50,10 @@ export interface StoredTextData {
    aliases: readonly string[];
    givens: readonly string[];
    flags: readonly string[];
+   /** Which definition each name read stands for, when the texts alone do not say. */
+   links?: readonly unknown[];
+   /** Each source or given its text reads that names no declaration the scan found. */
+   unresolved?: readonly string[];
 }
 
 /** A package file a stored source reads, as the text address hashes it: by content in a published version, else by path. */
@@ -58,6 +63,25 @@ export type PackageFileData =
    | { path: string; versionId: string }
    | { path: string };
 
+/** Definitions' texts, each computed when it is asked for. */
+export type StoredTexts = Pick<
+   ReadonlyMap<string, StoredTextData>,
+   "get" | "keys"
+>;
+
+/**
+ * The models that declare `tables`, whose text addresses the plan computes;
+ * undefined when the plan stores nothing. Only a planned table's address
+ * reads the port, so a plan with none is finished without asking for it.
+ */
+export function modelsOfTables(
+   tables: Readonly<Record<string, { modelPath?: string }>>,
+): string[] | undefined {
+   const planned = Object.values(tables);
+   if (planned.length === 0) return undefined;
+   return [...new Set(planned.flatMap((t) => t.modelPath ?? []))];
+}
+
 /**
  * What a stored table's text address reads of its package, beside the plan:
  * computed, not used yet (service/address/stored_address.ts).
@@ -66,7 +90,7 @@ export interface StoredAddressPort {
    environmentName: string;
    packageName: string;
    /** Each definition's text, by `storedTextKey(modelPath, name)`. */
-   texts: ReadonlyMap<string, StoredTextData>;
+   texts: StoredTexts;
    /**
     * Connection `name`'s `storedIdentity/1`, read from `connection` as built:
     * the digest it falls back to the driver's, never the fingerprint.
@@ -96,6 +120,12 @@ export interface StoredAddressPort {
     */
    manifestFiles?: readonly PackageFileData[];
    /**
+    * A table over a column whose type no database gives
+    * (inputs/untyped_reads.ts) has an address all the same: a version published
+    * before 0.31.0, until it is published again (`keepsUntyped`).
+    */
+   keepsUntyped?: true;
+   /**
     * A published version whose files exceed the caps, or were published
     * before their hashes were kept: its id, folded in place of the hashes
     * by every source that reads a package file.
@@ -124,8 +154,20 @@ export interface BuildPlanPackage {
    /** The stored sources over extract readers its scan found; none when absent. */
    extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
+   /**
+    * The model files a published version refused because they did not
+    * compile: each answers 409, so the plan leaves its sources out
+    * (`model_refused`) and never compiles it. Absent: none.
+    */
+   refusedModelPaths?(): ReadonlySet<string>;
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
+   /**
+    * The connections its plan compiles against: {@link getMalloyConfig}'s,
+    * with each schema a published version's input contract holds answered
+    * from it. For compiles only. Absent (a spec's package): the package's.
+    */
+   getCompileConfig?(): MalloyConfig;
    getMalloyConnection(name: string): Promise<MalloyConnection>;
    /**
     * The package-level `materialization` config (publisher.json), the
@@ -167,7 +209,8 @@ export interface BuildPlanPackage {
    /**
     * Whether each of `containers` (the datasets and schemas its database
     * tables' `name=` place them in) exists, each read once, so the plan
-    * refuses a table whose container does not (`container_not_found`).
+    * refuses a table whose container does not (`container_not_found`). A
+    * published version's plan only warns of it, when it is published.
     * Absent (a spec's package), none is read and none is refused for it.
     */
    readTargetContainers?(
@@ -184,5 +227,8 @@ export interface BuildPlanPackage {
     * to compute them beside today's addresses. Absent (the load worker, a
     * spec's package): none is computed.
     */
-   storedAddressPort?(): Promise<StoredAddressPort | undefined>;
+   storedAddressPort?(
+      /** The models that declare them ({@link modelsOfTables}), read ahead. */
+      models?: readonly string[],
+   ): Promise<StoredAddressPort | undefined>;
 }

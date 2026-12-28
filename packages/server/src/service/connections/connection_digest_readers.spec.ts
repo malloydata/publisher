@@ -24,7 +24,19 @@ import os from "os";
 import path from "path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import snowflakeSdk from "snowflake-sdk";
+import type { Connection } from "@malloydata/malloy";
 import { components } from "../../api";
+import { UnknownConnectionKeys } from "../address/stored_identity";
+import {
+   configuredStoredIdentity,
+   connectionStoredIdentity,
+} from "../package/stored_address_port";
+import {
+   connectionAsConfigured,
+   connectionTypeOf,
+   managedSchemasOf,
+   recordConnectionType,
+} from "./connection_type";
 import {
    applyConnectionFingerprint,
    buildDuckDBConnection,
@@ -58,6 +70,32 @@ const CONNECTIONS: ApiConnection[] = [
       name: "bq",
       type: "bigquery",
       bigqueryConnection: { defaultProjectId: "p" },
+   },
+   // No project: its settings do not say what it reads.
+   { name: "bq_no_project", type: "bigquery", bigqueryConnection: {} },
+   {
+      name: "ss",
+      type: "sqlserver",
+      sqlserverConnection: {
+         server: "h",
+         port: 1433,
+         database: "d",
+         user: "u",
+         password: "p",
+      },
+   },
+   // Malloy's own lookup fills in a port and an authentication; the
+   // connection Publisher serves does not.
+   {
+      name: "ss_defaults",
+      type: "sqlserver",
+      sqlserverConnection: { server: "h", database: "d", user: "u" },
+   },
+   // No server: its settings do not say what it reads.
+   {
+      name: "ss_no_server",
+      type: "sqlserver",
+      sqlserverConnection: { database: "d", user: "u", password: "p" },
    },
    {
       name: "tr",
@@ -269,6 +307,117 @@ describe("a connection's digest read without opening it", () => {
       }
    });
 
+   it("is one of the facts a connection's settings give as its lookup does, none opened", async () => {
+      const { calls, spy } = stubSnowflakePool();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-configured-"));
+      const tunneled = {
+         ...CONNECTIONS[0],
+         name: "pg_tunnel",
+         proxy: {
+            type: "ssh",
+            ssh: { host: "bastion", port: 22, username: "u", privateKey: "k" },
+         },
+      } as ApiConnection;
+      const all = [...CONNECTIONS, tunneled];
+      const live = buildEnvironmentMalloyConfig(all, dir, false, {
+         openProxy: (async () => ({
+            host: "127.0.0.1",
+            port: 6543,
+            close: async () => undefined,
+            onClose: () => undefined,
+         })) as never,
+      });
+      const factsOf = async (connection: Connection) => ({
+         dialect: connection.dialectName,
+         type: connectionTypeOf(connection),
+         managed: managedSchemasOf(connection),
+         digest: await connection.getDigest(),
+         stored: connectionStoredIdentity(
+            connection.name,
+            connection,
+            new UnknownConnectionKeys(() => {}),
+         ),
+      });
+      const create = spyOn(DuckDBInstance, "create");
+      restore = () => {
+         create.mockRestore();
+         spy.mockRestore();
+      };
+      try {
+         const configured = new Map<string, Connection>();
+         for (const { name } of all) {
+            const connection = await connectionAsConfigured(
+               live.malloyConfig,
+               name!,
+            );
+            expect(connection?.name).toBe(name!);
+            configured.set(name!, connection!);
+         }
+         expect(create).not.toHaveBeenCalled();
+         expect(calls).toEqual([{ min: 0 }]);
+         // The same object each time: what is cached against it stays good.
+         expect(await connectionAsConfigured(live.malloyConfig, "bq")).toBe(
+            configured.get("bq")!,
+         );
+         expect(
+            await connectionAsConfigured(live.malloyConfig, "nope"),
+         ).toBeUndefined();
+         // A lookup of the rest dials a host this spec does not have; their
+         // digests are compared above.
+         const opens = ["dk", "md", "az", "lake"];
+         for (const { name } of all.filter((c) => !opens.includes(c.name!))) {
+            const looked =
+               await live.malloyConfig.connections.lookupConnection(name);
+            expect(await factsOf(configured.get(name!)!)).toEqual(
+               await factsOf(looked),
+            );
+         }
+         expect(connectionTypeOf(configured.get("lake")!)).toBe("ducklake");
+         expect(connectionTypeOf(configured.get("md")!)).toBe("motherduck");
+      } finally {
+         await cleanup(() => live.releaseConnections());
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("fails with the configured credentials masked when its driver does", async () => {
+      const password = "hunter2-not-a-shape";
+      const spy = spyOn(snowflakeSdk, "createPool").mockImplementation((() => {
+         throw new Error(`cannot create a pool for u:${password}`);
+      }) as never);
+      restore = () => spy.mockRestore();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-configured-"));
+      const live = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "sf",
+               type: "snowflake",
+               snowflakeConnection: {
+                  account: "a",
+                  username: "u",
+                  password,
+                  warehouse: "w",
+               },
+            },
+         ],
+         dir,
+      );
+      try {
+         const error = await connectionAsConfigured(
+            live.malloyConfig,
+            "sf",
+         ).then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         expect(error?.message).toContain("cannot create a pool for u:***");
+         expect(error?.message).not.toContain(password);
+      } finally {
+         await cleanup(() => live.releaseConnections());
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
    it("opens no Snowflake session: its reader's pool keeps none", async () => {
       const { calls, spy } = stubSnowflakePool();
       restore = () => spy.mockRestore();
@@ -313,6 +462,129 @@ describe("a connection's digest read without opening it", () => {
          expect(create).not.toHaveBeenCalled();
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("a connection's stored identity read from its settings", () => {
+   const unknownKeys = new UnknownConnectionKeys(() => {});
+
+   /** Each connection's identity as a lookup builds it, attaching nothing. */
+   async function lookedUp(
+      connections: ApiConnection[],
+      dir: string,
+      live: ReturnType<typeof buildEnvironmentMalloyConfig>,
+   ): Promise<Record<string, string>> {
+      const assembled = assembleEnvironmentConnections(connections, dir);
+      const identities: Record<string, string> = {};
+      for (const name of connections.map((c) => c.name!)) {
+         const metadata = assembled.metadata.get(name)!;
+         const entry = assembled.pojo.connections[name] as CoreConnectionEntry;
+         const duck = (entry as { is?: unknown }).is === "duckdb";
+         const connection = duck
+            ? applyConnectionFingerprint(
+                 recordConnectionType(
+                    buildDuckDBConnection(metadata, entry),
+                    metadata.apiConnection.type,
+                    { config: metadata.apiConnection },
+                 ),
+                 metadata,
+              )
+            : await live.malloyConfig.connections.lookupConnection(name);
+         identities[name] = connectionStoredIdentity(
+            name,
+            connection,
+            unknownKeys,
+         );
+         if (duck) await cleanup(() => connection.close());
+      }
+      return identities;
+   }
+
+   /** A config of `connections`, and what reads each identity from it. */
+   function configured(connections: ApiConnection[]) {
+      const { spy } = stubSnowflakePool();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "identity-"));
+      const live = buildEnvironmentMalloyConfig(connections, dir);
+      const read = async (extractBound: boolean) =>
+         Object.fromEntries(
+            await Promise.all(
+               connections.map(async ({ name }) => [
+                  name!,
+                  await configuredStoredIdentity(live.malloyConfig, name!, {
+                     unknownKeys,
+                     extractBound,
+                  }),
+               ]),
+            ),
+         ) as Record<string, string | undefined>;
+      const release = async () => {
+         spy.mockRestore();
+         await cleanup(() => live.releaseConnections());
+         fs.rmSync(dir, { recursive: true, force: true });
+      };
+      return { dir, live, read, release };
+   }
+
+   it("is its lookup's for every driver, whatever the fingerprint, and opens no DuckDB", async () => {
+      const { dir, live, read, release } = configured(CONNECTIONS);
+      const create = spyOn(DuckDBInstance, "create");
+      try {
+         const identities = await read(false);
+         const fingerprinted = buildEnvironmentMalloyConfig(
+            CONNECTIONS.map((c) => ({ ...c, fingerprint: "host" })),
+            dir,
+         );
+         for (const name of Object.keys(identities)) {
+            expect(
+               await configuredStoredIdentity(
+                  fingerprinted.malloyConfig,
+                  name,
+                  { unknownKeys, extractBound: false },
+               ),
+            ).toBe(identities[name]);
+         }
+         expect(create).not.toHaveBeenCalled();
+         create.mockRestore();
+         expect(identities).toEqual(await lookedUp(CONNECTIONS, dir, live));
+         await cleanup(() => fingerprinted.releaseConnections());
+      } finally {
+         create.mockRestore();
+         await release();
+      }
+   });
+
+   it("is never guessed for one extracts are declared into: its digest is its own", async () => {
+      const { read, release } = configured(CONNECTIONS);
+      try {
+         const plain = await read(false);
+         const bound = await read(true);
+         const digests = Object.keys(plain).filter((name) =>
+            plain[name]!.startsWith("digest:"),
+         );
+         expect(digests.length).toBeGreaterThan(0);
+         expect(digests.length).toBeLessThan(CONNECTIONS.length);
+         for (const name of Object.keys(plain)) {
+            expect(bound[name]).toBe(
+               digests.includes(name) ? undefined : plain[name],
+            );
+         }
+      } finally {
+         await release();
+      }
+   });
+
+   it("is undefined for a connection its settings do not hold", async () => {
+      const { live, release } = configured([]);
+      try {
+         expect(
+            await configuredStoredIdentity(live.malloyConfig, "nope", {
+               unknownKeys,
+               extractBound: false,
+            }),
+         ).toBeUndefined();
+      } finally {
+         await release();
       }
    });
 });

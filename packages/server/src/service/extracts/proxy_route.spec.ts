@@ -7,7 +7,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { Connection } from "@malloydata/malloy";
-import { duckdbFileReadIn, namesFile } from "./duckdb_describe";
+import { namesFile } from "../duckdb/duckdb_file_names";
+import { duckdbFileReadIn } from "./duckdb_describe";
 import {
    ORIGIN_REFUSED_MESSAGE,
    ORIGIN_TIMEOUT_MESSAGE,

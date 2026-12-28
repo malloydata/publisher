@@ -3,13 +3,35 @@
 
 import { QueryClient } from "@tanstack/react-query";
 
+/**
+ * Whether the server is still compiling what it serves: 503 `SERVER_STARTING`, as
+ * axios throws it or as `useQueryWithApiError` does.
+ */
+function isServerStarting(error: unknown): boolean {
+   type Answer = { status?: number; data?: { reason?: string } };
+   const thrown = error as (Answer & { response?: Answer }) | undefined;
+   const { status, data } = thrown?.response ?? thrown ?? {};
+   return status === 503 && data?.reason === "SERVER_STARTING";
+}
+
+/**
+ * For every query, in place of `retry: false`: no failure is tried again, but a
+ * query that the server refuses while it starts waits and asks again, so that a
+ * page opened then loads by itself.
+ */
+export const RETRY_WHILE_STARTING = {
+   retry: (_count: number, error: unknown) => isServerStarting(error),
+   // As the server's `Retry-After` says.
+   retryDelay: 5_000,
+} as const;
+
 // Global QueryClient instance - isolated to avoid circular dependencies
 export const globalQueryClient = new QueryClient({
    defaultOptions: {
       queries: {
          // Not retried: `useQueryWithApiError` surfaces a failure the moment it
          // happens, and the SDK's specs and error states are written for that.
-         retry: false,
+         ...RETRY_WHILE_STARTING,
          throwOnError: false,
          // Returning to the tab is not a reason to re-read: navigation, a
          // mutation's invalidation or a hook's own polling is. Without this,

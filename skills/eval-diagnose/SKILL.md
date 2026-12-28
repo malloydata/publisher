@@ -278,12 +278,13 @@ no field of its source served above it. With no trace, the two route rows come
 first. A response's `warnings` are quoted as evidence and decide no cause.
 
 The script reads names and ranks, not meaning. Before an edit is aimed, settle
-what it cannot: whether two fields always go together (`never_asked`),
-whether a target of another kind meant this field (`asked_other_kind`),
-whether a field under another name means the same (`sibling_won`), and whether
-the searched words mean the stored value and the model has a readable name for
-it (`value_not_returned`). The fix for
-each cause is in eval-improve, "The fix for each cause of a search miss".
+what it cannot: do two fields always go together (`never_asked`)? Did a target
+of another kind mean this field (`asked_other_kind`)? Does a field under
+another name mean the same (`sibling_won`)? For `value_not_returned`: do the
+searched words mean the stored value, has the model a readable name for it, and
+does the index hold it (no `#(index)`, or `cut`, `skipped` or `failed` in the
+server log's index report)? The fix for each cause is in eval-improve, "The fix
+for each cause of a search miss".
 
 ### Construction (only after sufficiency)
 

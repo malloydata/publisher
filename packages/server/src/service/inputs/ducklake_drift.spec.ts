@@ -21,7 +21,7 @@ import {
 import { mkdirSync } from "fs";
 import { join } from "path";
 import type { components } from "../../api";
-import { SourceRefusedError } from "../../errors";
+import { SourceRefusedError, StoredTableUnavailableError } from "../../errors";
 import {
    usePackageLoadPool,
    writeTempPackage,
@@ -29,12 +29,20 @@ import {
 import { unrecordedAudit } from "../governance/access_record";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { DUCKLAKE } from "../connections/types/ducklake";
+import { Environment } from "../environment/environment";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
-import { snapshotsChangingTables } from "../materialization";
+import { tagCommitSql } from "../materialization/domain/extract_snapshots";
+import * as schemaReads from "../materialization/run/upstream_schema_read";
 import * as lockdown from "../duckdb/duckdb_lockdown";
-import { ExtractBoundConnection } from "../extracts/extract_binding";
-import { Package } from "../package/package";
+import { ExtractBinder } from "../extracts/extract_binding";
+import { DescribeTimeoutError } from "../extracts/describe_timeout";
+import { environmentOf } from "../../test_helpers/holder_for_specs";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { bindTables } from "../../test_helpers/spec_environment";
+import { withModel } from "../package/load_package";
+import type { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
+import * as inputReads from "./read_inputs";
 import type { PackageLoadInputs, VersionContract } from "./contract";
 
 usePackageLoadPool();
@@ -66,7 +74,34 @@ const extracting = writeTempPackage(
    {
       "lake.malloy": `#(extract) into="lake.orders_x"
 query: orders_extract is duckdb.sql("SELECT 1 AS id") -> { select: id }
+source: orders_x is lake.table('orders_x')
 ${SOURCES}`,
+   },
+   { name: "lakeshop" },
+);
+/** A stored source, and an extract that reads a table directly. */
+const untyped = writeTempPackage(
+   {
+      "lake.malloy": `##! experimental.persistence
+#(materialize)
+source: stored is lake.table('orders') -> { group_by: id, amount }
+#(extract) into="lake.direct_x"
+query: direct_extract is duckdb.table('customers.csv') -> { select: name }
+source: direct_x is lake.table('direct_x')
+`,
+      "customers.csv": "id,name\n7,ann\n",
+   },
+   { name: "lakeshop" },
+);
+/** A stored source over a managed database's own table, in a package that extracts into it. */
+const stores = writeTempPackage(
+   {
+      "lake.malloy": `##! experimental.persistence
+#(materialize)
+source: stored is lake.table('orders') -> { group_by: id, amount }
+#(extract) into="lake.orders_x"
+query: orders_extract is duckdb.sql("SELECT 1 AS id") -> { select: id }
+`,
    },
    { name: "lakeshop" },
 );
@@ -91,6 +126,8 @@ let contract: VersionContract;
 let connection = lakeConnection;
 /** Whether each load is of the package that extracts, over a destination. */
 let withDestination = false;
+/** The storage destination's name: the managed connection's own, or another. */
+let destinationName = "lake";
 let attachSpy: { mockRestore(): void };
 
 /**
@@ -136,49 +173,46 @@ async function releaseAll(): Promise<void> {
    for (const { release } of loaded.splice(0)) await release();
 }
 
-async function load(inputs?: PackageLoadInputs): Promise<Package> {
-   const dir = withDestination ? extracting.dir : temp.dir;
-   const destinations = withDestination ? [destinationConnection] : [];
+async function load(
+   inputs?: PackageLoadInputs,
+   {
+      dir = withDestination ? extracting.dir : temp.dir,
+      versionId = "1.0.0" as string | undefined,
+   } = {},
+): Promise<Package> {
+   const destinations = withDestination
+      ? [{ ...destinationConnection, name: destinationName }]
+      : [];
    const env = buildEnvironmentMalloyConfig([connection], dir, false, {
       destinations,
    });
-   const destinationEnv = buildEnvironmentMalloyConfig(
-      destinations,
-      join(dir, "destinations"),
-      false,
-      { origin: "storage-destination", environmentName: "env" },
-   );
-   const pkg = await Package.create(
-      "env",
-      "lakeshop",
-      dir,
-      env.malloyConfig,
-      false,
-      {
-         versionId: "1.0.0",
-         ...(inputs ? { inputs } : {}),
-         ...(withDestination
-            ? {
-                 extracts: {
-                    environmentName: "env",
-                    destinations: () => destinations,
-                    connections: () => [connection],
-                    destinationConfig: () => destinationEnv.malloyConfig,
-                    snapshotsChangingTables,
-                 },
-              }
-            : {}),
-      },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "lakeshop",
+      packagePath: dir,
+      connections: env.malloyConfig,
+      configured: { connections: [connection], destinations },
+      ...(versionId ? { versionId } : {}),
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
+   });
    loaded.push({
       pkg,
       release: async () => {
          await pkg.releaseConnections();
          await env.releaseConnections();
-         await destinationEnv.releaseConnections();
+         await environmentOf(pkg)!.closeAllConnections();
       },
    });
    return pkg;
+}
+
+/** `contract` as 0.30.x captured it: it says nothing of types that it lacks. */
+function capturedBefore({
+   needsTypes: _,
+   ...contract
+}: VersionContract): VersionContract {
+   return { ...contract, capturedBy: { publisher: "0.30.1" } };
 }
 
 /** The handle the version's contract holds `table` at. */
@@ -192,11 +226,13 @@ function handleOf(table: string): string | undefined {
 }
 
 function run(pkg: Package, query: string) {
-   return pkg.getModel("lake.malloy")!.runQuery(unrecordedAudit(), {
-      query,
-      filterParams: {},
-      responseShape: "compact",
-   });
+   return withModel(pkg, "lake.malloy", (model) =>
+      model!.runQuery(unrecordedAudit(), {
+         query,
+         filterParams: {},
+         responseShape: "compact",
+      }),
+   );
 }
 
 async function refusalOf(pkg: Package, query: string): Promise<string> {
@@ -235,6 +271,7 @@ afterAll(async () => {
    attachSpy.mockRestore();
    temp.cleanup();
    extracting.cleanup();
+   untyped.cleanup();
 });
 
 describe.each([
@@ -282,15 +319,11 @@ describe.each([
             "run: customers -> { group_by: name }",
          );
          expect(JSON.stringify(served)).toContain("ann");
-         const verdicts = refused.getInputVerdicts();
          await releaseAll();
 
          await onLake("ALTER TABLE lake.orders ADD COLUMN amount DOUBLE");
-         const healed = await load({ contract, previousVerdicts: verdicts });
-         const verdict = [...(healed.getInputVerdicts()?.values() ?? [])].find(
-            (v) => v.handle === handleOf("orders"),
-         );
-         expect(verdict).toMatchObject({ verdict: "bound", reason: "healed" });
+         const healed = await load({ contract });
+         expect(healed.refusedInputCount()).toBe(0);
          const answer = await run(
             healed,
             "run: orders -> { aggregate: n is count() }",
@@ -324,8 +357,6 @@ describe.each([
    },
 );
 
-const original = ExtractBoundConnection.prototype.uncachedSchemaRead;
-
 describe("a package that extracts into a managed DuckLake connection with a storage destination", () => {
    beforeAll(async () => {
       connection = { ...lakeConnection, managed: true };
@@ -339,51 +370,84 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       connection = lakeConnection;
    });
 
-   it("never reads its extract's target in the binding check, which the extract binder holds", async () => {
+   it("compiles over its contract, which names no table of the extract's, and checks none", async () => {
       setInputCheckModeForTests("enforce");
-      const target = contract.inputs.find((i) =>
-         /^lake\.extracts\.orders_x__x[0-9a-f]+$/.test(i.handle),
-      );
-      // The contract keeps the target's schema for isolation (F-58).
-      expect(target).toBeDefined();
-      // Every fresh read the binding check makes through the extract-bound
-      // connection, by what it asked for.
-      const checked: string[] = [];
-      const read = spyOn(
-         ExtractBoundConnection.prototype,
-         "uncachedSchemaRead",
-      ).mockImplementation(function (
-         this: ExtractBoundConnection,
-         tables: Record<string, string>,
+      expect(JSON.stringify(contract)).not.toMatch(/orders_x/);
+      const statements: string[] = [];
+      // The class that defines it, which a connection's own inherits.
+      const base = Object.getPrototypeOf(DuckDBConnection.prototype) as Pick<
+         DuckDBConnection,
+         "runSQL"
+      >;
+      const { runSQL } = base;
+      const ran = spyOn(base, "runSQL").mockImplementation(function (
+         this: DuckDBConnection,
+         sql,
+         ...rest
       ) {
-         checked.push(...Object.values(tables));
-         return original.call(this, tables);
+         statements.push(sql);
+         return runSQL.call(this, sql, ...rest);
       });
-      const pkg = await load({ contract }).finally(() => read.mockRestore());
-      // The check read the ordinary tables again, and never the target.
-      expect(checked).toContain("orders");
-      expect(checked).not.toContain("orders_x");
-      // The target is awaiting its build: the check leaves it alone, so no
-      // finding names it and its verdict stays the one it had.
+      let pkg: Package;
+      try {
+         pkg = await load({ contract });
+      } finally {
+         ran.mockRestore();
+      }
+      // The check read the ordinary tables again, and never the target, which is no input.
+      expect(statements.join("\n")).toMatch(/\borders\b/);
+      expect(statements.join("\n")).not.toContain("orders_x");
+      expect(pkg.getInputFindings()).toEqual([]);
       expect(
-         pkg
-            .getInputFindings()
-            .filter(
-               (f) =>
-                  (f.detail as { table?: string } | undefined)?.table ===
-                  target!.handle,
-            ),
-      ).toEqual([]);
-      expect(
-         [...(pkg.getInputVerdicts()?.values() ?? [])].find(
-            (v) => v.handle === target!.handle,
-         ),
-      ).toMatchObject({ verdict: "bound", reason: "runtime-default" });
+         (pkg.inputsAnswer().inputs ?? [])
+            .filter(({ connectionName }) => connectionName === "lake")
+            .map(({ handle, verdict }) => [handle, verdict])
+            .sort(),
+      ).toEqual(
+         [handleOf("customers"), handleOf("orders")].map((h) => [h, "bound"]),
+      );
       expect(pkg.refusedInputCount()).toBe(0);
+      expect(
+         await refusalOf(pkg, "run: orders_x -> { aggregate: n is count() }"),
+      ).toBe("load-table-unbuilt");
+   });
+
+   it("stops describing them when the managed connection does not open in time, and drops what that describe finds later", async () => {
+      const pkg = await load({ contract, check: "later" });
+      const describeOrigins = ExtractBinder.prototype.describeOrigins;
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockResolvedValue(undefined);
+      await pkg.checkInputs();
+      const binder = describes.mock.contexts[0] as ExtractBinder;
+      describes.mockRestore();
+      const opens = binder as unknown as {
+         base(name: string): Promise<unknown>;
+         describeScan(scan: unknown): Promise<unknown>;
+         loadDescribes: unknown;
+      };
+      const { base, describeScan } = opens;
+      const { promise: opened, resolve: open } = Promise.withResolvers<void>();
+      opens.base = async (name) => {
+         if (name === "lake") await opened;
+         return base.call(binder, name);
+      };
+      let late: Promise<unknown> | undefined;
+      opens.describeScan = (scan) => (late = describeScan.call(binder, scan));
+      expect(
+         await describeOrigins.call(binder, 200).catch((e: unknown) => e),
+      ).toBeInstanceOf(DescribeTimeoutError);
+      Object.assign(opens, { base, describeScan });
+      expect((await describeOrigins.call(binder))?.findings.size).toBe(1);
+      const newer = opens.loadDescribes;
+      open();
+      await late;
+      expect(opens.loadDescribes).toBe(newer);
    });
 
    it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {
-      const pkg = await load();
+      const pkg = await load(undefined, { versionId: "" });
       const upstream = await pkg.readUpstreamSchemas(
          [{ connectionName: "lake", table: "lake.main.orders" }],
          "run",
@@ -400,5 +464,310 @@ describe("a package that extracts into a managed DuckLake connection with a stor
          { connectionName: "lake", container: "lake.main" },
       ]);
       expect(Object.values(containers)).toEqual([{ found: true }]);
+   });
+});
+
+describe("a table whose column types the catalog does not give", () => {
+   beforeAll(() => {
+      connection = { ...lakeConnection, managed: true };
+      withDestination = true;
+   });
+   afterAll(() => {
+      withDestination = false;
+      connection = lakeConnection;
+   });
+
+   const real = schemaReads.readUpstreamSchemas;
+   type Reading = Awaited<ReturnType<typeof real>>[string];
+   const absent = { unread: "not_found" } as const;
+   const types = (reading: Reading) =>
+      "columns" in reading ? reading.columns : [];
+
+   for (const [what, seen, typed] of [
+      ["no catalog finds", () => absent, false],
+      [
+         "hides a column",
+         (reading: Reading) => ({
+            ...reading,
+            columns: types(reading).filter(
+               (c) => c.name !== "amount" && c.name !== "name",
+            ),
+         }),
+         false,
+      ],
+      [
+         "is a wildcard, typed only by a describe",
+         (reading: Reading, describes: boolean) =>
+            describes ? reading : absent,
+         true,
+      ],
+   ] as const) {
+      it(`(${what}) stores nothing in a new publish, and changes nothing in a version published before`, async () => {
+         const asked: string[] = [];
+         const told = (readings: Record<string, Reading>, describes: boolean) =>
+            Object.fromEntries(
+               Object.entries(readings).map(([key, reading]) => [
+                  key,
+                  /orders|customers/.test(key)
+                     ? (seen(reading, describes) as Reading)
+                     : reading,
+               ]),
+            );
+         const read = spyOn(
+            schemaReads,
+            "readUpstreamSchemas",
+         ).mockImplementation(async (args) => {
+            asked.push(...args.tables.map((t) => t.table));
+            return told(await real(args), args.describeUnlisted !== undefined);
+         });
+         // What a new publish reads through.
+         const { nativeTypes } = inputReads;
+         const captured = spyOn(inputReads, "nativeTypes").mockImplementation(
+            (...args) => {
+               const reader = nativeTypes(...args);
+               return {
+                  ...reader,
+                  tables: async (tables) => {
+                     asked.push(...tables.map((t) => t.table));
+                     return told(await reader.tables(tables), true);
+                  },
+               };
+            },
+         );
+         const state = async (
+            inputs?: PackageLoadInputs,
+            versionId: string | undefined = "1.0.0",
+         ) => {
+            asked.length = 0;
+            const pkg = await load(inputs, { dir: untyped.dir, versionId });
+            const refused = pkg
+               .getPackageMetadata()
+               .warnings?.filter((w) => w.code === "extract-refused")
+               .map((w) => w.message);
+            const out = {
+               address: Object.values(
+                  pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+               ).map((s) => s.sourceEntityId),
+               refused: refused ?? [],
+               contract: pkg.getInputContract()!,
+               asked: [...asked],
+            };
+            await releaseAll();
+            return out;
+         };
+         try {
+            const published = await state();
+            expect(published.contract.needsTypes).toBe(true);
+            const unversioned = await state(undefined, "");
+            const again = await state({ contract: published.contract });
+            for (const { address, refused } of [
+               published,
+               unversioned,
+               again,
+            ]) {
+               expect(address).toHaveLength(typed ? 1 : 0);
+               expect(refused).toHaveLength(typed ? 0 : 1);
+               if (typed) continue;
+               expect(refused.join()).toMatch(
+                  what === "hides a column"
+                     ? /Something that lake\.direct_x reads .* For its author: the type of column name of "customers.csv" on connection duckdb/
+                     : /Something that lake\.direct_x reads .* For its author: no database gives the column types of "customers.csv" on connection duckdb/,
+               );
+            }
+            // One that 0.30.x captured, over the same readings.
+            const before = await state({
+               contract: capturedBefore(published.contract),
+            });
+            expect(before.address).toEqual([expect.any(String)]);
+            expect(before.refused).toEqual([]);
+            // What the capture read of the extract's table answers a later load.
+            expect(published.asked).toContain("customers.csv");
+            expect(again.asked).not.toContain("customers.csv");
+         } finally {
+            read.mockRestore();
+            captured.mockRestore();
+         }
+      });
+   }
+});
+
+describe.each(["lake", "store"])(
+   "a stored table of a managed database, with the storage destination named %s",
+   (named) => {
+      const retype = (type: string) =>
+         onLake(
+            "CREATE OR REPLACE TABLE lake.main.orders AS " +
+               `SELECT 1 AS id, 10::${type} AS amount`,
+         );
+      beforeAll(() => {
+         connection = { ...lakeConnection, managed: true };
+         withDestination = true;
+         destinationName = named;
+      });
+      afterAll(async () => {
+         await releaseAll();
+         withDestination = false;
+         connection = lakeConnection;
+         destinationName = "lake";
+      });
+
+      /** What a load of the package plans, and the types a refresh then reads. */
+      async function planned(inputs?: PackageLoadInputs, versionId = "1.0.0") {
+         const pkg = await load(inputs, { dir: stores.dir, versionId });
+         const connectionName = "lake";
+         const handle = `${named}.main.orders`;
+         const live = await pkg.readLiveUpstreamTypes({
+            reads: [
+               { connectionName, kind: "table", handle, columns: ["amount"] },
+            ],
+            sqlOutputs: {},
+         });
+         const out = {
+            address: Object.values(
+               pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
+            ).map((s) => s.sourceEntityId),
+            warnings: (pkg.getPackageMetadata().warnings ?? [])
+               .map((w) => w.code)
+               .filter((c) => c !== undefined && /not-built|refused/.test(c)),
+            contract: pkg.getInputContract()!,
+            live: JSON.stringify(live),
+         };
+         await releaseAll();
+         return out;
+      }
+
+      it("has an address that moves with a column's type, and a refresh that reads the type", async () => {
+         await retype("DECIMAL(10,2)");
+         const first = await planned(undefined, "");
+         expect(first.warnings).toEqual([]);
+         expect(first.address).toEqual([expect.any(String)]);
+         expect(first.live).toMatch(/DECIMAL\(10,2\)/);
+         const published = await planned();
+         expect(published.address).toEqual(first.address);
+         expect(published.warnings).toEqual([]);
+
+         await retype("DECIMAL(12,4)");
+         const retyped = await planned(undefined, "");
+         expect(retyped.address).toEqual([expect.any(String)]);
+         expect(retyped.address).not.toEqual(first.address);
+         expect(retyped.live).toMatch(/DECIMAL\(12,4\)/);
+      });
+
+      it("keeps the address of a version published on 0.30.x", async () => {
+         await retype("DECIMAL(10,2)");
+         const published = await planned();
+         expect(published.address).toEqual([expect.any(String)]);
+         const old = capturedBefore(published.contract);
+         if (named !== "lake") {
+            // It read the table at the destination's name.
+            old.upstreamSchemas = Object.fromEntries(
+               Object.keys(old.upstreamSchemas!).map((table) => [
+                  table,
+                  { unread: "not_found" as const },
+               ]),
+            );
+         }
+         const later = await planned({ contract: old });
+         expect(later.warnings).toEqual([]);
+         if (named === "lake") {
+            expect(later.address).toEqual(published.address);
+         } else {
+            expect(later.address).toEqual([expect.any(String)]);
+            expect(later.address).not.toEqual(published.address);
+         }
+      });
+   },
+);
+
+describe("an extract a version has bound, after its destination moved", () => {
+   it("is lost until another build, and reported as not built, though the catalog still lists it", async () => {
+      connection = { ...lakeConnection, managed: true } as typeof connection;
+      withDestination = true;
+      const [{ address }] = (await load()).getExtractPlan();
+      await releaseAll();
+      const table = `${address}__g1`;
+      await onLake(
+         "BEGIN TRANSACTION",
+         tagCommitSql("lake", address, 1, "build-1"),
+         `CREATE TABLE lake.extracts.${table} AS SELECT 41 AS id`,
+         "COMMIT",
+      );
+      let now = destinationConnection;
+      // The edit alone, with no other end of the sessions on the old place.
+      const { extractEnvironment } = Environment.prototype;
+      const edited = spyOn(
+         Environment.prototype,
+         "extractEnvironment",
+      ).mockImplementation(function (this: Environment) {
+         return {
+            ...extractEnvironment.call(this),
+            destinationsOf: () => [now],
+         };
+      });
+      const pkg = await load().finally(() => edited.mockRestore());
+      const duck = new DuckDBConnection(
+         "snapshot",
+         join(temp.dir, "snapshot.duckdb"),
+      );
+      let snapshot: number;
+      try {
+         await duck.runSQL("LOAD ducklake");
+         await duck.runSQL(
+            `ATTACH 'ducklake:${catalogFile}' AS lake (DATA_PATH '${data}/', READ_ONLY)`,
+         );
+         const { rows } = await duck.runSQL(
+            `SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake') WHERE commit_message LIKE '%build-1'`,
+         );
+         snapshot = Number(rows[0].s);
+         // Closing alone keeps the catalog's file open, and Windows then
+         // refuses the next session that writes to it.
+         await duck.runSQL("DETACH lake");
+      } finally {
+         await duck.close();
+      }
+      await bindTables(
+         pkg,
+         {},
+         {
+            extracts: {
+               [address]: {
+                  sourceEntityId: address,
+                  physicalTableName: table,
+                  destination: "lake",
+                  dataAsOf: new Date().toISOString(),
+                  generation: 1,
+                  extract: { target: "lake.orders_x", address, snapshot },
+               } as never,
+            },
+         },
+      );
+      const states = () =>
+         JSON.stringify(pkg.materialization().materializationSummary()?.items);
+      const query = "run: orders_x -> { group_by: id }";
+      expect(
+         JSON.stringify(await run(pkg, query), (_key, value) =>
+            typeof value === "bigint" ? Number(value) : value,
+         ),
+      ).toContain("41");
+      expect(states()).toContain('"state":"bound"');
+
+      now = {
+         ...destinationConnection,
+         ducklakeConnection: {
+            ...destinationConnection.ducklakeConnection,
+            storage: { bucketUrl: "s3://moved/data" },
+         },
+      } as typeof destinationConnection;
+      expect(await run(pkg, query).catch((e: unknown) => e)).toBeInstanceOf(
+         StoredTableUnavailableError,
+      );
+      expect(states()).toContain('"state":"awaiting_build"');
+      expect(states()).not.toContain('"state":"bound"');
+      expect(pkg.extractPlaces()).toBe(
+         environmentOf(pkg)!.extractEnvironment().placesOf!(
+            "lakeshop",
+            "1.0.0",
+         ),
+      );
    });
 });

@@ -42,6 +42,8 @@ export function snapshotTag(
    boundary?: string | null,
    /** The host's epoch a fenced run wrote it under. */
    fence?: number,
+   /** Where the build wrote its files, as a digest (`buildPlaceDigest`). */
+   place?: string,
 ): string {
    return JSON.stringify({
       publisherExtract: {
@@ -49,12 +51,13 @@ export function snapshotTag(
          generation,
          ...(boundary !== undefined ? { boundary } : {}),
          ...(fence !== undefined ? { fence } : {}),
+         ...(place !== undefined ? { place } : {}),
       },
    });
 }
 
 /** What a generation's snapshot is tagged with ({@link snapshotTag}). */
-export interface SnapshotTag {
+interface SnapshotTag {
    address: string;
    generation: number;
    /**
@@ -70,6 +73,18 @@ export interface SnapshotTag {
     * (which reads past it).
     */
    fence?: number;
+   /**
+    * Where its build wrote its files: the `buildPlaceDigest` of the
+    * destination that build's sessions were opened with. Absent from every
+    * generation built before 0.31.0, whose place is then not known.
+    */
+   place?: string;
+}
+
+/** What a build's commit says of it: its tag, and the id in its message. */
+export interface CommitTag extends SnapshotTag {
+   /** The build's own random id ({@link commitNonce}). */
+   nonce?: string;
 }
 
 /** The tag of a commit's `commit_extra_info`, or undefined. */
@@ -87,6 +102,7 @@ export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
       generation?: unknown;
       boundary?: unknown;
       fence?: unknown;
+      place?: unknown;
    } | null;
    if (
       !tag ||
@@ -104,6 +120,7 @@ export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
          ? { boundary: tag.boundary }
          : {}),
       ...(isFence(tag.fence) ? { fence: tag.fence } : {}),
+      ...(typeof tag.place === "string" ? { place: tag.place } : {}),
    };
 }
 
@@ -121,12 +138,13 @@ export function tagCommitSql(
    nonce?: string,
    boundary?: string | null,
    fence?: number,
+   place?: string,
 ): string {
    return commitMessageSql(
       catalog,
       SNAPSHOT_AUTHOR,
       `extract ${generationTable(address, generation)}${nonce ? ` build ${nonce}` : ""}`,
-      snapshotTag(address, generation, boundary, fence),
+      snapshotTag(address, generation, boundary, fence, place),
    );
 }
 
@@ -145,6 +163,8 @@ export interface TaggedSnapshot {
    nonce?: string;
    /** The host's epoch its tag carries ({@link SnapshotTag.fence}). */
    fence?: number;
+   /** Where its build wrote its files ({@link SnapshotTag.place}). */
+   place?: string;
 }
 
 /**
@@ -188,6 +208,7 @@ export async function taggedSnapshots(
          snapshot,
          ...(nonce ? { nonce } : {}),
          ...(tag.fence !== undefined ? { fence: tag.fence } : {}),
+         ...(tag.place !== undefined ? { place: tag.place } : {}),
       });
    }
    return tagged;

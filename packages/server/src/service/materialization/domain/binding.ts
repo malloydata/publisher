@@ -71,6 +71,7 @@ import {
    type RefusedCode,
    type ResolverFacts,
 } from "./resolver";
+import type { RefusedReason } from "./types";
 import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
@@ -237,6 +238,37 @@ export interface Snapshot {
     * no package made.
     */
    readonly unboundSince?: (addresses: Iterable<string>) => boolean;
+   /**
+    * Whether the table at `address` is no longer where its connection or its
+    * destination points. No query reads one, as none reads a table past its bound.
+    * Absent: not known, so each is where it was.
+    */
+   readonly lost?: (address: string) => boolean;
+   /**
+    * Whether a manifest is named that could not be read, with no record of what it
+    * held: a table that is not bound may be built all the same.
+    */
+   readonly manifestUnread?: true;
+   /**
+    * The models over these tables, compiled before the bind. With them no query
+    * compiles one, and what has none is not answered from its table. Absent: a
+    * query compiles what it needs.
+    */
+   readonly models?: WrittenSaves;
+}
+
+/** What is saved of a version's models over its stored tables (`serve/saved_copy.ts` reads it). */
+export interface WrittenSaves {
+   /** Of the model file at `modelPath`, for that block of a table's joins. */
+   form(modelPath: string, block: number): Promise<WrittenSave | undefined>;
+   /** Of the rollup, stored view or stored query that `sourceID` names. */
+   small(modelPath: string, sourceID: string): Promise<WrittenSave | undefined>;
+}
+
+/** `value`: what the save of `key` holds. */
+interface WrittenSave {
+   key: string;
+   value: object;
 }
 
 /** The reserved prefix of a built stored table's handle. */
@@ -300,6 +332,8 @@ export interface RefusingTable {
    readonly sourceName: string;
    /** The sourceIDs of the sources it stores. */
    readonly sourceIDs: readonly string[];
+   /** A stored query over no named source: the file and name it is run by. */
+   readonly query?: { readonly modelPath: string; readonly name: string };
    /**
     * Whether a table of it was ever built here: the bound manifest names its
     * address, though the bind may have left it out (drift, an
@@ -312,7 +346,15 @@ export interface RefusingTable {
     * or entry for it (`load-table-withdrawn`).
     */
    readonly withdrawn?: boolean;
+   /** Why the plan holds no table for it: no build makes one until a later plan does. */
+   readonly unplanned?: UnplannedReason;
 }
+
+/** Why a source that must not be answered live has no address (`heldRefused`). */
+export type UnplannedReason = Extract<
+   RefusedReason,
+   "address_unresolved" | "upstream_unread"
+>;
 
 /** How a package's tables came to be, as the summary names it. */
 type MaterializationMode = components["schemas"]["MaterializationMode"];
@@ -402,23 +444,6 @@ function handlesOf(
 }
 
 /**
- * `snapshot` holding `extracts` as its extract generations, in place of
- * those it held: every other handle kept as it is.
- */
-export function withExtracts(
-   snapshot: Snapshot,
-   extracts: readonly ManifestEntry[],
-): Snapshot {
-   const handles = new Map(
-      [...snapshot.handles].filter(([, h]) => h.kind === "stored"),
-   );
-   for (const [handle, h] of handlesOf([], {}, extracts, undefined)) {
-      handles.set(handle, h);
-   }
-   return Object.freeze({ ...snapshot, handles, extractsHeld: true });
-}
-
-/**
  * `snapshot` serving none of the stored tables at `addresses`: a source
  * that refuses live is refused as withdrawn, any other answers live.
  */
@@ -467,6 +492,14 @@ export function extractEntriesOf(
       if (h.kind === "extract") out.push(...h.entries);
    }
    return out;
+}
+
+/**
+ * The handle a refused `refuse` source with no address is held under: no
+ * stored address takes this form (an address is a hex digest).
+ */
+export function unaddressedHandle(sourceID: string): string {
+   return `unaddressed:${sourceID}`;
 }
 
 /** The refusing table at `address` ({@link HandleEntry}), if it is one. */
@@ -528,6 +561,12 @@ type Resolution =
    /** No table serves, and its fallback refuses live. */
    | { state: "refused"; code: RefusedCode };
 
+/** How a query is refused that a table which does not serve it had to answer. */
+export interface TableRefusal extends Pick<RefusingTable, "unplanned"> {
+   sourceName?: string;
+   code: RefusedCode;
+}
+
 /** A stored handle the pin refuses, with the sources it stores. */
 interface RefusedHandle extends RefusingTable {
    readonly address: string;
@@ -569,20 +608,6 @@ export interface RelationMap {
    ): void;
 }
 
-/**
- * A compiler key two or more stored tables share (sources of one build
- * placed apart), whose tables the pin resolves in conflict: bound to
- * different tables, or one bound and one refused. The filed manifest never
- * gives it to any of them ({@link PinnedStore.file}).
- */
-interface KeyConflict {
-   readonly key: string;
-   /** The addresses filed under it, in plan order. */
-   readonly addresses: readonly string[];
-   /** The name of a source one of them stores, for a refusal. */
-   readonly sourceName: string;
-}
-
 /** The binding store at one pin. */
 export interface PinnedStore {
    /** The resolution of the stored table at `address`. */
@@ -602,16 +627,19 @@ export interface PinnedStore {
     * The refusal a query reaching the table at `address` takes when that
     * table does not serve it ({@link refusalAt}).
     */
-   refusalAt(
-      address: string,
-   ): { sourceName?: string; code: RefusedCode } | undefined;
+   refusalAt(address: string): TableRefusal | undefined;
+   /** {@link Snapshot.lost}, as it was at the pin. */
+   lost(address: string): boolean;
+   /**
+    * Whether the unread manifest ({@link Snapshot.manifestUnread}) may name a table
+    * for `address`. It names none for a source that has no address.
+    */
+   unread(address: string): boolean;
    /** The relation map ({@link RelationMap}). */
    readonly relations: RelationMap;
-   /** The compiler keys in conflict ({@link KeyConflict}), by key. */
-   readonly conflicts: ReadonlyMap<string, KeyConflict>;
    /**
     * `manifest` as Malloy must see it ({@link underCompilerKeys}), never
-    * filing a key in conflict.
+    * filing a key in conflict ({@link keysInConflict}).
     */
    file<M extends BuildManifest | undefined>(manifest: M): M;
    /** The entries a run over {@link file}`(manifest)` read, by address. */
@@ -664,11 +692,22 @@ export function pinNothing(asOf: Date = new Date(0)): Pinned {
  * Evaluated lazily and once each.
  */
 export function pin(snapshot: Snapshot, asOf: Date): Pinned {
+   const gone = new Map<string, boolean>();
+   const lost = (address: string): boolean => {
+      let is = gone.get(address);
+      if (is === undefined) {
+         is = snapshot.lost?.(address) ?? false;
+         gone.set(address, is);
+      }
+      return is;
+   };
    const states = new Map<Binding, Freshness>();
    const stateOf = (b: Binding): Freshness => {
       let state = states.get(b);
       if (state === undefined) {
-         state = freshnessOf(factsOf(b), asOf);
+         state = lost(b.virtualHandle)
+            ? "expired"
+            : freshnessOf(factsOf(b), asOf);
          states.set(b, state);
       }
       return state;
@@ -679,7 +718,7 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
       if (entry === undefined) return undefined;
       let state = entryStates.get(id);
       if (state === undefined) {
-         state = freshnessOf(entry, asOf);
+         state = lost(id) ? "expired" : freshnessOf(entry, asOf);
          entryStates.set(id, state);
       }
       return state;
@@ -715,7 +754,12 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
          return manifest();
       },
       get store() {
-         store ??= pinStore(snapshot, stateOf, entryStateOf, manifest);
+         store ??= pinStore(snapshot, {
+            stateOf,
+            entryStateOf,
+            lost,
+            manifest,
+         });
          return store;
       },
       hasEntries: Object.keys(snapshot.entries).length > 0,
@@ -777,9 +821,17 @@ export function storeFacts(
  */
 function pinStore(
    snapshot: Snapshot,
-   stateOf: (b: Binding) => Freshness,
-   entryStateOf: (id: string) => Freshness | undefined,
-   manifest: () => BuildManifest,
+   {
+      stateOf,
+      entryStateOf,
+      lost,
+      manifest,
+   }: {
+      stateOf: (b: Binding) => Freshness;
+      entryStateOf: (id: string) => Freshness | undefined;
+      lost: (address: string) => boolean;
+      manifest: () => BuildManifest;
+   },
 ): PinnedStore {
    const resolutions = new Map<string, Resolution>();
    const facts = storeFacts(snapshot, stateOf, entryStateOf);
@@ -830,9 +882,9 @@ function pinStore(
       }
       return refused;
    };
-   let conflicts: Map<string, KeyConflict> | undefined;
-   const conflictsOf = (): ReadonlyMap<string, KeyConflict> => {
-      conflicts ??= keyConflicts(snapshot, manifest(), resolve);
+   let conflicts: Set<string> | undefined;
+   const conflictsOf = (): ReadonlySet<string> => {
+      conflicts ??= keysInConflict(snapshot, manifest(), resolve);
       return conflicts;
    };
    let relations: RelationMap | undefined;
@@ -857,12 +909,13 @@ function pinStore(
       refusalAt(address: string) {
          return refusalAt(snapshot, address);
       },
+      lost,
+      unread: (address: string) =>
+         snapshot.manifestUnread === true &&
+         !address.startsWith(unaddressedHandle("")),
       get relations() {
          relations ??= relationMapOf(snapshot, resolve);
          return relations;
-      },
-      get conflicts() {
-         return conflictsOf();
       },
       file<M extends BuildManifest | undefined>(m: M): M {
          return fileUnderCompilerKeys(
@@ -887,7 +940,7 @@ function pinStore(
 function refusalAt(
    snapshot: Snapshot,
    address: string,
-): { sourceName?: string; code: RefusedCode } | undefined {
+): TableRefusal | undefined {
    const entry = snapshot.entries[address];
    const binding = snapshot.bindings.find((b) => b.virtualHandle === address);
    const planned = refusingAt(snapshot, address);
@@ -899,6 +952,7 @@ function refusalAt(
       code: planned
          ? refusedCode(planned, entry !== undefined || binding !== undefined)
          : "load-table-expired",
+      ...(planned?.unplanned ? { unplanned: planned.unplanned } : {}),
    };
 }
 
@@ -965,11 +1019,11 @@ function relationMapOf(
  * different tables, or binds one while another is refused. A bound table
  * beside a live one is no conflict: a stored table equals live.
  */
-function keyConflicts(
+function keysInConflict(
    snapshot: Snapshot,
    manifest: BuildManifest,
    resolve: (address: string) => Resolution,
-): Map<string, KeyConflict> {
+): Set<string> {
    const groups = new Map<string, string[]>();
    for (const [address, key] of pairsOf(snapshot.compilerKeys ?? {})) {
       if (key === address) continue;
@@ -980,7 +1034,7 @@ function keyConflicts(
       }
       if (!group.includes(address)) group.push(address);
    }
-   const out = new Map<string, KeyConflict>();
+   const out = new Set<string>();
    for (const [key, addresses] of groups) {
       if (addresses.length < 2) continue;
       const tables = new Set<string>();
@@ -990,18 +1044,7 @@ function keyConflicts(
          if (bound) tables.add(bound.tableName);
          else if (resolve(address).state === "refused") refused = true;
       }
-      if (tables.size > 1 || (tables.size > 0 && refused)) {
-         const named = addresses
-            .map((a) => snapshot.handles.get(storedHandle(a)))
-            .flatMap((h) =>
-               h?.kind === "stored"
-                  ? [
-                       h.refusing?.sourceName ?? h.bindings[0]?.sourceName,
-                    ].filter((n): n is string => n !== undefined)
-                  : [],
-            );
-         out.set(key, { key, addresses, sourceName: named[0] ?? key });
-      }
+      if (tables.size > 1 || (tables.size > 0 && refused)) out.add(key);
    }
    return out;
 }
@@ -1029,16 +1072,14 @@ function filings(
    entries: Readonly<Record<string, unknown>>,
    keys: CompilerKeys,
    claimed: ReadonlySet<string>,
-   conflicts: ReadonlyMap<string, unknown> = new Map(),
+   conflicts: ReadonlySet<string> = new Set(),
 ): Map<string, string> {
    const filed = new Map<string, string>();
    for (const [address, key] of pairsOf(keys)) {
       if (
          key === address ||
          claimed.has(key) ||
-         // A key whose tables the pin resolves in conflict is never filed
-         // by plan order. A run that reads it is refused
-         // (`model_serving.ts`, `assertNoKeyConflict`).
+         // Filed by plan order, it would give one source the other's table.
          conflicts.has(key) ||
          !(address in entries) ||
          key in entries ||
@@ -1068,7 +1109,7 @@ export function underCompilerKeys<M extends BuildManifest | undefined>(
    keys: CompilerKeys | undefined,
    claimed: ReadonlySet<string> = new Set(),
 ): M {
-   return fileUnderCompilerKeys(manifest, keys, claimed, new Map());
+   return fileUnderCompilerKeys(manifest, keys, claimed, new Set());
 }
 
 /** {@link underCompilerKeys}, never filing a key in `conflicts`. */
@@ -1076,7 +1117,7 @@ function fileUnderCompilerKeys<M extends BuildManifest | undefined>(
    manifest: M,
    keys: CompilerKeys | undefined,
    claimed: ReadonlySet<string>,
-   conflicts: ReadonlyMap<string, unknown>,
+   conflicts: ReadonlySet<string>,
 ): M {
    if (!manifest || !keys) return manifest;
    const filed = filings(manifest.entries, keys, claimed, conflicts);
@@ -1096,7 +1137,7 @@ export function readsUnderCompilerKeys(
    manifest: BuildManifest | undefined,
    keys: CompilerKeys | undefined,
 ): ReadonlySet<string> {
-   return readsUnderKeys(read, manifest, keys, new Map());
+   return readsUnderKeys(read, manifest, keys, new Set());
 }
 
 /**
@@ -1108,7 +1149,7 @@ function readsUnderKeys(
    read: ReadonlySet<string>,
    manifest: BuildManifest | undefined,
    keys: CompilerKeys | undefined,
-   conflicts: ReadonlyMap<string, unknown>,
+   conflicts: ReadonlySet<string>,
 ): ReadonlySet<string> {
    if (!manifest || !keys || read.size === 0) return read;
    const filed = filings(manifest.entries, keys, new Set(), conflicts);

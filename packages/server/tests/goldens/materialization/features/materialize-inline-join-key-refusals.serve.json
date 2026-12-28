@@ -71,7 +71,17 @@
       "equalToLive": true,
       "malloy": "run: customers_shipped -> { group_by: shipped.region; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "customers_shipped"
+          }
+        ],
         "notConsidered": [],
         "query": {
           "filteredBy": [],
@@ -133,7 +143,17 @@
       "equalToLive": true,
       "malloy": "run: orders_by_amount -> { group_by: customers.segment; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "code": "refused",
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "NOT_SERVED",
+            "sourceName": "orders_by_amount"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,

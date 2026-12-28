@@ -33,6 +33,7 @@ import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -197,7 +198,7 @@ describe("P2-45: a rename: in a trailing extend builds and serves from the table
    }
 
    async function ask(malloy: string): Promise<Answer> {
-      const model = pkg.getModel("m.malloy")!;
+      const model = (await heldModel(pkg, "m.malloy"))!;
       const result = await model.runQuery(
          unrecordedAudit(),
          { query: malloy } as never,

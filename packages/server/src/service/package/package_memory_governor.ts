@@ -34,19 +34,11 @@ type MemoryPressureSource = "native" | "heap";
 /** Returns the current process RSS in bytes; injectable for tests. */
 type RssSampler = () => number;
 
-/**
- * Gives memory back (duckdb_memory_release.ts). A pass calls `unload()` at the
- * moment it would unload a package version, after its cheaper steps: it
- * samples RSS afresh and answers true only while the back-pressure the pass
- * began under still holds and has lasted {@link SUSTAINED_PRESSURE_MS}.
- */
-type MemoryReleaser = (options: { unload: () => boolean }) => Promise<unknown>;
+/** Gives memory back (duckdb_memory_release.ts). */
+type MemoryReleaser = () => Promise<unknown>;
 
 /** While back-pressure holds, a release pass runs at most this often. */
 export const RELEASE_INTERVAL_MS = 30_000;
-
-/** Back-pressure that has held this long lets a release pass unload a version. */
-export const SUSTAINED_PRESSURE_MS = 60_000;
 
 /**
  * RSS alone, read from the OS. Not `process.memoryUsage().rss`: Bun computes
@@ -56,9 +48,9 @@ export const SUSTAINED_PRESSURE_MS = 60_000;
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
 
 /**
- * The JS heap in use, read under back-pressure and at a metrics scrape; see
- * {@link heapUsedBytes} for why it is not `v8.getHeapStatistics()`, nor
- * `heapUsed` under Bun.
+ * This thread's JS heap in use, read under back-pressure and at a metrics
+ * scrape; see {@link heapUsedBytes} for why it is not
+ * `v8.getHeapStatistics()`, nor `heapUsed` under Bun.
  */
 const DEFAULT_HEAP_USED_SAMPLER: RssSampler = heapUsedBytes;
 
@@ -72,6 +64,12 @@ export const STUCK_RSS_FALL_FRACTION = 0.05;
 interface MemoryGovernorProbes {
    /** The JS heap in use, in bytes. */
    heapUsedSampler?: RssSampler;
+   /**
+    * The JS heap the package-load workers held at their last reading, which
+    * the native-memory gauge leaves out as it does this thread's heap. The
+    * stuck rule does not read it: it judges this thread's heap alone.
+    */
+   loadWorkerHeapUsed?: () => number;
    /**
     * A monotonic clock in ms (`performance.now()`), for the stuck rule's
     * waits: a wall clock that steps would cut a wait short or stretch it.
@@ -143,9 +141,8 @@ const backpressureActivations = lazyCounter(
  * than push the pod into an OOM kill. With a releaser attached
  * ({@link setReleaser}), it also gives memory back while it refuses: it
  * flushes DuckDB's allocator and squeezes idle DuckDB instances on activation
- * and periodically after, and under sustained pressure unloads the least
- * recently used idle package version that is not its package's `latest`
- * (duckdb_memory_release.ts). Every other loaded package keeps serving.
+ * and periodically after (duckdb_memory_release.ts). Every loaded package
+ * keeps serving.
  *
  * Refusing work frees nothing, so when the memory is native (DuckDB) with
  * nothing running, back-pressure never clears on its own. The stuck rule is
@@ -162,6 +159,7 @@ export class PackageMemoryGovernor {
    private readonly config: MemoryGovernorConfig;
    private readonly rssSampler: RssSampler;
    private readonly heapUsedSampler: RssSampler;
+   private readonly loadWorkerHeapUsed: () => number;
    private readonly now: () => number;
    private inFlight: () => number;
    private starting: () => number;
@@ -175,14 +173,8 @@ export class PackageMemoryGovernor {
    private lastSampledRss = 0;
    private lastSampledAt: number | null = null;
    private releaser: MemoryReleaser | null = null;
-   /** Successful RSS samples so far: an unload decision needs one of its own. */
-   private samples = 0;
-   /** Set by {@link stop}: a pass still running then samples and unloads nothing. */
-   private stopped = false;
    /** The clock release passes are timed by ({@link setReleaser}). */
    private releaseNow: () => number = Date.now;
-   /** When back-pressure last activated, while it holds. */
-   private activatedAt: number | null = null;
    private lastReleaseAt: number | null = null;
    /** The release pass running, if any: passes never overlap. */
    private releasing: Promise<void> | null = null;
@@ -250,7 +242,7 @@ export class PackageMemoryGovernor {
          ),
          gauge(
             "publisher_memory_native_bytes",
-            "Process RSS less the JS heap in use: memory held by native allocators (DuckDB and the runtime). Under Bun, Buffer and ArrayBuffer memory counts here too. Compare with publisher_heap_used_bytes to tell native from heap pressure.",
+            "Process RSS less the JS heap in use on every thread: memory held by native allocators (DuckDB and the runtime). Under Bun, a Buffer's memory counts here until a garbage collection has seen it, and in the heap after. A package-load worker that is compiling counts at its last reading, so this reads high by the difference during a load. The governor's own rule counts the workers' heaps as native: see publisher_memory_pressure_source.",
             (g) => g.nativeBytesNow(),
             "By",
          ),
@@ -264,7 +256,7 @@ export class PackageMemoryGovernor {
                "publisher_memory_pressure_source",
                {
                   description:
-                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off.",
+                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off. It is native when RSS less the main thread's heap (publisher_memory_native_bytes plus publisher_load_worker_heap_used_bytes) is more than the main thread's heap (publisher_heap_used_bytes less publisher_load_worker_heap_used_bytes).",
                },
             );
             instrument.addCallback((observation) => {
@@ -291,6 +283,7 @@ export class PackageMemoryGovernor {
       this.rssSampler = rssSampler ?? DEFAULT_RSS_SAMPLER;
       this.heapUsedSampler =
          probes.heapUsedSampler ?? DEFAULT_HEAP_USED_SAMPLER;
+      this.loadWorkerHeapUsed = probes.loadWorkerHeapUsed ?? (() => 0);
       this.now = probes.now ?? (() => performance.now());
       this.inFlight = probes.inFlight ?? (() => 0);
       this.starting = probes.starting ?? (() => 0);
@@ -313,7 +306,6 @@ export class PackageMemoryGovernor {
     */
    public start(): void {
       if (this.timer !== null) return;
-      this.stopped = false;
       // Sample now so a server that starts with high RSS is back-pressured
       // before the first interval.
       this.tick();
@@ -363,23 +355,6 @@ export class PackageMemoryGovernor {
          return;
       }
       this.lastReleaseAt = at;
-      const episode = this.activatedAt;
-      // Asked at the unload decision, not at the pass's start: the flush and
-      // squeeze before it may have cleared the pressure.
-      const unload = (): boolean => {
-         // Stopped (shutdown): no sample, and nothing is unloaded.
-         if (this.stopped) return false;
-         const before = this.samples;
-         this.tick();
-         // A failed sample is no fresh reading: nothing is unloaded on it.
-         if (this.samples === before) return false;
-         return (
-            this.backpressured &&
-            episode !== null &&
-            this.activatedAt === episode &&
-            this.releaseNow() - episode >= SUSTAINED_PRESSURE_MS
-         );
-      };
       const releaser = this.releaser;
       // Marked running before the releaser starts: a releaser that samples
       // synchronously (its own tick) must not start a pass inside this one.
@@ -387,7 +362,7 @@ export class PackageMemoryGovernor {
       this.releasing = new Promise<void>((resolve) => (settle = resolve));
       locks.detach(async () => {
          try {
-            await releaser({ unload });
+            await releaser();
          } catch (err) {
             logger.warn("PackageMemoryGovernor: a memory release pass failed", {
                errorCode: errorCodeOf(err),
@@ -425,9 +400,7 @@ export class PackageMemoryGovernor {
          clearInterval(this.timer);
          this.timer = null;
       }
-      this.stopped = true;
       this.backpressured = false;
-      this.activatedAt = null;
       this.pressure = null;
       this.stuckWindow = null;
       this.stuckSince = null;
@@ -451,7 +424,6 @@ export class PackageMemoryGovernor {
       }
       this.lastSampledRss = rss;
       this.lastSampledAt = Date.now();
-      this.samples++;
 
       if (!this.config.backpressureEnabled) {
          // Monitoring-only mode: sample for metrics, never flip the flag.
@@ -460,7 +432,6 @@ export class PackageMemoryGovernor {
 
       if (rss >= this.highWaterBytes && !this.backpressured) {
          this.backpressured = true;
-         this.activatedAt = this.releaseNow();
          this.lastReleaseAt = null;
          backpressureActivations().add(1);
          logger.warn(
@@ -468,7 +439,6 @@ export class PackageMemoryGovernor {
          );
       } else if (rss <= this.lowWaterBytes && this.backpressured) {
          this.backpressured = false;
-         this.activatedAt = null;
          logger.info(
             `PackageMemoryGovernor: clearing back-pressure (rss=${rss}B <= low=${this.lowWaterBytes}B).`,
          );
@@ -616,10 +586,15 @@ export class PackageMemoryGovernor {
       return this.stuckSince !== null;
    }
 
-   /** RSS less the heap in use, sampled now (a metrics scrape). */
+   /** RSS less the heaps in use on every thread, sampled now (a metrics scrape). */
    private nativeBytesNow(): number {
       try {
-         return Math.max(0, this.rssSampler() - this.heapUsedSampler());
+         return Math.max(
+            0,
+            this.rssSampler() -
+               this.heapUsedSampler() -
+               this.loadWorkerHeapUsed(),
+         );
       } catch {
          return 0;
       }

@@ -129,7 +129,7 @@ export type FederatedSourceType = (typeof PASSTHROUGH_SOURCE_TYPES)[number];
 /**
  * The result of federating a source connection onto a build session: the
  * `handle` a passthrough table function needs to reach it —
- *  - bigquery: the resolved project id (`bigquery_query('<project>', '<sql>')`),
+ *  - bigquery: the source's attachment (`bigquery_query('<alias>', '<sql>')`),
  *  - snowflake: the created secret name (`snowflake_query('<sql>', '<secret>')`),
  *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`), a
  *    fresh reserved name per federation, never the connection's name,
@@ -176,9 +176,15 @@ export interface FederationConfig {
    poolSizes?: { query?: number; build?: number };
 }
 
-/** Injection seam for tests: how a proxied federation opens its tunnel. */
+/** What a federation is handed by its caller. */
 export interface FederationDeps {
+   /** Injection seam for tests: how a proxied federation opens its tunnel. */
    openProxy?: typeof openProxy;
+   /**
+    * Whether a retry of a failed build could succeed (`classifyBuildError`),
+    * handed in because this module may not import the build's.
+    */
+   classifyBuildError?: (error: unknown) => boolean | undefined;
 }
 
 /**

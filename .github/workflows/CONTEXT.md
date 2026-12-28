@@ -65,9 +65,11 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
   macOS gets three jobs to Windows' five. In a gate run that cancellation is retried
-  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; the unit and
-  component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
-  how to rebalance these too.
+  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; all three
+  suites are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
+  how to rebalance these too. It cannot help a slow machine: the same Mac shard has taken from 25 to
+  more than 45 minutes, and a Windows shard of materialization specs takes nearly twice as long as on
+  Linux, so a macOS or Windows shard may take 60.
 
 `landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
 `scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
@@ -97,8 +99,9 @@ leave those alone, some are long on purpose. Not covered: the SDK (its script ch
 
 **The server shards are balanced by time.** `bun test --shard=N/M --timings=…` places files by the
 per-file durations in `packages/server/tests/shard-timings.json`; a file it does not list (a new
-spec) still runs, placed without a weight. Each shard uploads what it measured as a
-`shard-timings-<suite>-<N>` artifact. When the shards drift apart, download those artifacts from a
+spec) still runs, placed without a weight. Test counts say nothing about the balance: a shard of
+many quick tests holds more of them. Each Linux server job uploads what it measured as a
+`shard-timings-<suite>` artifact. When the shards drift apart, download those artifacts from a
 green run and merge them into the file:
 
 ```bash
@@ -303,10 +306,10 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-`load-test.yml` runs the fleet load test (`docs/load-test.md`): the `tenants`, `scale` and `churn`
-scenarios, or the old-versus-new comparison, with the catalog on a throwaway Postgres so it can count
-catalog statements per request. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
-(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
+`load-test.yml` runs the fleet load test (`docs/load-test.md`): any of its scenarios (`tenants`, `scale`,
+`churn`, `duckdb`, `storage`), or the old-versus-new comparison. A throwaway Postgres holds the catalog, so
+it can count catalog statements per request, and the managed database of the `duckdb` scenario's extract. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
+(`workflow_call`). It holds no secret and runs only on Credible's on-demand runners.
 
 `nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
 other jobs are hooks, each off on the schedule until its repository variable is `'true'`:
@@ -522,7 +525,8 @@ goes back to GitHub's runners with no PR. On them: `build.yml`'s jobs, every Lin
 `cross-platform-tests.yml` (seven test jobs and the gate per PR), `app-playwright.yml`, the Trivy jobs in `security-scan.yml` and
 `image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check,
 `hammer-nightly.yml`, and every job of `connection-integration-tests.yml` except `connections`, which
-reads secrets.
+reads secrets. `load-test.yml` runs only there, on the on-demand label with no fallback, since it holds
+a machine for hours.
 `docker_smoke_test` reads a registry layer cache there and writes it only from
 `main`, through the `layer-cache-writer` identity bound to `main`'s OIDC subject.
 
@@ -650,11 +654,11 @@ it is the merge base and not the tag.
 
 - **`release.yml`** routes each event to its jobs (`route`):
 
-  | Event | Jobs |
-  |---|---|
-  | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
-  | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | Event                                  | Jobs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+  | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | push to `main`                         | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+  | `workflow_dispatch` with `task=canary` | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+  | `workflow_dispatch`                    | `release` (`plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left; nothing runs it on a schedule; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record; with `commit`, a repository admin releases that commit instead of the newest marked one, which `chooseCandidate` refuses unless it is on `main`'s first-parent line since the last release and carries every gate mark), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).

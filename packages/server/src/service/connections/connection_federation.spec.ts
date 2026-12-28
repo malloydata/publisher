@@ -23,34 +23,58 @@ import {
    buildProxiedPgAttachString,
    pgAttachSecretName,
    pgConninfoPair,
+   withUtcSessions,
+   pgConninfoParams,
 } from "./postgres_conninfo";
+import { ConnectionError } from "../../errors";
+import { logger } from "../../logger";
+import { classifyBuildError } from "../materialization/run/build_failure_class";
 import { installSettings } from "../../test_helpers/settings_env";
+import { allowedFilesForLockdown } from "../duckdb/duckdb_lockdown";
 
-/** A real in-memory DuckDB connection with runSQL stubbed to capture SQL. */
-function stubbedConnection(): { conn: DuckDBConnection; sql: string[] } {
+/**
+ * A real in-memory DuckDB connection with runSQL stubbed to capture SQL. A
+ * Postgres attach's sessions report `zones`, one for each attach; the read of an
+ * undefined one fails.
+ */
+function stubbedConnection(zones: (string | undefined)[] = ["UTC"]): {
+   conn: DuckDBConnection;
+   sql: string[];
+} {
    const conn = new DuckDBConnection("build", ":memory:");
    const sql: string[] = [];
    sinon.stub(conn, "runSQL").callsFake(async (q: string) => {
       sql.push(q);
+      const read = q.includes("current_setting");
+      const zone = read ? zones.shift() : undefined;
+      if (read && zone === undefined) throw new Error("permission denied");
+      const rows = read ? [{ zone }] : [];
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return { rows: [], totalRows: 0, runStats: {} } as any;
+      return { rows, totalRows: rows.length, runStats: {} } as any;
    });
    return { conn, sql };
 }
 
 /** Runs `fn` with NODE_EXTRA_CA_CERTS set to `value` (unset when undefined). */
-async function withCaBundle(
+const withCaBundle = (
+   value: string | undefined,
+   fn: () => void | Promise<void>,
+) => withEnv("NODE_EXTRA_CA_CERTS", value, fn);
+
+/** Runs `fn` with the variable `name` set to `value` (unset when undefined). */
+async function withEnv(
+   name: string,
    value: string | undefined,
    fn: () => void | Promise<void>,
 ): Promise<void> {
-   const prev = process.env.NODE_EXTRA_CA_CERTS;
-   if (value === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
-   else process.env.NODE_EXTRA_CA_CERTS = value;
+   const prev = process.env[name];
+   if (value === undefined) delete process.env[name];
+   else process.env[name] = value;
    try {
       await fn();
    } finally {
-      if (prev === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
-      else process.env.NODE_EXTRA_CA_CERTS = prev;
+      if (prev === undefined) delete process.env[name];
+      else process.env[name] = prev;
    }
 }
 
@@ -91,7 +115,7 @@ afterEach(async () => {
 });
 
 describe("federateSourceForPassthrough", () => {
-   it("bigquery: creates a project-scoped SECRET and returns the project id as handle", async () => {
+   it("bigquery: creates a project-scoped SECRET, attaches the project with it, and returns the alias as handle", async () => {
       const { conn, sql } = stubbedConnection();
       const result = await federateSourceForPassthrough(conn, "bigquery", {
          name: "src_bq",
@@ -100,14 +124,52 @@ describe("federateSourceForPassthrough", () => {
             serviceAccountKeyJson: SERVICE_ACCOUNT,
          } as components["schemas"]["BigqueryConnection"],
       });
-      expect(result).toEqual({ handle: "sa-project", sourceType: "bigquery" });
+      expect(result.sourceType).toBe("bigquery");
+      expect(result.handle).toMatch(FEDERATED_ALIAS);
+      // The alias is internal: a message that echoes it names the connection.
+      expect(result.privateAlias).toBe(result.handle);
       const secret = sql.find((s) => s.includes("CREATE OR REPLACE SECRET"));
       expect(secret).toBeDefined();
       expect(secret).toContain("TYPE BIGQUERY");
       expect(secret).toContain("SCOPE 'bq://sa-project'");
       expect(secret).toContain("SERVICE_ACCOUNT_JSON");
-      // Never ATTACH for a bigquery passthrough.
-      expect(sql.some((s) => s.includes("ATTACH"))).toBe(false);
+      // The source attached under the alias with its secret, which the
+      // attachment keeps once enable_external_access is false, and read-write
+      // (the labelled read runs bigquery_execute, refused on a read-only
+      // attachment).
+      const attach = sql.find((s) => s.startsWith("ATTACH"));
+      expect(attach).toBe(
+         `ATTACH 'project=sa-project' AS "${result.handle}" (TYPE bigquery, ` +
+            `SECRET secret_bigquery_src_bq);`,
+      );
+   });
+
+   it("bigquery: points the extension at the host's CA bundle before the attach, and allows that one file through the lockdown", async () => {
+      const bundle = join(mkdtempSync(join(tmpdir(), "bq-ca-")), "ca.pem");
+      writeFileSync(bundle, "");
+      const prev = process.env.SSL_CERT_FILE;
+      process.env.SSL_CERT_FILE = bundle;
+      try {
+         const { conn, sql } = stubbedConnection();
+         await federateSourceForPassthrough(conn, "bigquery", {
+            name: "src_bq",
+            bigqueryConnection: {
+               defaultProjectId: "cfg-project",
+               serviceAccountKeyJson: SERVICE_ACCOUNT,
+            } as components["schemas"]["BigqueryConnection"],
+         });
+         // Set before the ATTACH, which keeps the HTTP settings it was made
+         // with; under the lockdown the extension does not look for one.
+         const set = sql.findIndex((s) =>
+            s.startsWith("SET bq_curl_ca_bundle_path"),
+         );
+         expect(sql[set]).toBe(`SET bq_curl_ca_bundle_path = '${bundle}'`);
+         expect(set).toBeLessThan(sql.findIndex((s) => s.startsWith("ATTACH")));
+         expect(allowedFilesForLockdown(conn)).toEqual([bundle]);
+      } finally {
+         if (prev === undefined) delete process.env.SSL_CERT_FILE;
+         else process.env.SSL_CERT_FILE = prev;
+      }
    });
 
    it("snowflake: creates a SECRET and returns the secret name as handle (no ATTACH)", async () => {
@@ -273,6 +335,226 @@ describe("federateSourceForPassthrough", () => {
       expect(sql).toContain(
          `CREATE OR REPLACE TEMPORARY SECRET ${pgAttachSecretName(result.handle)} (TYPE postgres, USER 'u', PASSWORD 'pw');`,
       );
+   });
+
+   it("postgres: attaches again in UTC only where the sessions are in another zone", async () => {
+      const postgresConnection = {
+         host: "h",
+         port: 5432,
+         databaseName: "d",
+         statementTimeoutMilliseconds: 5000,
+      } as components["schemas"]["PostgresConnection"];
+      const attaches = async (zones: (string | undefined)[]) => {
+         const { conn, sql } = stubbedConnection(zones);
+         const { close } = await federateSourceForPassthrough(
+            conn,
+            "postgres",
+            {
+               name: "src_pg",
+               postgresConnection,
+            },
+         );
+         // One build at a time on a database: give its sessions back.
+         await close?.();
+         return sql.filter((s) => /^(ATTACH|DETACH)/.test(s));
+      };
+      for (const zone of ["UTC", "Etc/UTC", "GMT", "UCT"]) {
+         const [attach, ...rest] = await attaches([zone]);
+         expect(attach).toContain("-c statement_timeout=5000");
+         expect(attach).not.toContain("TimeZone");
+         expect(rest).toEqual([]);
+      }
+      const [first, detach, second, ...rest] = await attaches([
+         "America/Denver",
+         "UTC",
+      ]);
+      expect(first).not.toContain("TimeZone");
+      expect(detach).toStartWith("DETACH DATABASE ");
+      expect(second).toContain("-c statement_timeout=5000 -c TimeZone=UTC");
+      expect(rest).toEqual([]);
+   });
+
+   /** Federates a Postgres whose first read of the zone fails with `message`. */
+   async function federateUnread(message: string) {
+      const { conn, sql } = stubbedConnection([undefined]);
+      const run = conn.runSQL.bind(conn);
+      conn.runSQL = (async (q: string) => {
+         if (q.includes("current_setting")) throw new Error(message);
+         return run(q);
+      }) as typeof run;
+      const warn = sinon.stub(logger, "warn");
+      try {
+         const error = await federateSourceForPassthrough(
+            conn,
+            "postgres",
+            {
+               name: "src_pg",
+               postgresConnection: {
+                  host: "h",
+                  port: 5432,
+                  databaseName: "d",
+               } as components["schemas"]["PostgresConnection"],
+            },
+            { classifyBuildError },
+         ).then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         const warned = (warn.args as unknown[][]).map(([, fields]) => fields);
+         return { error, warned, sql };
+      } finally {
+         warn.restore();
+      }
+   }
+
+   for (const message of [
+      "Invalid Error: Failed to prepare COPY: ERROR:  permission denied for function current_setting",
+      "Binder Error: Failed to prepare query: ERROR:  function current_setting(unknown) does not exist",
+      'IO Error: Failed to fetch header for COPY: ERROR:  unrecognized configuration parameter "TimeZone"',
+   ]) {
+      it(`postgres: warns and builds as before where the server refuses the read of the zone: ${message}`, async () => {
+         const { error, warned, sql } = await federateUnread(message);
+         expect(error).toBeUndefined();
+         expect(warned).toEqual([
+            {
+               code: "postgres_build_time_zone_unread",
+               connection: "src_pg",
+               error: message,
+            },
+         ]);
+         expect(sql.filter((q) => q.startsWith("ATTACH"))).toHaveLength(1);
+         expect(sql.filter((q) => q.startsWith("DETACH"))).toEqual([]);
+      });
+   }
+
+   for (const message of [
+      "Binder Error: Failed to prepare query: server closed the connection unexpectedly",
+      'IO Error: Unable to connect to Postgres at "host=h password=hidden": connection to server at "h", port 5432 failed: server closed the connection unexpectedly',
+      'IO Error: Unable to connect to Postgres at "host=h": connection to server at "h", port 5432 failed: Connection refused',
+      'IO Error: Unable to connect to Postgres at "host=h": connection to server at "h", port 5432 failed: ERROR:  no more connections allowed',
+      "Binder Error: Failed to prepare query: ERROR:  canceling statement due to statement timeout",
+      "Binder Error: Failed to prepare query: FEHLER:  keine Berechtigung",
+      "a wording nobody knows",
+   ]) {
+      it(`postgres: fails the build, to be tried again, where the read of the zone fails otherwise: ${message}`, async () => {
+         const { error, warned, sql } = await federateUnread(message);
+         expect(error).toBeInstanceOf(ConnectionError);
+         expect(classifyBuildError(error)).toBe(true);
+         expect(error?.message).toContain("'src_pg'");
+         expect(error?.message).not.toContain("hidden");
+         expect(warned).toEqual([]);
+         expect(sql.filter((q) => q.startsWith("DETACH"))).toHaveLength(1);
+      });
+   }
+
+   it("postgres: refuses sessions that cannot be opened in UTC, naming what to set", async () => {
+      const config = {
+         name: "src_pg",
+         postgresConnection: {
+            host: "h",
+            port: 5432,
+            databaseName: "d",
+         } as components["schemas"]["PostgresConnection"],
+      };
+      const still = stubbedConnection(["America/Denver", "America/Denver"]);
+      const refused = stubbedConnection(["America/Denver"]);
+      const run = refused.conn.runSQL.bind(refused.conn);
+      refused.conn.runSQL = (async (q: string) => {
+         if (q.startsWith("ATTACH") && q.includes("TimeZone")) {
+            throw new Error(
+               `Unable to connect to Postgres at "host=h options='-c a.b=it\\'s -c TimeZone=UTC'": unsupported startup parameter: options`,
+            );
+         }
+         return run(q);
+      }) as typeof run;
+      const unnamed = stubbedConnection(["", ""]);
+      const unread = stubbedConnection(["America/Denver", undefined]);
+      for (const [{ conn }, why] of [
+         [still, "asked for UTC, they are in America/Denver"],
+         [refused, "unsupported startup parameter: options"],
+         [unnamed, "asked for UTC, they are in (not reported)"],
+         [unread, "opening them in UTC failed (permission denied)"],
+      ] as const) {
+         const error = (await federateSourceForPassthrough(
+            conn,
+            "postgres",
+            config,
+         ).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("'src_pg'");
+         expect(error.message).toContain(why);
+         expect(error.message).not.toContain("a.b=");
+         expect(error.message).toContain(
+            "ALTER USER <user> SET timezone = 'UTC'",
+         );
+      }
+   });
+
+   /** The options a session of `conninfo`, sent in UTC, starts with. */
+   const optionsInUtc = (conninfo: string) =>
+      pgConninfoParams(withUtcSessions(conninfo))?.get("options");
+
+   it("adds UTC to the options a session has, last", async () => {
+      expect(withUtcSessions("host=h")).toBe(
+         "host=h options='-c TimeZone=UTC'",
+      );
+      expect(optionsInUtc("host=h options='-c a.b=c' port=1")).toBe(
+         "-c a.b=c -c TimeZone=UTC",
+      );
+      expect(optionsInUtc("postgres://h/d?options=-c%20timezone%3DJapan")).toBe(
+         "-c timezone=Japan -c TimeZone=UTC",
+      );
+      for (const nested of [
+         "host=h dbname='dbname=d options=-ca.b=c'",
+         "host=h dbname='postgres://h/d?options=-ca.b%3Dc'",
+         `postgres://h/${encodeURIComponent("dbname=d options=-ca.b=c")}`,
+      ]) {
+         expect(optionsInUtc(nested)).toBe("-ca.b=c -c TimeZone=UTC");
+      }
+      await withEnv("PGOPTIONS", "-c a.b=c", () => {
+         expect(optionsInUtc("host=h")).toBe("-c a.b=c -c TimeZone=UTC");
+         expect(optionsInUtc("host=h options=-cd.e=f")).toBe(
+            "-cd.e=f -c TimeZone=UTC",
+         );
+      });
+   });
+
+   it("adds no options that would hide a libpq service's own", async () => {
+      const refusesServices = () => {
+         for (const conninfo of [
+            "service=s",
+            "postgres://h/d?service=s",
+            "host=h dbname='dbname=d service=s'",
+         ]) {
+            expect(() => withUtcSessions(conninfo)).toThrow(
+               "a libpq service, whose own options would be lost",
+            );
+         }
+      };
+      refusesServices();
+      // libpq reads the service's options before the environment's.
+      await withEnv("PGOPTIONS", "-c a.b=c", refusesServices);
+      await withEnv("PGSERVICE", "s", () =>
+         expect(() => withUtcSessions("host=h")).toThrow("a libpq service"),
+      );
+      expect(optionsInUtc("service=s options='-c a.b=c'")).toBe(
+         "-c a.b=c -c TimeZone=UTC",
+      );
+   });
+
+   it("postgres: names PGTZ where it holds the sessions in another zone", async () => {
+      const { conn } = stubbedConnection(["Asia/Tokyo", "Asia/Tokyo"]);
+      await withEnv("PGTZ", "Asia/Tokyo", async () => {
+         const error = (await federateSourceForPassthrough(conn, "postgres", {
+            name: "src_pg",
+            postgresConnection: {
+               host: "h",
+               port: 5432,
+               databaseName: "d",
+            } as components["schemas"]["PostgresConnection"],
+         }).catch((e: unknown) => e)) as Error;
+         expect(error.message).toContain("Unset PGTZ");
+         expect(error.message).not.toContain("ALTER USER");
+      });
    });
 
    it("postgres: no federated alias equals a destination or connection name", async () => {
@@ -564,7 +846,7 @@ describe("federateSourceForPassthrough", () => {
          expect(result.sourceType).toBe("mysql");
          expect(result.handle).toMatch(FEDERATED_ALIAS);
          expect(sql).toContain(
-            "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true; SET mysql_query_timeout_enabled = false;",
+            "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true;",
          );
          expect(sql.at(-1)).toBe(
             `SELECT * FROM mysql_query('${result.handle}', 'SELECT @@SESSION.sql_mode AS sql_mode')`,

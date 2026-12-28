@@ -51,6 +51,7 @@ import { type QueryCapSource } from "./query_cap_metrics";
 import { bigIntReplacer } from "./json_utils";
 import { wrapWithCorrectDrillMetadata } from "./drill_metadata";
 import { fillDeclaredRecordKeys } from "./result_records";
+import { resultTimezones, type ColumnTimezones } from "./result_timezones";
 import {
    assertWithinModelByteLimit,
    assertWithinModelRowLimit,
@@ -93,8 +94,8 @@ type PrepareOptions = NonNullable<
 
 export interface PreparedRun {
    result: Result;
-   /** The SQL the run executed: governed, the caller's own. */
-   sql: string;
+   /** The SQL the run executed: governed, the caller's own. Undefined where it cannot be shown. */
+   sql: string | undefined;
    rowLimit: number;
    rowLimitSource: QueryRowLimitSource;
    queryMetadata: QueryMetadata | undefined;
@@ -115,6 +116,12 @@ export interface PreparedRun {
    storageRead?: Promise<StorageReadOutcome>;
 }
 
+/** SQL for a connection, as a person is shown it (`shownSQL`, extracts/extract_query_checks.ts). */
+type ShownSQL = (of: {
+   sql: string;
+   connectionName: string;
+}) => Promise<string | undefined>;
+
 /**
  * Prepare `runnable`, derive the row cap from the prepared shape, resolve the
  * metadata to tag the statement with (it needs the executing connection's
@@ -132,6 +139,7 @@ export async function prepareAndRun(
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       /** Emit a usage record when the executing connection is metered. */
       usage?: StatementUsageHook;
+      shown: ShownSQL;
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
@@ -149,12 +157,13 @@ export async function prepareAndRun(
 export async function preparedSQL(
    runnable: CallerRunnable,
    options: PrepareOptions,
-): Promise<string> {
+   shown: ShownSQL,
+): Promise<string | undefined> {
    const prepared = await callerMaterializer(runnable).getPreparedResult({
       ...options,
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    });
-   return prepared.sql;
+   return shown(prepared);
 }
 
 /**
@@ -163,11 +172,14 @@ export async function preparedSQL(
  * compile sees it): `/compile`'s `sql`, from the {@link CheckedRunnable} its
  * check-only governance returned. Never run.
  */
-export function compiledSQL(
+export async function compiledSQL(
    runnable: CheckedRunnable,
    options: PrepareOptions,
-): Promise<string> {
-   return checkedMaterializer(runnable).getSQL(options);
+   shown: ShownSQL,
+): Promise<string | undefined> {
+   const prepared =
+      await checkedMaterializer(runnable).getPreparedResult(options);
+   return shown(prepared);
 }
 
 /** {@link prepareAndRun}'s body, on the runnable behind the brand. */
@@ -181,6 +193,7 @@ async function prepareAndRunUntraced(
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       usage?: StatementUsageHook;
+      shown: ShownSQL;
    },
 ): Promise<PreparedRun> {
    // Never undefined: Malloy reads an undefined `buildManifest` as "use the
@@ -247,9 +260,10 @@ async function prepareAndRunUntraced(
          result = await execute();
       }
       const measured = timing;
+      const sql = await run.shown(result);
       return {
          result,
-         sql: result.sql,
+         sql,
          rowLimit,
          rowLimitSource,
          queryMetadata,
@@ -278,15 +292,24 @@ async function prepareAndRunUntraced(
 export function serializeWithinCaps(
    result: Result,
    caps: {
+      /** The result's SQL as a caller is shown it; undefined to leave it out. */
+      sql: string | undefined;
       maxRows: number;
       maxBytes: number;
       source: QueryCapSource;
       compact?: boolean;
+      /** Work out the columns' zones; `stored`: a stored table answered. */
+      timezones?: { stored: boolean };
    },
-): { wrapped: Malloy.Result; serialized: string } {
+): {
+   wrapped: Malloy.Result;
+   serialized: string;
+   timezones?: ColumnTimezones;
+} {
    assertWithinModelRowLimit(result.totalRows, caps.maxRows, caps.source);
    fillDeclaredRecordKeys(result);
-   const wrapped = wrapResultShape(result);
+   const timezones = caps.timezones && resultTimezones(result, caps.timezones);
+   const wrapped = { ...wrapResultShape(result), sql: caps.sql };
    const serialized = stringifyQueryResponse(
       caps.compact ? result.data.value : wrapped,
       result.totalRows,
@@ -295,7 +318,7 @@ export function serializeWithinCaps(
       caps.compact ? bigIntReplacer : undefined,
    );
    assertWithinModelByteLimit(serialized, caps.maxBytes, caps.source);
-   return { wrapped, serialized };
+   return { wrapped, serialized, timezones };
 }
 
 /**

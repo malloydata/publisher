@@ -313,6 +313,12 @@ is […]. The package was not loaded. Fix: delete "explores" and add an index.ma
   hidden model gets (plain where the model is gated, explained where it is not). The warning names the broken files and how many working models they
   took down. Narrow by design: a compile error at first load fails the package (it appears in
   `loadErrors`), and a failed reload keeps the last good model serving and is reported with
-  `stale: true`, so the surface empties only on the materialization and manifest rebind paths. It
+  `stale: true`, so a served surface is never emptied by one. The rule
   stays fail-closed on purpose: falling back to listing everything would expose exactly what the
   author curated away.
+
+**A warning is not limited to the surface.** The package's `warnings` are for whoever maintains it, so one
+can name a table that only a hidden source reads: `upstream-types-unread` names each table whose column
+types could not be read, with its connection, and a `*-not-built` warning can name the table that keeps a
+source from being built. A storage URL or a credential in a table's name is masked. If your callers must
+not learn those names, have your gateway withhold `warnings` from them.

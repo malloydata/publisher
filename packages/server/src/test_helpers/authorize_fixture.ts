@@ -40,10 +40,11 @@ import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../errors";
 import {
-   malloyGivenToApi,
+   malloyGivensToApi,
    type MalloyGiven,
 } from "../service/governance/given";
 import { Model, ModelPolicy, QueryPrivileges } from "../service/package/model";
+import { modelFromFile } from "./model_from_file";
 import { seededDuckdb as seededTempDuckdb } from "./temp_package";
 import { governorOf } from "./governor";
 
@@ -124,12 +125,12 @@ export async function loadAuthorizeModel(
       fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
       fs.writeFileSync(path.join(dir, name), text);
    }
-   const model = await Model.create(
-      "test-pkg",
-      dir,
-      entry,
-      connectionsFor(duckdb),
-   );
+   const model = await modelFromFile({
+      packageName: "test-pkg",
+      packagePath: dir,
+      modelPath: entry,
+      connections: connectionsFor(duckdb),
+   });
    return {
       model,
       duckdb,
@@ -330,7 +331,7 @@ export async function buildGatedModel(
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const givens =
-      malloyGivens.length > 0 ? malloyGivens.map(malloyGivenToApi) : undefined;
+      malloyGivens.length > 0 ? malloyGivensToApi(malloyGivens) : undefined;
    const model = new Model({
       packageName: "test-pkg",
       modelPath: entry,

@@ -11,7 +11,8 @@
  * The catalog queries are the bind's (`database_column_read.ts`): one per
  * schema or dataset, bounded concurrency, each under a timeout. A DuckDB
  * relation (a table, a file, a URL) is read as Malloy reads its schema,
- * `DESCRIBE SELECT * FROM <path>`, in process.
+ * `DESCRIBE SELECT * FROM <path>`, in process, and a BigQuery wildcard table,
+ * which no catalog lists, by a dry run.
  *
  * Readings are kept in this process, by connection (the object), its digest
  * and the table, as Malloy keeps a table's schema: a load reads a table it has no
@@ -20,24 +21,34 @@
  * with backoff, within one read's timeout, unless Publisher refused its
  * statement as a bad request (`isRefusedRead`), which a retry would only
  * repeat. A read that still fails keeps the
- * table's last reading, so a transient failure never moves an address; with
- * none, the table reads what failed (`connection_failed`, `timed_out`,
+ * table's last reading, marked as standing in for it (`standIn`), so a
+ * transient failure never moves an address; with none, the table reads what failed (`connection_failed`, `timed_out`,
  * `catalog_query_failed`, `not_read`), and the plan refuses each source that
  * reads it (`upstream_unread`) rather than address it, until a read
  * succeeds. A table the dialect gives no catalog to read reads `unparseable`,
  * one the catalog does not hold `not_found`, and an unqualified name it holds
- * in more than one schema `ambiguous`: each a stable fold. Never throws.
+ * in more than one schema `ambiguous`: a source that reads a column of one has
+ * no address. Never throws.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
 import { errMessage } from "../../../utils";
-import { isDuckDBRelationMissing } from "../../../relation_errors";
-import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { isDuckDBRelationMissing, isGone } from "../../../relation_errors";
+import {
+   isTransientDatabaseError,
+   isTransientDatabaseMessage,
+} from "../../../transient_database_errors";
+import { quoteIdentifier } from "../../core/quoting";
+import { managedTableParts } from "../domain/destination_table_path";
+import { STORAGE_DIALECT } from "../domain/dialect";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { isFailedRead } from "../domain/types";
 import {
+   type ExtractBoundLookup,
+   type ExtractBoundView,
    type UpstreamSchemaReading,
    type UpstreamTable,
    upstreamTableKey,
@@ -125,15 +136,15 @@ async function openConnections(args: {
    return { connections, connectionFailures, digests };
 }
 
-/** The connections `args.tables` read on that are a package's extract-bound view. */
+/** Each connection `args.tables` read on that is a package's extract-bound view. */
 async function extractBoundConnections(args: {
    tables: readonly UpstreamTable[];
-   extractBound?: (connectionName: string) => Promise<boolean>;
-}): Promise<Set<string>> {
-   const bound = new Set<string>();
+   extractBound?: ExtractBoundLookup;
+}): Promise<Map<string, ExtractBoundView>> {
+   const bound = new Map<string, ExtractBoundView>();
    if (!args.extractBound) return bound;
    for (const name of new Set(args.tables.map((t) => t.connectionName))) {
-      const isBound = await args.extractBound(name).catch((err: unknown) => {
+      const view = await args.extractBound(name).catch((err: unknown) => {
          // Masked as every other log line's text is.
          const masked = redactSecrets(
             err instanceof Error ? err.message : String(err),
@@ -143,18 +154,36 @@ async function extractBoundConnections(args: {
             "Could not read whether a connection is extract-bound; read as not bound",
             { connectionName: name, code: errorCodeOf(err), message: masked },
          );
-         return false;
+         return undefined;
       });
-      if (isBound) bound.add(name);
+      if (view) bound.set(name, view);
    }
    return bound;
 }
+
+/**
+ * Describes `table`, which runs nothing, where no catalog lists such a table;
+ * undefined where one does.
+ */
+export type DescribeUnlisted = (
+   connection: Connection,
+   table: string,
+   timeoutMs: number,
+) =>
+   | Promise<
+        | { columns: { name: string; nativeType: string }[] }
+        | { unsupported: true }
+        | { failed: string }
+     >
+   | undefined;
 
 /** What {@link readUpstreamSchemas} reads, and how. */
 interface UpstreamSchemaReadArgs {
    tables: readonly UpstreamTable[];
    connection: (connectionName: string) => Promise<UpstreamReadConnection>;
    refresh: boolean;
+   /** Absent, every table is read from its catalog. */
+   describeUnlisted?: DescribeUnlisted;
    /** Overrides the catalog read's timeout (a test's). */
    timeoutMs?: number;
    /**
@@ -200,11 +229,29 @@ interface UpstreamSchemaReadArgs {
    /** The package whose tables these are, named on what the read logs. */
    packageName?: string;
    /**
-    * Whether connection `connectionName` is a package's extract-bound view of
-    * a managed connection, whose extracts' readers compile to an address no
-    * build writes. Absent: none is.
+    * Connection `connectionName`, where it is a package's extract-bound view
+    * of a managed connection, whose extracts' readers compile to an address
+    * no build writes. Absent: none is.
     */
-   extractBound?: (connectionName: string) => Promise<boolean>;
+   extractBound?: ExtractBoundLookup;
+   /**
+    * Whether a table that such a view names at its storage destination's name
+    * is read under the name `connection` has for it. Default false, as 0.30.x
+    * read it, so it was never found.
+    */
+   movesBack?: boolean;
+}
+
+/** `path` at catalog `destination` as `connection` reads it; else as given. */
+function managedTablePath(
+   path: string,
+   connection: string,
+   destination: string,
+): string {
+   const parts = managedTableParts(path, { connection, destination });
+   if (!parts) return path;
+   const [catalog, ...rest] = parts;
+   return [quoteIdentifier(catalog, STORAGE_DIALECT), ...rest].join(".");
 }
 
 /**
@@ -221,18 +268,27 @@ export async function readUpstreamSchemas(
       await openConnections(args);
    const extractBound = await extractBoundConnections(args);
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
-   for (const table of args.tables) {
-      const key = upstreamTableKey(table);
+   for (const asked of args.tables) {
+      const key = upstreamTableKey(asked);
+      const view = extractBound.get(asked.connectionName);
+      const table =
+         args.movesBack && view?.catalog !== undefined
+            ? {
+                 ...asked,
+                 table: managedTablePath(
+                    asked.table,
+                    asked.connectionName,
+                    view.catalog,
+                 ),
+              }
+            : asked;
       // An extract's address on an extract-bound connection is never read:
       // no build writes it (a reader reads the extract's bound generation),
       // so whatever the catalog says of it, it has no columns to fold, and a
       // source over it is refused (`upstream_unread`) and answered from the
       // extract it reads. On any other connection a table so named is an
       // ordinary table, and is read.
-      if (
-         extractBound.has(table.connectionName) &&
-         namesExtractAddress(table.table)
-      ) {
+      if (view && namesExtractAddress(asked.table)) {
          out[key] = {
             unread: "not_read",
             detail: "an extract's address, which no build writes",
@@ -250,7 +306,10 @@ export async function readUpstreamSchemas(
          if (failure) args.failures?.set(key, failure);
          continue;
       }
-      const cached = cacheKey(digests.get(table.connectionName)!, table.table);
+      // Kept apart from the readings of a caller that describes nothing.
+      const cached =
+         cacheKey(digests.get(table.connectionName)!, table.table) +
+         (args.describeUnlisted ? " described" : "");
       const last = readingsOf(connections.get(table.connectionName)!).get(
          cached,
       );
@@ -273,7 +332,11 @@ export async function readUpstreamSchemas(
                   remembered,
                );
             }
-            out[key] = keep ? remembered : (last ?? remembered);
+            out[key] = keep
+               ? remembered
+               : sameColumns(last, remembered)
+                 ? last
+                 : standIn(last);
          } else if (!isFailedRead(remembered.unread)) {
             // What the catalog holds (a table gone, `not_found`): answered
             // as itself, never the table's last columns, refresh or not.
@@ -281,7 +344,7 @@ export async function readUpstreamSchemas(
          } else {
             // A failed read: the last reading stands in, as for a read,
             // a refreshing one included.
-            out[key] = keepLast && last ? last : remembered;
+            out[key] = keepLast && last ? standIn(last) : remembered;
          }
          continue;
       }
@@ -308,7 +371,11 @@ export async function readUpstreamSchemas(
          connections,
          Math.max(1, Math.min(timeoutMs, budgetEnd - Date.now())),
          budgetEnd,
-         { attempt, packageName: args.packageName },
+         {
+            attempt,
+            packageName: args.packageName,
+            describeUnlisted: args.describeUnlisted,
+         },
       );
       // A read that failed for a reason a retry may clear (the catalog query
       // or the connection failed, not a timeout, which spent the budget, nor
@@ -367,14 +434,29 @@ export async function readUpstreamSchemas(
             code,
             packageName: args.packageName,
          });
-         if (last) reading = last;
-         else {
+         if (last) {
+            reading = standIn(last);
+            // Until a read succeeds, whoever is answered it is told so.
+            readings.set(t.cached, reading);
+         } else {
             if (detail !== undefined) reading = { ...reading, detail };
             if (brokerRefused) reading = { ...reading, brokerRefused };
          }
       }
       into[t.key] = reading;
    }
+}
+
+/** Whether two readings of a table hold the same columns and types. */
+function sameColumns(a: ColumnsReading, b: ColumnsReading): boolean {
+   const text = ({ columns }: ColumnsReading) =>
+      JSON.stringify(columns.map((c) => [c.name, c.nativeType]));
+   return text(a) === text(b);
+}
+
+/** `last` in place of a newer read ({@link UpstreamSchemaReading}'s `standIn`). */
+function standIn(last: ColumnsReading): ColumnsReading {
+   return { ...last, standIn: true };
 }
 
 /**
@@ -466,7 +548,11 @@ async function readOnce(
    /** When the whole read must end (epoch ms). */
    deadline: number,
    /** Which read of the tables this is (0 the first), and whose they are, for the log. */
-   label: { attempt: number; packageName?: string },
+   label: {
+      attempt: number;
+      packageName?: string;
+      describeUnlisted?: DescribeUnlisted;
+   },
 ): Promise<Map<string, TableRead>> {
    // A dialect that reads any relation as Malloy reads its schema (DuckDB's
    // DESCRIBE, in process) reads every table so; the rest read the catalog.
@@ -475,10 +561,27 @@ async function readOnce(
          table.table,
          connections.get(table.connectionName)!.dialectName,
       );
+   const unlisted = new Map<string, TableRead>();
+   await inMetadataLane("upstream", () =>
+      Promise.all(
+         tables.map(async ({ key, table }) => {
+            const connection = connections.get(table.connectionName)!;
+            const read = await label.describeUnlisted?.(
+               connection as Connection,
+               table.table,
+               timeoutMs,
+            );
+            if (read) unlisted.set(key, unlistedRead(read, connection));
+         }),
+      ),
+   );
    const catalog = await inMetadataLane("upstream", () =>
       readTableColumns({
          tables: tables
-            .filter(({ table }) => describeOf(table) === undefined)
+            .filter(
+               ({ key, table }) =>
+                  describeOf(table) === undefined && !unlisted.has(key),
+            )
             .map(({ key, table }) => ({
                key,
                connectionName: table.connectionName,
@@ -495,6 +598,11 @@ async function readOnce(
    );
    const out = new Map<string, TableRead>();
    for (const { key, table } of tables) {
+      const described = unlisted.get(key);
+      if (described) {
+         out.set(key, described);
+         continue;
+      }
       const describe = describeOf(table);
       if (describe !== undefined) {
          const { reading, transient, detail, brokerRefused, refused, code } =
@@ -571,6 +679,32 @@ async function readOnce(
       }
    }
    return out;
+}
+
+/**
+ * What `read`, the describe of a table that no catalog lists, says of it. A
+ * connection that describes nothing (a proxy) leaves its columns unread.
+ */
+function unlistedRead(
+   read: Awaited<NonNullable<ReturnType<DescribeUnlisted>>>,
+   connection: UpstreamReadConnection,
+): TableRead {
+   if ("columns" in read) {
+      return { reading: { columns: read.columns }, retryable: false };
+   }
+   if ("unsupported" in read) {
+      return { reading: { unread: "unparseable" }, retryable: false };
+   }
+   if (isGone(read.failed, "table")) {
+      return { reading: { unread: "not_found" }, retryable: false };
+   }
+   return {
+      reading: { unread: "catalog_query_failed" },
+      reason: "describe_failed",
+      detail: redactConnectionSecrets(read.failed, connection),
+      transient: isTransientDatabaseMessage(read.failed),
+      retryable: true,
+   };
 }
 
 /**

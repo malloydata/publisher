@@ -147,7 +147,7 @@ export function wrapWithCorrectDrillMetadata(result: Result): Malloy.Result {
 }
 
 /** What Malloy names the final stage of a pipeline of more than one. */
-const LAST_STAGE = "~computeLastStage~";
+export const LAST_STAGE = "~computeLastStage~";
 
 /** A result field, as much of Malloy's internal definition as this reads. */
 interface ResultField {

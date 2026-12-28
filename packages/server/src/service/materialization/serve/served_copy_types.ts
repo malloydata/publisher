@@ -150,6 +150,14 @@ export interface Compiled {
     * or one it inherits, read from the author's model ({@link chainZoneOf}).
     */
    builtZones?: ReadonlyMap<string, string | undefined>;
+   /**
+    * The stored sources that declare parameters, as the author wrote them, by
+    * `tablePath`: each table holds the rows of its source's defaults.
+    */
+   parameterized?: ReadonlyMap<
+      string,
+      { sourceID: string; authorDef: unknown }
+   >;
    /** The author's model, whose sources keep the zones they inherit. */
    authorModelDef?: unknown;
    /**

@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import type { Entity, JoinSourceMetadata } from "./internal_types";
-import { isOnRoute } from "../core/annotations/annotation_reader";
+import { docOf, parseDocAnnotation } from "../core/annotations/doc_note";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";
-import {
-   extractCodeFromEntity,
-   modelCode,
-   modelOffset,
-   type ModelCode,
-} from "./model_text";
-import { motlyTag } from "../core/annotations/motly";
+import { extractCodeFromEntity, modelCode, type ModelCode } from "./model_text";
+import { hiddenByTag } from "../core/annotations/motly";
 import { statementHead } from "../core/malloy_lexer_core";
+import { textOffset, type TextPosition } from "../core/text_span";
 import type {
    AtomicField,
    Explore,
@@ -172,63 +168,13 @@ export function inferFieldDataType(field: Field): string | null {
    }
 }
 
-// Block-annotation forms (`#|(doc)\n…`) are emitted by Malloy as a single note
-// whose first line is the prefix and whose dedented body follows, joined with
-// `\n`. Line forms (`#(doc) …`) carry the body inline after the prefix. We
-// accept both.
-const DOC_BLOCK_PREFIXES = ["#|(doc)"] as const;
-const DOC_LINE_PREFIXES = ["#(doc)"] as const;
-
-// Normalize line endings to `\n`: CRLF (Windows-authored files) and lone CRs
-// both collapse to `\n` so the stored description has clean newlines. (A lone
-// mid-line CR is rejected by the Malloy lexer upstream, so this mainly handles
-// the CRLF case.)
-const normalizeNewlines = (s: string): string => s.replace(/\r\n?/g, "\n");
-
-/**
- * Parses a single Malloy annotation/note into its documentation body, or null
- * if the annotation isn't a doc annotation. Internal newlines in the block-form
- * body are preserved (callers that embed the body into a line-oriented format
- * must flatten them); only outer whitespace is trimmed.
- */
-export function parseDocAnnotation(text: string | undefined): string | null {
-   // On the `doc` route as Publisher reads it, not by prefix: `startsWith`
-   // took `#(docs) …` for a doc.
-   if (!text || !isOnRoute(text, "doc")) return null;
-   const trimmed = text.trim();
-   for (const prefix of DOC_BLOCK_PREFIXES) {
-      if (trimmed === prefix) return "";
-      if (trimmed.startsWith(prefix)) {
-         // The body is the lines after the prefix line, plus any text the
-         // author put on the prefix line itself (`#|(doc) First line\n…`) —
-         // the compiler emits that inline text as part of the same tagline,
-         // so it must be kept as the first body line, not discarded.
-         const afterPrefix = normalizeNewlines(trimmed.slice(prefix.length));
-         const firstNewline = afterPrefix.indexOf("\n");
-         if (firstNewline < 0) {
-            return afterPrefix.trim();
-         }
-         const inline = afterPrefix.slice(0, firstNewline).trim();
-         const rest = afterPrefix.slice(firstNewline + 1);
-         return (inline ? `${inline}\n${rest}` : rest).trim();
-      }
-   }
-   for (const prefix of DOC_LINE_PREFIXES) {
-      if (trimmed.startsWith(prefix)) {
-         return normalizeNewlines(trimmed.slice(prefix.length)).trim();
-      }
-   }
-   return null;
-}
-
-interface Position {
-   line?: number;
-   character?: number;
-}
+// A doc note's body: moved beside the other annotation readers so a given's
+// helper text reads it too (governance/given.ts).
+export { parseDocAnnotation };
 
 interface MalloyDocLocation {
    url?: string;
-   range?: { start?: Position; end?: Position };
+   range?: { start?: TextPosition; end?: TextPosition };
 }
 
 interface MalloyNote {
@@ -285,8 +231,7 @@ const ownNoteSpans = (model: ModelCode, at: number): [number, number][] => {
 /**
  * Whether each same-file note is the explore's own, read from the text the
  * model compiled from; undefined when that text can't be read. Read by where
- * a note starts: Malloy's reported end skews with astral characters earlier
- * in the file.
+ * a note starts.
  */
 const ownNoteTest = (
    exploreLoc: MalloyDocLocation,
@@ -294,11 +239,13 @@ const ownNoteTest = (
 ): ((note: MalloyNote) => boolean) | undefined => {
    const model = exploreLoc.url ? codeOf(exploreLoc.url) : undefined;
    if (!model) return undefined;
-   const at = modelOffset(model, exploreLoc.range?.start);
+   const start = exploreLoc.range?.start;
+   const at = start && textOffset(model.text, start);
    if (at === undefined) return undefined;
    const spans = ownNoteSpans(model, at);
    return (note) => {
-      const from = modelOffset(model, note.at?.range?.start);
+      const noteStart = note.at?.range?.start;
+      const from = noteStart && textOffset(model.text, noteStart);
       if (from === undefined) return false;
       // Inside its own declaration, or in the trivia that tags it.
       return from >= at || spans.some(([s, e]) => from >= s && from < e);
@@ -492,33 +439,12 @@ const directlyDeclaredNotes = <N extends MalloyNote>(
  * produce the same multi-line description.
  */
 export function getDescriptionFromTags(tags: string[]): string | undefined {
-   const parts = tags
-      .map((tag) => parseDocAnnotation(tag))
-      .filter((doc): doc is string => !!doc && doc.length > 0);
-   return parts.length > 0 ? parts.join("\n") : undefined;
+   return docOf(tags);
 }
 
 export function isFieldHidden(field: Field): boolean {
-   const { name, parentExplore } = field;
-   // Through motlyTag, which drops a line that reads the server's environment:
-   // `tagParse()` would hydrate `# hidden.pattern=@env.X` into a RegExp, and
-   // which fields come back hidden would then tell a caller about the secret.
-   const tag = motlyTag(parentExplore.getTaglines() ?? []);
-   if (!tag) return false;
-   const strings =
-      tag
-         .array("hidden")
-         ?.map((tag) => tag.text())
-         .filter(isStringTag) || [];
-
-   const patternText = tag.text("hidden", "pattern");
-   const pattern = patternText ? new RegExp(patternText) : undefined;
-
-   return !!(pattern?.test(name) || strings.includes(name));
+   return hiddenByTag(field.parentExplore.getTaglines() ?? [])(field.name);
 }
-
-const isStringTag = (tag: string | undefined): tag is string =>
-   typeof tag === "string";
 
 function isFieldAggregate(field: Field) {
    return field.isAtomicField() && field.isCalculation();

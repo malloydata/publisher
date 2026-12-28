@@ -19,16 +19,19 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { expectRefused } from "../../test_helpers/expect_refused";
+import { heldServer } from "../../test_helpers/held_server";
 import {
    usePackageLoadPool,
    writePackageFiles,
    writeTempPackage,
 } from "../../test_helpers/temp_package";
-import {
-   PackageLoadPool,
-   type LoadPackageOutcome,
-} from "../package/load/package_load_pool";
-import { Package } from "../package/package";
+import type { SavesJob } from "../compile/saves/make_saves";
+import { makeWholeSaves, type WholeSaves } from "../compile/saves/whole_saves";
+import { StoredTablesPlanner } from "./plan/stored_tables";
+import { PackageLoadPool } from "../package/load/package_load_pool";
+import { servedFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "../package/package";
 
 usePackageLoadPool();
 
@@ -69,41 +72,42 @@ afterAll(async () => {
    fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function load(
-   packageDir = dir,
-   options?: Parameters<typeof Package.create>[5],
-): Promise<Package> {
+async function serve(packagePath = dir, versionId?: string) {
    const config = new MalloyConfig({ connections: {} });
    config.wrapConnections(
       () => new FixedConnectionMap(new Map([["lake", lake]]), "lake"),
    );
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      packageDir,
-      config,
-      false,
-      options,
-   );
-   loaded.push(pkg);
-   return pkg;
+   const served = await servedFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath,
+      connections: config,
+      versionId,
+   });
+   loaded.push(served.pkg);
+   return served;
 }
 
-/** Loads whose worker answers a plan derivation that threw `error`. */
+const load = async (...of: Parameters<typeof serve>): Promise<Package> =>
+   (await serve(...of)).pkg;
+
+/** Loads whose worker answers that no stored table could be planned: `error`. */
 function failPlans(error: string): void {
-   const original = PackageLoadPool.prototype.loadPackage;
-   spyOn(PackageLoadPool.prototype, "loadPackage").mockImplementation(
+   const { makeSaves } = PackageLoadPool.prototype;
+   spyOn(PackageLoadPool.prototype, "makeSaves").mockImplementation(
       async function (this: PackageLoadPool, request) {
-         const outcome: LoadPackageOutcome = await original.call(this, request);
+         const answer = (await makeSaves.call(
+            this,
+            request,
+         )) as Partial<WholeSaves>;
          return {
-            ...outcome,
-            buildPlan: {
-               ok: false,
-               error,
-               durationMs: 0,
-               diagnostics: [],
-               eligibilityRefused: {},
-            },
+            ...answer,
+            ...(answer.storedTables && {
+               storedTables: {
+                  ...answer.storedTables,
+                  facts: { failed: error, refusing: [] },
+               },
+            }),
          };
       },
    );
@@ -111,7 +115,7 @@ function failPlans(error: string): void {
 
 function planWarnings(pkg: Package) {
    return (pkg.getPackageMetadata().warnings ?? []).filter((w) =>
-      w.message?.includes("build plan could not be derived"),
+      w.code?.startsWith("build-plan-"),
    );
 }
 
@@ -123,10 +127,11 @@ describe("a package whose build plan could not be derived", () => {
       expect(planWarnings(pkg)).toEqual([
          {
             model: "bare.malloy",
+            code: "build-plan-unavailable",
             message: expect.stringContaining(
                "bare.malloy: could not read its sources",
             ),
-            severity: "warn",
+            severity: "error",
          },
       ]);
    });
@@ -145,24 +150,55 @@ describe("a package whose build plan could not be derived", () => {
       expect(warning.message).not.toContain("hunter2");
    });
 
-   it("stops warning once a re-derivation succeeds", async () => {
-      failPlans("bare.malloy: could not read its sources");
-      const pkg = await load();
-      expect(planWarnings(pkg)).toHaveLength(1);
-      mock.restore();
-      expect(await pkg.refreshBuildPlan({ retryFailed: true })).toBe(true);
-      expect(planWarnings(pkg)).toEqual([]);
+   it("names the file when a DuckDB crash's text is withheld", async () => {
+      const answers: unknown[] = [];
+      // The worker's own code, here in this process, so that its planner can crash.
+      spyOn(PackageLoadPool.prototype, "makeSaves").mockImplementation(
+         async ({ job, read }) => {
+            const answer = await makeWholeSaves(job as SavesJob, read as never);
+            answers.push(answer.storedTables?.facts);
+            return answer;
+         },
+      );
+      spyOn(StoredTablesPlanner.prototype, "add").mockImplementation(
+         async function (this: StoredTablesPlanner, { modelPath }) {
+            this.diagnostics.push({
+               code: "plan_failed_on_model",
+               level: "error",
+               message: "The build plan could not be derived",
+               fields: { modelPath },
+            });
+            throw new Error("INTERNAL Error: value 'secret' at /srv/x");
+         },
+      );
+      const [warning] = planWarnings(await load());
+      expect(warning.model).toBe("bare.malloy");
+      expect(warning.message).not.toContain("secret");
+      expect(answers).not.toEqual([]);
+      // It would stay in the version's file.
+      expect(JSON.stringify(answers)).not.toContain("secret");
    });
 
-   it("keeps the cause until the plan derived again is installed", async () => {
+   it("stops warning once a reload plans its tables", async () => {
       failPlans("bare.malloy: could not read its sources");
-      const pkg = await load();
-      const before = planWarnings(pkg);
+      const { pkg, reload } = await serve();
+      expect(planWarnings(pkg)).toHaveLength(1);
       mock.restore();
-      await pkg.refreshBuildPlan({
-         retryFailed: true,
-         install: async () => false,
-      });
+      const again = await reload();
+      expect(again.isBuildPlanUnavailable()).toBe(false);
+      expect(planWarnings(again)).toEqual([]);
+   });
+
+   it("keeps the cause while a reload fails", async () => {
+      failPlans("bare.malloy: could not read its sources");
+      const { pkg, reload } = await serve();
+      const before = planWarnings(pkg);
+      expect(before).toHaveLength(1);
+      mock.restore();
+      spyOn(PackageLoadPool.prototype, "makeSaves").mockRejectedValue(
+         new Error("the worker stopped"),
+      );
+      await expectRefused(reload(), /the worker stopped/);
       expect(planWarnings(pkg)).toEqual(before);
    });
 
@@ -171,18 +207,55 @@ describe("a package whose build plan could not be derived", () => {
       const [unversioned] = planWarnings(await load());
       expect(unversioned.message).toContain("reload the package");
       expect(unversioned.message).not.toContain("new version");
-      const [version] = planWarnings(await load(dir, { versionId: "1.0.0" }));
+      const [version] = planWarnings(await load(dir, "1.0.0"));
       expect(version.message).toContain("publish a new version");
       expect(version.message).not.toContain("reload");
    });
 
+   it("quotes nothing, and names only a published file, when the package has a surface", async () => {
+      const temp = writeTempPackage(
+         {
+            "good.malloy": STORED,
+            "index.malloy": `import "good.malloy"\nexport { good }\n`,
+         },
+         { name: "shop", manifest: { name: "shop" } },
+      );
+      try {
+         for (const [error, model] of [
+            ["good.malloy: secret_rule is not a field", undefined],
+            ["index.malloy: good.malloy has no secret_rule", "index.malloy"],
+            ["secret_rule of good.malloy failed", undefined],
+         ] as const) {
+            failPlans(error);
+            const [warning, ...rest] = planWarnings(await load(temp.dir));
+            mock.restore();
+            expect(rest).toEqual([]);
+            expect(warning.model).toBe(model);
+            expect(warning.severity).toBe("error");
+            expect(warning.message).toContain("server log");
+            expect(warning.message).not.toContain("good.malloy");
+            expect(warning.message).not.toContain("secret_rule");
+         }
+      } finally {
+         temp.cleanup();
+      }
+   });
+});
+
+/** A text of these over the warehouse of a {@link heldServer}. */
+const ofWarehouse = (text: string) =>
+   text
+      .replace("lake.table('t')", "warehouse.table('orders')")
+      .replace("group_by: k ", "group_by: region ");
+
+describe("a package whose build plan leaves a model file out", () => {
    // Through the real load worker: no mocked plan.
    for (const hidden of [false, true]) {
-      it(`quotes nothing of a refused model file${hidden ? " index.malloy does not publish" : ""}`, async () => {
+      it(`plans the rest of a version with a refused model file, quoting nothing of it${hidden ? " when index.malloy does not publish it" : ""}`, async () => {
          const temp = writeTempPackage(
             {
-               "good.malloy": STORED,
-               "broken.malloy": REFUSED,
+               "good.malloy": ofWarehouse(STORED),
+               "broken.malloy": ofWarehouse(REFUSED),
                ...(hidden
                   ? {
                        "index.malloy": `import "good.malloy"\nexport { good }\n`,
@@ -191,16 +264,44 @@ describe("a package whose build plan could not be derived", () => {
             },
             { name: "shop", manifest: { name: "shop", version: "1.0.0" } },
          );
+         const stand = await heldServer();
          try {
-            const pkg = await load(temp.dir, {
-               versionId: "1.0.0",
-               inputs: { capture: false, refuseFailedModels: true },
-            });
+            const { loaded: pkg } = await stand.server.environment
+               .getVersionService()!
+               .publish(
+                  "shop",
+                  (staging) =>
+                     fs.promises.cp(temp.dir, staging, { recursive: true }),
+                  {
+                     sourceLocation: temp.dir,
+                     promotion: "on-publish",
+                     accepted: true,
+                  },
+               );
             expect(pkg.getInputFindings().map((f) => f.code)).toEqual([
                "load-model-refused",
             ]);
+            expect(pkg.isBuildPlanUnavailable()).toBe(false);
+            const plan = pkg.getBuildPlan();
+            expect(Object.values(plan.sources).map((s) => s.name)).toEqual([
+               "good",
+            ]);
+            expect(
+               plan.omittedFiles?.map((o) => [
+                  path.basename(new URL(o.file).pathname),
+                  o.reason,
+               ]),
+            ).toEqual([
+               ["broken.malloy", "model_refused"],
+               ["broken.malloy.persist-view.malloy", "model_refused"],
+               ["broken.malloy.preaggregate.malloy", "model_refused"],
+            ]);
             const [warning, ...rest] = planWarnings(pkg);
             expect(rest).toEqual([]);
+            expect(warning).toMatchObject({
+               code: "build-plan-incomplete",
+               severity: "warn",
+            });
             expect(warning.model).toBeUndefined();
             expect(warning.message).toContain("inputFindings");
             expect(warning.message).toContain("new version");
@@ -208,6 +309,7 @@ describe("a package whose build plan could not be derived", () => {
             expect(warning.message).not.toContain("no_such_field");
             expect(warning.message).not.toContain("secret_rule");
          } finally {
+            await stand.close();
             temp.cleanup();
          }
       });

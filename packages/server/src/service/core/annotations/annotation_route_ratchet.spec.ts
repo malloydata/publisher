@@ -104,13 +104,15 @@ const KEPT: Record<string, number> = {
    // credential-redaction patterns.
    "errors.ts": 1,
    "redaction.ts": 1,
-   "relation_errors.ts": 3,
+   "relation_errors.ts": 4,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
    "retrieval/model/catalog.ts": 1,
    "retrieval/shared.ts": 1,
    // Near-miss and typo scans: they match what the registry does not read.
    "service/core/annotations/annotation_placement.ts": 1,
-   "service/model/annotation_near_miss.ts": 5,
+   "service/model/annotation_near_miss.ts": 6,
+   // An access rule inside another note's text, which no route reads.
+   "service/model/rule_in_text.ts": 2,
    // The one-route-per-line check (annotation decision D1): a second
    // route's opener after a tag payload, which MOTLY reads as a comment,
    // and a block note, which that check leaves alone.
@@ -124,6 +126,10 @@ const KEPT: Record<string, number> = {
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
    "service/core/annotations/retired_preaggregate.ts": 2,
+   // The retired description spellings on a given: `#(description="a b")`,
+   // which Malloy routes nowhere, fails the load, so it reads wider than the
+   // registry.
+   "service/core/annotations/description_note.ts": 3,
    // The registry itself.
    "service/core/annotations/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
@@ -251,7 +257,7 @@ function groupReads(file: string): number {
 const KEPT_PARSES: Record<string, number> = {
    // The registry, and the MOTLY layer it reads routes through.
    "service/core/annotations/annotation_reader.ts": 6,
-   "service/core/annotations/motly.ts": 8,
+   "service/core/annotations/motly.ts": 9,
    // One note's payload, read alone by its own route's check: the route is
    // decided by the registry first.
    "service/core/annotations/annotation_placement.ts": 2,
@@ -259,6 +265,7 @@ const KEPT_PARSES: Record<string, number> = {
    // The `#@` key check and the repeated-key check (annotation decision
    // D1), each on one note whose route the registry decided.
    "service/core/annotations/note_shape_findings.ts": 2,
+   "service/core/annotations/description_note.ts": 1,
    "service/core/annotations/index_note.ts": 1,
    "service/core/annotations/rollup_note.ts": 1,
    // A bound on a tag's size, which reads no value.
@@ -270,12 +277,15 @@ const KEPT_PARSES: Record<string, number> = {
    "service/core/annotations/retired_preaggregate.ts": 1,
    // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
    // its groups read through `routeGroup`.
-   "service/entities/field_helpers.ts": 1,
    "service/governance/given.ts": 1,
    "service/package/model.ts": 3,
    "service/reports/notebook_lint.ts": 3,
    "service/reports/report.ts": 1,
    "service/reports/report_manifest.ts": 9,
+   // A query result field's own notes, as the renderer reads them: the `#`
+   // route (`motlyTag`) for label and format, and `#(malloy)`, the route
+   // decided by the registry, for `calculation` and `query_timezone`.
+   "mcp/result_columns.ts": 2,
    // The frozen `#(filter)` reader, byte-identical by decision.
    "service/governance/filter.ts": 1,
    "service/governance/filter_binding_guard.ts": 1,

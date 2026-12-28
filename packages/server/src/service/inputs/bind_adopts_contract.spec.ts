@@ -1,11 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A manifest bind or a placement naming a `contractLocation` other than the
-// one the copy served loaded with (docs/inputs.md, §2): an equal contract is
-// adopted in place, with no load; any other loads within the request, so the
-// version is never left unloaded, and a load that fails leaves the copy
-// served as it was.
+// A manifest bind that names a `contractLocation` too (docs/inputs.md, §2): what
+// it leaves of the version when it fails, and what it reads.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -28,6 +25,7 @@ import {
    sameContractInputs,
    type VersionContract,
 } from "./contract";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import {
    peekVersionSlot,
    versionSlotOf,
@@ -75,19 +73,19 @@ async function publish(
    location: string,
    contractLocation?: string,
 ): Promise<Package> {
-   return (
-      await env.getVersionService()!.publish(
-         PKG,
-         async (stagingPath) => {
-            await fs.promises.cp(location, stagingPath, { recursive: true });
-         },
-         {
-            sourceLocation: location,
-            promotion: "on-publish",
-            ...(contractLocation ? { contractLocation } : {}),
-         },
-      )
-   ).loaded;
+   const { loaded } = await env.getVersionService()!.publish(
+      PKG,
+      async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      {
+         sourceLocation: location,
+         promotion: "on-publish",
+         ...(contractLocation && { contract: { location: contractLocation } }),
+      },
+   );
+   await inputChecksSettled(env, PKG, V);
+   return loaded;
 }
 
 /** The host's copy of `copy`'s contract at a new location, changed by `change`. */
@@ -125,22 +123,6 @@ function otherInputs(schema: VersionContract): VersionContract {
          ...rest,
       ],
    };
-}
-
-/** The copy's inputs, plus one from a later release this one cannot read. */
-function withLaterInput(schema: VersionContract): VersionContract {
-   return {
-      ...schema,
-      inputs: [
-         ...schema.inputs,
-         { ...schema.inputs[0], handle: "later", kind: "a-later-kind" },
-      ] as VersionContract["inputs"],
-   };
-}
-
-/** The codes of a copy's input findings. */
-function codes(copy: Package): string[] {
-   return copy.getInputFindings().map((f) => f.code);
 }
 
 beforeEach(async () => {
@@ -206,134 +188,6 @@ describe("sameContractInputs", () => {
 });
 
 describe("a manifest bind naming a contract location", () => {
-   it("adopts an equal contract in place: the same copy serves on, with no load", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      expect(first.getLoadedContractLocation()).toBeUndefined();
-      const hosted = hostContract(first, "equal.json");
-      const creates = spyOn(Package, "create");
-      try {
-         const bound = await env
-            .getVersionService()!
-            .setManifest(PKG, V, null, hosted);
-         expect(bound).toBe(first);
-         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
-         expect(first.getLoadedContractLocation()).toBe(hosted);
-         expect(creates).not.toHaveBeenCalled();
-      } finally {
-         creates.mockRestore();
-      }
-      expect(
-         (await store.getVersionContract(ENV_ID, PKG, V))?.contractLocation,
-      ).toBe(hosted);
-   });
-
-   it("loads a contract that leaves an input out, even when the inputs it reads equal the copy's own", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      // The copy's inputs, plus one from a later release this one cannot
-      // read: what decodes equals the copy's contract, but the copy's check
-      // never covered the input left out, so the bind loads.
-      const hosted = hostContract(first, "skips.json", (schema) => ({
-         ...schema,
-         inputs: [
-            ...schema.inputs,
-            { ...schema.inputs[0], handle: "later", kind: "a-later-kind" },
-         ] as VersionContract["inputs"],
-      }));
-      const creates = spyOn(Package, "create");
-      try {
-         const bound = await env
-            .getVersionService()!
-            .setManifest(PKG, V, null, hosted);
-         expect(creates).toHaveBeenCalledTimes(1);
-         expect(bound).not.toBe(first);
-         expect(bound.getLoadedContractLocation()).toBe(hosted);
-      } finally {
-         creates.mockRestore();
-      }
-   });
-
-   it("loads a contract read whole over a copy that left an input out, and drops that copy's warning", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      const whole = hostContract(first, "whole.json");
-      const skips = hostContract(first, "skips2.json", withLaterInput);
-      const partial = await env
-         .getVersionService()!
-         .setManifest(PKG, V, null, skips);
-      expect(codes(partial)).toContain("load-contract-unreadable");
-      const creates = spyOn(Package, "create");
-      try {
-         // What the copy read equals the whole contract, but the copy's
-         // check never covered the input it left out.
-         const bound = await env
-            .getVersionService()!
-            .setManifest(PKG, V, null, whole);
-         expect(creates).toHaveBeenCalledTimes(1);
-         expect(bound).not.toBe(partial);
-         expect(codes(bound)).not.toContain("load-contract-unreadable");
-      } finally {
-         creates.mockRestore();
-      }
-   });
-
-   it("keeps the warning for an input left out across a manifest bind that recompiles the copy", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      const skips = hostContract(first, "skips3.json", withLaterInput);
-      const partial = await env
-         .getVersionService()!
-         .setManifest(PKG, V, null, skips);
-      expect(codes(partial)).toContain("load-contract-unreadable");
-      const manifest = path.join(envPath, "manifest.json");
-      fs.writeFileSync(
-         manifest,
-         JSON.stringify({
-            builtAt: new Date().toISOString(),
-            strict: false,
-            // A database entry: the bind recompiles the package's models,
-            // and checks its inputs again.
-            entries: {
-               x: {
-                  sourceEntityId: "x",
-                  sourceName: "x",
-                  physicalTableName: "x_tbl",
-                  connectionName: "duckdb",
-                  dataAsOf: new Date().toISOString(),
-                  schema: [{ name: "a", type: "number" }],
-               },
-            },
-         }),
-      );
-      const bound = await env
-         .getVersionService()!
-         .setManifest(PKG, V, manifest, skips);
-      expect(bound).toBe(partial);
-      expect(codes(bound)).toContain("load-contract-unreadable");
-   });
-
-   it("loads a different contract within the bind, leaving the version loaded", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      const hosted = hostContract(first, "other.json", otherInputs);
-      const creates = spyOn(Package, "create");
-      try {
-         const bound = await env
-            .getVersionService()!
-            .setManifest(PKG, V, null, hosted);
-         expect(creates).toHaveBeenCalledTimes(1);
-         expect(bound).not.toBe(first);
-         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(bound);
-         expect(bound.getLoadedContractLocation()).toBe(hosted);
-         expect(bound.getInputContract()?.capturedAt).toBe(
-            "2001-01-01T00:00:00.000Z",
-         );
-      } finally {
-         creates.mockRestore();
-      }
-   });
-
    it("reads the bare location of a credentialed manifest when a bind names it with another contract, once", async () => {
       const env = await newEnvironment();
       const location = "https://h.example.test/m.json";
@@ -391,7 +245,7 @@ describe("a manifest bind naming a contract location", () => {
       try {
          const bound = await env
             .getVersionService()!
-            .setManifest(PKG, V, location, hosted);
+            .setManifest(PKG, V, location, { location: hosted });
          expect(bound).not.toBe(first);
          expect(env.boundManifestSnapshot(bound)).toBeDefined();
          expect(env.boundManifestSnapshot(bound)?.digest).not.toBe("d1");
@@ -420,7 +274,7 @@ describe("a manifest bind naming a contract location", () => {
       const hosted = hostContract(first, "other-for-clear.json", otherInputs);
       const bound = await env
          .getVersionService()!
-         .setManifest(PKG, V, null, hosted);
+         .setManifest(PKG, V, null, { location: hosted });
       expect(bound).not.toBe(first);
       expect(bound.getManifestLocation()).toBeNull();
       expect(bound.getOperationalFields()).toMatchObject({
@@ -431,77 +285,32 @@ describe("a manifest bind naming a contract location", () => {
       ).not.toBe("bind_failed");
    });
 
-   it("loads a copy with no contract within the bind", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      const hosted = hostContract(first, "for-live.json");
-      // A copy compiled live (a host's version with no contract, or one
-      // whose contract could not be read) has none to compare.
-      const none = spyOn(first, "getInputContract").mockReturnValue(undefined);
-      const creates = spyOn(Package, "create");
-      try {
-         const bound = await env
-            .getVersionService()!
-            .setManifest(PKG, V, null, hosted);
-         expect(creates).toHaveBeenCalledTimes(1);
-         expect(bound).not.toBe(first);
-         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(bound);
-         expect(bound.getLoadedContractLocation()).toBe(hosted);
-      } finally {
-         creates.mockRestore();
-         none.mockRestore();
-      }
-   });
-
    it("keeps the copy served when the load within the bind fails", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source());
+      const held = first.getInputContract();
       const hosted = hostContract(first, "fails.json", otherInputs);
-      const creates = spyOn(Package, "create").mockRejectedValue(
+      const creates = spyOn(Package, "ofVersion").mockRejectedValue(
          new Error("the load failed"),
       );
       try {
          await expect(
-            env.getVersionService()!.setManifest(PKG, V, null, hosted),
+            env
+               .getVersionService()!
+               .setManifest(PKG, V, null, { location: hosted }),
          ).rejects.toThrow(/the load failed/);
       } finally {
          creates.mockRestore();
       }
       expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
-      expect(first.getLoadedContractLocation()).toBeUndefined();
+      expect(first.getInputContract()).toBe(held);
       expect(
          (await store.getVersionContract(ENV_ID, PKG, V))?.contractLocation,
       ).toBeNull();
    });
-   it("keeps the copy served, and checks a later push against it, when the bind refuses the manifest after its load", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      const hosted = hostContract(first, "refused.json", otherInputs);
-      const creates = spyOn(Package, "create");
-      try {
-         await expect(
-            env
-               .getVersionService()!
-               .setManifest(
-                  PKG,
-                  V,
-                  path.join(envPath, "absent-manifest.json"),
-                  hosted,
-               ),
-         ).rejects.toThrow();
-         // The new copy loaded, then its manifest was refused.
-         expect(creates).toHaveBeenCalledTimes(1);
-      } finally {
-         creates.mockRestore();
-      }
-      expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
-      // The copy that never served is not the one a push is checked against.
-      const pending = peekVersionSlot(env, PKG, V)?.copies.accepted?.deref();
-      expect(pending === undefined || pending === first).toBe(true);
-   });
 });
 
-describe("a bind that fails after loading a copy in place of the one served", () => {
+describe("a bind whose manifest cannot be read", () => {
    /** What the environment keeps of the version's binding record and verdicts. */
    function held(env: Environment) {
       const slot = peekVersionSlot(env, PKG, V);
@@ -551,23 +360,17 @@ describe("a bind that fails after loading a copy in place of the one served", ()
          const sentinel = { contentHash: "sentinel", verdicts: new Map() };
          held(env).setLastVerdicts(sentinel);
          const verdictsBefore = first.getInputVerdicts();
-         const creates = spyOn(Package, "create");
-         try {
-            await expect(
-               env
-                  .getVersionService()!
-                  .setManifest(
-                     PKG,
-                     V,
-                     path.join(envPath, "absent-manifest.json"),
-                     hosted,
-                     refusing(first),
-                  ),
-            ).rejects.toThrow();
-            expect(creates).toHaveBeenCalledTimes(1);
-         } finally {
-            creates.mockRestore();
-         }
+         await expect(
+            env
+               .getVersionService()!
+               .setManifest(
+                  PKG,
+                  V,
+                  path.join(envPath, "absent-manifest.json"),
+                  { location: hosted },
+                  refusing(first),
+               ),
+         ).rejects.toThrow();
          expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
          expect(first.getInputVerdicts()).toBe(verdictsBefore);
          expect(first.refusedInputCount()).toBe(0);
@@ -575,21 +378,4 @@ describe("a bind that fails after loading a copy in place of the one served", ()
          expect(held(env).lastVerdicts).toBe(sentinel);
       });
    }
-});
-
-describe("a placement naming a contract location", () => {
-   it("adopts an equal contract in place: the same copy serves on, with no load", async () => {
-      const env = await newEnvironment();
-      const first = await publish(env, source());
-      const hosted = hostContract(first, "placed.json");
-      const creates = spyOn(Package, "create");
-      try {
-         const placed = await publish(env, source(), hosted);
-         expect(placed).toBe(first);
-         expect(first.getLoadedContractLocation()).toBe(hosted);
-         expect(creates).not.toHaveBeenCalled();
-      } finally {
-         creates.mockRestore();
-      }
-   });
 });
