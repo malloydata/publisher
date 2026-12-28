@@ -26,6 +26,7 @@ import {
    scanIdentifiers,
    stripMalloyCommentsAndLiterals,
 } from "../core/query_text";
+import { problemInText } from "../core/text_span";
 import {
    cellOffsets,
    cellsUnreadableProblem,
@@ -358,12 +359,19 @@ export async function compileDocument(input: {
    // Definition cells compile with no restricted option, so this whole-text gate is the only thing refusing a data root or an import in one.
    await gates.document(compiledText);
    const extended = base.extendModel(compiledText);
+   // Blanking keeps every offset, so a place in one text is it in the other.
+   const inSource = problemInText(compiledText);
    let model: Awaited<ReturnType<typeof extended.getModel>>;
    try {
       model = await extended.getModel();
    } catch (error) {
       if (error instanceof MalloyError)
-         return { problems: [...tileProblems, ...error.problems] };
+         return {
+            problems: [
+               ...tileProblems,
+               ...error.problems.map((p) => inSource(p)),
+            ],
+         };
       throw error;
    }
    const modelDef: ModelDef = model._modelDef;
@@ -464,7 +472,10 @@ export async function compileDocument(input: {
    if (boundaryProblems.length > 0) return { problems: boundaryProblems };
 
    const spans = [...restrictedCells];
-   const problems = [...tileProblems, ...model.problems].filter((problem) => {
+   const problems = [
+      ...tileProblems,
+      ...model.problems.map((p) => inSource(p)),
+   ].filter((problem) => {
       const line = problemLine(problem);
       return (
          line === undefined ||

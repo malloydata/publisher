@@ -124,7 +124,7 @@ const SHAPES: Record<string, [file: string, query: string]> = {
       "source: mine is far extend { where: id > 0 }\nsource: over is mine -> { group_by: id }\nrun: over -> { select: id }",
    ],
 };
-const files = (fallback: string) => ({
+const files = (fallback: string): Record<string, string> => ({
    "base.malloy": `##! experimental { access_modifiers }
 source: raw is warehouse.table('ev') extend { primary_key: id }
 #(materialize) freshness.window="1d" freshness.fallback="${fallback}"
@@ -194,13 +194,16 @@ describe("a source that extends or joins one declared refuse", () => {
       restoreSettings();
    });
 
-   async function load(fallback: string): Promise<void> {
+   async function load(
+      fallback: string,
+      written = files(fallback),
+   ): Promise<void> {
       let envPath: string;
       ({ root, envPath, db, repo } = await openTempStorage("refuse-ext-", {
          id: ENV_ID,
          name: ENV,
       }));
-      writePackageFiles(`${envPath}/${PKG}`, files(fallback), {
+      writePackageFiles(`${envPath}/${PKG}`, written, {
          manifest: { name: PKG, description: "fixture" },
       });
       env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
@@ -281,6 +284,25 @@ describe("a source that extends or joins one declared refuse", () => {
       expect(await answers()).toEqual(every("load-table-expired"));
       setSystemTime();
       await withdraw();
+      expect(await answers()).toEqual(every("load-table-withdrawn"));
+   }, 120_000);
+
+   it("is refused below more emojis than its declaration has characters", async () => {
+      const below = ([name, text]: [string, string]) => {
+         const [first, ...rest] = text.split("\n");
+         const emojis = `// ${"\u{1F600}".repeat(300)}`;
+         return [name, [first, emojis, ...rest].join("\n")];
+      };
+      await load(
+         "refuse",
+         Object.fromEntries(
+            Object.entries(files("refuse")).map(below),
+         ) as Record<string, string>,
+      );
+      expect(await answers()).toEqual(every("load-table-unbuilt"));
+      await build();
+      // Malloy does not say where the stored source ends, so its table does
+      // not serve, and nothing built on it is answered live.
       expect(await answers()).toEqual(every("load-table-withdrawn"));
    }, 120_000);
 

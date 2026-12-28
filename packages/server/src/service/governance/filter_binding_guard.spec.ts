@@ -282,6 +282,52 @@ describe("filter_binding_guard — a condition the executed compile declares (P2
    });
 });
 
+describe("filter_binding_guard — where a definition starts", () => {
+   const url = "file:///pkg/base.malloy";
+   const at = (from: number, to: number) => ({
+      url,
+      range: {
+         start: { line: 4, character: from },
+         end: { line: 4, character: to },
+      },
+   });
+   const source = (fields: unknown[]): SourceDef =>
+      ({
+         type: "table",
+         name: "base",
+         dialect: "duckdb",
+         connection: "duckdb",
+         tablePath: "base",
+         location: at(0, 90),
+         fields,
+         filterList: [],
+      }) as unknown as SourceDef;
+   const condition = {
+      code: "tag > 1",
+      refSummary: { fieldUsage: [{ path: ["tag"], at: at(40, 43) }] },
+   } as unknown as FilterCondition;
+   /** The check, `tag` being defined by the chain at `location`. */
+   const check = (location: ReturnType<typeof at>) => () =>
+      assertFilterConditionBindsToDeclaringSource(
+         source([]),
+         source([{ name: "tag", type: "number", location }]),
+         condition,
+         undefined,
+         true,
+      );
+
+   it("admits a definition that starts before the use", () => {
+      expect(check(at(10, 30))).not.toThrow();
+   });
+
+   it("reads the start alone, whatever the end says", () => {
+      expect(check(at(60, 80))).toThrow(/resolves to a different field/);
+      expect(check(at(60, 38))).toThrow(/resolves to a different field/);
+      expect(check(at(10, 90))).not.toThrow();
+      expect(check(at(10, 5))).not.toThrow();
+   });
+});
+
 describe("filter_binding_guard — a row filter's writer in another file's compile", () => {
    const file = "file:///pkg/base.malloy";
    const at = (line: number) => ({

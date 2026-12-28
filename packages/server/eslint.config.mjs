@@ -291,6 +291,9 @@ const TEXT_MAY_IMPORT = (m) =>
    m === "service/core/malloy_lexer_core" ||
    // The one sourceID reader, a leaf that imports nothing.
    m === "service/core/source_identity" ||
+   // The one reader of a compiled location's place in a text, a leaf that
+   // imports nothing.
+   m === "service/core/text_span" ||
    // Inspection compiles (rule K-1): pure, they compile and read facts and
    // run nothing; never SQL text.
    m === "service/model/compile_facts";
@@ -401,7 +404,7 @@ export const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, compile_root.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
+         "materialization/text/ imports only domain/, model/ir, malloy_text.ts, overlay_key.ts, compile_root.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts, text_span.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",

@@ -26,7 +26,8 @@ import {
    statementStarts,
    type Token,
 } from "../../core/malloy_lexer_core";
-import { isName, offsetOf } from "./malloy_lexer";
+import { textAt, textOffset, textSpan } from "../../core/text_span";
+import { isName } from "./malloy_lexer";
 
 /** A zero-based Malloy range, as a compiled source's `location.range` carries. */
 interface DeclarationRange {
@@ -374,6 +375,33 @@ export function rewriteDimensions(
 }
 
 /**
+ * The declaration at `range` in `text`, to read the name it is written over.
+ * Where Malloy does not give its end (`text_span.ts`), it is read up to the
+ * next statement or the end of the block it is in. What a source is built on
+ * must be found there too: one built on a source that must not be answered
+ * live is refused by it. Not for a rewrite, which needs the exact end.
+ */
+function declarationToName(
+   text: string,
+   range: DeclarationRange,
+): string | undefined {
+   const written = textAt(text, range);
+   if (written !== undefined) return written;
+   const start = textOffset(text, range.start);
+   const tokens = start === undefined ? undefined : lexAll(text);
+   const from = tokens?.findIndex((t) => t.start >= start!) ?? -1;
+   if (!tokens || from < 0) return undefined;
+   const { depth } = tokens[from];
+   const rest = tokens.slice(from);
+   const next = statementStarts(rest).find((k) => rest[k].depth === depth);
+   const ends = [
+      rest.find((t) => t.kind === "close" && t.depth < depth)?.start,
+      next === undefined ? undefined : statementHead(rest, next).start,
+   ].filter((end) => end !== undefined);
+   return text.slice(start, Math.min(text.length, ...ends));
+}
+
+/**
  * The base a declaration (at `range` in `text`) extends, when it is a bare
  * source name (`<name> is <base> extend { … }` or `<name> is <base>`), else
  * undefined.
@@ -382,10 +410,8 @@ export function declaredBaseName(
    text: string,
    range: DeclarationRange,
 ): string | undefined {
-   const start = offsetOf(text, range.start);
-   const end = offsetOf(text, range.end);
-   if (start < 0 || end < start) return undefined;
-   const declaration = text.slice(start, end);
+   const declaration = declarationToName(text, range);
+   if (declaration === undefined) return undefined;
    const tokens = topLevelTokens(declaration);
    const spans = declarationSpans(declaration);
    if (!tokens || !spans) return undefined;
@@ -409,9 +435,8 @@ export function writtenBaseName(
    text: string,
    range: DeclarationRange,
 ): string | undefined {
-   const place = placeIn(text, range);
-   if (!place) return undefined;
-   const tokens = topLevelTokens(text.slice(...place));
+   const written = declarationToName(text, range);
+   const tokens = written === undefined ? undefined : topLevelTokens(written);
    const isIndex =
       tokens?.findIndex((t) => t.kind === "word" && t.text === "is") ?? -1;
    const at = isIndex > 0 ? isIndex + 1 : 0;
@@ -420,30 +445,6 @@ export function writtenBaseName(
    if (!base || (after && !AFTER_BASE.has(after.text))) return undefined;
    if (base.kind === "word") return base.text;
    return base.text.startsWith("`") ? unquoted(base.text) : undefined;
-}
-
-/**
- * The offsets `range` stands for. Malloy counts a character outside the basic
- * plane (an emoji) as one where a string counts two: a start's column by those
- * before it on its line, an end's by all those before it in the text.
- */
-function placeIn(
-   text: string,
-   range: DeclarationRange,
-): [start: number, end: number] | undefined {
-   const lineStart = offsetOf(text, { line: range.start.line, character: 0 });
-   const endGiven = offsetOf(text, range.end);
-   if (lineStart < 0 || endGiven < 0) return undefined;
-   const wide = [...text.matchAll(/[\u{10000}-\u{10FFFF}]/gu)].map(
-      (m) => m.index,
-   );
-   let start = lineStart + range.start.character;
-   let end = endGiven;
-   for (const at of wide) {
-      if (at >= lineStart && at < start) start++;
-      if (at < end) end++;
-   }
-   return end < start ? undefined : [start, end];
 }
 
 /** What may follow a base that is a source's name. */
@@ -480,10 +481,9 @@ export function declaredStageBaseName(
    text: string,
    range: DeclarationRange,
 ): string | undefined {
-   const start = offsetOf(text, range.start);
-   const end = offsetOf(text, range.end);
-   if (start < 0 || end < start) return undefined;
-   const tokens = topLevelTokens(text.slice(start, end));
+   const declaration = declarationToName(text, range);
+   const tokens =
+      declaration === undefined ? undefined : topLevelTokens(declaration);
    if (!tokens) return undefined;
    const isIndex = tokens.findIndex(
       (t) => t.kind === "word" && t.text === "is",
@@ -828,20 +828,14 @@ export function termSpans(
 ): { spans: { start: number; end: number }[] } | { reason: string } {
    const declaration = plan.declaration;
    if (!declaration) return { reason: TERM_NOT_FOUND };
-   const from = offsetOf(text, declaration.range.start);
-   const to = offsetOf(text, declaration.range.end);
-   if (from < 0 || to < from) return { reason: TERM_NOT_FOUND };
+   const place = textSpan(text, declaration.range);
+   if (!place) return { reason: TERM_NOT_FOUND };
+   const { start: from, end: to } = place;
    const extendStart = declarationSpans(text.slice(from, to))?.extendStart;
    const run = extendStart === undefined ? undefined : from + extendStart;
    const spans: { start: number; end: number }[] = [];
    for (const term of terms) {
-      const uses = term.at.map((use) => ({
-         start: offsetOf(text, use.range.start),
-         end: offsetOf(text, use.range.end),
-      }));
-      if (uses.some((u) => u.start < 0 || u.end < u.start)) {
-         return { reason: TERM_NOT_FOUND };
-      }
+      const uses = term.at.map((use) => textSpan(text, use.range));
       const matches: number[] = [];
       for (
          let at = text.indexOf(term.code, from);
@@ -849,7 +843,8 @@ export function termSpans(
          at = text.indexOf(term.code, at + 1)
       ) {
          const end = at + term.code.length;
-         if (uses.every((u) => u.start >= at && u.end <= end)) matches.push(at);
+         if (uses.every((u) => u && u.start >= at && u.end <= end))
+            matches.push(at);
       }
       if (matches.length !== 1) return { reason: TERM_NOT_FOUND };
       const span = { start: matches[0], end: matches[0] + term.code.length };

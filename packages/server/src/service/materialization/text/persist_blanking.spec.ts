@@ -32,6 +32,24 @@ describe("blankNoteSpans", () => {
       expect(out?.split("\n")[1].trim()).toBe("");
    });
 
+   it("blanks each note after an emoji, one of them holding one", () => {
+      const text = `// \u{1F4C8}
+#@ persist name="t\u{1F4C8}"
+source: a is duckdb.table('t')
+#@ persist name="t"
+source: b is duckdb.table('t')
+`;
+      // A start counts the emojis on its line, an end all those before it.
+      const out = blankNoteSpans(text, [
+         span(1, 0, 20, '#@ persist name="t\u{1F4C8}"\n'),
+         span(3, 0, 18),
+      ]);
+      expect(out?.length).toBe(text.length);
+      expect(out).not.toContain("#@");
+      expect(out).toContain("source: a is duckdb.table('t')\n");
+      expect(out).toContain("source: b is duckdb.table('t')\n");
+   });
+
    it("refuses a span that does not hold its note", () => {
       expect(blankNoteSpans(FILE, [span(2, 2, 22)])).toBeUndefined();
       expect(

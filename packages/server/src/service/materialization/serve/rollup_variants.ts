@@ -148,8 +148,8 @@ import {
    extractRunQueryCall,
    extractRunViewCall,
    malloyIdentifiers,
-   type TextRange,
 } from "../../core/query_text";
+import type { TextRange } from "../../core/text_span";
 import {
    aggregateOutsideJoin,
    namedViewsRead,
