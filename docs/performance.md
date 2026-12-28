@@ -555,7 +555,8 @@ DuckDB call shares. DuckDB's `allocator_background_threads` did as well until an
 turns it off for the whole process (433 MiB idle), and a package version replaced closes one.
 
 **Under pressure.** The memory governor (`memory.maxBytes`) gives memory back while it refuses loads.
-Each pass first stops the package-load workers that have no job: a worker keeps its own JS heap, 24 to 43
+Each pass first drops from memory the compiled models that nothing uses, which the next query reads from
+disk again. It then stops the package-load workers that have no job: a worker keeps its own JS heap, 24 to 43
 MiB each in the load test's S7 with four, and an idle one can go minutes without collecting it. The next load
 starts one again. The rest is DuckDB's.
 Measured with the 0.23.0 image on Linux, six in-memory instances idle after their work held 1570 MiB of

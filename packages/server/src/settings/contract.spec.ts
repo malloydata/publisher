@@ -2077,12 +2077,25 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "packageLoad.modelCacheMaxBytes": [
-      { name: "unset", expect: value(512 * 1024 * 1024) },
-      {
-         name: "PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES",
-         env: { PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: "1024" },
-         expect: value(1024),
-      },
+      // A quarter of the memory, at most 1 GiB.
+      ...[
+         [1, 256],
+         [2, 512],
+         [4, 1024],
+         [64, 1024],
+      ].map(([gibibytes, mebibytes]) => ({
+         name: `unset with ${gibibytes} GiB of memory: ${mebibytes} MiB`,
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(gibibytes! * 2 ** 30) },
+         expect: value(mebibytes! * 2 ** 20),
+      })),
+      ...[0, 1024, 4 * 2 ** 30].map((bytes) => ({
+         name: `PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES=${bytes} wins over the memory`,
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(2 * 2 ** 30),
+            PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: String(bytes),
+         },
+         expect: value(bytes),
+      })),
       {
          name: "less than 0 is refused",
          env: { PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: "-1" },

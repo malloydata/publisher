@@ -49,6 +49,7 @@ import {
 } from "./errors";
 import { snowflakeServerError } from "./test_helpers/fake_snowflake";
 import { classifyToolError } from "./mcp/handler_utils";
+import { classifyBuildError } from "./service/materialization/run/build_failure_class";
 
 describe("internalErrorToHttpError", () => {
    // The control plane that routes to this server matches a
@@ -759,6 +760,35 @@ describe("isConnectionFailure", () => {
          "Failed to connect to db.example:1433 - self signed certificate",
          "Failed to connect to db.example:1433 - unable to verify the first certificate",
          "Failed to connect to db.example:1433 - Hostname/IP does not match certificate's altnames: IP: 10.0.0.5 is not in the cert's list: ",
+      ]) {
+         expect(isConnectionFailure(new Error(message))).toBe(false);
+      }
+   });
+
+   it("recognizes DuckDB's wording for a DuckLake catalog whose Postgres is away, and no other fault of its login", () => {
+      const at = 'Unable to connect to Postgres at "host=h port=5 dbname=c": ';
+      const server = 'connection to server at "h" (10.0.0.1), port 5 failed: ';
+      const attach = `IO Error: Failed to attach DuckLake MetaData "__ducklake_metadata_lake" at path + "postgres:host=h port=5 dbname=c"${at}${server}`;
+      const refusedFirst = `${attach}Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\nconnection to server at "h" (10.0.0.2), port 5 failed: `;
+      for (const message of [
+         `${refusedFirst}Connection refused\n`,
+         `${attach}Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\n`,
+         `${attach}FATAL:  the database system is starting up\n`,
+         `IO Error: Failed to query most recent snapshot for DuckLake: ${at}${server}Connection refused\n`,
+         `IO Error: ${at}${server}timeout expired\n`,
+      ]) {
+         expect(isConnectionFailure(new Error(message))).toBe(true);
+         expect(classifyBuildError(new Error(message))).toBe(true);
+      }
+      for (const message of [
+         `${refusedFirst}FATAL:  password authentication failed for user "u"\n`,
+         `${refusedFirst}FATAL:  database "c" does not exist\n`,
+         `${attach}FATAL:  password authentication failed for user "u"\n`,
+         `${attach}FATAL:  database "c" does not exist\n`,
+         `${attach}SSL error: certificate verify failed\n`,
+         `IO Error: ${at}could not translate host name "h" to address: nodename nor servname provided, or not known\n`,
+         // A value a statement quotes is not the driver's reason.
+         "Conversion Error: Could not convert string 'failed: Connection refused' to INT32",
       ]) {
          expect(isConnectionFailure(new Error(message))).toBe(false);
       }

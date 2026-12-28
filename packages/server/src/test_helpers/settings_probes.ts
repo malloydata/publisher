@@ -19,6 +19,7 @@ import {
    getDuckDBDestinationMemoryLimit,
    getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
+   getModelCacheMaxBytes,
    getDuckDBThreads,
    getDuckDBTempDirectory,
    getDuckLakeRowGroupSizeBytes,
@@ -200,8 +201,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "packageLoad.rebuildCompiledModels": () =>
       settings.get("packageLoad.rebuildCompiledModels"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
-   "packageLoad.modelCacheMaxBytes": () =>
-      settings.get("packageLoad.modelCacheMaxBytes"),
+   "packageLoad.modelCacheMaxBytes": () => getModelCacheMaxBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),
    "duckdb.memoryLimit": () => {

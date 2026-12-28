@@ -451,6 +451,22 @@ function mebibytes(bytes: number): string {
    return `${Math.floor(bytes / (1024 * 1024))}MiB`;
 }
 
+/** The most memory compiled models may take when the operator sets no limit. */
+const MAX_DERIVED_MODEL_CACHE_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * The memory for compiled models, in bytes: the operator's
+ * `packageLoad.modelCacheMaxBytes`, or, unset, a quarter of the memory ceiling,
+ * at most {@link MAX_DERIVED_MODEL_CACHE_BYTES}. It needs no smallest value: a
+ * model in use never leaves memory, so one larger than this is still read.
+ */
+export const getModelCacheMaxBytes = (): number =>
+   settings.get("packageLoad.modelCacheMaxBytes") ??
+   Math.min(
+      MAX_DERIVED_MODEL_CACHE_BYTES,
+      Math.floor(memoryCeiling().bytes / 4),
+   );
+
 /** Where every DuckDB instance's `memory_limit` comes from. */
 export type DuckDBMemoryLimitSource = "configured" | "derived" | "off";
 

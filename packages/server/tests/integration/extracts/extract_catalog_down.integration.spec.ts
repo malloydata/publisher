@@ -4,8 +4,10 @@
 /**
  * What a server answers while the Postgres of its managed DuckLake catalog
  * cannot be reached: from its start on, and once it already served. An extract
- * answers 503 `EXTRACT_CATALOG_UNREADABLE`, and it and a stored table in the
- * same database answer again, on the same process, once the catalog is back.
+ * answers 503 `EXTRACT_CATALOG_UNREADABLE`; a stored table of a package with
+ * no extract, and a live query on the database's own table, 502
+ * `CONNECTION_FAILED`. Each answers again, on the same process, once the
+ * catalog is back.
  *
  * A real server over a published version. Its catalog is reached through a TCP
  * relay that the spec closes and opens. Opt-in: set PUBLISHER_TEST_POSTGRES_URL.
@@ -26,15 +28,18 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const STORED_MODEL = `#(materialize)
+source: kept is credible.table('amounts') -> { group_by: id; aggregate: total is amount.sum() }
+source: amounts is credible.table('amounts') extend { measure: s is amount.sum() }
+`;
 const MODEL = `#(extract) into="credible.down_orders"
 query: copied is duckdb.sql("SELECT 1 AS id, 10 AS amount UNION ALL SELECT 2, 20") -> { select: id, amount }
 source: reader is copied extend { measure: revenue is amount.sum() }
 
-#(materialize)
-source: kept is credible.table('amounts') -> { group_by: id; aggregate: total is amount.sum() }
-`;
+${STORED_MODEL}`;
 const EXTRACT = "run: reader -> { aggregate: revenue }";
 const STORED = "run: kept -> { aggregate: s is total.sum() }";
+const LIVE = "run: amounts -> { aggregate: s }";
 
 /** A relay to `target` on a port of its own, closed and opened again there. */
 class Relay {
@@ -81,12 +86,15 @@ class Relay {
    }
 }
 
-describe.skipIf(!url)("an extract whose catalog's database is down", () => {
+describe.skipIf(!url)("a managed database whose Postgres is down", () => {
    const token = Math.random().toString(36).slice(2, 8);
    const catalogDb = `extract_down_catalog_${token}`;
    const lake = tempDir("extract-down-lake-");
    const root = tempDir("extract-down-root-");
-   const pkg = writeSourcePackage("down", { "m.malloy": MODEL });
+   const packages = {
+      down: writeSourcePackage("down", { "m.malloy": MODEL }),
+      plain: writeSourcePackage("plain", { "m.malloy": STORED_MODEL }),
+   };
    let admin: PostgresConnection;
    let relay: Relay;
    let config: unknown;
@@ -103,13 +111,13 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
       await server.waitUntilServing(120_000);
    };
    const post = async (route: string, body: unknown) =>
-      fetch(`${server!.baseUrl}/api/v0/environments/e/packages/down${route}`, {
+      fetch(`${server!.baseUrl}/api/v0/environments/e/packages/${route}`, {
          method: "POST",
          headers: { "content-type": "application/json" },
          body: JSON.stringify(body),
       });
-   const ask = async (query: string) => {
-      const res = await post("/models/m.malloy/query", {
+   const ask = async (query: string, name = "down") => {
+      const res = await post(`${name}/models/m.malloy/query`, {
          query,
          compactJson: true,
       });
@@ -126,8 +134,35 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
               message,
            };
    };
-   const FROM_EXTRACT = { result: '[{"revenue":30}]', servedFrom: "extract" };
+   /** A run of everything in package `name`: how it ended, and what it says of a retry for each failure. */
+   const build = async (name: string) => {
+      const res = await post(`${name}/materializations`, {
+         forceRefresh: true,
+      });
+      const { id } = (await res.json()) as { id: string };
+      const run = await pollFor(
+         async () =>
+            (await (
+               await fetch(
+                  `${server!.baseUrl}/api/v0/environments/e/packages/${name}/materializations/${id}`,
+               )
+            ).json()) as {
+               status: string;
+               metadata?: { errorRetryable?: boolean };
+            },
+         ({ status }) => TERMINAL_STATUSES.includes(status),
+         "the build did not settle",
+         120_000,
+      );
+      return { status: run.status, retry: run.metadata?.errorRetryable };
+   };
+   const FROM_EXTRACT = {
+      result: '[{"revenue":30}]',
+      servedFrom: "extract",
+   };
    const FROM_TABLE = { result: '[{"s":12}]', servedFrom: "database" };
+   const FROM_LIVE = { result: '[{"s":12}]', servedFrom: null };
+   const UP = [FROM_EXTRACT, FROM_TABLE, FROM_LIVE, FROM_TABLE, FROM_LIVE];
    const EXTRACT_DOWN = {
       status: 503,
       reason: "EXTRACT_CATALOG_UNREADABLE",
@@ -135,22 +170,71 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
       message:
          "This cannot be read now: the catalog of the managed database 'credible' could not be read. Retry shortly",
    };
-   /** Both answer again within a minute, with no restart. */
+   const TABLE_DOWN = {
+      status: 502,
+      reason: "CONNECTION_FAILED",
+      retryAfter: null,
+      message:
+         "The database connection is down: the database could not be reached, so the query did not run.",
+   };
+   /**
+    * Each query, asked twice: a first failure decides nothing for the next.
+    * `beside` is the answer of a stored table and of a live query beside an
+    * extract, whose binding checks their statements once its catalog was attached.
+    */
+   const down = async (beside: typeof TABLE_DOWN | typeof EXTRACT_DOWN) => {
+      for (const again of [false, true]) {
+         expect([
+            again,
+            await ask(EXTRACT),
+            await ask(STORED),
+            await ask(LIVE),
+            await ask(STORED, "plain"),
+            await ask(LIVE, "plain"),
+         ]).toEqual([
+            again,
+            EXTRACT_DOWN,
+            beside,
+            beside,
+            TABLE_DOWN,
+            TABLE_DOWN,
+         ]);
+      }
+   };
+   /** A build is a failure to retry, never a refusal. */
+   const noneBuilt = async () => {
+      for (const name of Object.keys(packages)) {
+         expect([name, await build(name)]).toEqual([
+            name,
+            { status: "FAILED", retry: true },
+         ]);
+      }
+   };
+   /** Each answers again, with no restart. */
    const recovered = async () => {
       let last: unknown;
       await pollUntil(
          async () => {
-            last = [await ask(EXTRACT), await ask(STORED)];
-            return Bun.deepEquals(last, [FROM_EXTRACT, FROM_TABLE]);
+            last = [
+               await ask(EXTRACT),
+               await ask(STORED),
+               await ask(LIVE),
+               await ask(STORED, "plain"),
+               await ask(LIVE, "plain"),
+            ];
+            return Bun.deepEquals(last, UP);
          },
-         90_000,
+         150_000,
          1_000,
       );
-      expect(last).toEqual([FROM_EXTRACT, FROM_TABLE]);
+      expect(last).toEqual(UP);
    };
 
    beforeAll(async () => {
-      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      admin = new PostgresConnection({
+         name: "admin",
+         connectionString: url!,
+      });
       await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
       const parsed = new URL(url!);
       relay = new Relay(await getFreePort(), {
@@ -191,7 +275,10 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
          environments: [
             {
                name: "e",
-               packages: [{ name: "down", location: pkg.dir }],
+               packages: Object.entries(packages).map(([name, { dir }]) => ({
+                  name,
+                  location: dir,
+               })),
                connections: [
                   {
                      name: "credible",
@@ -214,21 +301,12 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
          ],
       };
       await start();
-      const { id } = (await (
-         await post("/materializations", { forceRefresh: true })
-      ).json()) as { id: string };
-      const run = await pollFor(
-         async () =>
-            (await (
-               await fetch(
-                  `${server!.baseUrl}/api/v0/environments/e/packages/down/materializations/${id}`,
-               )
-            ).json()) as { status: string },
-         ({ status }) => TERMINAL_STATUSES.includes(status),
-         "the build did not settle",
-         120_000,
-      );
-      expect(run.status).toBe("MANIFEST_FILE_READY");
+      for (const name of Object.keys(packages)) {
+         expect(await build(name)).toEqual({
+            status: "MANIFEST_FILE_READY",
+            retry: undefined,
+         });
+      }
       await recovered();
       await stop();
    }, 300_000);
@@ -240,7 +318,7 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
          ?.runSQL(`DROP DATABASE IF EXISTS ${catalogDb} WITH (FORCE)`)
          .catch(() => undefined);
       await admin?.close().catch(() => undefined);
-      pkg.cleanup();
+      for (const { cleanup } of Object.values(packages)) cleanup();
       root.cleanup();
       lake.cleanup();
    }, 60_000);
@@ -248,10 +326,8 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
    it("says to retry when it was down at the start, and answers once it is back", async () => {
       await relay.close();
       await start();
-      expect([await ask(EXTRACT), await ask(EXTRACT)]).toEqual([
-         EXTRACT_DOWN,
-         EXTRACT_DOWN,
-      ]);
+      await down(TABLE_DOWN);
+      await noneBuilt();
       await relay.open();
       await recovered();
    }, 300_000);
@@ -261,10 +337,8 @@ describe.skipIf(!url)("an extract whose catalog's database is down", () => {
       await start();
       await recovered();
       await relay.close();
-      expect([await ask(EXTRACT), await ask(EXTRACT)]).toEqual([
-         EXTRACT_DOWN,
-         EXTRACT_DOWN,
-      ]);
+      await down(EXTRACT_DOWN);
+      await noneBuilt();
       await relay.open();
       await recovered();
    }, 300_000);

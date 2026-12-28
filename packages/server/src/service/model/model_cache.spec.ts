@@ -12,6 +12,7 @@ import {
 import { logger } from "../../logger";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
+import { installSettings } from "../../test_helpers/settings_env";
 import { type Kept, ModelCache, serverModelCache } from "./model_cache";
 
 /** A promise with its `resolve` and `reject` in reach. */
@@ -109,6 +110,21 @@ describe("the cache of what versions share in memory", () => {
       await use(cache, "a", "a");
       expect(reads).toEqual(["a", "a"]);
       expect(cache.size).toEqual({ values: 0, bytes: 0, maxBytes: 0 });
+   });
+
+   it("drops what nothing uses when told to, and reads it again at its next use", async () => {
+      const cache = cacheOf(3);
+      const end = await hold(cache, kept("a"));
+      await use(cache, "b", "c");
+      const { values, bytes } = cache.dropIdle();
+      expect(values).toBe(2);
+      expect(bytes).toBeGreaterThan(0);
+      expect(cache.size.values).toBe(1);
+      expect(cache.dropIdle()).toEqual({ values: 0, bytes: 0 });
+      expect(await inMemory(cache, "a", "b")).toEqual(["a"]);
+      await end();
+      expect(cache.dropIdle().values).toBe(2);
+      expect(cache.size).toMatchObject({ values: 0, bytes: 0 });
    });
 
    it("keeps one in use, until its last use ends", async () => {
@@ -360,6 +376,9 @@ describe("the cache of what versions share in memory", () => {
    it("says in the metrics what it holds, its limit, and where a use found its value", async () => {
       const harness = await startMetricsHarness();
       resetInstrumentsForTesting();
+      const settings = installSettings({
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(2 * 2 ** 30) },
+      });
       try {
          const cache = serverModelCache();
          await use(cache, "a", "a", "b");
@@ -367,13 +386,14 @@ describe("the cache of what versions share in memory", () => {
             harness.collectGauge(`publisher_model_cache_${name}`);
          expect(await gauge("bytes")).toBe(2);
          expect(await gauge("entries")).toBe(2);
-         expect(await gauge("max_bytes")).toBe(512 * 1024 * 1024);
+         expect(await gauge("max_bytes")).toBe(512 * 2 ** 20);
          const reads = (from: string) =>
             harness.collectCounter("publisher_model_cache_reads_total", {
                from,
             });
          expect([await reads("disk"), await reads("memory")]).toEqual([2, 1]);
       } finally {
+         settings.restore();
          await harness.shutdown();
          resetInstrumentsForTesting();
       }
