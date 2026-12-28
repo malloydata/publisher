@@ -517,7 +517,7 @@ export interface MakeSavesJob {
    packagePath: string;
    packageName: string;
    job: unknown;
-   /** Reads the inputs the job lacks, here, where the connections are. */
+   /** Reads the inputs, or the types, that the job lacks, here, where the connections are. */
    read(missing: unknown): Promise<unknown>;
    /** Nobody waits for it: a load that somebody waits for goes first. */
    background?: boolean;

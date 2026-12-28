@@ -12,6 +12,7 @@ import {
    expect,
    it,
 } from "bun:test";
+import { AsyncLocalStorage } from "async_hooks";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -19,6 +20,7 @@ import {
    runSavesJob,
    type SavesJob,
    savesAnswerOf,
+   type WholeSaves,
    writeVersionFile,
 } from "./whole_saves";
 import { VersionFiles } from "./version_file";
@@ -331,79 +333,177 @@ describe("captureVersion", () => {
    });
 });
 
-it("plans the stored tables a second time only where the first plan asks for types", async () => {
-   const jobs: { plansOnly?: true }[] = [];
-   const counted: typeof pool = {
-      makeSaves: (request) => {
-         jobs.push(request.job as SavesJob);
-         return pool.makeSaves(request);
-      },
+describe("the plan of the stored tables", () => {
+   const STORED = `source: s is wh.table('t')
+source: other is wh.table('u')
+#(materialize) name="kept"
+source: kept is s -> { group_by: id }
+`;
+   const storedTables = {
+      materialization: null,
+      versionScoped: false,
+      extractReaderStored: [],
+      version: { id: "1.0.0" },
    };
-   const publish = async (text: string) => {
-      jobs.length = 0;
+   const own = () => nativeTypes(async () => db, describeOutputTypes);
+   /** Of one file, with the jobs it ran and the tables whose types were read. */
+   const planned = async (
+      text: string,
+      options: Pick<Options, "on" | "published"> & {
+         tables?: NativeTypeReader["tables"];
+      } = {},
+   ) => {
       fs.writeFileSync(path.join(folder, "m.malloy"), text);
+      const { on = db, published = "now", tables = own().tables } = options;
+      const jobs: SavesJob[] = [];
+      const typeReads: string[][] = [];
       const result = await captureVersion({
-         capture: new Capture(async () => db),
-         pool: counted,
+         capture: new Capture(async () => on),
+         pool: {
+            makeSaves: (request) => {
+               jobs.push(request.job as SavesJob);
+               return pool.makeSaves(request);
+            },
+         },
          job: {
             folder,
             directory,
             paths: ["m.malloy"],
             connections: [{ name: "wh", dialect: "duckdb" }],
             queriesLimited: false,
-            storedTables: {
-               materialization: null,
-               versionScoped: false,
-               extractReaderStored: [],
-               version: { id: "1.0.0" },
+            storedTables,
+         },
+         types: {
+            ...own(),
+            tables: (asked) => {
+               typeReads.push(asked.map(({ table }) => table).sort());
+               return tables(asked);
             },
          },
-         types: nativeTypes(async () => db, describeOutputTypes),
-         published: "now",
+         published,
       });
+      return { result, jobs, typeReads };
+   };
+   const savesOf = ({ result }: Awaited<ReturnType<typeof planned>>) => {
       if ("refused" in result) throw new Error(JSON.stringify(result.refused));
       return result.saves;
    };
-   const SOURCE = "source: s is wh.table('t')\n";
-   const saves = await publish(SOURCE);
-   expect(jobs.map(({ plansOnly }) => plansOnly)).toEqual([undefined]);
-
-   // A second plan would change nothing, and the version's file has the same key.
-   const again = await pool.makeSaves({
-      job: {
-         folder,
-         directory,
-         paths: ["m.malloy"],
-         inputs: saves.inputs,
-         connections: saves.connections,
-         queriesLimited: false,
-         storedTables: {
-            materialization: null,
-            versionScoped: false,
-            extractReaderStored: [],
-            version: { id: "1.0.0" },
+   /** The saves of a job over the contract's inputs, which has nobody to ask. */
+   const fromContract = async ({ inputs, connections }: WholeSaves) =>
+      pool.makeSaves({
+         job: {
+            folder,
+            directory,
+            paths: ["m.malloy"],
+            inputs,
+            connections,
+            queriesLimited: false,
+            storedTables,
+         } satisfies SavesJob,
+         read: async (wanted) => {
+            throw new Error(`asked for ${JSON.stringify(wanted)}`);
          },
-         plansOnly: true,
-      } satisfies SavesJob,
-      read: async () => ({ inputs: [], connections: [] }),
-   });
-   expect(saves.inputs).toMatchObject([{ name: "t", types: {} }]);
-   expect(again.storedTables).toEqual(saves.storedTables);
-   expect(again.inputs).toEqual(saves.inputs);
-   const write = (of: typeof saves) =>
+      });
+   const written = (saves: WholeSaves) =>
       writeVersionFile(new VersionFiles(directory), {
          ...saves,
-         inputs: of.inputs,
-         storedTables: of.storedTables,
          contentHash: "content",
       });
-   expect(await write(again)).toEqual((await write(saves))!);
 
-   const stored = await publish(
-      `${SOURCE}#(materialize) name="kept"\nsource: kept is s -> { group_by: id }\n`,
-   );
-   expect(jobs.map(({ plansOnly }) => plansOnly)).toEqual([undefined, true]);
-   expect(stored.askedTables).toEqual([{ connectionName: "wh", table: "t" }]);
+   it("is made once, over one read of every table's types, as a start makes it", async () => {
+      const made = await planned(STORED);
+      const saves = savesOf(made);
+      expect(made.jobs).toHaveLength(1);
+      expect(made.typeReads).toEqual([["t", "u"]]);
+      expect(saves.askedTables).toEqual([{ connectionName: "wh", table: "t" }]);
+      expect(saves.inputs).toMatchObject([
+         { name: "t", types: { dialect: "duckdb" } },
+         { name: "u", types: { dialect: "duckdb" } },
+      ]);
+      const later = await fromContract(saves);
+      expect(later.storedTables).toEqual(saves.storedTables);
+      expect(await written(later)).toEqual((await written(saves))!);
+   });
+
+   it("is made once where it asks for no types", async () => {
+      const made = await planned("source: s is wh.table('t')\n");
+      const saves = savesOf(made);
+      expect(made.jobs).toHaveLength(1);
+      expect(made.typeReads).toEqual([["t"]]);
+      expect(saves.inputs).toMatchObject([{ name: "t", types: {} }]);
+      const later = await fromContract(saves);
+      expect(later.storedTables).toEqual(saves.storedTables);
+      expect(await written(later)).toEqual((await written(saves))!);
+   });
+
+   it("is made again over types that come after the time for reads, from the same read", async () => {
+      const inTime = savesOf(await planned(STORED));
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS: "1000" },
+      });
+      const late = await planned(STORED, {
+         tables: async (asked) => {
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+            return own().tables(asked);
+         },
+      }).finally(restore);
+      expect(late.jobs).toHaveLength(2);
+      expect(late.typeReads).toEqual([["t", "u"]]);
+      const saves = savesOf(late);
+      expect(saves.storedTables).toEqual(inTime.storedTables);
+      expect(saves.askedTables).toEqual(inTime.askedTables);
+      expect(await written(saves)).toEqual((await written(inTime))!);
+   });
+
+   it("ends with the error of a read of types that fails", async () => {
+      const failed = new Error("the read broke");
+      await expect(
+         planned(STORED, { tables: () => Promise.reject(failed) }),
+      ).rejects.toBe(failed);
+   });
+
+   it("reads the types within the load that the capture is made in", async () => {
+      const load = new AsyncLocalStorage<string>();
+      const seen: (string | undefined)[] = [];
+      // As the pool, which answers a worker's message outside of any load.
+      const real = pool.makeSaves;
+      pool.makeSaves = (request) =>
+         real({
+            ...request,
+            read: (missing) => load.exit(() => request.read(missing)),
+         });
+      try {
+         await load.run("this load", () =>
+            planned(STORED, {
+               tables: (asked) => {
+                  seen.push(load.getStore());
+                  return own().tables(asked);
+               },
+            }),
+         );
+      } finally {
+         pool.makeSaves = real;
+      }
+      expect(seen).toEqual(["this load"]);
+   });
+
+   it("refuses a new publish for a credential in a table's path before it reads the types", async () => {
+      // The connection answers another path than the one that was asked for.
+      const on = reading(async (asked, real) => {
+         const { schemas, errors } = await real();
+         const moved = Object.entries(schemas).map(([key, schema]) => [
+            key,
+            asked === "t" ? { ...schema, tablePath: SIGNED } : schema,
+         ]);
+         return { schemas: Object.fromEntries(moved), errors };
+      });
+      const { result, typeReads } = await planned(STORED, { on });
+      if (!("refused" in result)) throw new Error("It was not refused.");
+      expect(typeReads).toEqual([]);
+      expect(result.refused).toHaveLength(1);
+      expect(JSON.stringify(result.refused)).not.toContain("abc");
+      expect(result.refused[0].why).toContain("copy the file into the package");
+   });
 });
 
 it("says which file of its host a contract completes", async () => {

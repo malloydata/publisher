@@ -306,8 +306,13 @@ export class StoredTablesPlanner {
 
    async finish(given: {
       dialectOf(connection: string): string;
-      /** The types a warehouse's catalog names. Undefined: none were read. */
-      typesOf(table: UpstreamTable): UpstreamSchemaReading | undefined;
+      /**
+       * The types a warehouse's catalog names, of every table that the plan asks for
+       * at once. Undefined for a table: none were read.
+       */
+      typesOf(
+         tables: readonly UpstreamTable[],
+      ): Promise<(table: UpstreamTable) => UpstreamSchemaReading | undefined>;
       materialization:
          | components["schemas"]["PackageMaterializationConfig"]
          | null;
@@ -347,15 +352,19 @@ export class StoredTablesPlanner {
       // A table that lacks its types is left out: the plan refuses what reads it,
       // and that alone. No one reads an extract's address, at a load neither.
       const upstreamSchemas: Record<string, UpstreamSchemaReading> = {};
-      for (const table of planUpstreamTables(
+      const upstream = planUpstreamTables(
          parts,
          storedAddress?.port.keepsUntyped,
-      )) {
+      );
+      const typesOf = await given.typesOf(
+         upstream.filter(({ table }) => !namesExtractAddress(table)),
+      );
+      for (const table of upstream) {
          const key = upstreamTableKey(table);
          const isExtract = namesExtractAddress(table.table);
          const types: UpstreamSchemaReading | undefined = isExtract
             ? { unread: "not_read" }
-            : given.typesOf(table);
+            : typesOf(table);
          if (types) upstreamSchemas[key] = types;
          this.asked.push({
             ...table,

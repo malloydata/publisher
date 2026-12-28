@@ -12,6 +12,7 @@ import type { ExtractReaderStoredSource } from "../../materialization/domain/pla
 import {
    upstreamTableKey,
    type UpstreamSchemaReading,
+   type UpstreamSchemaReadings,
    type UpstreamTable,
 } from "../../materialization/domain/upstream_schemas";
 import type {
@@ -83,6 +84,27 @@ export function typesOf(inputs: readonly GivenInput[]) {
    }
    return (table: UpstreamTable) => types.get(upstreamTableKey(table));
 }
+
+/**
+ * `inputs` with the types that `readings` holds for their tables. A start gives
+ * the job the same ones, from the contract: they are in the version's key.
+ */
+export const withTypes = (
+   inputs: readonly GivenInput[],
+   readings: UpstreamSchemaReadings,
+): GivenInput[] =>
+   inputs.map((input) => {
+      if (input.kind !== "table") return input;
+      const { types: _, ...untyped } = input;
+      const types =
+         readings[
+            upstreamTableKey({
+               connectionName: input.connection,
+               table: input.schema?.tablePath ?? input.name,
+            })
+         ];
+      return types ? { ...untyped, types } : untyped;
+   });
 
 /**
  * What of `job` and `inputs` is in the version's inputs hash. The plan holds the

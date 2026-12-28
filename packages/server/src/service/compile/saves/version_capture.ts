@@ -14,15 +14,18 @@
  * that read it, and not the job.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { packageLoadTimes } from "../../../package_load_metrics";
 import { redactSecrets } from "../../../redaction";
 import { settings } from "../../../settings";
 import {
    savesAnswerOf,
    type SavesJob,
    type WantedInput,
+   type WantedTypes,
    type WholeSaves,
 } from "./whole_saves";
-import type { GivenInput } from "./given_schemas";
+import { withTypes } from "./stored_tables_job";
 import { causeOfFile, causeOfInput, refusesEach } from "./publish_causes";
 import { within } from "../../core/deadline";
 import { namesExtractAddress } from "../../materialization/domain/extract_generation";
@@ -103,11 +106,18 @@ class HoldsCredentialError extends Error {
  * The saves of the files, over what `capture` holds and what it reads. Given a
  * capture over a version's contract and a job with a `trial`, it compiles edited
  * texts, which may read what the contract lacks. `ran` is the job that made them.
+ *
+ * With `typesFor`, the plan of the stored tables is made over the types of their
+ * tables, but for `typesLate`: they were not read by the time that reads have. That
+ * read goes on, and is the one that `Capture.finish` waits for.
  */
 export async function savesOver(
    { capture, pool, job, extracts, background }: CaptureOf,
    refuseCredentials = false,
-): Promise<{ saves: WholeSaves; ran: SavesJob }> {
+   typesFor?: (
+      tables: WantedTypes["typesOf"],
+   ) => Promise<UpstreamSchemaReadings>,
+): Promise<{ saves: WholeSaves; ran: SavesJob; typesLate: boolean }> {
    let left = settings.get("packageLoad.jobTimeoutMs") / 2;
    const inTime = async <T>(read: (ms: number) => Promise<T>): Promise<T> => {
       const began = performance.now();
@@ -117,6 +127,25 @@ export async function savesOver(
       const held = refuseCredentials ? capture.askedWithCredential : [];
       if (held.length > 0) throw new HoldsCredentialError(held);
       return done;
+   };
+   let typesLate = false;
+   // The worker asks from outside the load, whose deadline and signal the read has.
+   const inThisLoad = AsyncLocalStorage.snapshot();
+   const readTypes = async ({
+      typesOf,
+   }: WantedTypes): Promise<UpstreamSchemaReadings> => {
+      const held = refuseCredentials
+         ? capture.untypedWithCredential(typesOf)
+         : [];
+      if (held.length > 0) throw new HoldsCredentialError(held);
+      const began = performance.now();
+      const found = await inTime((ms) =>
+         within(typesFor!(typesOf), ms, () => undefined),
+      ).finally(() =>
+         packageLoadTimes()?.workerWaited(performance.now() - began),
+      );
+      typesLate = found === undefined;
+      return found ?? {};
    };
    // Without them, a file that declares an extract has no save.
    const bound =
@@ -138,6 +167,7 @@ export async function savesOver(
    const ran: SavesJob = {
       ...job,
       inputs: known.inputs,
+      ...(typesFor && { asksTypes: true }),
       ...(bound && {
          extracts: {
             bound: bound[0],
@@ -156,14 +186,17 @@ export async function savesOver(
             packagePath: job.folder,
             job: ran,
             read: (missing) =>
-               read(missing as WantedInput[]).catch((error) => {
+               (Array.isArray(missing)
+                  ? read(missing as WantedInput[])
+                  : inThisLoad(readTypes, missing as WantedTypes)
+               ).catch((error) => {
                   refusal = error;
                   throw error;
                }),
             background,
          }),
       );
-      return { saves, ran };
+      return { saves, ran, typesLate };
    } catch (error) {
       // The worker hands it back as plain text.
       throw refusal ?? error;
@@ -171,49 +204,24 @@ export async function savesOver(
 }
 
 /**
- * `inputs` with the types that `readings` holds for their tables. A start gives
- * the job the same ones, from the contract: they are in the version's key.
- */
-const withTypes = (
-   inputs: readonly GivenInput[],
-   readings: UpstreamSchemaReadings,
-): GivenInput[] =>
-   inputs.map((input) => {
-      if (input.kind !== "table") return input;
-      const { types: _, ...untyped } = input;
-      const types =
-         readings[
-            upstreamTableKey({
-               connectionName: input.connection,
-               table: input.schema?.tablePath ?? input.name,
-            })
-         ];
-      return types ? { ...untyped, types } : untyped;
-   });
-
-/**
- * `saves`, its stored tables planned again over the types of their tables. The
- * first job names the tables that a plan asks for, so none has types in it. Every
- * file has its save by now, and nothing compiles. Where that plan asked for no
- * table's types, it stands: it looked none up, and none are in the version's key.
+ * `saves`, its stored tables planned again over the types of their tables, in a job of
+ * its own: for a job that did not wait for them. Every file has its save by now, and
+ * nothing compiles.
  */
 async function plannedOver(
    { pool, background }: CaptureOf,
    { saves, ran }: { saves: WholeSaves; ran: SavesJob },
-   readings: UpstreamSchemaReadings,
+   typed: WholeSaves["inputs"],
 ): Promise<WholeSaves> {
-   if (!ran.storedTables) return saves;
-   const typed = withTypes(saves.inputs, readings);
-   if (saves.askedTables.length === 0) return { ...saves, inputs: typed };
+   const { asksTypes: _, ...job } = ran;
    const { inputs, storedTables, askedTables, diagnostics, planMs } =
       savesAnswerOf(
          await pool.makeSaves({
             packagePath: ran.folder,
             job: {
-               ...ran,
+               ...job,
                inputs: typed,
                connections: saves.connections,
-               plansOnly: true,
             } satisfies SavesJob,
             read: async () => ({ inputs: [], connections: [] }),
             background,
@@ -286,9 +294,11 @@ export async function captureVersion(
    const needsTypes = published !== "before";
    const job = plannedAs(request.job, needsTypes);
    const startedAt = new Date();
-   let first: { saves: WholeSaves; ran: SavesJob };
+   let first: Awaited<ReturnType<typeof savesOver>>;
    try {
-      first = await savesOver({ ...request, job }, isNewPublish);
+      first = await savesOver({ ...request, job }, isNewPublish, (tables) =>
+         capture.typesFor(tables, types, needsTypes),
+      );
    } catch (error) {
       if (!(error instanceof HoldsCredentialError)) throw error;
       return { refused: error.inputs.map(inputRefused) };
@@ -345,8 +355,14 @@ export async function captureVersion(
       { needsTypes, over: capture.file },
    ] as const;
    const knownText = contractText(...contractOf);
+   // Those of every table, as a start has them from the contract.
+   const typed = job.storedTables
+      ? withTypes(saves.inputs, nativeTypes)
+      : saves.inputs;
    return {
-      saves: await plannedOver(request, first, nativeTypes),
+      saves: first.typesLate
+         ? await plannedOver(request, first, typed)
+         : { ...saves, inputs: typed },
       ...(isWhole && !fileHeldAll ? { contract: knownText } : {}),
       known: contractFrom(...contractOf),
       knownText,

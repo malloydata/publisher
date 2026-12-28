@@ -68,6 +68,7 @@ import {
    typesOf,
    type PlannedTables,
    type StoredTablesJob,
+   withTypes,
 } from "./stored_tables_job";
 import {
    notebookOf,
@@ -77,6 +78,10 @@ import {
    type SavedModel,
 } from "./saved_model";
 import { SaveStore } from "./save_store";
+import type {
+   UpstreamSchemaReadings,
+   UpstreamTable,
+} from "../../materialization/domain/upstream_schemas";
 import type { AuthorSqlText } from "../../model/author_sql_facts";
 import { type ModelReads, modelReadsOf } from "../../inputs/model_reads";
 import { outcomeOf, type FileOutcome } from "./version_file";
@@ -106,9 +111,18 @@ export interface SavesJob {
    trial?: { path: string; text: string }[];
    /** Absent: the stored tables are not planned. */
    storedTables?: StoredTablesJob;
-   /** What the models read is known, and not answered again. */
-   plansOnly?: true;
+   /**
+    * The plan of the stored tables asks whoever wants the saves for the types of its
+    * tables (`ReadTypes`). Absent: it has those of `inputs` alone. It is no part of
+    * `storedTables`, for what that holds is in the inputs hash.
+    */
+   asksTypes?: true;
 }
+
+/** Reads the types that a plan asks for, and may answer those of other tables too. */
+export type ReadTypes = (
+   tables: readonly UpstreamTable[],
+) => Promise<UpstreamSchemaReadings>;
 
 export type MadeSave = {
    path: string;
@@ -162,8 +176,9 @@ export type SavesAnswer =
 export async function makeSaves(
    job: SavesJob,
    parsed: ParsedTexts = new Map(),
+   readTypes?: ReadTypes,
 ): Promise<SavesAnswer> {
-   const maker = new Maker(job, parsed);
+   const maker = new Maker(job, parsed, readTypes);
    await maker.files.checkRewrites();
    for (const path of job.paths) await maker.parse(path);
    if (maker.missing.size > 0) return { missing: [...maker.missing.values()] };
@@ -181,7 +196,7 @@ export async function makeSaves(
    if (job.storedTables && made.every(({ state }) => state !== "unsaved")) {
       const startedAt = performance.now();
       planned = await maker.planTables(job.storedTables);
-      planned.planMs = performance.now() - startedAt;
+      planned.planMs = performance.now() - startedAt - maker.waitedMs;
    }
    if (maker.missing.size > 0) {
       return { missing: [...maker.missing.values()] };
@@ -198,6 +213,8 @@ function outsideOutcome(): Outcome {
 class Maker {
    readonly missing = new Map<string, MissingInput>();
    readonly files: PackageFiles;
+   /** How long the plan waited for the types of its tables. */
+   waitedMs = 0;
    private readonly outcomes = new Map<
       string,
       Outcome & Pick<MadeSave, "unconfigured">
@@ -215,6 +232,7 @@ class Maker {
    constructor(
       private readonly job: SavesJob,
       parsed: ParsedTexts,
+      private readonly readTypes?: ReadTypes,
    ) {
       this.store = new SaveStore(job.directory);
       this.files = new PackageFiles(job.folder, job.extracts, job.trial);
@@ -273,7 +291,7 @@ class Maker {
 
    private async readsOf(path: string): Promise<ModelReads | undefined> {
       const saved = this.models.get(path);
-      if (!saved || this.job.trial || this.job.plansOnly) return undefined;
+      if (!saved || this.job.trial) return undefined;
       const cells = (saved.cells ?? []).flatMap((cell) =>
          cell.type === "code" ? [cell.model] : [],
       );
@@ -478,6 +496,20 @@ class Maker {
    }> {
       const planner = new StoredTablesPlanner();
       const { diagnostics, asked: askedTables } = planner;
+      let isUnread = false;
+      const typesNow = async (tables: readonly UpstreamTable[]) => {
+         const { inputs } = this.job;
+         if (!this.readTypes || tables.length === 0) return typesOf(inputs);
+         const startedAt = performance.now();
+         try {
+            return typesOf(withTypes(inputs, await this.readTypes(tables)));
+         } catch (error) {
+            isUnread = true;
+            throw error;
+         } finally {
+            this.waitedMs += performance.now() - startedAt;
+         }
+      };
       try {
          for (const path of this.job.paths) {
             if (!path.endsWith(MODEL_FILE_SUFFIX)) continue;
@@ -495,7 +527,7 @@ class Maker {
          const planned = await planner.finish({
             ...rest,
             dialectOf: (name) => this.given.dialects.get(name) ?? "",
-            typesOf: typesOf(this.job.inputs),
+            typesOf: typesNow,
             holdsExtract: (this.job.extracts?.bound.length ?? 0) > 0,
             addressFilesOf: (models) =>
                storedAddressFilesOf({
@@ -520,7 +552,8 @@ class Maker {
             this.lacks(error);
             return { askedTables, diagnostics };
          }
-         if (ofTheMachine(error)) throw error;
+         // A failed read says nothing of the plan, which a version's file keeps.
+         if (isUnread || ofTheMachine(error)) throw error;
          const refusing = [...this.models].flatMap(([path, { model }]) =>
             refusingDeclarations(
                path,
