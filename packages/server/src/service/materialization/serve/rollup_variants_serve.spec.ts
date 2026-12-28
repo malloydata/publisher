@@ -12,6 +12,7 @@ import {
 import {
    contractWithoutPassedKeys,
    keyUniquenessOfContract,
+   parseContract,
 } from "../domain/column_contract";
 import { LegDecline } from "../domain/leg_decline";
 
@@ -39,6 +40,32 @@ source: plain is duckdb.sql("select 1 as a")
 `;
 
 const TABLE = "stored_rollup_t";
+
+/** `pinned` with `tableId` built on Postgres over a string of `collation`. */
+function storedUnder(
+   pinned: ReturnType<typeof pinnedOf>,
+   tableId: string,
+   collation: string,
+): ReturnType<typeof pinnedOf> {
+   const contract = parseContract({
+      v: 1,
+      dialect: "postgres",
+      columns: [{ name: "c", nativeType: "text", collation, compare: "exact" }],
+   })!;
+   const contracts = new Map([[tableId, contract]]);
+   return Object.create(pinned, {
+      snapshot: { value: { ...pinned.snapshot, contracts } },
+   });
+}
+const IGNORES_CASE = "postgres:coll|i|false|||und-u-ks-level2|||153.144";
+const EXACT = "postgres:coll|i|true|||und|||153.144";
+const MERGED = {
+   name: "LegDecline",
+   code: "rollup_merged_spellings",
+   detail:
+      "the rollup stores a string that reads different spellings as equal, or whose collation is not known",
+   shape: false,
+};
 
 async function outcomeOf(
    promise: Promise<unknown>,
@@ -129,6 +156,27 @@ describe("RollupVariantServe (database)", () => {
       expect(
          await sqlOf("run: orders_x -> { group_by: cat2; aggregate: total }"),
       ).toContain(TABLE);
+   });
+
+   it("declines a rollup that merges a string's spellings, whatever the query reads", async () => {
+      const under = (queryString: string, collation: string) =>
+         f.rollups.attempt({
+            queryString,
+            givens: undefined,
+            authorRunnable: f.materializer.loadQuery(queryString),
+            pinned: storedUnder(
+               pinnedOf([], { [tableId]: { tableName: TABLE } }),
+               tableId,
+               collation,
+            ),
+         });
+      for (const query of [
+         "run: orders -> { group_by: category; aggregate: total }",
+         "run: orders -> { aggregate: total }",
+      ]) {
+         expect(await outcomeOf(under(query, IGNORES_CASE))).toEqual(MERGED);
+         expect((await under(query, EXACT)).rollupSourceName).toBeDefined();
+      }
    });
 
    it("declines a field the grain does not keep, as a shape check", async () => {
@@ -453,6 +501,26 @@ describe("RollupVariantServe (a joined source's rollup, read through the join)",
       );
       expect(answer.rollupSourceName).toStartWith("crew__rollup__");
       expect(answer.graftScope).toBeUndefined();
+   });
+
+   it("declines a joined source's rollup that merges a string's spellings", async () => {
+      const queryString =
+         "run: flights -> { group_by: carrier; aggregate: crew.crew_size }";
+      const under = (collation: string) =>
+         f.rollups.attempt({
+            queryString,
+            givens: undefined,
+            authorRunnable: f.materializer.loadQuery(queryString),
+            pinned: storedUnder(
+               pinnedOf([], { [crewTable]: { tableName: "crew_rollup_t" } }),
+               crewTable,
+               collation,
+            ),
+         });
+      expect(await outcomeOf(under(IGNORES_CASE))).toEqual(MERGED);
+      expect((await under(EXACT)).rollupSourceName).toStartWith(
+         "crew__rollup__",
+      );
    });
 
    it("serves an aggregate outside a join_one only when the rollup's build found its key unique", async () => {

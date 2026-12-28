@@ -21,6 +21,7 @@ import { unloadVersion } from "../../test_helpers/unload_version";
 import { sha256Hex } from "../address/digest";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import type { VersionContract } from "../inputs/contract";
+import { nextRefreshTimestamp } from "../inputs/schema_reader";
 import { withModel } from "../package/load_package";
 import type { Package } from "../package/package";
 
@@ -479,6 +480,41 @@ it("stay planned after a publish of another version is refused while the table i
    expect(failures).toEqual([
       expect.stringContaining("reads a table for its extract"),
    ]);
+}, 90_000);
+
+it("are said to be away where a SQL text reads them, at a start, until they are back", async () => {
+   await under(
+      `#(extract) into="lake.orders_x"
+query: orders_x is warehouse.sql("""SELECT id FROM raw""") -> { select: id }
+`,
+      ({ inputs }) => ({ inputs: inputs.filter(({ kind }) => kind !== "sql") }),
+   );
+   // As a server that has just started, which remembers no read.
+   const read = BaseConnection.prototype.fetchSchemaForSQLStruct;
+   const reads = spyOn(
+      BaseConnection.prototype,
+      "fetchSchemaForSQLStruct",
+   ).mockImplementation(function (this: BaseConnection, text, options) {
+      return read.call(this, text, {
+         ...options,
+         // Later than every read before it: the server's own may be ahead of the clock.
+         refreshTimestamp: nextRefreshTimestamp(),
+      });
+   });
+   restores.push(() => reads.mockRestore());
+   const pkg = await startAgain();
+   expect(pkg.getExtractPlan()).toMatchObject([
+      { table: "orders_x", refusal: { undecided: "build" } },
+   ]);
+   expect(pkg.getPackageMetadata().warnings).toContainEqual(
+      expect.objectContaining({
+         code: "extract-refused",
+         message: expect.stringContaining("could not be read"),
+      }),
+   );
+   await change("ALTER TABLE raw_away RENAME TO raw");
+   await pkg.planUndecidedExtracts();
+   expect(pkg.getExtractPlan()[0].refusal).toBeUndefined();
 }, 90_000);
 
 it("refuse the build where what the query reads could not be read", async () => {

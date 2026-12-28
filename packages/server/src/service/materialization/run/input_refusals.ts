@@ -105,7 +105,7 @@ export async function inputRefusalsOf(
    for (const { planned: extract } of extractOrders) {
       const upstreams = extract.storedUpstreams ?? [];
       const refusal =
-         upstreams.length === 0
+         upstreams.length === 0 || extract.refusal
             ? await pkg.extractBuildRefusal?.(extract)
             : refusedStoredUpstream(upstreams, byAddress);
       if (refusal) extracts.set(extract.target, refusal);

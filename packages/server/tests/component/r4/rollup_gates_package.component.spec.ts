@@ -41,7 +41,10 @@ import {
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference } from "./harness";
 
-const MODEL = `##! experimental { givens access_modifiers composite_sources }
+/** `orders_ci`'s region compares under `collate`. */
+const modelWith = (
+   collate: string,
+) => `##! experimental { givens access_modifiers composite_sources }
 given: REGION :: string
 given: REG :: string
 given: ON_DAY :: timestamp
@@ -175,7 +178,7 @@ source: gated_parent is orders_raw extend {
 // it answers as live does (#1880's comparison rule).
 source: orders_ci is duckdb.sql("""
   SELECT CAST(id AS BIGINT) AS id, CAST(amount AS DOUBLE) AS amount, category,
-         region COLLATE NOCASE AS region
+         region${collate} AS region
   FROM (VALUES (1, 10.0, 'A', 'east'), (2, 20.0, 'A', 'East'), (3, 30.0, 'B', 'EAST'),
                (4, 5.0, 'B', 'west'), (5, 1.0, 'C', 'West')) AS t(id, amount, category, region)
 """) extend { primary_key: id }
@@ -461,8 +464,8 @@ const tally = { compared: 0, differences: 0, fromRollup: 0, denied: 0 };
 
 describe("P3/P4: rollups past a row-level gate, every caller equal to live", () => {
    let restore: () => void;
-   let loader: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
+   const loaders: Awaited<ReturnType<typeof loadFixture>>[] = [];
+   const fixtures: LoadedFixture[] = [];
    const live = new Map<string, Outcome>();
    const served = new Map<string, Outcome[]>();
    const key = (c: Case, caller: string) => `${c.name}\u0000${caller}`;
@@ -472,36 +475,45 @@ describe("P3/P4: rollups past a row-level gate, every caller equal to live", () 
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
-      for (const c of CASES) {
-         for (const [caller, givens] of Object.entries(c.callers)) {
-            live.set(
-               key(c, caller),
-               await loader.run("m.malloy", c.malloy, givens),
-            );
-         }
-      }
-      fixture = await loader.bind({ includeRollups: true });
-      // Interleaved and repeated across callers.
-      for (const round of [0, 1]) {
-         for (const c of CASES) {
-            const callers = Object.keys(c.callers);
-            for (const caller of round === 0
-               ? callers
-               : [...callers].reverse()) {
-               const outcomes = served.get(key(c, caller)) ?? [];
-               outcomes.push(
-                  await fixture.run("m.malloy", c.malloy, c.callers[caller]),
+      // A database each: beside a `COLLATE`, text is answered live.
+      const nocase = (c: Case) => c.name.startsWith("a NOCASE ");
+      for (const [collate, cases] of [
+         ["", CASES.filter((c) => !nocase(c))],
+         [" COLLATE NOCASE", CASES.filter(nocase)],
+      ] as const) {
+         const loader = await loadFixture({ "m.malloy": modelWith(collate) });
+         loaders.push(loader);
+         for (const c of cases) {
+            for (const [caller, givens] of Object.entries(c.callers)) {
+               live.set(
+                  key(c, caller),
+                  await loader.run("m.malloy", c.malloy, givens),
                );
-               served.set(key(c, caller), outcomes);
+            }
+         }
+         const fixture = await loader.bind({ includeRollups: true });
+         fixtures.push(fixture);
+         // Interleaved and repeated across callers.
+         for (const round of [0, 1]) {
+            for (const c of cases) {
+               const callers = Object.keys(c.callers);
+               for (const caller of round === 0
+                  ? callers
+                  : [...callers].reverse()) {
+                  const outcomes = served.get(key(c, caller)) ?? [];
+                  outcomes.push(
+                     await fixture.run("m.malloy", c.malloy, c.callers[caller]),
+                  );
+                  served.set(key(c, caller), outcomes);
+               }
             }
          }
       }
    }, 900_000);
 
    afterAll(async () => {
-      await fixture?.dispose();
-      await loader?.dispose().catch(() => {});
+      for (const f of fixtures) await f.dispose();
+      for (const l of loaders) await l.dispose().catch(() => {});
       restore?.();
       await freshLoadPool();
       if (process.env.P3P4_TALLY) {
@@ -511,7 +523,7 @@ describe("P3/P4: rollups past a row-level gate, every caller equal to live", () 
    });
 
    it("builds every rollup it should, and no other", () => {
-      expect(fixture.buildErrors).toEqual({});
+      for (const f of fixtures) expect(f.buildErrors).toEqual({});
    });
 
    for (const c of CASES) {

@@ -144,9 +144,16 @@ registered as that config's rerooter
 the model runtime can ask without loading the binder). At every compile it
 hands the compile an `ExtractBoundConnection` in place of the managed
 connection. The describe runs at load, before any build, bounded by
-[`describe_timeout.ts`](./describe_timeout.ts). An extract is built over the
-stored tables its query reads, and refused when the build plan refused that
-upstream ([`extract_stored_upstreams.ts`](./extract_stored_upstreams.ts)).
+[`describe_timeout.ts`](./describe_timeout.ts). The plan's waits that ran out
+have a limit together too. An extract that ran into one, and every extract of a
+connection that was silent, is waited for out of a share of its own until it
+answers
+([`extract_plan_waits.ts`](./extract_plan_waits.ts)). A load, and a compile
+check, wait for a database that does not answer once, however many of their
+compiles read it
+([`extract_schema_waits.ts`](./extract_schema_waits.ts)). An extract is built
+over the stored tables its query reads, and refused when the build plan refused
+that upstream ([`extract_stored_upstreams.ts`](./extract_stored_upstreams.ts)).
 
 **Query time.** A view target's call is re-rooted per query as a text
 rewrite ([`extract_reroot_query.ts`](./extract_reroot_query.ts)); named

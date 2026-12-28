@@ -195,8 +195,7 @@ type Stored =
  * `plan` with each extract's stored upstreams, and each one whose stored
  * upstream the build plan refused refused alone (`extract-upstream-refused`).
  * An extract already refused keeps its refusal where that one withholds its
- * copy too ({@link withholdsCopy}). One planned only to be refused
- * (`argumentsUnread`, `copiesUnread`) is left out when nothing refuses it.
+ * copy too ({@link withholdsCopy}).
  */
 export function withStoredUpstreams(
    plan: readonly PlannedExtract[],
@@ -234,9 +233,7 @@ export function withStoredUpstreams(
             : {}),
       };
    });
-   return withArgumentsPassedOn(joined).filter(
-      (p) => p.refusal || !(p.argumentsUnread || p.copiesUnread),
-   );
+   return withArgumentsPassedOn(joined);
 }
 
 /**

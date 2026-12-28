@@ -513,7 +513,7 @@ source: e_none is no_orders_raw extend {
             name: "case-insensitive text, coarser than the grain",
             model: "edges.malloy",
             malloy: "run: e_edges -> { aggregate: whos }",
-            expect: { materialize: "live", materialize_database: "rollup" },
+            expect: "live",
             reason: "COMPARISON_SEMANTICS",
          },
          {

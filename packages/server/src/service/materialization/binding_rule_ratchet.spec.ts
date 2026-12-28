@@ -332,8 +332,8 @@ const PLAN_READS: Ratchet = {
       ],
       "service/package/model.ts": [3, "hands queries the table catalog"],
       "service/package/package.ts": [
-         19,
-         "a load applies the plan and quotes table names by it, a bind re-plans and decides whether to recompile by it, an extract the plan refuses is not read, and its plan is made again while undecided, /status lists the entries it misses, and which connections its tables are on says whether its sandbox can close while idle; 7 for good: forwards the plan to its readers, sets it for specs, and gives a run and a load's contract what its plan read",
+         20,
+         "a load applies the plan and quotes table names by it, a bind re-plans and decides whether to recompile by it, an extract the plan refuses is not read, and its plan is made again while undecided, /status lists the entries it misses, and which connections its tables are on says whether its sandbox can close while idle; 8 for good: forwards the plan to its readers, or says that there is none, sets it for specs, and gives a run and a load's contract what its plan read",
       ],
       "service/query/index_query_guard.ts": [
          1,
