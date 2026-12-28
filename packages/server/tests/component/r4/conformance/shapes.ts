@@ -1651,7 +1651,7 @@ source: orders is orders_raw extend {
    },
    {
       name: "rollup: a distinct count of a grain field",
-      about: "#(rollup) on count(x) with x in the grain: the rollup keeps one row per value of x, and a coarser query counts the stored values; x has NULLs; at the grain, coarser, with no grain, grouped by x, filtered on a grain field, on x, on a joined field and outside the grain, a having, two distinct counts in one rollup, a nest, all() and exclude(), counts through a one-to-one, a many-to-one and a one-to-many join, a truncated time in the grain; edge values (NOCASE text, 0 and -0, NaN) and a source with no rows",
+      about: "#(rollup) on count(x) with x in the grain: the rollup keeps one row per value of x, and a coarser query counts the stored values; x has NULLs; at the grain, coarser, with no grain, grouped by x, filtered on a grain field, on x, on a joined field and outside the grain, a having, two distinct counts in one rollup, a nest, all() and exclude(), counts through a one-to-one, a many-to-one and a one-to-many join, a truncated time in the grain; edge values (0 and -0, NaN) and a source with no rows",
       variants: ["materialize_database"],
       files: {
          "m.malloy": `${HEADER}
@@ -1697,16 +1697,6 @@ source: edges is duckdb.sql("""
   measure: whos is count(who)
   @PREAGG(region, x)
   measure: xs is count(x)
-}
-
-source: edges_nocase is duckdb.sql("""
-  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
-  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
-               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
-""") extend {
-  primary_key: id
-  @PREAGG(region, who)
-  measure: whos is count(who)
 }
 
 source: no_orders is duckdb.sql("""
@@ -1854,16 +1844,38 @@ source: no_orders is duckdb.sql("""
             expect: "rollup",
          },
          {
+            name: "a source with no rows",
+            malloy: "run: no_orders -> { aggregate: none_buyers }",
+            expect: "rollup",
+         },
+      ],
+   },
+   {
+      // Its own database: a `COLLATE` in one answers its text live.
+      name: "rollup: a distinct count of NOCASE text",
+      about: "#(rollup) on count(x) with x in the grain, x a DuckDB string under NOCASE",
+      variants: ["materialize_database"],
+      files: {
+         "m.malloy": `${HEADER}
+
+source: edges_nocase is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
+  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
+               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
+""") extend {
+  primary_key: id
+  @PREAGG(region, who)
+  measure: whos is count(who)
+}
+`,
+      },
+      queries: [
+         {
             // The copy cannot prove it compares as NOCASE does: live on
             // both tiers, though a database rollup would keep the collation.
             name: "NOCASE text, coarser (live)",
             malloy: "run: edges_nocase -> { aggregate: whos }",
             expect: "live",
-         },
-         {
-            name: "a source with no rows",
-            malloy: "run: no_orders -> { aggregate: none_buyers }",
-            expect: "rollup",
          },
       ],
    },

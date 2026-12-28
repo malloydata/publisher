@@ -40,24 +40,6 @@ FROM (
 GROUP BY 1,2
 ORDER BY 3 desc NULLS LAST
 
--- ==== source edges_nocase__rollup__region_who__7bc386f2
--- sourceID: edges_nocase__rollup__region_who__7bc386f2@<pkg>/m.malloy.preaggregate.malloy
--- connection: duckdb
--- sourceEntityId: 537dec20017665c75e4d15c8ce6d1766e238bdf5dbad2078879f5108cc128c34
--- compiler key: 2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a
--- build SQL:
-SELECT 
-   base."region" as "region",
-   base."who" as "who",
-   count(distinct base."who") as "whos__partial"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
-  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
-               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
-) as base
-GROUP BY 1,2
-ORDER BY 3 desc NULLS LAST
-
 -- ==== source no_orders__rollup__customer_id_region__4d129371
 -- sourceID: no_orders__rollup__customer_id_region__4d129371@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
@@ -241,7 +223,6 @@ ORDER BY 4 desc NULLS LAST
 -- ==== <pkg>/m.malloy.preaggregate.malloy
 ##! experimental.persistence
 import { edges__rollup_base is edges } from "m.malloy"
-import { edges_nocase__rollup_base is edges_nocase } from "m.malloy"
 import { no_orders__rollup_base is no_orders } from "m.malloy"
 import { orders__rollup_base is orders } from "m.malloy"
 
@@ -261,15 +242,6 @@ source: edges__rollup__region_x__05697452 is edges__rollup_base -> {
     x
   aggregate:
     xs__partial is count(x)
-}
-
-#@ persist
-source: edges_nocase__rollup__region_who__7bc386f2 is edges_nocase__rollup_base -> {
-  group_by:
-    region
-    who
-  aggregate:
-    whos__partial is count(who)
 }
 
 #@ persist

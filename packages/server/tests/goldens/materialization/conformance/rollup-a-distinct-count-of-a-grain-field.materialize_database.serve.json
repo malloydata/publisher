@@ -11,10 +11,6 @@
         "tier": "database"
       },
       {
-        "name": "edges_nocase__rollup__region_who__7bc386f2",
-        "tier": "database"
-      },
-      {
         "name": "no_orders__rollup__customer_id_region__4d129371",
         "tier": "database"
       },
@@ -2378,77 +2374,6 @@
       "query": "0 and -0, and NaN, coarser",
       "servedBy": "rollup",
       "servedFrom": "database",
-      "switch": "on"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "whos"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "7cd4f185f724ff89",
-          "kind": "reduce",
-          "measures": [
-            "whos"
-          ],
-          "source": "edges_nocase",
-          "stages": 1
-        },
-        "source": "edges_nocase"
-      },
-      "equalToLive": true,
-      "malloy": "run: edges_nocase -> { aggregate: whos }",
-      "path": {
-        "considered": [
-          {
-            "declineCode": "rollup_result_order_comparison",
-            "detail": "the result orders or groups by a string a stored table does not compare as its source does",
-            "grain": [
-              "region",
-              "who"
-            ],
-            "kind": "rollup",
-            "origin": "rollup",
-            "outcome": "skipped",
-            "queryKind": "no_view",
-            "reason": "COMPARISON_SEMANTICS",
-            "sourceName": "edges_nocase",
-            "tableId": "537dec20017665c75e4d15c8ce6d1766e238bdf5dbad2078879f5108cc128c34",
-            "viewCount": 0
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [],
-          "measures": [
-            "whos"
-          ],
-          "sourceName": "edges_nocase"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "NOCASE text, coarser (live)",
-      "servedBy": "live",
-      "servedFrom": null,
       "switch": "on"
     },
     {

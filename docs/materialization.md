@@ -227,8 +227,10 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
     in a query stage, or a rollup's time grain. The path report says `served_copy_time_zone` or
     `rollup_time_zone`. A gate over a column the served copy leaves out answers live rather than
     denying every caller.
-  - The stored side is read too, on every table read past a gate or under a scope: a database
-    DuckDB table whose definition names a `COLLATE` (a column altered after its build) answers live.
+  - The stored side is read too, on every table read past a gate or under a scope: a DuckDB
+    table answers live, when a gate or scope compares text, if any table, view or macro of its
+    database is defined with a `COLLATE` (its own column altered after the build, or any other), or
+    the definitions cannot be read.
   - A database Postgres table is judged against its source, since it sits in the source's
     own warehouse and its build kept each column's collation. It is read past a gate or under a
     scope when every string the gates and scopes compare, and every stored column they read (by
@@ -2145,7 +2147,9 @@ table below says it is skipped.
 
 The collation facts are read from the warehouse once per bind (a load, a reload, a publish or a
 rebuild) and kept with the model, so a query looks them up and never reads the warehouse for them. An
-`ALTER … COLLATE` is seen at the next bind. `govern()` still proves the gate on whatever answers, routed or live.
+`ALTER … COLLATE` is seen at the next bind. DuckDB does not say how a column compares, so when any
+table, view or macro of a DuckDB database is defined with a `COLLATE`, or its definitions cannot be
+read, a query over that database that compares, groups or sorts text answers live. `govern()` still proves the gate on whatever answers, routed or live.
 
 ### The `name=` view (materialization v2)
 

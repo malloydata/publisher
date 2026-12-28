@@ -515,6 +515,14 @@ function storedSide(
             : "a warehouse default collation",
       );
    }
+   // A source's column may be altered after the build, and DuckDB tells no
+   // column's collation: only a database with no COLLATE compares bytes.
+   const source = entry.capabilities?.connections.get(
+      entry.connectionName ?? name,
+   );
+   if (source?.noCollateDefinitions !== true) {
+      return UNKNOWN("a COLLATE in a definition of the source's database");
+   }
    return storedBinary(contract);
 }
 

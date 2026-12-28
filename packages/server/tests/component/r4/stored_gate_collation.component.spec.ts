@@ -8,7 +8,8 @@
  * from `region != 'east'`, and admits `East` and `EAST` to
  * `region = 'east'`. Through the real package path, on the served copy
  * (`#(materialize)` and `#(materialize)`, gated and not) and the rollup leg.
- * Every caller equals live; a byte-exact column is served.
+ * Every caller equals live. A byte-exact column is served, in a database
+ * where nothing is defined with a `COLLATE`; beside one, it is answered live.
  *
  * A composite source's own row filter is refused live for every caller; a
  * rollup of it is not built, so its queries are refused as live refuses them.
@@ -33,7 +34,10 @@ const rowsOf = (collate: string) => `duckdb.sql("""
 const CI = rowsOf(" COLLATE NOCASE");
 const BIN = rowsOf("");
 
-const MODEL = `##! experimental { givens persistence access_modifiers composite_sources }
+/** The model, its `ci_` sources over `ci`'s rows. */
+const modelOver = (
+   ci: string,
+) => `##! experimental { givens persistence access_modifiers composite_sources }
 given: REGION :: string
 given: EXCL :: string
 given: CAT :: string
@@ -41,30 +45,30 @@ given: AT :: timestamp
 
 #(access_filter) region = $REGION
 #(materialize)
-source: ci_p_eq is ${CI} extend { primary_key: id }
+source: ci_p_eq is ${ci} extend { primary_key: id }
 
 #(access_filter) region = $REGION
 #(materialize) name="ci_m_eq"
-source: ci_m_eq is ${CI} extend { primary_key: id }
+source: ci_m_eq is ${ci} extend { primary_key: id }
 
 #(access_filter) category = $CAT
 #(materialize) name="ci_m_ne"
-source: ci_m_ne is ${CI} extend { primary_key: id; where: region != $EXCL }
+source: ci_m_ne is ${ci} extend { primary_key: id; where: region != $EXCL }
 
 #(access_filter) category = $CAT
 #(materialize)
-source: ci_p_ne is ${CI} extend { primary_key: id; where: region != $EXCL }
+source: ci_p_ne is ${ci} extend { primary_key: id; where: region != $EXCL }
 
 #(materialize) name="ci_open"
-source: ci_open is ${CI} extend { primary_key: id; where: region != $EXCL }
+source: ci_open is ${ci} extend { primary_key: id; where: region != $EXCL }
 
-source: ci_roll is ${CI} extend {
+source: ci_roll is ${ci} extend {
   where: region != $EXCL
   #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 
-// Controls: the same over a byte-exact column, still served.
+// Controls: the same over a byte-exact column.
 #(access_filter) category = $CAT
 #(materialize) name="bin_m_ne"
 source: bin_m_ne is ${BIN} extend { primary_key: id; where: region != $EXCL }
@@ -116,7 +120,10 @@ interface Case {
    name: string;
    malloy: string;
    callers: Record<string, string>[];
-   /** Where the first caller is answered from: the stored copy, or live. */
+   /**
+    * Where the first caller is answered from: the stored copy, or live. A
+    * stored string column's is where no definition has a `COLLATE`.
+    */
    served?: "served_copy" | "rollup" | "live";
 }
 
@@ -227,85 +234,99 @@ function difference(live: Outcome, served: Outcome): string | undefined {
    return rowDifference(live.answer.rows, served.answer.rows);
 }
 
-describe("a stored copy compares a string column as its source does", () => {
-   let restore: () => void;
-   let loader: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
-   const live = new Map<string, Outcome>();
-   const served = new Map<string, Outcome[]>();
-   const key = (c: Case, i: number) => `${c.name}\u0000${i}`;
+const control = (c: Case) => c.name.endsWith("(control)");
 
-   beforeAll(async () => {
-      restore = installSettings({
-         env: {},
-      }).restore;
-      await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
-      for (const c of CASES) {
-         for (const [i, givens] of c.callers.entries()) {
-            live.set(key(c, i), await loader.run("m.malloy", c.malloy, givens));
-         }
-      }
-      fixture = await loader.bind({ includeRollups: true });
-      for (const round of [0, 1]) {
-         for (const c of CASES) {
-            const order = [...c.callers.keys()];
-            for (const i of round === 0 ? order : order.reverse()) {
-               const outcomes = served.get(key(c, i)) ?? [];
-               outcomes.push(
-                  await fixture.run("m.malloy", c.malloy, c.callers[i]),
+for (const [where, model, cases] of [
+   [
+      "beside a NOCASE column",
+      modelOver(CI),
+      CASES.map((c) => (control(c) ? { ...c, served: "live" as const } : c)),
+   ],
+   ["with no COLLATE defined", modelOver(BIN), CASES.filter(control)],
+] as const)
+   describe(`a stored copy compares a string column as its source does, ${where}`, () => {
+      let restore: () => void;
+      let loader: Awaited<ReturnType<typeof loadFixture>>;
+      let fixture: LoadedFixture;
+      const live = new Map<string, Outcome>();
+      const served = new Map<string, Outcome[]>();
+      const key = (c: Case, i: number) => `${c.name}\u0000${i}`;
+
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         await freshLoadPool();
+         loader = await loadFixture({ "m.malloy": model });
+         for (const c of cases) {
+            for (const [i, givens] of c.callers.entries()) {
+               live.set(
+                  key(c, i),
+                  await loader.run("m.malloy", c.malloy, givens),
                );
-               served.set(key(c, i), outcomes);
             }
          }
-      }
-   }, 900_000);
-
-   afterAll(async () => {
-      await fixture?.dispose();
-      await loader?.dispose().catch(() => {});
-      restore?.();
-      await freshLoadPool();
-   });
-
-   it("builds every stored table", () => {
-      expect(fixture.buildErrors).toEqual({});
-   });
-
-   for (const c of CASES) {
-      it(`${c.name}: every caller gets live's answer`, () => {
-         for (const i of c.callers.keys()) {
-            for (const got of served.get(key(c, i)) ?? []) {
-               const diff = difference(live.get(key(c, i))!, got);
-               expect(
-                  diff,
-                  `${JSON.stringify(c.callers[i])}: ${diff}`,
-               ).toBeUndefined();
+         fixture = await loader.bind({ includeRollups: true });
+         for (const round of [0, 1]) {
+            for (const c of cases) {
+               const order = [...c.callers.keys()];
+               for (const i of round === 0 ? order : order.reverse()) {
+                  const outcomes = served.get(key(c, i)) ?? [];
+                  outcomes.push(
+                     await fixture.run("m.malloy", c.malloy, c.callers[i]),
+                  );
+                  served.set(key(c, i), outcomes);
+               }
             }
          }
+      }, 900_000);
+
+      afterAll(async () => {
+         await fixture?.dispose();
+         await loader?.dispose().catch(() => {});
+         restore?.();
+         await freshLoadPool();
       });
-      if (c.served !== undefined) {
-         it(`${c.name}: is answered from ${c.served}`, () => {
-            const got = served.get(key(c, 0))![0];
-            expect("answer" in got, show(got)).toBe(true);
-            if (!("answer" in got)) return;
-            if (c.served === "served_copy") {
-               expect(got.answer.via).toBe("served_copy");
-            } else if (c.served === "rollup") {
-               expect(got.answer.servedBy).toBe("rollup");
-            } else {
-               expect(got.answer.servedBy).toBe("live");
+
+      it("builds every stored table", () => {
+         expect(fixture.buildErrors).toEqual({});
+      });
+
+      for (const c of cases) {
+         it(`${c.name}: every caller gets live's answer`, () => {
+            for (const i of c.callers.keys()) {
+               for (const got of served.get(key(c, i)) ?? []) {
+                  const diff = difference(live.get(key(c, i))!, got);
+                  expect(
+                     diff,
+                     `${JSON.stringify(c.callers[i])}: ${diff}`,
+                  ).toBeUndefined();
+               }
             }
          });
+         if (c.served !== undefined) {
+            it(`${c.name}: is answered from ${c.served}`, () => {
+               const got = served.get(key(c, 0))![0];
+               expect("answer" in got, show(got)).toBe(true);
+               if (!("answer" in got)) return;
+               if (c.served === "served_copy") {
+                  expect(got.answer.via).toBe("served_copy");
+               } else if (c.served === "rollup") {
+                  expect(got.answer.servedBy).toBe("rollup");
+               } else {
+                  expect(got.answer.servedBy).toBe("live");
+               }
+            });
+         }
       }
-   }
-});
+   });
 
 /**
  * The stored side: a table's gate column made case-insensitive after the
  * build (`ALTER … SET DATA TYPE VARCHAR COLLATE NOCASE` in the warehouse)
  * compares other rows than the byte-exact source. Read past its own gate
- * (G3), such a table answers live; untouched, it is served.
+ * (G3), such a table answers live, and so does every other table of the
+ * database, whose gates compare text too.
  */
 const STORED_MODEL = `##! experimental { givens persistence access_modifiers }
 given: REGION :: string
@@ -364,20 +385,20 @@ describe("a stored table whose gate column the warehouse now compares case-insen
       }
    });
 
-   it("still serves the untouched table from its table", async () => {
+   it("answers every caller of the untouched table live too", async () => {
       for (const [i, g] of callers.entries()) {
          const got = await fixture.run("m.malloy", query("kept"), g);
          expect(difference(live.get(`kept${i}`)!, got)).toBeUndefined();
-         expect("answer" in got && got.answer.via).toBe("served_copy");
+         expect("answer" in got && got.answer.servedBy).toBe("live");
       }
    });
 });
 
 /**
- * A collated table elsewhere in a DuckDB warehouse leaves an unrelated
- * database rollup served: the stored-side check reads the rollup's own table,
- * and a lock alone compares no string column at all. Before, one `COLLATE`
- * anywhere in the instance sent every gated database rollup on it live.
+ * A collated table elsewhere in a DuckDB warehouse: DuckDB tells no column's
+ * collation, so a query on an unrelated database rollup that compares text (its
+ * own grouping, or a gate) is answered live. One that compares none is served,
+ * past a lock too, which compares no string column.
  */
 const UNRELATED_MODEL = `##! experimental { givens access_modifiers }
 given: REGION :: string
@@ -400,13 +421,26 @@ source: open_ci is orders_ci extend {
 }
 `;
 
-describe("a collated table elsewhere in the warehouse leaves an unrelated database rollup served", () => {
+describe("a collated table elsewhere in the warehouse, and an unrelated database rollup", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
    const givens = { REGION: "east", ROLE: "admin" };
-   const query = (s: string) =>
-      `run: ${s} -> { group_by: category; aggregate: total; order_by: category }`;
+   const QUERIES = {
+      "a grouping by text": {
+         malloy:
+            "run: lock_plain -> { group_by: category; aggregate: total; order_by: category }",
+         servedBy: "live",
+      },
+      "a gate on text": {
+         malloy: "run: filt_plain -> { aggregate: total }",
+         servedBy: "live",
+      },
+      "a number, past a lock": {
+         malloy: "run: lock_plain -> { aggregate: total }",
+         servedBy: "rollup",
+      },
+   };
    const live = new Map<string, Outcome>();
 
    beforeAll(async () => {
@@ -415,8 +449,8 @@ describe("a collated table elsewhere in the warehouse leaves an unrelated databa
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": UNRELATED_MODEL });
-      for (const s of ["lock_plain", "filt_plain"]) {
-         live.set(s, await loader.run("m.malloy", query(s), givens));
+      for (const { malloy } of Object.values(QUERIES)) {
+         live.set(malloy, await loader.run("m.malloy", malloy, givens));
       }
       fixture = await loader.bind({ includeRollups: true });
    }, 900_000);
@@ -428,11 +462,11 @@ describe("a collated table elsewhere in the warehouse leaves an unrelated databa
       await freshLoadPool();
    });
 
-   for (const s of ["lock_plain", "filt_plain"]) {
-      it(`${s}: is answered from its rollup, equal to live`, async () => {
-         const got = await fixture.run("m.malloy", query(s), givens);
-         expect(difference(live.get(s)!, got)).toBeUndefined();
-         expect("answer" in got && got.answer.servedBy).toBe("rollup");
+   for (const [name, { malloy, servedBy }] of Object.entries(QUERIES)) {
+      it(`${name}: is answered from ${servedBy}, equal to live`, async () => {
+         const got = await fixture.run("m.malloy", malloy, givens);
+         expect(difference(live.get(malloy)!, got)).toBeUndefined();
+         expect("answer" in got && got.answer.servedBy).toBe(servedBy);
       });
    }
 });

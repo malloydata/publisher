@@ -36,17 +36,18 @@ const rowsOf = (collate: string) => `duckdb.sql("""
                (4, 'B', 'west')) AS t(id, category, region)
 """)`;
 
-const MODEL = `##! experimental { givens persistence access_modifiers }
+/** Each source in a database of its own: only `ci_eq`'s has a `COLLATE`. */
+const modelOf = (
+   name: string,
+   collate: string,
+) => `##! experimental { givens persistence access_modifiers }
 given: REGION :: string
 
 #(access_filter) region = $REGION
-#(materialize) name="bin_eq"
-source: bin_eq is ${rowsOf("")} extend { primary_key: id }
-
-#(access_filter) region = $REGION
-#(materialize) name="ci_eq"
-source: ci_eq is ${rowsOf(" COLLATE NOCASE")} extend { primary_key: id }
+#(materialize) name="${name}"
+source: ${name} is ${rowsOf(collate)} extend { primary_key: id }
 `;
+const SOURCES = { bin_eq: "", ci_eq: " COLLATE NOCASE" };
 
 const query = (s: string) =>
    `run: ${s} -> { group_by: region; aggregate: n is count(); order_by: region }`;
@@ -54,8 +55,8 @@ const CALLERS = [{ REGION: "east" }, { REGION: "EAST" }];
 
 describe("admission over a stored table", () => {
    let restore: () => void;
-   let loader: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
+   const loaders: Awaited<ReturnType<typeof loadFixture>>[] = [];
+   const fixtures: Record<string, LoadedFixture> = {};
    let metrics: MetricsHarness;
    let spy: AdmissionIOSpy;
    const live = new Map<string, unknown>();
@@ -65,13 +66,14 @@ describe("admission over a stored table", () => {
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
-      for (const s of ["bin_eq", "ci_eq"]) {
+      for (const [s, collate] of Object.entries(SOURCES)) {
+         const loader = await loadFixture({ "m.malloy": modelOf(s, collate) });
+         loaders.push(loader);
          for (const [i, g] of CALLERS.entries()) {
             live.set(`${s}${i}`, await loader.run("m.malloy", query(s), g));
          }
+         fixtures[s] = await loader.bind();
       }
-      fixture = await loader.bind();
       metrics = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       spy = spyAdmissionIO();
@@ -81,8 +83,8 @@ describe("admission over a stored table", () => {
       spy?.restore();
       await metrics?.shutdown();
       resetMaterializationTelemetryForTesting();
-      await fixture?.dispose();
-      await loader?.dispose().catch(() => {});
+      for (const f of Object.values(fixtures)) await f.dispose();
+      for (const l of loaders) await l.dispose().catch(() => {});
       restore?.();
       await freshLoadPool();
    });
@@ -93,7 +95,7 @@ describe("admission over a stored table", () => {
          ["ci_eq", undefined],
       ] as const) {
          for (const [i, g] of CALLERS.entries()) {
-            const got = await fixture.run("m.malloy", query(s), g);
+            const got = await fixtures[s].run("m.malloy", query(s), g);
             const was = live.get(`${s}${i}`) as Outcome;
             expect("answer" in was && "answer" in got).toBe(true);
             if ("answer" in was && "answer" in got) {
