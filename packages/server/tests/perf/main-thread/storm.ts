@@ -134,8 +134,16 @@ export interface StormResult {
    hooks: ProbeSnapshot["hooks"];
    /** How long each quiet check waited for quiet, ms; -1 when it never came. */
    quietMs: number[];
-   /** Positive controls: an ad-hoc query's compiles, which must be at least 1. */
-   control: { queryStatus: number; queryCompiles: number };
+   /**
+    * Positive controls: an ad-hoc query's compiles and QueryModel builds, each
+    * of which must be at least 1. It is the first query its model answers, so
+    * it builds that model's QueryModel on this thread.
+    */
+   control: {
+      queryStatus: number;
+      queryCompiles: number;
+      queryModelBuilds: number;
+   };
    /** Main-thread Malloy QueryModel builds over the storm (ms2data/service#7641). */
    queryModel: { builds: number; ms: number; byCaller: Record<string, number> };
    /**
@@ -172,15 +180,18 @@ export interface StormResult {
    };
    /**
     * One quiet load of the indexed fixture whose indexes reach persisted
-    * sources (`mat-index`), from unloaded: the main-thread QueryModel builds
-    * by caller. An index reach walked on this thread compiles each
-    * persisted struct it reaches (`buildIdOf`); the load worker walks it,
-    * so the count by that caller is 0. `builds` (any caller) is the
-    * positive control that the hook counted the load at all.
+    * sources (`mat-index`), with model texts the server has not seen
+    * (`Fixture.unseen`): the main-thread QueryModel builds, whoever asked for
+    * them. The load worker plans the stored tables and what each index
+    * reaches, so since 0.31.0 this thread builds one: that of the model the
+    * search index's value queries run on (`share`), kept while it is loaded.
+    * `loadDispatches` says the window held a load the worker did, and
+    * `control` that a build would have been counted.
     */
    persistedIndexLoad: {
       ok: boolean;
       fixture: string;
+      loadDispatches: number;
       builds: number;
       byCaller: Record<string, number>;
    };
@@ -822,35 +833,41 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       }
 
       // Quiet check: one load of the indexed package whose indexes reach
-      // persisted sources, from unloaded.
+      // persisted sources, in an environment of its own: its version would
+      // become the storm's latest, which an unload and a reload depend on.
       const persistedIndexed = fixtures.find(
          (f) => f.indexProbe === "persisted",
       );
-      const pp = persistedIndexed
-         ? placement.find((x) => x.pkg === persistedIndexed.name)
-         : undefined;
       let persistedIndexLoad: StormResult["persistedIndexLoad"] = {
          ok: false,
          fixture: persistedIndexed?.name ?? "",
+         loadDispatches: 0,
          builds: 0,
          byCaller: {},
       };
-      if (pp) {
-         await call("DELETE", `${pkgUrl(pp)}/versions/${pp.version}`);
+      if (persistedIndexed) {
+         const env = "mtr-unseen";
+         await call("POST", `${s.api}/environments`, {
+            name: env,
+            packages: [],
+            connections: [],
+         });
          quietMs.push(await waitQuiet(s));
          await readProbe(s, true);
-         const a = await call(
-            "POST",
-            `${s.api}/environments/${pp.env}/packages`,
-            { name: pp.pkg, location: pp.dir },
-         );
+         const a = await call("POST", `${s.api}/environments/${env}/packages`, {
+            name: persistedIndexed.name,
+            location: persistedIndexed.unseen?.dir,
+         });
          const loaded = await settle(s);
          persistedIndexLoad = {
             ...persistedIndexLoad,
             ok: a.status >= 200 && a.status < 300,
+            loadDispatches: loadsIn(loaded.dispatches),
             builds: loaded.queryModelBuilds,
             byCaller: loaded.queryModelByCaller,
          };
+         await call("DELETE", `${s.api}/environments/${env}`);
+         await waitQuiet(s);
       }
 
       const random = rng(o.seed);
@@ -1039,7 +1056,11 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          },
          hooks: after.hooks,
          quietMs,
-         control: { queryStatus: q.status, queryCompiles: control.compiles },
+         control: {
+            queryStatus: q.status,
+            queryCompiles: control.compiles,
+            queryModelBuilds: control.queryModelBuilds,
+         },
          queryModel: {
             builds: after.queryModelBuilds,
             ms: after.queryModelMs,

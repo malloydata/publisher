@@ -39,11 +39,12 @@ export interface Limits {
    /** ...once the candidate's is above this (ms per load). */
    largeIndexedBlockedFloorMs: number;
    /**
-    * Main-thread compiles of a persisted struct for an index's reach
-    * (`buildIdOf`) in one load of `mat-index`, at most: the load worker
-    * computes the reach, so any is a load that fell back to this thread.
+    * Main-thread QueryModel builds in one load of `mat-index`, at most,
+    * beyond the one of {@link VALUE_QUERY_CALLER}: the load worker plans the
+    * stored tables and what each index reaches, so any other is planning that
+    * came back to this thread.
     */
-   persistedIndexMainThreadReach: number;
+   persistedIndexQueryModelBuilds: number;
 }
 
 /** What `run.ts` knows about the machine, for the runner check. */
@@ -84,9 +85,10 @@ export interface RunEnv {
 //    yet on the runner: 0.18.10 276-321, 0.18.11 487-522 (#2190's
 //    main-thread reach walk), main with the walk moved to the load worker
 //    279-295. Hence 1.4x, above a 200 ms floor.
-//  - persisted indexed load (mat-index): 0.18.11 compiles persisted
-//    structs on the main thread (buildIdOf, one per model file); 0.18.10,
-//    which has no reach, and the worker-side reach compile none.
+//  - persisted indexed load (mat-index): 0.31.0 and main build one QueryModel
+//    on the main thread, for the search index's value queries. 0.30 builds
+//    more, to list the package's data files (rawTableFacts), so a candidate
+//    before 0.31.0 fails this check.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
    statusP90Ratio: 1.6,
@@ -98,8 +100,24 @@ export const DEFAULT_LIMITS: Limits = {
    indexedLoadQueryModelBuilds: 20,
    largeIndexedBlockedRatio: 1.4,
    largeIndexedBlockedFloorMs: 200,
-   persistedIndexMainThreadReach: 0,
+   persistedIndexQueryModelBuilds: 0,
 };
+
+/**
+ * The server function that builds the one QueryModel a load of an indexed
+ * package needs on the main thread: the search index reads the `#(index)`
+ * values with queries on the served model, which share one. Only one build of
+ * this caller is expected; renamed, it fails the check until this follows.
+ */
+const VALUE_QUERY_CALLER = "share";
+
+/** A persisted indexed load's QueryModel builds beyond the expected one. */
+function unexpectedBuilds({
+   builds,
+   byCaller,
+}: StormResult["persistedIndexLoad"]): number {
+   return builds - Math.min(1, byCaller[VALUE_QUERY_CALLER] ?? 0);
+}
 
 export type Outcome = "pass" | "fail" | "invalid";
 
@@ -194,18 +212,14 @@ export function judge(
                "an ad-hoc query counted no compile, so a zero re-bind count proves nothing",
             );
          }
-         if ((r.queryModel?.builds ?? 0) < 1) {
+         // Not a build in the storm or in a quiet load: none need happen there.
+         if ((r.control?.queryModelBuilds ?? 0) < 1) {
             problems.push(
-               "the storm counted no QueryModel build, so a zero indexed-load count proves nothing",
+               "an ad-hoc query counted no QueryModel build, so a low count in a quiet load proves nothing",
             );
          }
          if ((r.quietMs ?? []).some((q) => q < 0)) {
             problems.push("the server never went quiet before a quiet check");
-         }
-         if (r.indexedLoad?.ok && (r.indexedLoad.builds ?? 0) < 1) {
-            problems.push(
-               "the indexed load's window counted no QueryModel build, so its zero proves nothing",
-            );
          }
          if (!r.indexedLoad?.ok) {
             problems.push(
@@ -217,9 +231,9 @@ export function judge(
                problems.push(
                   `the quiet load of ${r.persistedIndexLoad.fixture} did not succeed`,
                );
-            } else if (r.persistedIndexLoad.builds < 1) {
+            } else if (r.persistedIndexLoad.loadDispatches < 1) {
                problems.push(
-                  `the quiet load of ${r.persistedIndexLoad.fixture} counted no QueryModel build, so its zero proves nothing`,
+                  `the quiet load of ${r.persistedIndexLoad.fixture} sent the load worker nothing, so its count proves nothing`,
                );
             }
          }
@@ -426,25 +440,28 @@ export function judge(
 
    const persisted = candidate.filter((r) => r.persistedIndexLoad?.ok);
    if (persisted.length > 0) {
-      const reach = Math.max(
-         ...persisted.map((r) => r.persistedIndexLoad.byCaller.buildIdOf ?? 0),
+      const builds = Math.max(
+         ...persisted.map((r) => unexpectedBuilds(r.persistedIndexLoad)),
+      );
+      const callers = mergeCounts(
+         persisted.map((r) => r.persistedIndexLoad.byCaller),
       );
       checks.push({
-         name: "main-thread index-reach compiles on a persisted indexed load",
+         name: "main-thread QueryModel builds on a persisted indexed load",
          kind: "absolute",
          outcome:
-            reach > limits.persistedIndexMainThreadReach ? "fail" : "pass",
-         value: `${reach} in a load of ${persisted[0].persistedIndexLoad.fixture}`,
-         limit: `<= ${limits.persistedIndexMainThreadReach}`,
+            builds > limits.persistedIndexQueryModelBuilds ? "fail" : "pass",
+         value: `${builds} beyond the value queries' one, in a load of ${persisted[0].persistedIndexLoad.fixture}`,
+         limit: `<= ${limits.persistedIndexQueryModelBuilds}`,
          detail:
-            reach > 0
-               ? "the index reach was walked on the main thread (buildIdOf), not in the load worker"
+            builds > 0
+               ? `work the load worker does ran on the main thread; QueryModel builds by caller: ${formatCounts(callers)}`
                : undefined,
       });
    } else if (env.baselineRange) {
       checks.push(
          notAgainstAnchor(
-            "main-thread index-reach compiles on a persisted indexed load",
+            "main-thread QueryModel builds on a persisted indexed load",
             "absolute",
          ),
       );
@@ -560,17 +577,16 @@ export function summarize(
          ? `${r.largeIndexedLoad.blockedMsOver50PerLoad} ms (CPU ${r.largeIndexedLoad.mainThreadCpuMsPerLoad} ms)`
          : "n/a",
    );
-   row("persisted indexed load, main-thread reach compiles", (r) =>
-      r.persistedIndexLoad?.ok
-         ? String(r.persistedIndexLoad.byCaller.buildIdOf ?? 0)
-         : "n/a",
+   row("persisted indexed load, QueryModel builds", (r) =>
+      r.persistedIndexLoad?.ok ? String(r.persistedIndexLoad.builds) : "n/a",
    );
    row(
       "storm QueryModel builds",
       (r) => `${r.queryModel.builds} (${r.queryModel.ms} ms)`,
    );
-   row("ad-hoc query compiles (control)", (r) =>
-      String(r.control.queryCompiles),
+   row(
+      "ad-hoc query compiles (QueryModel builds), control",
+      (r) => `${r.control.queryCompiles} (${r.control.queryModelBuilds})`,
    );
    row("failed ops", (r) => failureMix(r) || "none");
    row("storm wall time", (r) => `${(r.wallMs / 1000).toFixed(0)} s`);

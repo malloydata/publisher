@@ -97,13 +97,15 @@ release" otherwise.
    (a `get_context` index build reading `#(index)` values) that translates
    queries on the main thread for minutes afterwards:
    - one ad-hoc query against `mat-mini` (a positive control: it must count at
-     least one compile), then three identical re-binds of the same version;
+     least one compile and one QueryModel build), then three identical re-binds of the same version;
    - the first load of a `gen-index` version, then three `/entities` reads;
    - three loads of a `gen-index-large` version, each from unloaded, in one
      window: the event-loop time spent in blocks of 50 ms or more, per load;
-   - one load of a `mat-index` version, from unloaded: the main-thread
-     QueryModel builds whose caller is `buildIdOf`, which only an index reach
-     walked on the main thread makes.
+   - one load of `mat-index` with model texts the server has not seen (it keeps
+     compiled models by text, so a text it has would hide work): the main-thread
+     QueryModel builds, whoever asked for them. The load worker plans the stored
+     tables and what each index reaches, so from 0.31.0 on there is one, by
+     `share`: the search index's value queries share it.
 
    One runs after it: twenty `/status` polls after unloading three versions.
 
@@ -135,8 +137,8 @@ setting or metric to the server. From the main thread it measures:
 It hooks only the runtime and the external Malloy package, so it works unchanged
 against any build, a release that predates it included. Each snapshot reports
 which hooks took; a run with a hook that did not, or whose positive controls
-counted nothing (the ad-hoc query's compile, any `QueryModel` build over the
-storm), is invalid rather than a pass.
+counted nothing (the ad-hoc query's compile and its `QueryModel` build), is
+invalid rather than a pass.
 
 ## The verdict
 
@@ -159,7 +161,7 @@ ratio moves to 1.75x before the CPU ratio moves.
 | loads started by `/status` | absolute | 0 | a heartbeat that starts a package load |
 | main-thread QueryModel builds on an indexed load | absolute | 20 | work per `#(index)` dimension on the main thread: 0.12.1 to 0.12.5 build 256 for `gen-index`'s 120 dimensions (`buildDimIndexFingerprintLookup`), every other build 4 |
 | event-loop blocking per large indexed load vs baseline (not against the anchor) | relative | 1.4x, once the candidate's is over 200 ms per load | work per indexed source on the main thread, in blocks: 0.18.11 walked each one after every load (#2190), about 500 ms per load of `gen-index-large` in blocks of 50 ms or more against 0.18.10's 300. The storm's own figures, mixed over every package, did not separate the two |
-| main-thread index-reach compiles on a persisted indexed load (not against the anchor) | absolute | 0 | an index reach that falls back to the main thread for a package that persists, which `gen-index-large` (nothing persisted, so its reach is skipped) cannot show: 0.18.11 compiles one per model file in `mat-index` |
+| main-thread QueryModel builds on a persisted indexed load (not against the anchor) | absolute | 0 | planning stored tables or index reaches on the main thread for a package that persists, which `gen-index-large` (nothing persisted) cannot show. It counts every build but one by `share`, which the search index's value queries need. The expected build is the one named, so a renamed function fails the check instead of going uncounted. 0.30 builds more, to list the package's data files, so a dispatch with a candidate before 0.31.0 always fails here: run it locally with `--limits '{"persistedIndexQueryModelBuilds": 20}'` |
 
 The relative CPU check does not catch #7641 at this fixture's size: its
 fingerprints cost about 50 ms per load here, against about 1 s per load on the
@@ -176,7 +178,8 @@ A run is **invalid** (exit 2), not a pass or a fail, when:
   never serves, like `/entities` before 0.12.1, is noted and not compared;
 - the runner is not the calibrated kind (`--expect-cpus 4` in CI);
 - a quiet check never got quiet;
-- the indexed load's window counted no QueryModel build (its positive control);
+- the ad-hoc query counted no QueryModel build (the positive control of every
+  QueryModel count), or the persisted indexed load sent the load worker nothing;
 - the baseline is the anchor and ran beyond twice the `/status` p90 or block
   ranges `anchor.json` records for it: an overloaded or different runner.
 

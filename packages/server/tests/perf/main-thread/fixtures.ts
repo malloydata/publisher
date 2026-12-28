@@ -26,6 +26,7 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+   appendFileSync,
    cpSync,
    existsSync,
    mkdirSync,
@@ -53,6 +54,12 @@ export interface Fixture {
       | "materializing"
       | "governed-arrays";
    versions: FixtureVersion[];
+   /**
+    * One more version, whose model texts no other version has. The storm does
+    * not place it: a server keeps compiled models by text, and what it worked
+    * out from them, so only a text it has not seen makes a load do all its work.
+    */
+   unseen?: FixtureVersion;
    /**
     * For a materializing fixture: the parquet files a manifest entry may name
     * as its physical table (DuckDB reads a quoted file path as a table).
@@ -372,6 +379,23 @@ function versionsOf(
    return versions;
 }
 
+/** `from` as a version whose every model text differs ({@link Fixture.unseen}). */
+function unseenVersion(
+   out: string,
+   name: string,
+   from: string,
+): FixtureVersion {
+   const version = "2.0.0";
+   const dir = path.join(out, "packages", name, version);
+   cpSync(from, dir, { recursive: true });
+   for (const file of readdirSync(dir)) {
+      if (!file.endsWith(".malloy")) continue;
+      appendFileSync(path.join(dir, file), `\n// ${version}\n`);
+   }
+   setVersion(dir, name, version);
+   return { version, dir };
+}
+
 export async function buildFixtures(
    out: string,
    versions = 2,
@@ -509,6 +533,7 @@ export async function buildFixtures(
       name: "mat-index",
       kind: "materializing",
       versions: versionsOf(out, "mat-index", matIndexDir, versions),
+      unseen: unseenVersion(out, "mat-index", matIndexDir),
       tables: matIndexTables,
       indexedDimensions: matIndexDimensions,
       indexProbe: "persisted",

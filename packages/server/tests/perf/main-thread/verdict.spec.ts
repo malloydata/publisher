@@ -54,7 +54,7 @@ function run(over: Partial<StormResult> = {}): StormResult {
          queryModel: true,
       },
       quietMs: [2000, 2000, 2000],
-      control: { queryStatus: 200, queryCompiles: 1 },
+      control: { queryStatus: 200, queryCompiles: 1, queryModelBuilds: 1 },
       queryModel: { builds: 20, ms: 5, byCaller: {} },
       indexedLoad: {
          ok: true,
@@ -78,8 +78,9 @@ function run(over: Partial<StormResult> = {}): StormResult {
       persistedIndexLoad: {
          ok: true,
          fixture: "mat-index",
-         builds: 4,
-         byCaller: { getDatabaseInfo: 4 },
+         loadDispatches: 2,
+         builds: 1,
+         byCaller: { share: 1 },
       },
       maxRssBytes: 1e9,
       ...over,
@@ -216,7 +217,7 @@ describe("judge at the limits", () => {
          indexedLoadQueryModelBuilds: 20,
          largeIndexedBlockedRatio: 1.4,
          largeIndexedBlockedFloorMs: 200,
-         persistedIndexMainThreadReach: 0,
+         persistedIndexQueryModelBuilds: 0,
       });
    });
 
@@ -230,6 +231,7 @@ describe("judge at the limits", () => {
          persistedIndexLoad: {
             ok: false,
             fixture: "",
+            loadDispatches: 0,
             builds: 0,
             byCaller: {},
          },
@@ -243,7 +245,7 @@ describe("judge at the limits", () => {
       const v = judge([without], [without], DEFAULT_LIMITS, range);
       for (const name of [
          "event-loop blocking per large indexed load vs baseline",
-         "main-thread index-reach compiles on a persisted indexed load",
+         "main-thread QueryModel builds on a persisted indexed load",
       ]) {
          const c = v.checks.find((k) => k.name === name);
          expect(c?.outcome).toBe("pass");
@@ -253,32 +255,52 @@ describe("judge at the limits", () => {
    });
 
    it("fails a persisted indexed load whose index reach compiled on the main thread", () => {
-      const name =
-         "main-thread index-reach compiles on a persisted indexed load";
+      const name = "main-thread QueryModel builds on a persisted indexed load";
       const fellBack = run({
          persistedIndexLoad: {
             ...run().persistedIndexLoad,
-            builds: 12,
-            byCaller: { getDatabaseInfo: 4, buildIdOf: 8 },
+            builds: 2,
+            // Whatever the function is called: a rename must not hide it.
+            byCaller: { share: 1, someFunction: 1 },
          },
       });
-      expect(outcomeOf(judge([run()], [fellBack]), name)).toBe("fail");
+      const failed = judge([run()], [fellBack]);
+      expect(outcomeOf(failed, name)).toBe("fail");
+      expect(failed.outcome).toBe("fail");
+      expect(failed.checks.find((c) => c.name === name)?.detail).toContain(
+         "someFunction 1",
+      );
+      // The value queries' one build is expected; a second, or another
+      // caller's in its place, is not.
+      for (const byCaller of [{ share: 2 }, { someFunction: 1 }]) {
+         const builds = Object.values(byCaller)[0]!;
+         const other = run({
+            persistedIndexLoad: {
+               ...run().persistedIndexLoad,
+               builds,
+               byCaller: byCaller as Record<string, number>,
+            },
+         });
+         expect(outcomeOf(judge([run()], [other]), name)).toBe("fail");
+      }
+      // Only the candidate is judged: a baseline before 0.31.0 builds some.
+      expect(judge([fellBack], [run()]).outcome).toBe("pass");
       expect(outcomeOf(judge([run()], [run()]), name)).toBe("pass");
-      // A load the hook counted nothing in proves nothing.
-      expect(
-         judge(
-            [run()],
-            [
-               run({
-                  persistedIndexLoad: {
-                     ...run().persistedIndexLoad,
-                     builds: 0,
-                     byCaller: {},
-                  },
-               }),
-            ],
-         ).outcome,
-      ).toBe("invalid");
+      // A count holds only when the load worker had a load to do and an
+      // ad-hoc query's build was counted, on either side.
+      const noLoad = run({
+         persistedIndexLoad: {
+            ...run().persistedIndexLoad,
+            loadDispatches: 0,
+         },
+      });
+      const noBuild = run({
+         control: { ...run().control, queryModelBuilds: 0 },
+      });
+      for (const broken of [noLoad, noBuild]) {
+         expect(judge([run()], [broken]).outcome).toBe("invalid");
+         expect(judge([broken], [run()]).outcome).toBe("invalid");
+      }
    });
 
    it("fails a large indexed load that blocks more than 1.4x the baseline's, above 200 ms", () => {
@@ -395,7 +417,7 @@ describe("judge at the limits", () => {
       expect(
          judge(
             [run()],
-            [run({ control: { queryStatus: 200, queryCompiles: 0 } })],
+            [run({ control: { ...run().control, queryCompiles: 0 } })],
          ).outcome,
       ).toBe("invalid");
       expect(
@@ -405,7 +427,7 @@ describe("judge at the limits", () => {
       expect(
          judge(
             [run()],
-            [run({ queryModel: { builds: 0, ms: 0, byCaller: {} } })],
+            [run({ control: { ...run().control, queryModelBuilds: 0 } })],
          ).outcome,
       ).toBe("invalid");
       expect(
@@ -464,9 +486,12 @@ describe("judge at the limits", () => {
       expect(judge([run({ status: p90(5000) })], [run()]).outcome).toBe("pass");
    });
 
-   it("is invalid when the indexed load's window counted no QueryModel build", () => {
-      const none = run({ indexedLoad: { ...run().indexedLoad, builds: 0 } });
-      expect(judge([run()], [none]).outcome).toBe("invalid");
+   it("does not need a QueryModel build in the storm or a quiet load: the ad-hoc query is the control", () => {
+      const none = run({
+         queryModel: { builds: 0, ms: 0, byCaller: {} },
+         indexedLoad: { ...run().indexedLoad, builds: 0 },
+      });
+      expect(judge([run()], [none]).outcome).toBe("pass");
    });
 
    it("compares every op type, notes one only the baseline lacks, refuses one only the candidate lacks", () => {
