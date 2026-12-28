@@ -3655,6 +3655,10 @@ def cmd_end(a) -> int:
                     compares_published(a), run_caveat(a, st)), file=sys.stderr)
     if beyond:
         print(f"# {beyond}. Say it in your reply.", file=sys.stderr)
+    if step["task"] in ("improve-latency", "measure-latency") and st.get("workflow"):
+        import cost_report
+        if cost := cost_report.replays_words(workdir(a) / "runs", st["workflow"]):
+            print(f"# cost: {cost}.", file=sys.stderr)
     for line in proposal_lines(a, st) if step["task"] in ("improve-quality", "measure-quality") else []:
         print(f"# goldens: {line}", file=sys.stderr)
     # The numbers the run is read by, at its start and at its end: right answers, and search.

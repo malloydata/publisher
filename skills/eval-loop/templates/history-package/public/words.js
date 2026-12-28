@@ -327,6 +327,31 @@ export function bytes(n) {
   while (x >= 1000 && i < units.length - 1) { x /= 1000; i++ }
   return `${x < 10 ? x.toFixed(1) : Math.round(x)} ${units[i]}`
 }
+/** An option's predicted bytes a day beside today's: "8.2 GB to 12 GB (predicted), 12% less to 28% more than today; 9.3 GB today (measured)"; null when neither end is known. */
+export function bytesDayWords(o) {
+  const l = o.warehouse_bytes_per_day_low, u = o.warehouse_bytes_per_day_high, t = o.today_bytes_per_day
+  const low = bytes(l), high = bytes(u), today = bytes(t)
+  if (low === null && high === null) return null
+  const said = high === null ? `at least ${low}` : low === null ? `at most ${high}` : low === high ? low : `${low} to ${high}`
+  if (today === null) return `${said} (predicted)`
+  // Against today only when both ends are known: one end is no comparison.
+  const one = (x) => { const p = Math.round((Number(x) / Number(t) - 1) * 100); return p === 0 ? 'about the same' : `${Math.abs(p)}% ${p > 0 ? 'more' : 'less'}` }
+  const a = one(l), z = one(u)
+  const share = low === null || high === null || !Number(t) ? '' : `, ${a === z ? a : `${a} to ${z}`}${a === z && a === 'about the same' ? ' as' : ' than'} today`
+  return `${said} (predicted)${share}; ${today} today${o.today_bytes_basis ? ` (${o.today_bytes_basis})` : ''}`
+}
+/** Whether an option's reads pay for its refreshes: "A refresh pays for itself after 1.8 to 5.1 reads; the log shows 3.6 between refreshes: about even". */
+export function paysWords(o) {
+  if (o.pays_for_builds === 'never') return 'Never, on cost alone: a read of its tables costs no less than the query does today'
+  const few = (n) => String(Number(Number(n).toPrecision(2)))
+  const low = o.break_even_reads_per_refresh_low, high = o.break_even_reads_per_refresh_high
+  if (low === null || low === undefined) return null
+  const need = high === null || high === undefined ? `at least ${few(low)}` : few(low) === few(high) ? few(low) : `${few(low)} to ${few(high)}`
+  const line = `A refresh pays for itself after ${need} read${need === '1' || need === 'at least 1' ? '' : 's'}`
+  if (o.reads_per_refresh === null || o.reads_per_refresh === undefined) return `${line}. How many it gets is not known: no log counted them`
+  const so = { yes: 'it pays', no: 'it costs more than it saves', 'about even': 'about even' }[o.pays_for_builds] || 'whether it pays is not known, since the most it needs is not'
+  return `${line}; the log shows ${few(o.reads_per_refresh)} between refreshes: ${so}`
+}
 /** What an answerer read and wrote, in tokens: "1.2M read, 45k written"; null when none was recorded. */
 export const tokenWords = (read, written) => (count(read) === null && count(written) === null ? null : [count(read) === null ? null : `${count(read)} read`, count(written) === null ? null : `${count(written)} written`].filter(Boolean).join(', '))
 /** A fraction as "88%". */

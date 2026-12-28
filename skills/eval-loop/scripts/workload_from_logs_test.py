@@ -5,6 +5,7 @@ import json
 import pathlib
 import random
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -489,6 +490,42 @@ class Rows(unittest.TestCase):
             {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b", "count": 2, "surface": "ai"})]
         got, _ = wl.workload(wl.from_rows(rows, "p"))
         self.assertEqual(sorted((g["surface"], g["count"]) for g in got), [("ai", 3), ("dashboard", 3)])
+
+
+class LoggedCost(unittest.TestCase):
+    """What the log says its runs read, on each line."""
+
+    def lines(self, rows, *flags):
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "rows.jsonl"
+            f.write_text("".join(json.dumps({"package": "p", "modelPath": "m.malloy", **r}) + "\n" for r in rows))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(wl.main(["--package", "p", "--rows", str(f), "--days", "2", *flags]), 0)
+        return [json.loads(x) for x in out.getvalue().splitlines()], err.getvalue()
+
+    ROWS = [{"query": "run: a -> x", "at": "2026-11-01T10:00:00Z", "scannedBytes": 3e9},
+            {"query": "run: a -> x", "at": "2026-11-01T10:05:00Z", "scannedBytes": 0},
+            {"query": "run: a -> y", "at": "2026-11-01T10:01:00Z"},
+            {"query": "run: a -> z", "at": "2026-11-01T11:00:00Z", "scannedBytes": 1e9, "givenKeys": ["REGION"]},
+            {"query": "run: a -> x", "at": "2026-11-01T09:00:00Z", "status": 500, "scannedBytes": 7e9}]
+
+    def test_bytes_and_cached_runs_on_each_line_and_over_the_whole_log(self):
+        (x, y), said = self.lines(self.ROWS)
+        # The run left out for its given counts in the log's total; the failed one does not.
+        log = {"runs": 4, "days": 2.0, "bytes": 4_000_000_000, "bytes_runs": 3, "cached_runs": 1}
+        self.assertEqual(x["logged"], {"runs": 2, "days": 2.0, "bytes": 3_000_000_000, "bytes_runs": 2,
+                                       "cached_runs": 1, "log": log})
+        # A run that reported nothing is not one that read 0 bytes.
+        self.assertEqual(y["logged"], {"runs": 1, "days": 2.0, "log": log})
+        self.assertIn("read 2 GB a day for 3 of the 4 runs that ended well, on lines or left out; 33% of them read 0 "
+                      "bytes", said)
+
+    def test_the_start_of_each_run_only_when_asked(self):
+        (x, _), _ = self.lines(self.ROWS, "--run-times")
+        self.assertEqual(x["logged"]["at"], [3600.0, 3900.0])
+        (x,), _ = self.lines([{**self.ROWS[0], "count": 5}], "--run-times")
+        self.assertNotIn("at", x["logged"])
 
 
 class Store(unittest.TestCase):

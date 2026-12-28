@@ -2,6 +2,7 @@
 """Tests for costmodel.py: each warehouse's bill, the lake's, and the read forecast."""
 import pathlib
 import sys
+import random
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -93,6 +94,177 @@ class Lake(unittest.TestCase):
         self.assertEqual(cm.query_usd("lake", 1000, None, {"lake_usd_per_compute_hour": 0}), 0.0)
 
 
+class CostOrder(unittest.TestCase):
+    """The order options are put in by cost, checked by its properties over many random sets of options."""
+
+    def sets(self):
+        rnd = random.Random(7)
+        for _ in range(400):
+            yield [{"usd_per_day": rnd.choice([None, rnd.randint(0, 6)]), "usd_known_per_day": rnd.choice([0, rnd.randint(0, 6)]),
+                    "cost_unit": rnd.choice(["bytes", "bytes", "ms"]),
+                    "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(0, 6)]),
+                    "warehouse_ms_per_day": rnd.choice([None, rnd.randint(0, 6), rnd.randint(0, 6)])}
+                   for _ in range(rnd.randint(1, 7))], rnd
+
+    @staticmethod
+    def sign(x):
+        return (x > 0) - (x < 0)
+
+    def same(self, a, b):
+        """Two orders of the same options are one order."""
+        return all(self.sign(a[i] - a[j]) == self.sign(b[i] - b[j]) for i in range(len(a)) for j in range(i))
+
+    def test_known_dollars_are_never_overturned(self):
+        for os_, _ in self.sets():
+            at = cm.cost_order(os_)
+            for i, a in enumerate(os_):
+                for j, b in enumerate(os_):
+                    if None not in (a["usd_per_day"], b["usd_per_day"]):
+                        self.assertEqual(self.sign(at[i] - at[j]), self.sign(a["usd_per_day"] - b["usd_per_day"]))
+
+    def test_a_table_of_unknown_size_does_not_flip_two_priced_options(self):
+        a, b = ({"usd_per_day": usd, "cost_unit": "bytes", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": ms}
+                for usd, ms in ((0.0024, 10.0), (0.0008, 90.0)))
+        for ms in (None, 1.0, 50.0, 500.0):
+            x = {**a, "usd_per_day": None, "warehouse_ms_per_day": ms}
+            at = cm.cost_order([a, b, x])
+            self.assertLess(at[1], at[0], ms)
+
+    def test_none_goes_before_one_that_costs_no_more_than_its_known_part(self):
+        for os_, _ in self.sets():
+            at = cm.cost_order(os_)
+            for i, x in enumerate(os_):
+                for j, p in enumerate(os_):
+                    if x["usd_per_day"] is None and p["usd_per_day"] is not None and p["usd_per_day"] <= x["usd_known_per_day"]:
+                        self.assertGreater(at[i], at[j], (x, p))
+                        self.assertEqual(cm.compared_in(x, p), "usd")
+
+    def test_it_is_the_rule_as_written(self):
+        """Against the rule done the slow way, one option at a time."""
+        for os_, _ in self.sets():
+            known, places = [cm.costs_known(o) for o in os_], []
+            for unit in ("usd", "bytes", "ms"):
+                new = [i for i in range(len(os_)) if next((u for u in ("usd", "bytes", "ms") if u in known[i]), None) == unit]
+                spots = []
+                for i in new:
+                    start = 0 if unit == "usd" else max(
+                        [n + 1 for n, p in enumerate(places) for j in p if known[j].get("usd", 99) <= cm.least_usd(os_[i])],
+                        default=0)
+                    at = next((n for n in range(start, len(places)) if any(
+                        known[j].get(unit, -1) >= known[i][unit] for j in places[n])), len(places))
+                    joins = at < len(places) and max(known[j].get(unit, -1) for j in places[at]) == known[i][unit]
+                    spots.append(((at, 1 if joins else 0, 0 if joins else known[i][unit]), i))
+                slots = {(n, 1, 0): list(p) for n, p in enumerate(places)}
+                for spot, i in spots:
+                    slots.setdefault(spot, []).append(i)
+                places = [slots[k] for k in sorted(slots)]
+            places += [[i for i in range(len(os_)) if not known[i]]]
+            want = {i: n for n, p in enumerate(p for p in places if p) for i in p}
+            self.assertEqual(cm.cost_order(os_), [want[i] for i in range(len(os_))], os_)
+
+    def test_nothing_goes_before_an_option_that_costs_nothing(self):
+        for os_, _ in self.sets():
+            at = cm.cost_order(os_)
+            for i in (i for i, o in enumerate(os_) if o["usd_per_day"] == 0):
+                self.assertEqual(at[i], 0)
+
+    def test_an_option_less_known_never_changes_the_order_of_the_others(self):
+        for os_, rnd in self.sets():
+            before = cm.cost_order(os_)
+            unpriced = {"usd_per_day": None, "cost_unit": "ms", "warehouse_ms_per_day": rnd.choice([None, rnd.randint(0, 6)])}
+            self.assertTrue(self.same(before, cm.cost_order([*os_, unpriced])[:-1]))
+            priced = [{**o, "usd_per_day": 3 if o["usd_per_day"] is None else o["usd_per_day"]} for o in os_]
+            for x in (unpriced, {**unpriced, "cost_unit": "bytes", "warehouse_bytes_per_day": rnd.randint(0, 6)}):
+                self.assertTrue(self.same(cm.cost_order(priced), cm.cost_order([*priced, x])[:-1]))
+
+    def test_the_order_they_are_given_in_does_not_matter(self):
+        for os_, rnd in self.sets():
+            to = list(range(len(os_)))
+            rnd.shuffle(to)
+            got = cm.cost_order([os_[i] for i in to])
+            self.assertTrue(self.same([cm.cost_order(os_)[i] for i in to], got))
+
+    def test_an_unpriced_option_is_placed_by_a_number_it_shares(self):
+        """It is ahead of a priced one only when it, or one placed between them, costs no more in a unit both have;
+        so an option with no price is first exactly when it costs least in that unit, and last when it costs most."""
+        priced = [{"usd_per_day": n, "cost_unit": "bytes", "warehouse_bytes_per_day": n * 10, "warehouse_ms_per_day": n}
+                  for n in (1, 2, 3)]
+        for bytes_, place in ((5, 0), (15, 1), (25, 2), (35, 3)):
+            x = {"usd_per_day": None, "cost_unit": "bytes", "warehouse_bytes_per_day": bytes_, "warehouse_ms_per_day": 0}
+            self.assertEqual(cm.cost_order([*priced, x])[-1], place)
+        for ms, place in ((0.5, 0), (2.5, 2), (9, 3)):
+            x = {"usd_per_day": None, "cost_unit": "ms", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": ms}
+            self.assertEqual(cm.cost_order([*priced, x])[-1], place)
+
+    def test_with_no_price_it_is_the_fewest_bytes_and_with_no_bytes_the_least_time(self):
+        for os_, _ in self.sets():
+            bare = [{**o, "usd_per_day": None} for o in os_]
+            by_bytes = [{**o, "cost_unit": "bytes", "warehouse_bytes_per_day": o["warehouse_bytes_per_day"] or 0} for o in bare]
+            by_ms = [{**o, "cost_unit": "ms", "warehouse_ms_per_day": o["warehouse_ms_per_day"] or 0} for o in bare]
+            for xs, key in ((by_bytes, "warehouse_bytes_per_day"), (by_ms, "warehouse_ms_per_day")):
+                self.assertTrue(self.same([x[key] for x in xs], cm.cost_order(xs)))
+
+    def test_one_with_nothing_known_is_last_and_compared_with_none(self):
+        blank = {"usd_per_day": None, "cost_unit": "bytes", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": None}
+        known = {**blank, "warehouse_ms_per_day": 9.0}
+        self.assertEqual(cm.cost_order([blank, known, blank]), [1, 0, 1])
+        self.assertIsNone(cm.compared_in(blank, known))
+
+
+class Ranges(unittest.TestCase):
+    def test_reads_that_pay_for_a_build(self):
+        # A build of 10 against a read that saves 5 to 4: two to two and a half.
+        self.assertEqual(cm.break_even((10, 10), 6, (1, 2)), (2.0, 2.5))
+        self.assertEqual(cm.break_even((10, None), 6, (1, 1)), (2.0, None))
+        # A read of the whole table would save nothing: the most is unknown.
+        self.assertEqual(cm.break_even((10, 10), 6, (1, 6)), (2.0, None))
+        # A read never cheaper than the live run: no number of reads pays.
+        self.assertEqual(cm.break_even((10, 10), 1, (1, 6)), (cm.math.inf, cm.math.inf))
+        self.assertEqual(cm.break_even((None, None), 6, (1, 1)), (None, None))
+        self.assertEqual(cm.break_even((10, 10), None, (1, 1)), (None, None))
+
+    def test_whether_the_reads_there_are_pay(self):
+        need = (1.8, 5.1)
+        self.assertEqual([cm.pays(r, need) for r in (0, 1.7, 3.6, 5.1, None)],
+                         ["no", "no", "about even", "yes", None])
+        # Enough for the least it needs, and nobody knows the most: unknown, not even.
+        self.assertIsNone(cm.pays(100, (1.8, None)))
+        self.assertIsNone(cm.pays(3, (None, None)))
+
+    def test_a_warehouse_that_runs_for_nothing_else_wakes_for_each_run(self):
+        # 10 s, then 20 s later 5 s, then an hour later 1 s; it suspends after 60 s and bills at least 100 s.
+        runs = ((0.0, 10.0), (20.0, 5.0), (3600.0, 1.0))
+        self.assertEqual(cm.awake_seconds(runs, 60, 100), 100 + 100)
+        self.assertEqual(cm.awake_seconds(runs, 60, 10), 85 + 61)
+        self.assertEqual(cm.awake_seconds((), 60, 100), 0.0)
+
+    def test_uptime_has_two_bounds(self):
+        obj = {"warehouse_billing": "uptime", "usd_per_compute_hour": 3.6, "auto_suspend_seconds": 60}
+        low, high, how = cm.uptime_bounds(obj, [q(10, 2000)], [{"ms": 5000, "bytes": None}], 1)
+        # Already running: 20 s of queries and 5 s of build. Alone: 10 wakes of 62 s and one of 65 s.
+        self.assertAlmostEqual(low, 25 / 1000)
+        self.assertAlmostEqual(high, (620 + 65) / 1000)
+        self.assertIn("not known", how)
+        # The log says all ten ran within a second of each other: one wake.
+        timed = {**q(10, 2000), "at": tuple(float(i) / 10 for i in range(10)), "at_days": 1}
+        _, high, how = cm.uptime_bounds(obj, [timed], [], 1)
+        self.assertAlmostEqual(high, (0.9 + 2 + 60) / 1000)
+        self.assertIn("log", how)
+        self.assertEqual(cm.uptime_bounds({"warehouse_billing": "uptime"}, [q(1, 1)], [], 1)[:2], (None, None))
+        # A day has 24 hours, however many runs.
+        self.assertAlmostEqual(cm.uptime_bounds(obj, [q(10_000, 2000)], [], 1)[1], 86.4)
+
+    def test_the_free_allowance_and_the_minimum_for_each_table(self):
+        obj = {"usd_per_tib_scanned": 6.0, "warehouse_billing": "bytes"}
+        tib = 2 ** 40
+        day = [{"count": 1, "ms": 1, "bytes": tib / 10, "cache": 0.0}]     # 3 TiB in 30 days
+        self.assertAlmostEqual(cm.warehouse_usd(obj, day, [], 1)[0] * 30, 18.0)
+        self.assertAlmostEqual(cm.warehouse_usd({**obj, "free_tib_per_month": 1}, day, [], 1)[0] * 30, 12.0)
+        self.assertEqual(cm.warehouse_usd({**obj, "free_tib_per_month": 5}, day, [], 1)[0], 0.0)
+        self.assertEqual(cm.billed_bytes(1, obj, 3), 3 * 10 * 2 ** 20)
+        self.assertEqual(cm.billed_bytes(0, obj, 3), 0)
+
+
 class NullIsUnknown(unittest.TestCase):
     """A time, a size or a price nobody gave is unknown, never 0
     (reference/latency-data.md)."""
@@ -101,21 +273,24 @@ class NullIsUnknown(unittest.TestCase):
         self.assertIsNone(cm.query_usd("lake", None, None, {"lake_usd_per_compute_hour": 2.0}))
         timed = {"warehouse_billing": "time", "usd_per_compute_hour": 3.6}
         self.assertIsNone(cm.query_usd("warehouse", None, None, timed))
-        self.assertAlmostEqual(cm.query_usd("warehouse", 1000, None, timed), 0.001)
-        self.assertIsNone(cm.query_usd("warehouse", 1000, None, {"warehouse_billing": "time"}))
+        # Slots or compute units do not follow from seconds, so a rate does not price a query.
+        self.assertIsNone(cm.query_usd("warehouse", 1000, None, timed))
 
     def test_bytes_with_no_per_byte_price_are_unknown_and_a_cache_hit_is_free(self):
         self.assertIsNone(cm.scan_usd(1e9, {}))
         self.assertEqual(cm.scan_usd(0, {}), 0.0)
 
-    def test_a_build_with_no_time_makes_a_bill_by_time_unknown(self):
-        obj = {"warehouse_billing": "time", "usd_per_compute_hour": 3.0}
+    def test_a_warehouse_billed_by_compute_used_is_never_priced(self):
+        usd, how = cm.warehouse_usd({"warehouse_billing": "time", "usd_per_compute_hour": 3.0}, [q(1, 1000)], [], 1)
+        self.assertIsNone(usd)
+        self.assertIn("do not follow from how long it runs", how)
+
+    def test_a_build_with_no_time_makes_a_bill_by_uptime_unknown(self):
+        obj = {"warehouse_billing": "uptime", "usd_per_compute_hour": 3.0}
         usd, how = cm.warehouse_usd(obj, [q(1, 1000)], [{"ms": None, "bytes": None}], 1)
         self.assertIsNone(usd)
-        self.assertIn("0 queries and 1 builds have no time", how)
-        for b in ("time", "uptime"):
-            self.assertIsNotNone(cm.warehouse_usd({**obj, "warehouse_billing": b}, [q(1, 1000)],
-                                                  [{"ms": 500, "bytes": None}], 1)[0])
+        self.assertIn("the time of 1 build is not known", how)
+        self.assertIsNotNone(cm.warehouse_usd(obj, [q(1, 1000)], [{"ms": 500, "bytes": None}], 1)[0])
 
     def test_storage_is_unknown_when_its_size_or_its_price_is(self):
         self.assertIsNone(cm.storage_usd({"usd_per_gb_month": 0.02}, None, "usd_per_gb_month"))
@@ -212,13 +387,48 @@ class Unmeasured(unittest.TestCase):
 
 class Budget(unittest.TestCase):
     def test_a_share_of_todays_cost_and_a_dollar_cap(self):
-        self.assertIsNone(cm.within_budget(3.3, {"max_cost_vs_baseline": 1.1}, 3.0))
-        self.assertIn("over 110%", cm.within_budget(3.4, {"max_cost_vs_baseline": 1.1}, 3.0))
-        self.assertIn("max_usd_per_day", cm.within_budget(3.4, {"max_usd_per_day": 3.0}, None))
-        # A cap set and the cost unknown: unpriced, not within budget.
-        self.assertTrue(cm.within_budget(None, {"max_usd_per_day": 3.0}, None).startswith("unpriced: "))
-        self.assertTrue(cm.within_budget(None, {"max_cost_vs_baseline": 1.1}, 3.0).startswith("unpriced: "))
-        self.assertIsNone(cm.within_budget(None, {}, None))
+        def why(usd, obj, today=None, **more):
+            cost = {"usd_per_day": usd, "cost_unit": "bytes", "warehouse_bytes_per_day": None, **more}
+            [c] = cm.cost_checks(cost, {"warehouse_billing": "bytes", **obj}, {"usd_per_day": today})
+            return c["status"], c["why"]
+        self.assertEqual(why(3.3, {"max_cost_vs_baseline": 1.1}, 3.0), (cm.MEETS, None))
+        self.assertEqual(why(3.4, {"max_cost_vs_baseline": 1.1}, 3.0),
+                         (cm.OVER, "costs $3.4 a day against today's $3, over max_cost_vs_baseline (110% of today's cost)"))
+        self.assertEqual(why(3.4, {"max_usd_per_day": 3.0}), (cm.OVER, "costs $3.4 a day, over max_usd_per_day $3"))
+        # A cap set and the cost unknown: it cannot be checked, which is not a pass.
+        status, said = why(None, {"max_usd_per_day": 3.0})
+        self.assertEqual(status, cm.CANNOT_CHECK)
+        self.assertIn("unpriced: max_usd_per_day $3 cannot be checked: its cost a day is unknown", said)
+        self.assertEqual(why(None, {"max_cost_vs_baseline": 1.1}, 3.0)[0], cm.CANNOT_CHECK)
+        self.assertEqual(cm.cost_checks({"usd_per_day": None}, {}), [])
+
+    def test_a_range_that_crosses_a_limit_may_be_over_it(self):
+        cost = {"usd_per_day_low": 0.04, "usd_per_day_high": 0.06, "warehouse_bytes_per_day_low": 8e9,
+                "warehouse_bytes_per_day_high": None, "cost_unit": "bytes"}
+        obj = {"warehouse_billing": "bytes", "max_usd_per_day": 0.05, "max_bytes_per_day": 9e9}
+        usd, read = cm.cost_checks(cost, obj)
+        self.assertEqual((usd["status"], read["status"]), (cm.MAY_BE_OVER, cm.CANNOT_CHECK))
+        self.assertEqual(usd["why"], "costs $0.04 to $0.06 a day, so it may be over max_usd_per_day $0.05")
+        self.assertIn("reads at least 8 GB a day. Fix: ", read["why"])
+        # Over at its least is over, whatever its most.
+        self.assertEqual(cm.cost_checks(cost, {"max_bytes_per_day": 7e9})[0]["status"], cm.OVER)
+
+    def test_no_more_than_today_needs_no_price(self):
+        """With no price: bytes where the cost is counted in them, else the time the database works."""
+        now = {"warehouse_bytes_per_day": 10e9, "warehouse_ms_per_day": 5000.0}
+        for unit, key, cost, want in (("bytes", "warehouse_bytes_per_day", 9e9, cm.MEETS),
+                                      ("bytes", "warehouse_bytes_per_day", 11e9, cm.OVER),
+                                      ("ms", "warehouse_ms_per_day", 9400.0, cm.OVER)):
+            [c] = cm.cost_checks({"cost_unit": unit, key: cost}, {"max_cost_vs_baseline": 1.0}, now)
+            self.assertEqual(c["status"], want)
+        # What the managed lake does is in neither, so there it cannot be checked.
+        [c] = cm.cost_checks({"cost_unit": "ms", "warehouse_ms_per_day": 1.0, "lake": True},
+                             {"max_cost_vs_baseline": 1.0}, now)
+        self.assertEqual(c["status"], cm.CANNOT_CHECK)
+        # A fixed-cost database costs $0 more either way: its time is what is compared.
+        [c] = cm.cost_checks({"cost_unit": "ms", "warehouse_ms_per_day": 6000.0, "usd_per_day": 0.0},
+                             {"max_cost_vs_baseline": 1.0, "warehouse_billing": "fixed"}, {**now, "usd_per_day": 0.0})
+        self.assertEqual(c["status"], cm.OVER)
 
     def test_with_no_budget_the_options_show_what_each_step_buys_and_the_cheapest(self):
         rows = [{"qid": "a", "source": "s", "median_ms": 900.0, "count": 10, "tags": ["dashboard"],
@@ -260,7 +470,7 @@ class BilledBytes(unittest.TestCase):
                 {"bytes": 2 ** 40, "count": 1, "cache": 0.0, "ms": 5}]
         usd, note = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live, [], 1.0)
         self.assertIsNone(usd)
-        self.assertIn("1 queries and 0 builds report no bytes, so the cost is not known", note)
+        self.assertIn("the bytes of 1 query are not reported, so the cost is not known", note)
         usd, _ = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live[1:], [], 1.0)
         self.assertAlmostEqual(usd, 6.25)
 

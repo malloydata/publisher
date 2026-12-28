@@ -83,18 +83,17 @@ class Options(unittest.TestCase):
         self.assertEqual(opt["build_ms_per_day"], 800)
         # Its stored size is unknown (no rows counted), so its cost is too: never $0 of storage.
         self.assertEqual((opt["stored_bytes"], opt["stored_bytes_unreported"], opt["usd_per_day"]), (None, 1, None))
-        priced = {**OBJ, "usd_per_gb_month": 0.02}
-        opt, _ = sim.score(ROWS, [{**t, "rows": 40}], priced, "x")
-        base, _ = sim.score(ROWS, [], priced, "baseline")
+        priced = {**OBJ, "usd_per_gb_month": 0.02, "usd_per_tb_scanned": 5.0}
+        opt, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], priced, "x")
+        base, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [], priced, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
-        self.assertEqual(opt["usd_per_day"],
-                         round(opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 4))
+        self.assertAlmostEqual(opt["usd_per_day"], opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 3)
         # A rollup lives in the warehouse whatever table_storage says, so the
         # lake bills nothing for it.
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
         self.assertEqual(opt["locations"], {sim.table_name(t): "warehouse"})
         on = {**priced, "table_storage": "lake", "lake_usd_per_compute_hour": 3.0}
-        same, _ = sim.score(ROWS, [{**t, "rows": 40}], on, "x")
+        same, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], on, "x")
         self.assertEqual((same["lake_usd_per_day"], same["usd_per_day"]),
                          (0.0, opt["usd_per_day"]))
         # A stored copy lives in the warehouse in every mode: storage= is
@@ -106,8 +105,9 @@ class Options(unittest.TestCase):
             self.assertEqual(sim.table_location(copy, {"table_storage": mode}), "warehouse")
         ex = {"kind": "extract", "source": "order_items", "name": "extract of order_items",
               "columns": None, "grain": [], "measures": [], "tier": "estimate", "rows": 1000}
-        dear, _ = sim.score(ROWS, [ex], on, "x")
-        cheap, _ = sim.score(ROWS, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
+        sized = [{**r, "query_cost_bytes": 2e9} for r in ROWS]
+        dear, _ = sim.score(sized, [ex], on, "x")
+        cheap, _ = sim.score(sized, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
         self.assertLess(cheap["lake_usd_per_day"], dear["lake_usd_per_day"])
         self.assertLess(cheap["warehouse_usd_per_day"], opt["warehouse_usd_per_day"])
         self.assertEqual(cheap["locations"], {"extract of order_items": "lake"})
@@ -143,7 +143,9 @@ class Options(unittest.TestCase):
             self.assertIsNone(o["warehouse_bytes_per_day"], o["option"])
             self.assertGreater(o["bytes_unreported"], 0)
         self.assertTrue(all(o["build_bytes"] is None for o in built))
-        self.assertIn("bytes scanned not reported", sim.report({"options": opts, "predictions": [],
+        obj = {**OBJ, "warehouse_billing": "bytes"}
+        opts, _ = sim.options(rows, sim.proposed_tables(rows), obj, candidate=False)
+        self.assertIn("did not report their bytes", sim.report({"options": opts, "predictions": [],
                                                                 "objective": OBJ, "assumptions": [],
                                                                 "unmergeable": [], "label": "x",
                                                                 "tier": "estimate", "from": "r",
@@ -469,6 +471,114 @@ class ModelChanges(unittest.TestCase):
         self.assertEqual([t["kind"] for t in got], ["answer"])
         opt, _ = sim.score([r], got, OBJ, "x")
         self.assertTrue(opt["changes_shape"])
+
+    def test_among_sets_equally_fast_only_those_that_may_be_picked_are_compared_by_cost(self):
+        """Tables p and u are equally fast alone. Their pair is the cheapest in dollars and the slowest in time, and
+        may not be picked, since neither table earns its place in it. It must not lend u, which has no price and takes
+        more time than p, a place ahead of p."""
+        from unittest import mock
+        rows = [row("a", ["status"], [], 1000)]
+        p, u = ({"kind": "rollup", "source": "order_items", "name": n, "grain": ["status"]} for n in ("p", "u"))
+        costs = {"": (900.0, 9.0, 9.0), "p": (100.0, 0.5, 20.0), "u": (100.0, None, 30.0), "pu": (100.0, 0.4, 50.0)}
+
+        def score(_rows, ts, _obj, _label):
+            after, usd, ms = costs["".join(sorted(t["name"] for t in ts))]
+            return {"objective_after": after, "usd_per_day": usd, "warehouse_ms_per_day": ms, "cost_unit": "ms",
+                    "warehouse_bytes_per_day": None, "blocked": [], "feasible": True, "build_ms_per_day": 0.0,
+                    "slow_share_after": 0, "p95_after_ms": after, "p50_after_ms": after, "mean_after_ms": after,
+                    "saved_ms_per_day": 0.0}, []
+        with mock.patch.object(sim, "score", score), mock.patch.object(
+                sim, "earns", lambda o, without, _obj: o["objective_after"] < without["objective_after"]), \
+                mock.patch.object(sim, "covers", lambda t, r: (True, None)):
+            got, how = sim.choose(rows, [u, p], {**OBJ, "objective": "p95_ms"})
+        self.assertEqual([t["name"] for t in got], ["p"], how)
+
+    def test_a_query_of_unknown_bytes_does_not_hide_what_the_others_cost(self):
+        """q1 reads 20 GB 10 times a day, at least $1.14; q2's bytes are not logged. The table answers both, and its one
+        build a day reads 20 GB: $0.115. As it is the database works less time, and it cannot cost less."""
+        rows = [row("q1", ["status"], [], 2500, count=10), row("q2", ["status"], [], 400, count=10)]
+        rows[0]["query_cost_bytes"], rows[1]["query_cost_bytes"] = 20 * 10 ** 9, None
+        t = {"kind": "rollup", "source": "order_items", "grain": ["status"], "measures": [], "rows": 5, "bytes": 1000,
+             "build_ms": 60_000, "build_bytes": 20 * 10 ** 9}
+        obj = {**OBJ, "objective": "targets", "targets": sim.domains.settings(lambda k: None), "warehouse_billing": "bytes",
+               "usd_per_tib_scanned": 6.25, "usd_per_gb_month": 0.02}
+        opts, preds = sim.options(rows, [t], obj, False)
+        base = next(o for o in opts if o["option"] == "baseline")
+        self.assertIsNone(base["usd_per_day"])
+        self.assertAlmostEqual(base["usd_known_per_day"], 1.137, 3)
+        cheap = next(o for o in opts if sim.is_option(o, "cheapest"))
+        self.assertEqual(len(cheap["tables"]), 1)
+        self.assertAlmostEqual(cheap["usd_per_day"], 0.115, 3)
+        self.assertLess(base["warehouse_ms_per_day"], cheap["warehouse_ms_per_day"])
+
+    def test_no_option_named_cheapest_costs_more_than_another_allowed_set_that_was_scored(self):
+        """Over random workloads, prices and sizes, for the exact and the greedy search and every objective: the
+        cheapest is first in one order of every allowed set scored, so none has fewer known dollars."""
+        from unittest import mock
+        import random
+        rnd, real, named, greedy = random.Random(11), sim.score, 0, 0
+        grains, places = ["status", "category", "month"], ["order_items", "users", "events"]
+        for case in range(600):
+            rows = []
+            for i in range(rnd.randint(3, 5)):
+                r = row(f"q{i}", [rnd.choice(grains)], [], rnd.choice([300, 900, 2500, 9000]), count=rnd.choice([1, 5]),
+                        source=rnd.choice(places))
+                r["query_cost_bytes"] = rnd.choice([None, None, 10 ** 8, 5 * 10 ** 10])
+                rows.append(r)
+            tables = []
+            for i in range(rnd.randint(3, 5)):
+                t = {"kind": "rollup", "source": rnd.choice(places), "measures": [], "name": f"t{i}",
+                     "grain": sorted(rnd.sample(grains, rnd.randint(1, 3)))}
+                if rnd.random() < 0.8:
+                    t.update(rows=rnd.choice([100, 40_000]), bytes=rnd.choice([10 ** 4, 10 ** 9, 10 ** 11]))
+                tables.append(t)
+            obj = {**OBJ, "objective": sim.OBJECTIVES[case % len(sim.OBJECTIVES)],
+                   **rnd.choice([{}, {}, {"max_usd_per_day": 2.0}]),
+                   # What each table's build reads, so a set is priced or not by the tables it holds.
+                   "build_bytes": {t["name"]: rnd.choice([10 ** 8, 10 ** 10, 10 ** 11]) for t in tables if rnd.random() < 0.7},
+                   **rnd.choice([{"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25},
+                                 {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25},
+                                 {"warehouse_billing": "uptime", "usd_per_compute_hour": 3.0},
+                                 {"warehouse_billing": "fixed"}]),
+                   **rnd.choice([{}, {"usd_per_gb_month": 0.02}, {"usd_per_gb_month": 0.02}])}
+            if obj["objective"] == "targets":
+                obj["targets"] = {"serving": "warehouse", "freshness_hours": 24.0, "tail_ms": rnd.choice([1000.0, 20000.0]),
+                                  "domain": {}, "lake_slots": 4, "warehouse_slots": 8, "warehouse_serial": False}
+            # In half the cases each set's cost is drawn, known or not, so that every way costs can disagree comes up.
+            scored, drawn = {}, {}
+
+            def score(rows_, ts, obj_, label):
+                got, preds = real(rows_, ts, obj_, label)
+                names = frozenset(t["name"] for t in ts)
+                scored[names] = ts
+                if case % 8 < 4:
+                    if names not in drawn:
+                        drawn[names] = {"usd_per_day": rnd.choice([None, rnd.randint(1, 9)]),
+                                        "usd_known_per_day": rnd.randint(0, 9), "cost_unit": "bytes",
+                                        "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(1, 9)]),
+                                        "warehouse_ms_per_day": rnd.randint(1, 9)}
+                    got = {**got, **drawn[names]}
+                return got, preds
+            limit = rnd.choice([0, sim.EXACT_LIMIT])
+            with mock.patch.object(sim, "score", score), mock.patch.object(sim, "EXACT_LIMIT", limit):
+                opts, _ = sim.options(rows, tables, dict(obj), False)
+            cheap = next((o for o in opts if sim.is_option(o, "cheapest") and o["feasible"]), None)
+            if cheap is None:
+                continue
+            base = score(rows, [], obj, "baseline")[0]
+            full = {**obj, "baseline_cost": sim.today_of(base), "baseline_live_bytes": base["live_bytes_per_day"]}
+            for names, ts in list(scored.items()):
+                if names & set(cheap.get("never_picked") or {}):
+                    continue
+                o = score(rows, ts, full, "x")[0]
+                if o["feasible"] and o["usd_per_day"] is not None:
+                    # With no price, what its known part costs is the least it can cost.
+                    if cheap["usd_per_day"] is None:
+                        self.assertLess(sim.costmodel.least_usd(cheap), o["usd_per_day"], (case, limit, names))
+                        continue
+                    self.assertLessEqual(cheap["usd_per_day"], o["usd_per_day"], (case, limit, obj["objective"], names))
+            named, greedy = named + 1, greedy + (limit == 0)
+        self.assertGreater(min(greedy, named - greedy), 25, "too few cases reached the check")
 
     def test_the_greedy_search_ends_with_no_table_another_makes_redundant(self):
         # `wide` answers both queries and `narrow` only one: whatever order the
@@ -2027,7 +2137,7 @@ class Bytes(unittest.TestCase):
         self.assertEqual(opt["build_usd_per_day"], round(9e9 / 7 / 1e12 * 6.25 + 0.0143, 4))
         # 9 GB stored for a day at $0.03 a GB-month.
         self.assertEqual(opt["storage_usd_per_day"], 0.009)
-        self.assertEqual(opt["usd_per_day"], 0.1813)
+        self.assertAlmostEqual(opt["usd_per_day"], 0.1813, 4)
 
     def test_without_source_bytes_a_copy_reads_the_largest_query_and_says_that_is_too_low(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
@@ -2060,7 +2170,7 @@ class Bytes(unittest.TestCase):
         # A rollup reads the columns its queries need, not the whole source.
         self.assertEqual(opt["build_bytes"], 2e9)
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
-        self.assertEqual(opt["build_usd_per_day"], round(100 / 3_600_000 * 3.0, 4))
+        self.assertEqual(opt["build_bytes_per_day"], 2e9)
 
 
 class OvernightBugs(unittest.TestCase):
@@ -2334,11 +2444,11 @@ class LocalRunBugs(unittest.TestCase):
         text = sim.report({"options": [opt], "predictions": [], "objective": lake, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
                            "packageErrors": []})
-        self.assertIn("lake unknown: lake_usd_per_compute_hour is unset", text)
+        self.assertIn("the lake's unknown: lake_usd_per_compute_hour is unset", text)
         # Under a dollar cap the same option is unpriced: listed, never feasible.
         capped, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], {**lake, "max_usd_per_day": 5.0}, "o")
         self.assertEqual((capped["feasible"], capped["unpriced"]), (False, True))
-        self.assertIn("unpriced: its cost a day is unknown", capped["why_not"])
+        self.assertIn("cannot be checked: its cost a day is unknown (lake_usd_per_compute_hour is unset", capped["why_not"])
         # Set to 0 on purpose, it stays $0.
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
                            {**lake, "lake_usd_per_compute_hour": 0.0}, "o")
@@ -3170,7 +3280,7 @@ class Pareto(unittest.TestCase):
         rows = [row("a", ["x"], ["total"], 3000, 10)]
         ta = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5}
 
-        def choose(rows_, tables, o, goal, archive=None):
+        def choose(rows_, tables, o, goal, archive=None, pool=None):
             if archive is not None:
                 archive.update(pareto=[{"tables": ["rollup of order_items by x"]}], sets_scored=4)
             return [ta], "picked"

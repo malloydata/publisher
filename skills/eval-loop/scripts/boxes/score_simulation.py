@@ -25,7 +25,7 @@ Totals: `items`, each status's count, simulate's own option numbers
 `build_ms_per_day`, `usd_per_day`, `feasible`, `why_not`), and the two the
 keep rule reads: `build_within_budget` (a day's builds fit
 `max_build_ms_per_day`; None when a build time is unknown and the known ones
-fit) and `cost_within_budget` (costmodel.within_budget; None when the option
+fit) and `cost_within_budget` (simulate.score's `limits`; None when the option
 is unpriced against a budget). Both are True with no limit set.
 
 THE SCORER (`scorer`) records the method (`simulate.score`), whether its
@@ -69,8 +69,8 @@ def budget(option: dict[str, Any], tables: list[dict[str, Any]], obj: dict[str, 
     limit = obj.get("max_build_ms_per_day")
     known = sum(b["ms"] * b["per_day"] for b in option.get("builds") or [] if b.get("ms") is not None)
     build = True if not limit else False if known > limit else None if option.get("build_untimed") else True
-    why = costmodel.within_budget(option.get("usd_per_day"), obj, obj.get("baseline_usd")) if tables else None
-    cost = True if why is None else None if why.startswith(costmodel.UNPRICED) else False
+    status = {c["status"] for c in option.get("limits") or []} if tables else set()
+    cost = False if status & {costmodel.OVER, costmodel.MAY_BE_OVER} else None if costmodel.CANNOT_CHECK in status else True
     return build, cost
 
 
@@ -98,7 +98,7 @@ def score(base: values.Measurement, workload: values.Workload, obj: dict[str, An
     rows, _, _ = simulate.timed_rows([json.loads(json.dumps(it["event"])) for it in base.items])
     # As simulate.options does: today's cost is what a cost budget is a share of.
     first, _ = simulate.score(rows, [], obj, "baseline")
-    obj = {**obj, "baseline_usd": first["usd_per_day"], "baseline_live_bytes": first["live_bytes_per_day"]}
+    obj = {**obj, "baseline_cost": simulate.today_of(first), "baseline_live_bytes": first["live_bytes_per_day"]}
     tables = tables_of(candidate)
     label = candidate.title if candidate else "baseline"
     option, preds = simulate.score(rows, tables, obj, label)

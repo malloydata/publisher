@@ -56,6 +56,25 @@ simulated time as a table's.
    `objective = "latency"` (only that objective names its lead option
    `fastest`), `serving` to where tables may live, and `source_bytes` for
    each source whose size the catalog reports. Say which limits you used.
+   Cost is reported beside the speed of every option, and limited only when
+   the person says so. In their words, and the setting:
+
+   | They say | `[performance]` |
+   |---|---|
+   | "spend at most $5 a day" | `max_usd_per_day = 5` |
+   | "no more than today" | `max_cost_vs_baseline = 1.0` (`1.1`: 10% more is fine). It needs no price |
+   | "read at most 50 GB a day", or they do not know their price | `max_bytes_per_day = 50e9` |
+   | "weekly refresh is fine" | `freshness_hours = 168`; one domain: `[performance.domain.<source>]` |
+   | "at most 10 minutes of builds a day" | `max_build_ms_per_day = 600000` |
+   | "no query over 2 seconds" | `max_query_ms = 2000` |
+   | "the cheapest that is fast enough" | `objective = "targets"`, with `tail_ms` |
+
+   A limit is met only when the top of an option's range is within it. One
+   that cannot be checked (a dollar limit on a warehouse whose cost cannot be
+   predicted, or bytes nobody reported) is not met, and the report says what
+   would settle it. When no option meets the limits, the report names what
+   stopped each and the closest one: give both, and ask whether to change the
+   limit. Never change it yourself.
    `serving` is the owner's rule:
    - `warehouse`: `#(materialize)` and `#(rollup)` tables, in the owner's own
      warehouse. Publisher needs permission to write there.
@@ -212,7 +231,8 @@ simulated time as a table's.
         `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
       - Kept: write the measured numbers beside the forecast, then calibrate:
         `R exec -- EVAL simulate --set <set> --check <the simulation>
-        --against <this confirm replay>` writes `check-<replay>.json`; pass
+        --against <this confirm replay>` prints the day's cost, predicted and
+        measured, part by part, and writes `check-<replay>.json`; pass
         it to later runs with `--calibrate <file>`, or copy its values into
         `[performance]`. It holds for these server settings only (another
         `PUBLISHER_DUCKDB_THREADS` or machine needs its own).
@@ -437,3 +457,30 @@ limits used; each option's p50 and p95 before and after, build time against the 
 and why chosen or not; the chosen option's predicted (and, after step 7,
 measured) time per query; the dry run's verdicts; where the annotations are
 for a person to publish; and what could not be known before a build.
+
+**The cost, in the same reply.** Copy the `cost:` block of the simulation's
+report, for the option you propose. Say, in this order:
+
+1. When it costs more than it saves, that sentence first, with how rare a
+   refresh would have to be to pay. It is still the option you propose: the
+   aim is speed, and the person decides.
+2. Today's day, *measured*, and the day with the option, *predicted* low to
+   high, each in bytes (or database time), with dollars where there is a
+   price, and whose price it is.
+3. What the range comes from: the queries still live, the reads of the tables,
+   the builds. Name the widest part and what would narrow it.
+4. The reads between two refreshes that pay for each table's build, beside how
+   many the log shows. Report it; never refuse a table for it.
+5. The same option refreshed weekly, when the owner allows older answers.
+6. What is not in the numbers. An unknown is "not known", never $0.
+
+For example:
+
+    Cost (BigQuery on demand, billed by bytes read)
+      Today, measured: 9.29 GB a day, $0.05 at list price.
+      With the two tables, predicted, refreshed daily: 8.16 to 11.9 GB a day (12% less to 29% more).
+        Still answered live: 3.24 GB. Read from the tables: 0.04 to 2.83 GB. Builds: 4.88 to 5.87 GB.
+      checklists pays for its build after 1.8 to 5.1 reads; the log shows 3.6 between refreshes: about even.
+      site_seasons needs 1 read and gets 0.26: refresh it every 4 days or less often.
+      Refreshed weekly: 3.98 to 6.91 GB a day (26% to 57% less).
+      Not counted: the free first TiB a month, discounts, this run's own replays.

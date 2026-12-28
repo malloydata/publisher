@@ -1919,6 +1919,15 @@ class WorkloadRows(unittest.TestCase):
         self.assertEqual(by[qr.rules.UNNAMED_SURFACE]["runs"], 2)
         self.assertIsNone(qr.summarize([{**rows[1], "surfaces": None}], None)["by_surface"])
 
+    def test_what_a_log_said_of_a_query_adds_up_and_a_typed_line_drops_it(self):
+        log = {"runs": 8, "days": 2.0, "bytes": 9, "bytes_runs": 8, "cached_runs": 1}
+        a = {"query": "run: a -> b", "surface": "ai", "logged": {"runs": 3, "days": 2.0, "bytes": 5, "bytes_runs": 2,
+                                                                 "cached_runs": 1, "at": [9.0], "log": log}}
+        b = {**a, "surface": "dashboard", "logged": {"runs": 5, "days": 2.0, "at": [1.0], "log": log}}
+        self.assertEqual(self.wl(a, b)[0]["logged"], {"runs": 8, "days": 2.0, "bytes": 5, "bytes_runs": 2,
+                                                      "cached_runs": 1, "at": [1.0, 9.0], "log": log})
+        self.assertNotIn("logged", self.wl(a, {"query": "run: a -> b"})[0])
+
     def test_a_surface_that_is_not_text_is_refused_with_the_fix(self):
         with self.assertRaises(SystemExit) as e:
             self.wl({"query": "run: a -> b", "surface": 3})
