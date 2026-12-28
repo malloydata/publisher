@@ -396,8 +396,12 @@ def retrieval_pins_gate(ca: dict, cb: dict, la: str, lb: str,
                  and ca.get(k) != cb.get(k)]
     mixed = [k for k in RETRIEVAL_PINS if k not in missing
              and (isinstance(ca.get(k), list) or isinstance(cb.get(k), list))]
-    if not differing and not mixed:
+    moved = [r for r, c in ((la, ca), (lb, cb)) if compare_rules.two_releases(c.get("serverRelease"))]
+    if not differing and not mixed and not moved:
         return 0
+    if moved:
+        print(f"\n  ! the server changed release while it answered {' and '.join(moved)}, so which release gave "
+              f"which answer is not known, and the arm compares with none.")
     for k in sorted(set(differing) | set(mixed)):
         print(f"\n  ! {k} differs: {la} {ca.get(k)}, {lb} {cb.get(k)}. The "
               f"arms did not search the same way, so these flips are not a "

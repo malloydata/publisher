@@ -47,6 +47,10 @@ class Refuses(unittest.TestCase):
                 # A server that changed release while it was measured answered as neither.
                 with self.assertRaises(compare.CompareRefused):
                     compare.compare(a("0.30.0", 1), a("0.30.0 then 0.31.0", 2, "sb-edit"))
+                # Nor does it match one that changed the same way, or one that does not say.
+                for other in ("0.30.0 then 0.31.0", None):
+                    with self.assertRaises(compare.CompareRefused):
+                        compare.compare(a("0.30.0 then 0.31.0", 1), a(other, 2, "sb-edit"))
                 self.assertIsNone(compare.same_way(a("0.30.0", 1), a("0.30.0", 2)))
                 self.assertIsNone(compare.same_way(a("0.30.0", 1), a(None, 2)))
         # In a pool too: an answer check's tries on either side.
@@ -57,6 +61,13 @@ class Refuses(unittest.TestCase):
         got = compare.pool([on("0.30.0", 1, instrument="answer"), on(None, 2, instrument="answer")],
                            [on("0.30.0", 3, "sb-edit", "answer")])
         self.assertIsNotNone(got.base_totals["settings"])
+        # A first try whose server did not say hides nothing: the side keeps the release the others said, and
+        # another release on the other side is refused.
+        first = [on(None, 1, instrument="answer"), on("0.30.0", 2, instrument="answer")]
+        got = compare.pool(first, [on("0.30.0", 3, "sb-edit", "answer")])
+        self.assertEqual(got.base_totals["settings"]["serverRelease"], "0.30.0")
+        with self.assertRaisesRegex(compare.CompareRefused, "not the model's alone"):
+            compare.pool(first, [on("0.31.0", n, "sb-edit", "answer") for n in (3, 4)])
 
 
 class Moves(unittest.TestCase):

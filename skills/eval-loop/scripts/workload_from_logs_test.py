@@ -510,6 +510,10 @@ class LoggedCost(unittest.TestCase):
             {"query": "run: a -> z", "at": "2026-11-01T11:00:00Z", "scannedBytes": 1e9, "givenKeys": ["REGION"]},
             {"query": "run: a -> x", "at": "2026-11-01T09:00:00Z", "status": 500, "scannedBytes": 7e9}]
 
+    def test_a_row_for_several_runs_counts_its_bytes_for_each_and_a_short_window_is_not_zero(self):
+        got = wl.counted([{"scanned": 10, "count": 5}, {"scanned": None, "count": 2}], 0.00001)
+        self.assertEqual(got, {"runs": 7, "days": 0.00001, "bytes": 50, "bytes_runs": 5, "cached_runs": 0})
+
     def test_bytes_and_cached_runs_on_each_line_and_over_the_whole_log(self):
         (x, y), said = self.lines(self.ROWS)
         # The run left out for its given counts in the log's total; the failed one does not.

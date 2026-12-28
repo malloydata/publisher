@@ -96,10 +96,10 @@ class Queries(unittest.TestCase):
         (d / "run.json").write_text(json.dumps({"phase": "query-replay"}))
         (d / "results.jsonl").write_text(json.dumps(
             {"qid": "q", "query": "run: a -> b", "givens": {"g": 1}, "modelPath": "m.malloy",
-             "source": "a", "median_ms": 3}) + "\n")
+             "source": "a", "median_ms": 3, "logged": {"runs": 4, "days": 2.0}}) + "\n")
         self.assertEqual(qr.queries_from(d, None), [
             {"qid": "q", "tags": None, "query": "run: a -> b", "givens": {"g": 1},
-             "modelPath": "m.malloy", "count": 1, "source": "a"}])
+             "modelPath": "m.malloy", "count": 1, "source": "a", "logged": {"runs": 4, "days": 2.0}}])
 
     def test_source_of(self):
         self.assertEqual(qr.source_of("  run: order_items -> {\n group_by: x }"), "order_items")
@@ -1037,6 +1037,8 @@ class Extracts(unittest.TestCase):
         self.assertEqual(len(sent), 4)
         self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "timed", "timed"])
         self.assertEqual(row["call_log"][0]["error_reason"], "EXTRACT_AWAITING_BUILD")
+        # The refused call did not say what it read, so what the replay read is not known.
+        self.assertIsNone(row["replay_bytes"])
         # An expired copy is not retried: every replica computes the same instant.
         self.assertFalse(qr.retry_once({"errorReason": "EXTRACT_EXPIRED"}))
 

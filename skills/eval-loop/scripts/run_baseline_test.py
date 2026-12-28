@@ -1797,6 +1797,20 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
             self.main("--rebuild", *flags)
             self.assertEqual(self.state(), self.WHOLE, flags)
 
+    def test_the_release_is_the_answering_servers_and_moves_only_when_a_question_is_answered_again(self):
+        run = json.loads((self.out / "run.json").read_text())
+        (self.out / "run.json").write_text(json.dumps({**run, "serverRelease": "0.30.0"}))
+        with mock.patch.object(rb.publisher_rest, "server_version", return_value="0.31.0"):
+            with mock.patch.object(rb, "recover_voided", return_value=[]):
+                self.main("--rebuild", "--recover")
+            self.assertEqual(json.loads((self.out / "run.json").read_text())["serverRelease"], "0.30.0")
+            with mock.patch.object(rb, "recover_voided", return_value=["c"]):
+                self.main("--rebuild", "--recover")
+            self.assertEqual(json.loads((self.out / "run.json").read_text())["serverRelease"], "0.30.0 then 0.31.0")
+            # The local server beside a hosted target answers nothing.
+            for target, want in (("local", "0.31.0"), ("platform", None)):
+                self.assertEqual(rb.server_release(argparse.Namespace(target=target, publisher=CLOSED)), want)
+
     def test_a_narrowed_rejudge_judges_only_the_named_case(self):
         real = sa.run_judge
         judged = []

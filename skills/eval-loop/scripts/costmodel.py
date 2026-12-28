@@ -643,18 +643,24 @@ def uptime_seconds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list
     Most: it runs for nothing else, so it wakes for each run and stays up until
     it suspends. A query's `at` (when each of its runs started, in seconds,
     over `at_days`) says which runs share a wake-up; without it, or when
-    `count` is no longer the log's rate, every run is taken to wake it."""
+    `count` is no longer the log's rate, every run is taken to wake it. A run
+    the result cache answers wakes nothing: a query it always answers is left
+    out, and where it answers some, the log does not say which, so the most is
+    the lesser of every run at its time and each uncached run by itself."""
     suspend, minimum = obj.get("auto_suspend_seconds") or 600.0, obj.get("min_resume_seconds") or 60.0
     timed = bool(live) and all(q.get("at") and q.get("at_days")
                                and math.isclose(len(q["at"]) / q["at_days"], q["count"], rel_tol=0.01) for q in live)
+    up = sum(max(q["ms"] / 1000 + suspend, minimum) * q["count"] * (1 - q["cache"]) for q in live)
+    some = any(0 < q["cache"] < 1 for q in live)
     if timed:
-        up = awake_seconds(tuple((t, q["ms"] / 1000) for q in live for t in q["at"]), suspend, minimum) / live[0]["at_days"]
-    else:
-        up = sum(max(q["ms"] / 1000 + suspend, minimum) * q["count"] * (1 - q["cache"]) for q in live)
+        at = awake_seconds(tuple((t, q["ms"] / 1000) for q in live if q["cache"] < 1 for t in q["at"]), suspend,
+                           minimum) / live[0]["at_days"]
+        up = min(up, at) if some else at
     up += sum(max(t["ms"] / 1000 + suspend, minimum) * (t.get("per_day") or per_day) for t in builds)
     most = min(up, DAY_S)
     return (min((day_ms(live, builds, per_day) or 0.0) / 1000, most), most,
-            "the log's own times" if timed else "each run waking it by itself, since the log's times are not known")
+            "each run waking it by itself, since the log's times are not known" if not timed else
+            "the log's own times" + (", which do not say which runs the result cache answered" if some else ""))
 
 
 def uptime_bounds(obj: dict[str, Any], live: list[dict[str, Any]], builds: list[dict[str, Any]],
@@ -876,8 +882,9 @@ def cost_checks(cost: dict[str, Any], obj: dict[str, Any], today: dict[str, Any]
     def add(limit: str, value: float, low: float | None, high: float | None, words: str, fix: str) -> None:
         status = held(low, high, value)
         most = high if high is not None else low
+        # Kept finite, since a share of a day that costs nothing is not and JSON has no infinity.
         out.append({"limit": limit, "value": obj[limit], "status": status,
-                    "over_by": None if status == CANNOT_CHECK else max(0.0, (most or 0.0) / value - 1),
+                    "over_by": None if status == CANNOT_CHECK else min(1e9, max(0.0, (most or 0.0) / value - 1)),
                     "why": None if status == MEETS else f"{words}{fix if status == CANNOT_CHECK else ''}"})
     if cap := obj.get("max_usd_per_day"):
         low, high = ends(cost, "usd_per_day")
@@ -904,12 +911,15 @@ def cost_checks(cost: dict[str, Any], obj: dict[str, Any], today: dict[str, Any]
         text: Any = usd_text
         for key, text in keys:
             (low, high), was = ends(cost, key), ends(base, key)
-            if low is not None and all(was):
+            if low is not None and None not in was:
                 break
             low = high = was = None
         # Like with like: the least against today's least, the most against today's most. Today's are one
         # number unless the warehouse bills while it runs.
-        ratios = (low / was[0], None if high is None else high / was[1]) if low is not None and was else (None, None)
+        # Nothing against a day that costs nothing is within any share of it, and anything is over.
+        def of(x: float, w: float) -> float:
+            return x / w if w else 0.0 if not x else math.inf
+        ratios = (of(low, was[0]), None if high is None else of(high, was[1])) if low is not None and was else (None, None)
         if ratios[1] is not None:
             ratios = (min(ratios), max(ratios))
         said = "" if low is None else f"costs {text(low, high)} a day against today's {text(*was)}"

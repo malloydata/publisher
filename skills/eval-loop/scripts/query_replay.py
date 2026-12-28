@@ -366,6 +366,8 @@ def queries_from(run: pathlib.Path, default_model: str | None) -> list[dict[str,
     meta = json.loads((run / "run.json").read_text())
     if meta.get("phase") == PHASE:
         return [{**{k: r.get(k) for k in ("qid", "tags", "query", "givens", "modelPath")},
+                 # What the log it first came from said of it: without it this replay reads as no log's.
+                 **({"logged": r["logged"]} if r.get("logged") else {}),
                  "count": r.get("count") or 1, "source": source_of(r.get("query"))}
                 for r in ledger.read_jsonl(run / "results.jsonl")]
     paths: dict[str, Any] = {}

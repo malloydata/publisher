@@ -489,6 +489,19 @@ class CheckedDay(unittest.TestCase):
         self.assertNotIn("reads of the tables", said)
         self.assertIn("not counted: what the managed lake does (2 of these queries were forecast there, 1 ran there)", said)
 
+    def test_what_the_lake_answers_today_is_not_in_the_warehouses_today(self):
+        """Today one query runs live, 10 s a day, and an extract answers the other: the warehouse works 10 s."""
+        ps = [self.pred("a"), self.pred("b", "lake")]
+        sims = {"objective": BIGQUERY, "predictions": [
+            {**ps[0], "option": "baseline", "covered": False, "bytes_basis": "reported"},
+            {**ps[1], "option": "baseline", "bytes_basis": "lake"}, *({**p, "option": "x"} for p in ps)]}
+        replay = {"a": {"served_by": {"kind": "rollup"}, "median_ms": 100.0, "query_cost_bytes": GB},
+                  "b": {"served_by": {"kind": "extract"}, "median_ms": 80.0, "query_cost_bytes": 0}}
+        got = cost_report.measured_cost(sims, {"option": "x", "builds": []},
+                                        [{"qid": q, "count": 10} for q in "ab"], replay, [])
+        self.assertEqual((got["ms"]["day"]["today"], got["bytes"]["day"]["today"]), (10_000, 10 * GB))
+        self.assertEqual(got["today_basis"], "measured")
+
     def test_each_build_counts_at_its_own_tables_rate(self):
         def b(name, per_day):
             return {"table": name, "per_day": per_day, "bytes": 7 * GB, "ms": 1000.0}

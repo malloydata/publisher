@@ -4834,13 +4834,14 @@ def release_guard(a, st: State, base: str) -> None:
 def releases(a, st: State, but: set[str] = frozenset(), only: set[str] | None = None) -> list[str]:
     """The server releases this run's measurements were made on, each once, oldest first: "A then B" for one the server
     changed release under. A check that is not valid, or was abandoned, decides nothing, so its runs do not count;
-    nor does a search check the server changed release under, which is refused.
+    nor does a search check R refused (store.search_check_stands), which is no base for anything.
     `but` leaves out these checks (by number); `only` reads these alone."""
     dead = {str(n) for n, ck in (st.get("checks") or {}).items() if ck.get("verdict") == "INVALID"} | set(but)
+    bs = record_store(a, st)
     return list(dict.fromkeys(
         r["server_release"] for r in stored_rows(a, "measurement")
         if r.get("workflow_run_id") == st.wf and r.get("server_release") and str(r.get("check_n") or "") not in dead
-        and (r.get("check_n") or " then " not in r["server_release"])
+        and (r.get("instrument") != "search" or bs.search_check_stands(r["run_id"]))
         and (only is None or str(r.get("check_n") or "") in only)))
 
 
@@ -8376,7 +8377,7 @@ def measure_search(a, st: State) -> int:
                       f"call is not compared and decides nothing.",
                       "see the error (the model server's log has more), then R measure --search again: no answer run is paid "
                       "for it, and it replaces this check")
-    if " then " in (m.settings.get("serverRelease") or ""):
+    if compare_rules.two_releases(m.settings.get("serverRelease")):
         # Part of it ran on each release, so no later check could be compared with it: never the loop's base.
         raise Refused(f"the server changed release during {label} ({m.settings['serverRelease']}). It is not compared and "
                       f"decides nothing.", release_ways(a, st) if releases(a, st) else

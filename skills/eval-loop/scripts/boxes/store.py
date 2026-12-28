@@ -804,7 +804,7 @@ class Store:
         a resume must not make it the loop's base. It reads only what a resume on another machine fetches
         (record_schema.RESUME_TABLES): the error of a failed call is on its question's verdict."""
         m = self.rows("measurement", run_id=run_id)
-        if not m or " then " in (m[-1].get("server_release") or ""):
+        if not m or compare_rules.two_releases(m[-1].get("server_release")):
             return False
         sc = self.run_scorecard_row(run_id) or {}
         if any(json.loads(v.get("detail_json") or "{}").get("error")

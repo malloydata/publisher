@@ -5086,6 +5086,11 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("had a call that errored (the first: OSError: connection reset)", why)
         self.assertIn("They are not judged, and a check with an errored call is not compared and decides nothing", why)
         self.assertIn("R measure --search again: no answer run is paid for it, and it replaces this check", why)
+        # It holds the run to no release of the server either.
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        said = [{**r, "server_release": "0.30.0"} for r in record.stored_rows(a, "measurement") if r["instrument"] == "search"]
+        with mock.patch.object(record, "stored_rows", return_value=said):
+            self.assertEqual(record.releases(a, record.State.load(self.out)), [])
         # Nothing took it as the loop's base, so the next check is the base's again.
         self.assertFalse((self.state().get("search") or {}).get("base"))
         # Nor does a resume, which on another machine has only the tables it fetches: not measurement_item.

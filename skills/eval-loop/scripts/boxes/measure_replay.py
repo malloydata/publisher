@@ -299,8 +299,8 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     for c in calls:
         made[c["_call"]]["role"] = "timed" if c is not calls[0] else "warmup"
     row["call_log"] = made
-    # What timing it cost: every call's bytes, the warm-up's too. None when a call did not say.
-    read = [c.get("queryCostBytes") for c in calls]
+    # What timing it cost: the bytes of every call sent, the warm-up and a call sent again too. None when one did not say.
+    read = [c["bytes"] for c in made]
     row["replay_bytes"] = None if None in read else sum(read)
     if cold_note:
         row["cold"] = False

@@ -440,7 +440,7 @@ def measured_cost(sim: dict[str, Any], opt: dict[str, Any], checked: list[dict[s
         # How many queries each side put in each part.
         "counts": {part: {"predicted": sum(1 for p in ps if predicted_in(p) == part),
                           "measured": sum(1 for *_, w in ms if w == part)} for part in ("live", "reads")},
-        "today_basis": "measured" if all((base.get(c["qid"]) or {}).get("bytes_basis") == "reported" for c in checked)
+        "today_basis": "measured" if all((base.get(c["qid"]) or {}).get("bytes_basis") in ("reported", "lake") for c in checked)
                        else "estimated"}
 
     def forecast(p: dict[str, Any], part: str, end: str, unit: str) -> tuple[float | None, int, float]:
@@ -466,7 +466,8 @@ def measured_cost(sim: dict[str, Any], opt: dict[str, Any], checked: list[dict[s
         rows["day"] = {k: None if None in (xs := [rows[p][k] for p in PARTS]) else sum(xs)
                        for k in ("low", "high", "measured")}
         rows["day"]["today"] = (None if any(c["qid"] not in base for c in checked) else
-                                total([forecast(base[c["qid"]], "live", "", unit) for c in checked], unit))
+                                total([forecast(p, part, "", unit) for c in checked for p in [base[c["qid"]]]
+                                       for part in [predicted_in(p)] if part in ("live", "reads")], unit))
         out[unit] = {p: {k: None if x is None else round(x, 1) for k, x in v.items()} for p, v in rows.items()}
     return out
 

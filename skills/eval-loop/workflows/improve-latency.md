@@ -63,7 +63,7 @@ simulated time as a table's.
    |---|---|
    | "spend at most $5 a day" | `max_usd_per_day = 5` |
    | "no more than today" | `max_cost_vs_baseline = 1.0` (`1.1`: 10% more is fine). It needs no price |
-   | "read at most 50 GB a day", or they do not know their price | `max_bytes_per_day = 50e9` |
+   | "read at most 50 GB a day" | `max_bytes_per_day = 50e9`. It needs no price |
    | "weekly refresh is fine" | `freshness_hours = 168`; one domain: `[performance.domain.<source>]` |
    | "at most 10 minutes of builds a day" | `max_build_ms_per_day = 600000` |
    | "no query over 2 seconds" | `max_query_ms = 2000` |
@@ -464,9 +464,10 @@ report, for the option you propose. Say, in this order:
 1. When it costs more than it saves, that sentence first, with how rare a
    refresh would have to be to pay. It is still the option you propose: the
    aim is speed, and the person decides.
-2. Today's day, *measured*, and the day with the option, *predicted* low to
-   high, each in bytes (or database time), with dollars where there is a
-   price, and whose price it is.
+2. Today's day, in the report's own word for it (*measured*, *from dry runs*
+   or *partly unknown*), and the day with the option, *predicted* low to high,
+   each in bytes (or database time), with dollars where there is a price, and
+   whose price it is.
 3. What the range comes from: the queries still live, the reads of the tables,
    the builds. Name the widest part and what would narrow it.
 4. The reads between two refreshes that pay for each table's build, beside how

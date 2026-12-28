@@ -1531,6 +1531,12 @@ def reexecution_summary(art: pathlib.Path, qids: Iterable[str],
 # ------------------------------------------------------------------ recovery
 
 
+def server_release(a: argparse.Namespace) -> str | None:
+    """The release of the server that answers, as it says itself. None for a hosted target: `--publisher` is then not
+    the server that answers, so its release says nothing of the answers."""
+    return None if a.target == "platform" else publisher_rest.server_version(a.publisher)
+
+
 def may_leave_out(still: list[str], recovered: list[str], n_cases: int) -> bool:
     """May the cases still voided be left out of the rate, and the run recorded?
 
@@ -2820,7 +2826,7 @@ def main(argv: list[str] | None = None) -> int:
                       if answers_exist else None)
                      or (None if answers_exist else version_pin(a)))
     release = prior_run_json(a.from_run or a.out).get("serverRelease") if answers_exist \
-        else publisher_rest.server_version(a.publisher)
+        else server_release(a)
     # Through Pin's one writer, which refuses a run.json missing a pin every
     # runner writes (pin_rules.PIN_KEYS).
     pin_rules.write_pins(a.out, dict(
@@ -3227,8 +3233,9 @@ def main(argv: list[str] | None = None) -> int:
               f"scores belong to neither. Re-run with nothing publishing.")
         ledger.update_run(a.out, packageVersionMovedTo=moved)
     # A server that changed release during the run answered as neither; --recover asks some questions again today.
-    if not answers_exist or a.recover:
-        ledger.update_run(a.out, serverRelease=pin_rules.release_said(release, publisher_rest.server_version(a.publisher)))
+    # When none was asked again, nothing was answered on today's release.
+    if not answers_exist or recovered:
+        ledger.update_run(a.out, serverRelease=pin_rules.release_said(release, server_release(a)))
     reported = models_reported(art, attempts)
     for used in [] if answers_exist else reported:   # a re-score asked nothing of the answerer
         agent_harness.warn_model(a.model, used)

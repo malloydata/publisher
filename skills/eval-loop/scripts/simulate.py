@@ -2394,7 +2394,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 read_bytes = table_bytes(hit, obj)
                 bytes_basis = "unknown" if read_bytes is None else "table size"
                 # Before a build: at least the warehouse's minimum, at most the whole table.
-                bounds = {"bytes_low": min(costmodel.MIN_BYTES, read_bytes or costmodel.MIN_BYTES),
+                bounds = {"bytes_low": costmodel.MIN_BYTES if read_bytes is None else min(costmodel.MIN_BYTES, read_bytes),
                           "bytes_high": table_bytes_most(hit, obj)}
             table_reads.append({"count": count, "ms": new, "ms_low": lo, "ms_high": hi, "bytes": read_bytes,
                                 **bounds, "cache": 0.0, "qid": r["qid"],
@@ -2681,9 +2681,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # tie-break when no price is set, and a fixed-cost database's load.
         # A read the lake answers is not the warehouse's time; every build's
         # query runs in the warehouse wherever its table lives.
-        "warehouse_ms_per_day": (None if build_day is None else
-                                 round(sum(p["predicted_ms"] * p["count"] for p in preds
-                                           if p["ran_on"] == WAREHOUSE) + build_day, 1)),
+        # A run its result cache answers takes none of it, as in the bounds below.
+        "warehouse_ms_per_day": None if cost["warehouse_ms_per_day"] is None else round(cost["warehouse_ms_per_day"], 1),
         "warehouse_bytes_per_day": cost["warehouse_bytes_per_day"],
         # Whether that is what the replay's queries reported, holds a dry run's estimate, or is a forecast.
         "warehouse_bytes_basis": (None if cost["warehouse_bytes_per_day"] is None else "predicted" if serving else

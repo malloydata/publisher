@@ -2370,6 +2370,19 @@ class LocalRunBugs(unittest.TestCase):
         _, preds = sim.score([q], [], OBJ, "baseline")
         self.assertEqual((preds[0]["bytes"], preds[0]["bytes_basis"]), (None, "unknown"))
 
+    def test_a_days_warehouse_time_is_inside_its_own_bounds_when_the_cache_answers_some_runs(self):
+        q = {**row("q", ["x"], ["y"], 1000, count=10), "tags": ["dashboard"]}
+        o, _ = sim.score([q], [], {**OBJ, "cache_hit_rate": {"dashboard": 0.9}}, "baseline")
+        self.assertAlmostEqual(o["warehouse_ms_per_day"], 1000.0)
+        self.assertAlmostEqual(o["warehouse_ms_per_day_low"], 1000.0)
+        self.assertAlmostEqual(o["warehouse_ms_per_day_high"], 1000.0)
+
+    def test_an_empty_table_is_read_for_no_bytes_at_either_end(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"], "measures": ["total_sales"], "tier": "hand",
+             "rows": 0}
+        _, [p] = sim.score([row("q", ["category"], ["total_sales"], 3000, count=10)], [t], OBJ, "o")
+        self.assertEqual((p["bytes_low"], p["bytes"], p["bytes_high"]), (0, 0, 0))
+
     def test_warehouse_time_leaves_out_reads_the_lake_answers(self):
         lake = {**OBJ, "table_storage": "lake", "max_staleness_hours": 24.0}
         q = row("q", ["category"], ["total_sales"], 3000, count=10)

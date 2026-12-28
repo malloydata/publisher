@@ -602,8 +602,8 @@ def counted(items: list[dict[str, Any]], days: float) -> dict[str, Any]:
     bytes and how many runs read none (the warehouse's result cache answered them)."""
     of = [(it.get("scanned"), it.get("count") or it.get("ran") or 0) for it in items]
     said = [(b, n) for b, n in of if b is not None]
-    return {"runs": sum(n for _, n in of), "days": round(days, 4),
-            **({"bytes": round(sum(b for b, _ in said)), "bytes_runs": sum(n for _, n in said),
+    return {"runs": sum(n for _, n in of), "days": days,
+            **({"bytes": round(sum(b * n for b, n in said)), "bytes_runs": sum(n for _, n in said),
                 "cached_runs": sum(n for b, n in said if b == 0)} if said else {})}
 
 

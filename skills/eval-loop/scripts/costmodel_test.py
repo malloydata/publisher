@@ -250,6 +250,11 @@ class Ranges(unittest.TestCase):
         _, high, how = cm.uptime_bounds(obj, [timed], [], 1)
         self.assertAlmostEqual(high, (0.9 + 2 + 60) / 1000)
         self.assertIn("log", how)
+        # A query the result cache always answers wakes nothing; one it answers at times costs at most either count.
+        self.assertEqual(cm.uptime_bounds(obj, [{**timed, "cache": 1.0}], [], 1)[:2], (0.0, 0.0))
+        _, high, how = cm.uptime_bounds(obj, [{**timed, "cache": 0.9}], [], 1)
+        self.assertAlmostEqual(high, 62 / 1000)
+        self.assertIn("do not say which runs the result cache answered", how)
         self.assertEqual(cm.uptime_bounds({"warehouse_billing": "uptime"}, [q(1, 1)], [], 1)[:2], (None, None))
         # A day has 24 hours, however many runs.
         self.assertAlmostEqual(cm.uptime_bounds(obj, [q(10_000, 2000)], [], 1)[1], 86.4)
@@ -421,6 +426,12 @@ class Budget(unittest.TestCase):
                                       ("ms", "warehouse_ms_per_day", 9400.0, cm.OVER)):
             [c] = cm.cost_checks({"cost_unit": unit, key: cost}, {"max_cost_vs_baseline": 1.0}, now)
             self.assertEqual(c["status"], want)
+        # A day within the free allowance costs $0, which is known: $0 is no more than it, and anything is over.
+        for usd, want in ((0.0, cm.MEETS), (0.01, cm.OVER)):
+            [c] = cm.cost_checks({"usd_per_day": usd, "lake": True}, {"max_cost_vs_baseline": 1.0, "warehouse_billing": "bytes"},
+                                 {"usd_per_day": 0.0})
+            self.assertEqual(c["status"], want)
+            self.assertLess(c["over_by"], float("inf"))
         # What the managed lake does is in neither, so there it cannot be checked.
         [c] = cm.cost_checks({"cost_unit": "ms", "warehouse_ms_per_day": 1.0, "lake": True},
                              {"max_cost_vs_baseline": 1.0}, now)

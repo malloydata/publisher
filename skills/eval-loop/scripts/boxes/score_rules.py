@@ -1122,13 +1122,26 @@ def _filter_terms(tokens: list[tuple[str, str]], at: int) -> tuple[list[list[tup
 
 def groups_by(query: str | None, path: str) -> bool:
     """Does a route's query group by the field at `path` (its name as the route's source reads it), as itself, renamed,
-    or by a part of it (`order_date.month`)? Not by a value worked out from it (`big is order_id > 5`). False with no
-    query to read."""
+    or by a part of it (`order_date.month`)? Not by a value worked out from it (`big is order_id > 5`, or a `pick`), nor
+    in a later step of the query, which reads the step before it and not the source. False with no query to read."""
     tokens = [(m.lastgroup or "", m.group().replace("`", "")) for m in _QUERY_TOKEN.finditer(str(query or ""))
               if m.lastgroup != "skip"]
-    inside = False
-    words = ("is", "and", "or", "not")
+    # `stepped`: this statement had its first `->`, whose step reads the source. `later`: the depth of the later step
+    # this is in, -1 before its `{`.
+    inside, stepped, later, depth = False, False, 0, 0
+    words = ("is", "and", "or", "not", "pick", "when", "else")
     for before, (kind, text), after in zip([("", ""), *tokens], tokens, [*tokens[1:], ("", "")]):
+        if after == ("mark", ":"):
+            stepped, later = stepped and depth > 0, max(later, 0)
+        if text == "->":
+            stepped, later = True, later or (-1 if stepped else 0)
+        elif text == "{":
+            depth += 1
+            later = depth if later == -1 else later
+        elif text == "}":
+            depth, later = depth - 1, 0 if later == depth else later
+        if later:
+            continue
         if text in ("{", "}", ";") or after == ("mark", ":"):
             inside = text.lower() == "group_by"
         elif inside and kind == "path" and (text == path or text.startswith(f"{path}.")) \
