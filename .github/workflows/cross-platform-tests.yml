@@ -468,11 +468,11 @@ jobs:
           - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
           - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
     runs-on: ${{ matrix.os }}
-    # A slow macOS machine has needed more than 60 minutes for a server shard,
-    # nearly twice the Linux time. A Windows shard takes up to about 40: the
+    # A macOS server shard has room for a slow machine: one ran past 75 minutes
+    # with its tests still passing. A Windows shard takes up to about 40: the
     # materialization specs run nearly twice as long there as on Linux, whose
     # durations place the files, so a fifth shard would not shorten the longest.
-    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 75 || 60) || 30 }}
+    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 120 || 60) || 30 }}
 
     steps:
       - name: Configure Temp Directory (Windows)
