@@ -21,6 +21,7 @@ import { unloadVersion } from "../../test_helpers/unload_version";
 import { sha256Hex } from "../address/digest";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import type { VersionContract } from "../inputs/contract";
+import { nextRefreshTimestamp } from "../inputs/schema_reader";
 import { withModel } from "../package/load_package";
 import type { Package } from "../package/package";
 
@@ -496,7 +497,8 @@ query: orders_x is warehouse.sql("""SELECT id FROM raw""") -> { select: id }
    ).mockImplementation(function (this: BaseConnection, text, options) {
       return read.call(this, text, {
          ...options,
-         refreshTimestamp: Date.now(),
+         // Later than every read before it: the server's own may be ahead of the clock.
+         refreshTimestamp: nextRefreshTimestamp(),
       });
    });
    restores.push(() => reads.mockRestore());
