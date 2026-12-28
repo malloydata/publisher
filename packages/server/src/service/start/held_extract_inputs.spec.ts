@@ -463,6 +463,24 @@ for (const [how, text, handles, unstorable] of [
    }, 60_000);
 }
 
+it("stay planned after a publish of another version is refused while the table is away, and a run says why it builds nothing", async () => {
+   await under(IN_PLACE, lacking(RAW));
+   await expect(
+      stand.server.publish(
+         { "m.malloy": `${IN_PLACE}\n// two\n` },
+         { version: "2.0.0" },
+      ),
+   ).rejects.toThrow("not published");
+   const pkg = await startAgain();
+   expect(pkg.getExtractPlan()).toHaveLength(1);
+   expect(warnings(pkg)).toMatchObject([{ subject: "orders_x" }]);
+   const { status, built, failures } = await stand.server.build();
+   expect({ status, built }).toEqual({ status: "FAILED", built: [] });
+   expect(failures).toEqual([
+      expect.stringContaining("reads a table for its extract"),
+   ]);
+}, 90_000);
+
 it("refuse the build where what the query reads could not be read", async () => {
    const pkg = await publish(IN_PLACE);
    const { inputs, ...planned } = pkg.getExtractPlan()[0];

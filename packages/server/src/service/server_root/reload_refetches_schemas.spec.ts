@@ -297,6 +297,19 @@ source: stored is warehouse.table('t') -> { group_by: d is ${field} }`;
             "Table with name t does not exist",
          );
       });
+
+      it("reports a SQL text whose table was dropped, until the table is back", async () => {
+         says(await check(readingSql("n"), "package"), undefined);
+         await warehouse.runSQL("ALTER TABLE t RENAME TO away");
+         await expect(reload()).rejects.toThrow();
+         says(
+            await check(readingSql("n"), "package"),
+            "Table with name t does not exist",
+         );
+         await warehouse.runSQL("ALTER TABLE away RENAME TO t");
+         says(await check(readingSql("n"), "package"), undefined);
+         says(await check(reading("n"), "package"), undefined);
+      });
    });
 
    it("refreshes the tables of the package that it names, and of no other", async () => {

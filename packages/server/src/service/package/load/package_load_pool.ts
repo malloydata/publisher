@@ -26,6 +26,7 @@
 import { trackBackgroundWork } from "../../core/background_work";
 import {
    nextRefreshTimestamp,
+   pastUnread,
    readSqlSchema,
    readTableSchemas,
 } from "../../inputs/schema_reader";
@@ -2364,7 +2365,15 @@ export class PackageLoadPool {
                                 options,
                                 retryRequestedAt ?? ctx.refreshRequestedAt,
                              )
-                           : readTableSchemas(conn, table, options),
+                           : readTableSchemas(
+                                conn,
+                                table,
+                                Object.values(table).reduce(
+                                   (asked, path) =>
+                                      pastUnread(conn, path, asked),
+                                   options,
+                                ),
+                             ),
                   ),
             ),
          );
@@ -2509,7 +2518,12 @@ export class PackageLoadPool {
                   error: "No schema returned for the SQL",
                };
             } else {
-               result = await readSqlSchema(conn, sentence, options);
+               const key = sqlKey(sentence.connection, sentence.selectStr);
+               result = await readSqlSchema(
+                  conn,
+                  sentence,
+                  pastUnread(conn, key, options),
+               );
             }
             return result;
          };

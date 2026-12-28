@@ -23,7 +23,7 @@ import {
 } from "@malloydata/malloy";
 import { refusedByPublisher } from "../core/own_refusal";
 import {
-   dropCachedSchema,
+   markUnread,
    nextRefreshTimestamp,
    readSqlSchema,
    readTableSchemas,
@@ -189,11 +189,8 @@ function missedReads(
    const readTables = (
       tables: Record<string, string>,
       options: FetchSchemaOptions,
-   ) => {
-      for (const path of Object.values(tables)) {
-         dropCachedSchema(connection, path);
-      }
-      return refusedByPublisher(() =>
+   ) =>
+      refusedByPublisher(() =>
          live.tables(tables, fresh(options)).catch((error) => ({
             schemas: {} as Record<string, TableSourceDef>,
             errors: Object.fromEntries(
@@ -201,7 +198,6 @@ function missedReads(
             ) as Record<string, string>,
          })),
       );
-   };
    return {
       tables: async (tables, options) => {
          const { answer: read, refused } = await readTables(tables, options);
@@ -220,6 +216,7 @@ function missedReads(
          const errors: Record<string, string> = {};
          for (const [key, path] of Object.entries(tables)) {
             const schema = read.schemas[key];
+            if (!schema) markUnread(connection, path);
             onMiss.capture({
                connectionName,
                kind: "table",
@@ -241,16 +238,18 @@ function missedReads(
             kind: "sql" as const,
             selectStr: sentence.selectStr,
          };
-         dropCachedSchema(
-            connection,
-            sqlKey(sentence.connection, sentence.selectStr),
-         );
          const { answer: read, refused } = await refusedByPublisher(() =>
             live.sql(sentence, fresh(options)).catch((error) => ({
                error: messageOf(error),
                structDef: undefined,
             })),
          );
+         if (!read.structDef) {
+            markUnread(
+               connection,
+               sqlKey(sentence.connection, sentence.selectStr),
+            );
+         }
          onMiss.capture(
             read.structDef
                ? { ...asked, schema: read.structDef }
