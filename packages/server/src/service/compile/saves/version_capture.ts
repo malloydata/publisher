@@ -108,8 +108,8 @@ class HoldsCredentialError extends Error {
  * texts, which may read what the contract lacks. `ran` is the job that made them.
  *
  * With `typesFor`, the plan of the stored tables is made over the types of their
- * tables, but for `typesLate`: they were not read by the time that reads have. That
- * read goes on, and is the one that `Capture.finish` waits for.
+ * tables, but for `typesLate`: they were not read in the time that the job waits
+ * for them. That read goes on, and is the one that `Capture.finish` waits for.
  */
 export async function savesOver(
    { capture, pool, job, extracts, background }: CaptureOf,
@@ -133,6 +133,7 @@ export async function savesOver(
    const inThisLoad = AsyncLocalStorage.snapshot();
    const readTypes = async ({
       typesOf,
+      waitMs,
    }: WantedTypes): Promise<UpstreamSchemaReadings> => {
       const held = refuseCredentials
          ? capture.untypedWithCredential(typesOf)
@@ -140,7 +141,7 @@ export async function savesOver(
       if (held.length > 0) throw new HoldsCredentialError(held);
       const began = performance.now();
       const found = await inTime((ms) =>
-         within(typesFor!(typesOf), ms, () => undefined),
+         within(typesFor!(typesOf), Math.min(ms, waitMs), () => undefined),
       ).finally(() =>
          packageLoadTimes()?.workerWaited(performance.now() - began),
       );
@@ -297,7 +298,7 @@ export async function captureVersion(
    let first: Awaited<ReturnType<typeof savesOver>>;
    try {
       first = await savesOver({ ...request, job }, isNewPublish, (tables) =>
-         capture.typesFor(tables, types, needsTypes),
+         capture.typesFor(tables, types),
       );
    } catch (error) {
       if (!(error instanceof HoldsCredentialError)) throw error;

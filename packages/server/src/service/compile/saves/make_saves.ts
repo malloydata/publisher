@@ -119,9 +119,13 @@ export interface SavesJob {
    asksTypes?: true;
 }
 
-/** Reads the types that a plan asks for, and may answer those of other tables too. */
+/**
+ * Reads the types that a plan asks for, in `waitMs` at most, and may answer those of
+ * other tables too.
+ */
 export type ReadTypes = (
    tables: readonly UpstreamTable[],
+   waitMs: number,
 ) => Promise<UpstreamSchemaReadings>;
 
 export type MadeSave = {
@@ -497,12 +501,17 @@ class Maker {
       const planner = new StoredTablesPlanner();
       const { diagnostics, asked: askedTables } = planner;
       let isUnread = false;
+      const began = performance.now();
       const typesNow = async (tables: readonly UpstreamTable[]) => {
          const { inputs } = this.job;
          if (!this.readTypes || tables.length === 0) return typesOf(inputs);
          const startedAt = performance.now();
+         // The wait holds a worker that other packages wait for, and saves a second
+         // job, which would do again at least what this plan did so far.
+         const waitMs = startedAt - began;
          try {
-            return typesOf(withTypes(inputs, await this.readTypes(tables)));
+            const readings = await this.readTypes(tables, waitMs);
+            return typesOf(withTypes(inputs, readings));
          } catch (error) {
             isUnread = true;
             throw error;

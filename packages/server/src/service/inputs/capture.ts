@@ -588,17 +588,15 @@ export class Capture {
 
    /**
     * The types that a plan of the stored tables is made over, once every file has
-    * compiled: those that {@link finish} gives as `nativeTypes`, from the file where
-    * it has them. It reads those of the tables that the compiles read with those of
-    * `planTables`, so that `finish` has them and reads none again.
+    * compiled, from the file where it has them. It reads those of the tables that the
+    * compiles read with those of `planTables`, so that `finish` has them and reads none
+    * again.
     */
    async typesFor(
       planTables: readonly UpstreamTable[],
       types: NativeTypeReader,
-      needsTypes: boolean,
    ): Promise<UpstreamSchemaReadings> {
-      const readings = await this.#typesOf(this.#untyped(planTables), types);
-      return thoseOf(readings, this.#counts(planTables, needsTypes));
+      return this.#typesOf(this.#untyped(planTables), types);
    }
 
    /** The tables that {@link typesFor} would read and whose path has a credential. */
@@ -654,23 +652,6 @@ export class Capture {
          ...(await Promise.all(this.#typeReads)),
          this.file?.upstreamSchemas,
       );
-   }
-
-   /**
-    * Whether the types of the table with a key count. Of a version published before
-    * 0.31.0, only what its plan asks for counts: another reading could move an
-    * address, and a table that nothing stored reads keeps Malloy's types where its own
-    * cannot be read.
-    */
-   #counts(
-      planTables: readonly UpstreamTable[],
-      needsTypes: boolean,
-   ): (key: string) => boolean {
-      const asked = new Set([
-         ...planTables.map(upstreamTableKey),
-         ...Object.keys(this.file?.upstreamSchemas ?? {}),
-      ]);
-      return (key) => needsTypes || asked.has(key);
    }
 
    /** What the compiles asked for and no file held, in a fixed order. */
@@ -898,8 +879,17 @@ export class Capture {
          ({ schema }) => schema.type !== "table",
       ).length;
       const readings = await this.#typesOf(toType, types);
-      const counts = this.#counts(planTables, needsTypes);
-      const nativeTypes = thoseOf(readings, counts);
+      // Of a version published before 0.31.0, only what its plan asks for
+      // counts: another reading could move an address, and a table that nothing
+      // stored reads keeps Malloy's types where its own cannot be read.
+      const asked = new Set([
+         ...planTables.map(upstreamTableKey),
+         ...Object.keys(typesInFile),
+      ]);
+      const counts = (key: string) => needsTypes || asked.has(key);
+      const nativeTypes = Object.fromEntries(
+         Object.entries(readings).filter(([key]) => counts(key)),
+      );
       for (const table of planOnly) {
          const native = tableTypes(readings, table);
          const reading = readings[upstreamTableKey(table)];
@@ -979,12 +969,6 @@ export class Capture {
       };
    }
 }
-
-const thoseOf = (
-   readings: UpstreamSchemaReadings,
-   counts: (key: string) => boolean,
-): UpstreamSchemaReadings =>
-   Object.fromEntries(Object.entries(readings).filter(([key]) => counts(key)));
 
 /** `input`, when a path or the SQL text that it is asked for by has a credential in it. */
 function credentialIn(input: InputContract): RefusedInput[] {

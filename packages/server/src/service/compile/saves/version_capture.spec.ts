@@ -346,6 +346,16 @@ source: kept is s -> { group_by: id }
       version: { id: "1.0.0" },
    };
    const own = () => nativeTypes(async () => db, describeOutputTypes);
+   /** Answers at once, so in any wait. */
+   const readBefore = async (): Promise<NativeTypeReader["tables"]> => {
+      const held = await own().tables(
+         ["t", "u"].map((table) => ({ connectionName: "wh", table })),
+      );
+      return async (asked) =>
+         Object.fromEntries(
+            asked.map(upstreamTableKey).map((key) => [key, held[key]!]),
+         );
+   };
    /** Of one file, with the jobs it ran and the tables whose types were read. */
    const planned = async (
       text: string,
@@ -354,7 +364,11 @@ source: kept is s -> { group_by: id }
       } = {},
    ) => {
       fs.writeFileSync(path.join(folder, "m.malloy"), text);
-      const { on = db, published = "now", tables = own().tables } = options;
+      const {
+         on = db,
+         published = "now",
+         tables = await readBefore(),
+      } = options;
       const jobs: SavesJob[] = [];
       const typeReads: string[][] = [];
       const result = await captureVersion({
@@ -436,17 +450,14 @@ source: kept is s -> { group_by: id }
       expect(await written(later)).toEqual((await written(saves))!);
    });
 
-   it("is made again over types that come after the time for reads, from the same read", async () => {
+   it("is made again over types that come after a short wait, from the same read", async () => {
       const inTime = savesOf(await planned(STORED));
-      const { restore } = installSettings({
-         env: { PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS: "1000" },
-      });
       const late = await planned(STORED, {
          tables: async (asked) => {
-            await new Promise((resolve) => setTimeout(resolve, 1_500));
+            await new Promise((resolve) => setTimeout(resolve, 500));
             return own().tables(asked);
          },
-      }).finally(restore);
+      });
       expect(late.jobs).toHaveLength(2);
       expect(late.typeReads).toEqual([["t", "u"]]);
       const saves = savesOf(late);
@@ -455,11 +466,32 @@ source: kept is s -> { group_by: id }
       expect(await written(saves)).toEqual((await written(inTime))!);
    });
 
-   it("ends with the error of a read of types that fails", async () => {
+   it("is the same, and of one read, however long the types take", async () => {
+      const inTime = savesOf(await planned(STORED));
+      for (const ms of [0, 2, 5, 10, 20, 50]) {
+         const made = await planned(STORED, {
+            tables: async (asked) => {
+               const read = await own().tables(asked);
+               await new Promise((resolve) => setTimeout(resolve, ms));
+               return read;
+            },
+         });
+         const saves = savesOf(made);
+         expect(made.typeReads).toEqual([["t", "u"]]);
+         expect(saves.storedTables).toEqual(inTime.storedTables);
+         expect(await written(saves)).toEqual((await written(inTime))!);
+      }
+   });
+
+   it("ends with the error of a read of types that fails, in the wait or after it", async () => {
       const failed = new Error("the read broke");
-      await expect(
-         planned(STORED, { tables: () => Promise.reject(failed) }),
-      ).rejects.toBe(failed);
+      for (const ms of [0, 500]) {
+         const tables = async () => {
+            await new Promise((resolve) => setTimeout(resolve, ms));
+            throw failed;
+         };
+         await expect(planned(STORED, { tables })).rejects.toBe(failed);
+      }
    });
 
    it("reads the types within the load that the capture is made in", async () => {

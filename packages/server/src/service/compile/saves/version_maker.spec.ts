@@ -26,6 +26,7 @@ import { SaveStore } from "./save_store";
 import { captureVersion } from "./version_capture";
 import { VersionFiles } from "./version_file";
 import { VersionMaker, type VersionToMake } from "./version_maker";
+import type { WantedTypes } from "./whole_saves";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "version-maker-"));
 const pools: PackageLoadPool[] = [];
@@ -374,12 +375,18 @@ describe("a capture on a worker, whose plan asks for types", () => {
    const pool = poolOf(1);
    let folder = 0;
 
-   /** Captures a stored table, its types read by `read`. `answered`: a job has ended. */
+   /**
+    * Captures a stored table, its types read by `read`, whose `real` answers at once.
+    * `answered`: a job has ended. `waitMs`: how long one waits for the types.
+    */
    async function capture(
       read: (
          real: () => ReturnType<NativeTypeReader["tables"]>,
       ) => ReturnType<NativeTypeReader["tables"]>,
-      answered: () => void = () => {},
+      {
+         answered = () => {},
+         waitMs,
+      }: { answered?: () => void; waitMs?: number } = {},
    ) {
       const at = path.join(root, `capture-${folder++}`);
       fs.mkdirSync(at);
@@ -396,6 +403,7 @@ source: kept is s -> { group_by: id }
       try {
          await db.runSQL("CREATE TABLE t (id INT)");
          const real = nativeTypes(async () => db, describeOutputTypes);
+         const held = await real.tables([{ connectionName: "wh", table: "t" }]);
          const result = await captureVersion({
             capture: new Capture(async () => db),
             pool: {
@@ -404,6 +412,12 @@ source: kept is s -> { group_by: id }
                   const answer = await pool.makeSaves({
                      ...request,
                      packageName: "p",
+                     read: (missing) =>
+                        request.read(
+                           Array.isArray(missing) || waitMs === undefined
+                              ? missing
+                              : { ...(missing as WantedTypes), waitMs },
+                        ),
                   });
                   answered();
                   return answer;
@@ -424,9 +438,9 @@ source: kept is s -> { group_by: id }
             },
             types: {
                ...real,
-               tables: (tables) => {
+               tables: () => {
                   reads++;
-                  return read(() => real.tables(tables));
+                  return read(async () => held);
                },
             },
             published: "now",
@@ -442,10 +456,9 @@ source: kept is s -> { group_by: id }
       const inTime = await capture((real) => real());
       let end = () => {};
       const ended = new Promise<void>((resolve) => (end = resolve));
-      const late = await withSettings(
-         { env: { PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS: "2000" } },
-         () => capture((real) => ended.then(real), end),
-      );
+      const late = await capture((real) => ended.then(real), {
+         answered: end,
+      });
       expect([inTime.jobs, inTime.reads]).toEqual([1, 1]);
       expect([late.jobs, late.reads]).toEqual([2, 1]);
       expect(late.saves.storedTables).toEqual(inTime.saves.storedTables);
@@ -477,12 +490,14 @@ source: kept is s -> { group_by: id }
       };
       let planMs: number | undefined;
       const read = await waited(async () => {
-         ({ planMs } = (await capture((real) => slow(real))).saves);
+         ({ planMs } = (
+            await capture((real) => slow(real), { waitMs: 9_000 })
+         ).saves);
       });
       expect(read).toBeGreaterThan(WAIT - 50);
       expect(planMs).toBeLessThan(WAIT - 50);
       const failed = await waited(() =>
-         capture(() => slow(() => Promise.reject(broken))),
+         capture(() => slow(() => Promise.reject(broken)), { waitMs: 9_000 }),
       );
       expect(failed).toBeGreaterThan(WAIT - 50);
    }, 60_000);

@@ -73,6 +73,8 @@ export interface ReadInputs {
 /** What a job with `asksTypes` asks for in place of inputs. */
 export interface WantedTypes {
    typesOf: readonly UpstreamTable[];
+   /** How long the job waits for them, at most. */
+   waitMs: number;
 }
 
 /** Reads inputs. What it does not answer counts as refused. */
@@ -109,8 +111,8 @@ export async function makeWholeSaves(
    let readings: UpstreamSchemaReadings | undefined;
    const typesNow =
       readTypes &&
-      (async (tables: readonly UpstreamTable[]) =>
-         (readings = await readTypes(tables)));
+      (async (tables: readonly UpstreamTable[], waitMs: number) =>
+         (readings = await readTypes(tables, waitMs)));
    const parsed: ParsedTexts = new Map();
    const rewritten = (job.extracts?.rewrites ?? []).map(
       ({ modelPath, source }) => ({ path: modelPath, hash: sha256Hex(source) }),
@@ -220,8 +222,11 @@ export async function runSavesJob(
       }
       return found;
    };
-   const readTypes: ReadTypes = async (tables) => {
-      const found = await read({ typesOf: tables } satisfies WantedTypes);
+   const readTypes: ReadTypes = async (tables, waitMs) => {
+      const found = await read({
+         typesOf: tables,
+         waitMs,
+      } satisfies WantedTypes);
       if (typeof found !== "object" || found === null) {
          throw new Error("The read of a plan's types gave no valid answer.");
       }

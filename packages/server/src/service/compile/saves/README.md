@@ -119,8 +119,9 @@ The server answers each version that it holds from these files: `service/start/`
   `Capture` of `service/inputs/` answers it, and the result is the contract's text or
   what is in its way. Its one job asks for the types of the tables that the plan
   of the stored tables reads, and `Capture.finish` takes them from the same read.
-  Only where a database did not give them in the time that reads have does a second
-  job plan the tables again, over the types that came later.
+  The job holds a worker, so it waits for them no longer than its plan took so far,
+  which a second job would do again. Where a database takes longer, that second job
+  plans the tables, over the types that came later.
   Reading may take half of the job's time. A new publish that is
   not whole is refused, and then nothing of it is to be written. `savesOver` is the
   same with no contract; the capture itself uses it. It is here, as
