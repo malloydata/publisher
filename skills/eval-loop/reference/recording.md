@@ -115,7 +115,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `host_build` | `run_id` and `build_id` | 23 |  |
 | `host_build_unit` | `run_id` and `build_id` and `unit_kind` and `name` | 9 |  |
 | `log_sample` | `sample_id` | 19 |  |
-| `measurement` | `run_id` | 63 |  |
+| `measurement` | `run_id` | 64 |  |
 | `measurement_item` | `run_id` and `qid` | 43 |  |
 | `message` | `run_id` and `qid` and `attempt` and `seq` and `part` | 14 |  |
 | `model_edit` | `edit_id` | 20 |  |
@@ -428,6 +428,8 @@ session with the same set and out folder runs `R begin --take-over`. The run
 keeps its id and a new step begins. It refuses unless the model served has
 the content hash each run of those checks measured and the set's dataset
 hash (every golden, held-out ones included) is the one they were scored on.
+It also refuses when the server now runs another release than the one those
+runs were measured on: a new run measures the base again.
 The stopped session's audit marks are set aside, so the audit reads the
 fresh session's transcript, from the run's start. Nothing an agent of the
 stopped session chose is kept: a run that opened a candidate is not taken

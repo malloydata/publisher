@@ -367,7 +367,7 @@ answer check (`R candidate` refuses one more without `--max-tries` and
 `--why`); edits decided at the search check count only against the
 search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
 cap (`eval.py optimize --budget-usd`), when every working question is right
-on every try (with the objective `first_search`, only once the search phase
+on every try (with the objective `first_search`, the default, only once the search phase
 has ended: `improve-quality.md`, "The objective"), or when no open finding owned by
 `model` or `package-skill` is left. Stopping for any
 other reason (a check INVALID twice, a blocker you cannot clear) is your

@@ -21,12 +21,11 @@ begin` or `eval.py optimize`. You never choose it yourself, and nothing
 changes it later: a resume or a take-over keeps it, and naming another one
 there is refused. `R show` and `R end` print it.
 
-- `answer_quality` (the default): the run may stop once every working
-  question is right on every try, even when an agent found its fields only
-  by listing a source.
-- `first_search`: right answers alone do not stop the run while the search
-  phase is open. It goes on until that phase ends for one of its own reasons
-  (step 2, "The order"), or the budget is reached. When every question left
+- `answer_quality`: the run may stop once every working question is right
+  on every try, even when an agent found its fields only by a listing.
+- `first_search` (the default): right answers alone do not stop the run
+  while the search phase is open. It goes on until that phase ends (step 2,
+  "The order"), or the budget is reached. When every question left
   has a cause no search change can act on (the server's, the agent's or the
   set's to fix), the run stops and names each working question with its cause
   and owner; held-out ones are counted. An edit kept at search still needs
@@ -183,8 +182,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every working question is right on every try of the newest check of the
    current model (an unstable one is not right; with the objective
-   `first_search`, only once the search phase has ended too:
-   `right_answers_next` in `scripts/boxes/loop_rules.py`), or no finding owned by
+   `first_search`, only once the search phase has ended too), or no finding owned by
    `model` or `package-skill` is open.
 
    **The order.** `R show` names the phase and what comes next.
@@ -204,9 +202,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       "The cause of a search miss"), and each has one generic fix and kind
       of edit (eval-improve, "The fix for each cause of a search miss").
       `R show` names the next cause to aim at and its questions, as one
-      whole command. A question that needed a listing comes first: no search
-      returned the field, and reading a whole field list does not scale to a
-      large package. Each change is checked by `R measure
+      whole command: first a question no search change has aimed at, and of
+      those one answered wrongly. A listing is a search failure. Each change is checked by `R measure
       --search`: kept when a question's search outcome got better and no
       question's got worse, whether or not the questions it aimed at
       changed. A try's search outcome is how it
@@ -229,12 +226,14 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       `--why`. The phase ends when the first search finds every working
       question that has a route, or when it is stalled: two changes in a
       row gave no question a better search outcome, or every question left
-      is in the state left. `R show` then says so, with what is left by
-      cause. It does not end at the bar. To end it early, open an answer
+      is in the state left. Two such changes do not end it while a wrongly
+      answered question has a missing field no change has aimed at; 10
+      changes or the budget always do. `R show` says what is left, by
+      cause. To end it early, open an answer
       candidate with both `--skip-search "<why an answer run decides it>"`
-      and `--why "<why the phase ends>"`; the questions still open are left
-      with that reason. A `define` edit needs only `--why`. On any other kind
-      `--why` alone is refused, unless a gate needs it. `R show` puts this
+      and `--why "<why the phase ends>"`, which must name each such question;
+      the questions still open are left with that reason. A `define` edit
+      needs only `--why`. On any other kind it is refused alone. `R show` puts this
       first when held edits wait and every open question had a change
       dropped. `R show` and `R end` head with right
       answers, those answers' own first calls, and this phase's last

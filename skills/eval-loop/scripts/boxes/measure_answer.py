@@ -47,7 +47,7 @@ from mcp_payload import (doc_tokens, entity_hits, entity_ids, search_targets, se
 INSTRUMENT = "answer"
 # The run's pins that say how the answerer ran. Score adds the judge's.
 SETTINGS = ("answererModel", "answererManifest", "maxTurns", "effort", "target", "retrievalModel",
-            "retrievalJudgeModel")
+            "retrievalJudgeModel", "serverRelease")
 
 
 def _num(x: Any) -> float | None:

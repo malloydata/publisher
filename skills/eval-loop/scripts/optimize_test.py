@@ -361,8 +361,9 @@ class SearchOptimizeBase(OptimizeBase):
             return super().agent(words)
         self.agent_calls.append(req)
         self.answer_runs_at.append(sum(1 for c in self.fake.calls if c[:2] == ["EVAL", "run"]))
-        if self.edits:
-            self.fake.serving, targets, extra = self.edits.pop(0)
+        edit = self.edits.pop(0) if self.edits else None  # None: it says stop
+        if edit:
+            self.fake.serving, targets, extra = edit
             if extra.get("search", True) is not False:  # opened: the next candidate number is this edit's
                 self.fake.models[len(self.fake.models) + 1] = self.fake.serving
             resp = {"action": "edit", "targets": targets, "title": self.fake.serving, "what": "w", "kind": "describe", "cost_usd": 0.1,
@@ -455,7 +456,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
 
     def test_right_answers_do_not_end_a_first_search_run_and_both_paths_propose_the_same_edit(self):
         self.two_listed()
-        show, resumed, calls = self.both_paths("--objective", "first_search")
+        show, resumed, calls = self.both_paths()  # first_search is the default: search is fixed before answers
         (call,) = calls
         self.assertTrue(call["show"]["standing"]["all_right"])
         self.assertEqual([(x["qid"], x["outcome"]) for x in call["not_found_first"]],
@@ -475,7 +476,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
 
     def test_right_answers_end_an_answer_quality_run_as_before(self):
         self.two_listed()
-        show, resumed, calls = self.both_paths()
+        show, resumed, calls = self.both_paths("--objective", "answer_quality")
         self.assertEqual((calls, self.state()["candidates"]), ([], {}))
         self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}\n", self.err)
         # R show names the search edit first, then the way to end, as it did.
@@ -675,7 +676,9 @@ class SearchClimbOptimizeTest(SearchRetryBase):
                          [("q1", "never", "open"), ("q2", "never", "open"), ("q3", "never", "open")])
         self.assertEqual(first["not_found_first"][0]["causes"][0]["cause"], "no_trace")
         # After the region's edit was kept, only the city's question is left to aim at.
-        self.assertEqual([r["aim"]["qids"] for r in calls[:4]], [["q1", "q2", "q3"]] * 2 + [["q3"]] * 2)
+        # The second call puts q1, which the dropped edit aimed at, behind the two nobody tried.
+        self.assertEqual([r["aim"]["qids"] for r in calls[:4]],
+                         [["q1", "q2", "q3"], ["q2", "q3", "q1"], ["q3"], ["q3"]])
         # The answer phase's call names no search aim.
         self.assertIsNone(calls[4].get("aim"))
         # The run's summary holds both headline numbers, at the start and at the end.
@@ -684,8 +687,138 @@ class SearchClimbOptimizeTest(SearchRetryBase):
                           got["headline"]["search"]["now"]["of"]), (7, 10, 10))
         self.assertEqual(got["headline"]["answers"]["start"]["of"], 10)
 
+    def test_a_wrong_answer_no_change_aimed_at_goes_past_the_stall_and_is_aimed_at_first(self):
+        # Two edits at q3 (right on every try), dropped: q1 and q2 are wrong, and nobody tried their field.
+        self.edits = [("bad", ["q3"], {}), ("bad", ["q3"], {}), ("region", ["q1", "q2"], {})]
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual([r["phase"] for r in calls][:3], ["search"] * 3)
+        self.assertEqual([r["untried_wrong"] for r in calls[:3]], [["q1", "q2"]] * 3)
+        self.assertEqual(calls[2]["aim"]["qids"], ["q1", "q2", "q3"])
+        self.assertEqual([c["last"] for c in self.state()["candidates"].values()], ["dropped", "dropped", "kept"])
+
+    def test_a_conductor_that_ends_it_with_a_wrong_answer_untried_is_asked_once_more_and_the_reason_names_it(self):
+        self.edits = [("bad", ["q3"], {})]  # q1 and q2 are answered wrongly
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual([(r["phase"], r["untried_wrong"]) for r in calls[:3]], [("search", ["q1", "q2"])] * 3)
+        self.assertEqual([r["phase"] for r in calls[3:]], ["answer"])
+        self.assertIn("the conductor ends the search phase: nothing else. Answered wrongly and left with no search "
+                      "change tried: q1, q2", self.err)
+
+    def test_an_answer_edit_opens_past_both_the_judge_check_and_the_open_search_phase(self):
+        # The judge check gave mixed verdicts, and the conductor ends the search phase with q1 and q2 answered
+        # wrongly and never aimed at. R takes one --why for a command: it must hold the reason for each gate.
+        self.edits = [None, None, ("candidate", ["q1", "q2"], {"why_no_search": "an answer decides it"})]
+        with mock.patch.object(record, "judge_check_refusal", lambda a, st: (
+                "judge_mixed", "the judge check gave mixed verdicts on 3 of 10 answers.", "fix their rubrics")):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertNotIn("candidate not opened", self.err)
+        [row] = [r for r in self.rows("opt_candidate__")]
+        self.assertEqual(set(row["gates"].split(",")), {"judge_mixed", "search_first"})
+        self.assertIn("optimize goes past judge_mixed", row["why"])
+        self.assertIn("Answered wrongly and left with no search change tried: q1, q2", row["why"])
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+
+    def test_the_same_refusal_twice_running_ends_the_run_and_says_nothing_was_opened(self):
+        self.edits = [("bad", ["q1"], {})] * 9
+
+        def refuse(a):
+            raise record.Refused("no candidate may start today.", "start tomorrow")
+        with mock.patch.dict(record.VERBS, {"candidate": refuse}):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual(len(calls), 2)
+        # The second call was told why the first edit was not opened.
+        self.assertIn("no candidate may start today", calls[1]["refused"])
+        self.assertIn("stopped: R refused to open 2 edits running, so no more were asked for. It last said: Refused: no "
+                      "candidate may start today. This run opened no edit at all.", self.err)
+
+    def refusing(self, after, say=lambda n: "no more today."):
+        """R opens the first `after` candidates and refuses every later one, with say(its number)."""
+        real, seen = record.VERBS["candidate"], []
+
+        def candidate(a):
+            seen.append(a)
+            if len(seen) > after:
+                raise record.Refused(say(len(seen)), "wait")
+            return real(a)
+        return mock.patch.dict(record.VERBS, {"candidate": candidate})
+
+    def test_refusals_that_differ_end_the_run_too_and_a_run_that_opened_nothing_never_ends_well(self):
+        self.edits = [("bad", ["q1"], {})] * 9
+        with self.refusing(0, lambda n: f"reason {n}."):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertEqual(len([r for r in self.agent_calls if r.get("task") == "candidate"]), 4)
+        self.assertIn("R refused to open 4 edits running", self.err)
+
+    def test_one_refusal_and_nothing_opened_ends_non_zero(self):
+        self.edits = [("bad", ["q1"], {})]
+        with self.refusing(0):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("R refused to open 1 edit(s). It last said: Refused: no more today. This run opened no edit at "
+                      "all.", self.err)
+
+    def test_an_edit_refused_and_another_only_held_are_told_apart(self):
+        self.edits = [("bad", ["q1"], {}), ("held", ["q3"], {"search": False, "why_no_search": "an answer decides it"})]
+        with self.refusing(0):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("R refused to open 1 edit(s). It last said: Refused: no more today. This run opened no edit at all: "
+                      "1 more, held for the answer phase, had no candidate opened for them.", self.err)
+
+    def kept_and_checked(self, why):
+        """The region's edit, kept at search, got its answer check past the search gate, for the reason `why`."""
+        c1 = f"{self.state()['workflow']}_c1"
+        self.assertEqual((self.state()["confirmed"], self.state()["candidates"]["1"]["last"]), ([c1], "kept"))
+        self.assertNotIn("not confirmed, so the model is back", self.err)
+        [row] = [r for r in self.rows("opt_candidate__") if r["candidate_id"] == c1 and r["gates"]]
+        self.assertEqual(row["gates"], "search_open")
+        self.assertIn(why, row["why"])
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["unchecked"], [])
+
+    def test_an_edit_kept_at_search_gets_its_answer_check_when_later_edits_are_refused(self):
+        self.edits = [("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("bad", ["q3"], {})]
+        with self.refusing(1):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.kept_and_checked("R refused to open 2 edits running")
+        self.assertIn("stopped: R refused to open 2 edits running", self.err)
+
+    def test_an_edit_kept_at_search_gets_its_answer_check_at_the_limit_of_calls(self):
+        held = ("held", ["q3"], {"search": False, "why_no_search": "an answer decides it"})
+        self.edits = [("region", ["q1", "q2"], {})] + [held] * 30
+        self.assertEqual(self.optimize("--max-candidates", "1"), optimize.EXIT_DONE, self.err)
+        self.kept_and_checked("the run's limit was reached (0 candidate(s) with an answer check, 21 calls")
+
+    def test_an_edit_kept_at_search_is_reported_unchecked_when_the_run_is_cut_short(self):
+        """The budget, an error and an interrupt leave no room for the answer check: the edit is taken out of the
+        model, and the run says so."""
+        real = optimize.Run.conductor
+        for cut, code in ((optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "spent"), optimize.EXIT_BUDGET),
+                          (RuntimeError("boom"), optimize.EXIT_REFUSED), (KeyboardInterrupt(), None)):
+            with self.subTest(type(cut).__name__):
+                self.tearDown()
+                self.setUp()
+                self.edits = [("region", ["q1", "q2"], {})]
+
+                def conductor(run, task, *args):
+                    if not self.edits:
+                        raise cut
+                    return real(run, task, *args)
+                with mock.patch.object(optimize.Run, "conductor", conductor):
+                    if code is None:
+                        with self.assertRaises(KeyboardInterrupt):
+                            self.optimize()
+                    else:
+                        self.assertEqual(self.optimize(), code, self.err)
+                c1 = f"{self.state()['workflow']}_c1"
+                self.assertEqual(record.confirm_due(self.state()), [c1])
+                if code is not None:
+                    self.assertIn(f"{c1}: not confirmed, so the model is back to the one before them", self.err)
+                    self.assertEqual(json.loads((self.out / "optimize.json").read_text())["unchecked"], [c1])
+
     def test_two_changes_in_a_row_that_helped_no_question_stall_the_phase_and_the_answer_phase_starts(self):
-        self.edits = [("bad", ["q1"], {}), ("bad", ["q3"], {})]
+        # Between them they aim at both wrong answers (q1 and q2).
+        self.edits = [("bad", ["q1"], {}), ("bad", ["q2", "q3"], {})]
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
         self.assertEqual([r["phase"] for r in calls], ["search", "search", "answer"])
@@ -1526,7 +1659,7 @@ class GitOptimizeTest(GitOptimizeBase):
 
     def test_an_edit_that_is_not_kept_is_undone(self):
         self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
-        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)  # the run opened no edit at all
         self.assertIn("candidate not opened", self.err)
         self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
 

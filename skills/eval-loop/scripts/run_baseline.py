@@ -2819,12 +2819,16 @@ def main(argv: list[str] | None = None) -> int:
     version_block = ((prior_run_json(a.from_run or a.out).get("packageVersion")
                       if answers_exist else None)
                      or (None if answers_exist else version_pin(a)))
+    release = prior_run_json(a.from_run or a.out).get("serverRelease") if answers_exist \
+        else publisher_rest.server_version(a.publisher)
     # Through Pin's one writer, which refuses a run.json missing a pin every
     # runner writes (pin_rules.PIN_KEYS).
     pin_rules.write_pins(a.out, dict(
         retrievalGate=retrieval_gate,
         # The state of the search index the run answered on, when it was read (index_pin).
         **({"searchIndex": index_pin(a, answers_exist)} if index_pin(a, answers_exist) else {}),
+        # The release of the server that answered, as it says itself; a re-score keeps its answers' one.
+        serverRelease=release,
         runId=a.out.name, label=label, target=a.target,
         targetVersion=a.target_version,
         packageVersion=version_block,
@@ -3222,6 +3226,9 @@ def main(argv: list[str] | None = None) -> int:
               f"this run. Its answers came from two package versions, so its "
               f"scores belong to neither. Re-run with nothing publishing.")
         ledger.update_run(a.out, packageVersionMovedTo=moved)
+    # A server that changed release during the run answered as neither; --recover asks some questions again today.
+    if not answers_exist or a.recover:
+        ledger.update_run(a.out, serverRelease=pin_rules.release_said(release, publisher_rest.server_version(a.publisher)))
     reported = models_reported(art, attempts)
     for used in [] if answers_exist else reported:   # a re-score asked nothing of the answerer
         agent_harness.warn_model(a.model, used)

@@ -1120,6 +1120,24 @@ def _filter_terms(tokens: list[tuple[str, str]], at: int) -> tuple[list[list[tup
     return terms, at
 
 
+def groups_by(query: str | None, path: str) -> bool:
+    """Does a route's query group by the field at `path` (its name as the route's source reads it), as itself, renamed,
+    or by a part of it (`order_date.month`)? Not by a value worked out from it (`big is order_id > 5`). False with no
+    query to read."""
+    tokens = [(m.lastgroup or "", m.group().replace("`", "")) for m in _QUERY_TOKEN.finditer(str(query or ""))
+              if m.lastgroup != "skip"]
+    inside = False
+    words = ("is", "and", "or", "not")
+    for before, (kind, text), after in zip([("", ""), *tokens], tokens, [*tokens[1:], ("", "")]):
+        if text in ("{", "}", ";") or after == ("mark", ":"):
+            inside = text.lower() == "group_by"
+        elif inside and kind == "path" and (text == path or text.startswith(f"{path}.")) \
+                and (before[0] == "path" and before[1].lower() not in words[1:] or before[1] in (":", ",")) \
+                and (after[0] == "path" and after[1].lower() not in words or after[1] in (",", "}", ";", "")):
+            return True
+    return False
+
+
 def filter_values(route: dict[str, Any]) -> list[dict[str, str]] | None:
     """The stored values a route's query filters on: [{"field": the entity id of the field, as the route's
     needs name it, "value"}], each once. Empty when its query filters on none. None when the query holds a

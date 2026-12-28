@@ -574,7 +574,7 @@
     "words": "the answer tests for no match through a join"
    },
    "never_asked": {
-    "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; or name the second field in the first sentence of the #(doc) of the field people search for",
+    "fix": "a field that means the whole thing people name, so nobody has to know the second field (a dimension; for a figure per group, a measure that already groups by the key); or name the second field in the first sentence of the #(doc) of the field people search for",
     "owner": "model",
     "words": "no search asked for it"
    },

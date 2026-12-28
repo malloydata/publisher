@@ -379,7 +379,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "questionsWithoutRoutes", "staleEntityNames",
                 "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
                 # The models get_context reported making its answers.
-                "retrievalModel", "retrievalJudgeModel",
+                "retrievalModel", "retrievalJudgeModel", "serverRelease",
                 # How many answers fell back to search's order, and which
                 # model version's routes a replay read, or why it read none.
                 "rankingFallback", "routesModel", "routeScoring",

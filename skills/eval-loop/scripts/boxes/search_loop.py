@@ -30,6 +30,7 @@ missed, and which candidates were aimed at it.
 """
 from __future__ import annotations
 
+import collections
 from typing import Any, Iterable
 
 from boxes import loop_rules, score_rules, values
@@ -186,10 +187,26 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
     else:
         nxt, why = "stop", "; ".join(ends) + f"; the gain did not reach the bar ({gain_words}), so report what is " \
                                              "still missed for a person"
-    return {"base_scorecard_id": base.id, "current_scorecard_id": current.id, "round": len(tried) + 1,
+    return {"base_scorecard_id": base.id, "current_scorecard_id": current.id, "round": len(tried) + 1, "stops": codes,
             "tried": len(tried), **run, "no_gain_in_a_row": streak, "before": before, "after": after,
             "gained": gained, "lost": lost, "rise_points": rise, "gain_reached": reached, "next": nxt, "why": why,
             "settings": cfg, "steps": tried}
+
+
+def aims_tried(a: dict[str, Any] | None) -> dict[str, int]:
+    """qid -> how many of the loop's decided changes aimed at it."""
+    return dict(collections.Counter(q for s in (a or {}).get("steps") or [] for q in set(s["aims"])))
+
+
+def go_past_stall(a: dict[str, Any], untried: list[str]) -> dict[str, Any]:
+    """The account, going on past its stall while a wrong answer has a cause nobody tried (loop_rules.past_stall)."""
+    if not loop_rules.past_stall(a["stops"], untried):
+        return a
+    return {**a, "next": "go_on", "why":
+            f"try candidate {a['tried'] + 1} of up to {a['settings']['max_candidates']}; {a['no_gain_in_a_row']} in a row "
+            f"gave no question a better search outcome, and the phase goes on: {', '.join(untried)} "
+            f"{'is' if len(untried) == 1 else 'are'} answered wrongly, and no search change has aimed at "
+            f"{'it' if len(untried) == 1 else 'them'} yet"}
 
 
 def bar(a: dict[str, Any] | None, kept: bool) -> dict[str, Any]:
