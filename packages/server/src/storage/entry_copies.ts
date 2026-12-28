@@ -6,8 +6,9 @@
  * in use (`settings` and the secret, secrets.ts) and `config`, which every
  * release up to this one also writes. One write sets both, so they differ
  * only when 0.26.1 or earlier, which knows `config` alone, wrote the entry
- * after a rollback. 0.32.0 reads `config` first, so an operator is told of an
- * entry it would change while both copies are still there.
+ * after a rollback. 0.32.0 uses the other copy, unless a secret is missing
+ * from it, so an operator is told of an entry it may change while both copies
+ * are still there.
  */
 
 import { logger } from "../logger";
@@ -132,7 +133,7 @@ export async function warnOfDifferingEntries(db: CatalogDriver): Promise<void> {
       });
       for (const { environment, name } of differing) {
          logger.warn(
-            `${KIND[table]} ${shown(name)} in environment ${shown(environment)} is stored as two copies that differ, which happens when 0.26.1 or earlier updated it after a rollback. This server uses the copy that 0.26.2 or later wrote, the one its API answers with. 0.32.0 will use the other copy: send this entry again if that is wrong`,
+            `${KIND[table]} ${shown(name)} in environment ${shown(environment)} is stored as two copies that differ, which happens when 0.26.1 or earlier updated it after a rollback. This server uses the copy that 0.26.2 or later wrote, the one its API answers with. 0.32.0 may use the other copy: send this entry again if that is wrong`,
          );
       }
    }

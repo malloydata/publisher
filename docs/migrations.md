@@ -126,10 +126,10 @@ sequenceDiagram
   this build wrote (see [Tests](#tests)).
 - 0.26.1 and earlier read and write only the `config` column of a connection or storage destination. An entry
   they changed after a rollback is then stored as two copies that differ. Each start warns of it, naming the
-  environment and the entry: this release uses the copy that 0.26.2 or later wrote, and 0.32.0 will use the other
-  one. Compare what the API answers with what you expect. To keep it, or to replace it, send the entry again, with
-  its secrets: `PATCH` its environment with the entry in `connections` or `storageDestinations`, which must hold
-  every entry you keep. That stores one copy, and the warning ends.
+  environment and the entry: this release uses the copy that 0.26.2 or later wrote, and 0.32.0 uses the other
+  copy, unless a secret is missing from it. Compare what the API answers with what you expect. To keep it, or to
+  replace it, send the entry again, with its secrets: `PATCH` its environment with the entry in `connections` or
+  `storageDestinations`, which must hold every entry you keep. That stores one copy, and the warning ends.
 
 ## When a boot is interrupted
 

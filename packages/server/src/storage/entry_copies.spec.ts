@@ -41,7 +41,7 @@ const lake = (bucketUrl: string, password = SECRET) => ({
 });
 
 const warningFor = (kind: string, name: string) =>
-   `${kind} "${name}" in environment "env" is stored as two copies that differ, which happens when 0.26.1 or earlier updated it after a rollback. This server uses the copy that 0.26.2 or later wrote, the one its API answers with. 0.32.0 will use the other copy: send this entry again if that is wrong`;
+   `${kind} "${name}" in environment "env" is stored as two copies that differ, which happens when 0.26.1 or earlier updated it after a rollback. This server uses the copy that 0.26.2 or later wrote, the one its API answers with. 0.32.0 may use the other copy: send this entry again if that is wrong`;
 const CONNECTION = warningFor("Connection", "w");
 const DESTINATION = warningFor("Storage destination", "lake");
 
