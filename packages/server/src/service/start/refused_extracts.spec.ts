@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A version whose extracts are refused: what its author and the operator read, and which refusals are tried again.
+ * A version whose extracts are refused: what a query of it hears, what its author
+ * and the operator read, and which refusals are tried again.
  */
 
 import { unloadVersion } from "../../test_helpers/unload_version";
@@ -34,10 +35,10 @@ const PLAIN = {
 const extractInto = (into: string) => ({
    "orders.malloy": `${PLAIN["orders.malloy"]}
 #(extract) into="${into}"
-query: copy_of_orders is warehouse.table('orders') -> { select: amount }`,
+query: secret_copy is warehouse.table('orders') -> { select: ssn }`,
 });
 /** No connection of the environment is named so: an edit of them can cure it. */
-const NO_DESTINATION = extractInto("nowhere.orders_copy");
+const NO_DESTINATION = extractInto("nowhere.secret_target");
 /** Only the package's text can cure it. */
 const BAD_TEXT = extractInto("nowhere.not a table");
 const KEY = ["pkg", "1.0.0"] as const;
@@ -46,6 +47,8 @@ const NAME = {
    packageName: KEY[0],
    versionId: KEY[1],
 };
+/** What a query's caller must not read of the refusal. */
+const DETAILS = /secret_copy|secret_target|nowhere|not a table|orders\.malloy/;
 
 let stand: HeldServer;
 let told: Partial<StartingEnvironment>;
@@ -160,18 +163,20 @@ describe.each([
       "of the package's text",
       BAD_TEXT,
       "extract-into-invalid",
-      "copy_of_orders",
+      "author",
+      "secret_copy",
       { status: 400, retry: "none" },
    ],
    [
       "of a connection",
       NO_DESTINATION,
       "extract-destination-unconfigured",
-      "nowhere.orders_copy",
+      "operator",
+      "nowhere.secret_target",
       { status: 503, retry: "same_target" },
    ],
-] as const)("a refusal %s", (_, files, code, detail, answer) => {
-   it("is told to a query with its codes, over REST and MCP", async () => {
+] as const)("a refusal %s", (_, files, code, who, detail, answer) => {
+   it("tells a query its codes and what to do, over REST and MCP", async () => {
       await lostAndFound(files);
       // The first query, which loads the version, and one that finds it held.
       for (let i = 0; i < 2; i++) {
@@ -184,6 +189,8 @@ describe.each([
          );
          for (const heard of [text, mcp]) {
             expect(heard).toContain(code);
+            expect(heard).toContain(who);
+            expect(heard).not.toMatch(DETAILS);
          }
       }
    }, 60_000);

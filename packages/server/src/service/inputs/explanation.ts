@@ -133,11 +133,11 @@ export function operatorDetail(
 /**
  * The caller's part, for a query on `source` that reads the inputs of
  * `broken`, of which there is at least one. A source with an access rule
- * names no field, whichever column broke.
+ * names no field, whichever column broke, nor does one that goes unnamed.
  */
 export function callerFinding(
    broken: readonly BrokenInput[],
-   source: { name: string; def: unknown; hasAccessRule: boolean },
+   source: { name: string | undefined; def: unknown; hasAccessRule: boolean },
 ): CallerFinding {
    // An input that cannot be read at all says more than one of its columns.
    const whole = broken.find((b) => b.finding.kind !== "columns");
@@ -151,9 +151,10 @@ export function callerFinding(
            }))
          : [],
    );
-   const affected = source.hasAccessRule
-      ? []
-      : affectedFields(source.def, new Set(columns.map((c) => c.key)));
+   const affected =
+      source.hasAccessRule || source.name === undefined
+         ? []
+         : affectedFields(source.def, new Set(columns.map((c) => c.key)));
    const types = new Map(columns.map((c) => [c.key, c.types]));
    const fields: AffectedField[] = affected.map((f) => ({
       name: f.name,
@@ -185,7 +186,7 @@ export function callerFinding(
          : {}),
       ...(whole === undefined && listed.size === 0
          ? {
-              message: `Something that source ${source.name} reads has changed.`,
+              message: `Something that ${readerNamed(source.name)} reads has changed.`,
               why: "Put back what was changed, or publish a new version of the package that fits the data as it is now.",
            }
          : {}),
@@ -239,16 +240,22 @@ function malloyType(native: string, dialect: string | undefined): string {
       : getDialect(dialect).sqlTypeToMalloyType(native).type;
 }
 
+/** What reads the input, in a sentence. */
+export const readerNamed = (sourceName: string | undefined): string =>
+   sourceName === undefined ? "this query" : `source ${sourceName}`;
+
 /** What both parts say: what is wrong, how to repair it, and who can. */
 function saidOf(
    finding: Finding,
-   sourceName: string,
+   /** Undefined for a source that is not named to the caller. */
+   sourceName: string | undefined,
 ): Omit<CallerFinding, "fields" | "changedAt"> {
    const said = {
       scope: "source",
       severity: "error",
-      location: { sourceName },
+      ...(sourceName !== undefined && { location: { sourceName } }),
    } as const;
+   const reader = readerNamed(sourceName);
    switch (finding.kind) {
       case "columns": {
          const { columns } = finding;
@@ -259,7 +266,7 @@ function saidOf(
                cause: "origin",
                code: "load-type-field-missing",
                fixedBy: "operator",
-               message: `Something that source ${sourceName} reads has changed: the database's catalog no longer lists a column of its input.`,
+               message: `Something that ${reader} reads has changed: the database's catalog no longer lists a column of its input.`,
                why: "If the connection's login may no longer see the column, give it that right back, or publish a new version of the package, which accepts the column as it is. If the column was dropped, put it back, or publish a new version that does not read it.",
             };
          }
@@ -269,7 +276,7 @@ function saidOf(
                cause: "origin",
                code: "load-type-field-missing",
                fixedBy: "author",
-               message: `Something that source ${sourceName} reads has changed: one of several columns of one name is gone from its input.`,
+               message: `Something that ${reader} reads has changed: one of several columns of one name is gone from its input.`,
                why: ONE_NAME_WHY,
             };
          }
@@ -280,8 +287,8 @@ function saidOf(
             code: gone ? "load-type-field-missing" : "load-type-field-mismatch",
             fixedBy: "data_owner",
             message: gone
-               ? `Something that source ${sourceName} reads has changed: a column is gone from its input.`
-               : `Something that source ${sourceName} reads has changed: the type of a column in its input.`,
+               ? `Something that ${reader} reads has changed: a column is gone from its input.`
+               : `Something that ${reader} reads has changed: the type of a column in its input.`,
             why: "Put the column back as it was, or publish a new version of the package that fits the table as it is now.",
          };
       }
@@ -291,7 +298,7 @@ function saidOf(
             cause: "origin",
             code: "load-table-missing",
             fixedBy: "data_owner",
-            message: `An input of source ${sourceName} is gone, or this login may no longer read it.`,
+            message: `An input of ${reader} is gone, or this login may no longer read it.`,
             why: "Put the table back or let the login read it, or publish a new version of the package that does not read it.",
          };
       case "sql_refused":
@@ -308,7 +315,7 @@ function saidOf(
             cause: finding.cause,
             code: finding.code,
             fixedBy: "operator",
-            message: `An input of source ${sourceName} was refused before the server was upgraded, and no check has read it since.`,
+            message: `An input of ${reader} was refused before the server was upgraded, and no check has read it since.`,
             why: "The next check that reads the input decides. If none can, let the connection's login read it, or publish a new version of the package.",
          };
       case "connection_removed":
@@ -317,7 +324,7 @@ function saidOf(
             cause: "connection",
             code: "load-table-unreadable",
             fixedBy: "operator",
-            message: `A connection that source ${sourceName} reads through was removed.`,
+            message: `A connection that ${reader} reads through was removed.`,
             why: "Add the connection again under the same name, or publish a new version of the package that does not use it.",
          };
       case "dialect_changed":
@@ -326,7 +333,7 @@ function saidOf(
             cause: "connection",
             code: "load-table-unreadable",
             fixedBy: "operator",
-            message: `A connection that source ${sourceName} reads through is now another kind of database.`,
+            message: `A connection that ${reader} reads through is now another kind of database.`,
             why: "Set the connection back to the kind of database the version was published on, or publish a new version of the package.",
          };
    }

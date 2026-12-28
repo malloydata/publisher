@@ -278,7 +278,7 @@ stored one exists to spare. With no ready table of it bound, the answer is a **4
 bound to the version that answered) or `refused` (the build plan refuses to build it; the package's
 `refusedSources` says why). `building` and `failed` are reserved for a build's state, and a client
 reads an absent or unknown value as `awaiting_build`. It is deferred, not wrong: retry once the table is
-built. The message names the source as you queried it, never a table, path or connection. The
+built. The message names the source as you queried it, or says `This query` where that source is not listed, never a table, path or connection. The
 surface's 404s and the gates' 403s decide first, so a caller who may not query the source gets
 exactly the answer an `interactive` query gets. Any other class, and a source with no declaration
 of its own, is answered as before. One case still answers live: a table **is** bound but the

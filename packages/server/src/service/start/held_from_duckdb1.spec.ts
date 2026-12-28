@@ -220,6 +220,8 @@ describe("SQL that DuckDB fails", () => {
       });
       const { text } = answer as { text: string };
       expect(text).toContain("publish the package again");
+      // DuckDB's error names the ENUM's values and quotes the SQL: for the log.
+      expect(text).not.toMatch(/gold|plainword|ENUM/);
    }, 60_000);
 
    it("answers again once the data is back that alone made it fail", async () => {

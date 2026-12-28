@@ -1621,8 +1621,9 @@ export class Package implements LoadGatedPackage {
       if (!permits) return;
       model.setAskPermit?.(
          async (compiled, { pinned, ...asker }) => {
+            const { queried = "query" } = asker;
             if (asker.runs) this.originChecks?.noteQuery();
-            const refused = this.refusedByHost(compiled, asker.sourceName);
+            const refused = this.refusedByHost(compiled, queried);
             if (asker.runs) await this.refuseCopiesThatDiffer(compiled);
             return refused
                ? { refused }

@@ -32,6 +32,7 @@ import {
 import type { FreshnessManifest } from "../materialization/domain/types";
 import { type Answer, canDegradeToLive } from "../materialization/serve/leg";
 import { storeFailureFallbackOf } from "../materialization/domain/freshness";
+import { QueryPrivileges } from "./model_query_request";
 import { ModelServing, type ModelServingHost } from "./model_serving";
 
 const NOW = new Date("2026-12-12T12:00:00.000Z");
@@ -138,7 +139,11 @@ function hostOf(
       inputVerdicts: () => verdicts,
       modelDef: () => MODEL_DEF,
       servedCopy: () => ({}),
-      servingHost: () => ({ materializedTables: () => undefined }),
+      servingHost: () => ({
+         materializedTables: () => undefined,
+         publishedNames: () => undefined,
+         admitsSourceByName: () => true,
+      }),
       governor: { govern: async (_: unknown, target: object) => target },
    } as unknown as ModelServingHost;
 }
@@ -168,6 +173,7 @@ const stage = (verdicts?: ReadonlyMap<string, InputVerdict>) =>
 const ctx = {
    request: { query: "run: orders -> { aggregate: n }" },
    target: { kind: "adhoc", query: "run: orders -> { aggregate: n }" },
+   privileges: QueryPrivileges.none,
 };
 const prepared = { liveRunnable: live };
 
@@ -561,7 +567,10 @@ describe("a refusing rollup, persisted view or persisted query with no table", (
             pin(snapshotOf(false), NOW),
          );
          expect(refused?.finding.code).toBe("load-table-unbuilt");
-         expect(refused?.sourceName).toBe("cover");
+         // Never the name that its table is held under.
+         expect(refused?.sourceName).toBe(
+            kind === "query" ? undefined : "orders",
+         );
       });
 
       it(`refuses the ${kind}'s query past its bound, load-table-expired`, async () => {
@@ -820,7 +829,7 @@ describe("a query path that asks for a permit", () => {
                () => undefined,
                (e: unknown) => e as SourceRefusedError,
             );
-         expect(error?.message).toContain("Source query ");
+         expect(error?.message).toStartWith("This query ");
          expect(error?.message).not.toContain("warehouse:t");
       }
    });

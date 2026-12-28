@@ -74,6 +74,7 @@ import type {
    Variant,
    VariantSkipExplanation,
 } from "./query_router";
+import { type DiscoverySurface, sourceVisibility } from "./refused_source_name";
 
 /**
  * The decline vocabularies each leg's codes are in. The query leg declines
@@ -286,15 +287,12 @@ export function recordingManifest(
 }
 
 /** What serving reads from the model that owns the query. */
-export interface QueryServingHost {
+export interface QueryServingHost extends DiscoverySurface {
    readonly modelPath: string;
    /** The served copy on `virtual`, the `served` candidate. */
    readonly servedCopy: ServedCopyServe;
    modelDef(): ModelDef | undefined;
    materializedTables(): MaterializedTableCatalog | undefined;
-   /** The discovery surface's names, or undefined when everything is listed. */
-   publishedNames(): Set<string> | undefined;
-   admitsSourceByName(name: string): boolean;
    /** Every source's `sourceID` chain in the model. */
    sourceChains(): ReadonlyMap<string, readonly string[]>;
    /** The `#(rollup)` rollup leg. */
@@ -416,7 +414,6 @@ export async function queryPathFor(
                     host.servedCopy.sourcesBuiltOn(reads, host.modelDef()),
               )
             : undefined;
-      const published = args.includeHidden ? undefined : host.publishedNames();
       return buildQueryPath({
          shape,
          modelPath: host.modelPath,
@@ -472,13 +469,7 @@ export async function queryPathFor(
          chains: host.sourceChains(),
          // The discovery surface: a name the caller cannot list is never
          // named, unless the caller may see hidden sources.
-         ...(args.includeHidden
-            ? {}
-            : {
-                 isVisibleSource: (name: string) =>
-                    (published === undefined || published.has(name)) &&
-                    host.admitsSourceByName(name),
-              }),
+         isVisibleSource: sourceVisibility(host, args.includeHidden),
       });
    } catch (err) {
       logger.debug("Path report unavailable", {

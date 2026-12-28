@@ -243,7 +243,10 @@ describe("a source that extends or joins one declared refuse", () => {
             out[shape] = served.servedFrom ?? "live";
          } catch (error) {
             if (!(error instanceof SourceRefusedError)) throw error;
-            expect(error.sourceName).toBe("strict");
+            // A file that does not import it has no source by that name.
+            expect(error.sourceName).toBe(
+               file === "third" ? query.split(" ")[0] : "strict",
+            );
             out[shape] = error.finding.code;
          }
       }

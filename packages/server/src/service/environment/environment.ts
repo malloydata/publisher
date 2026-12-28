@@ -1096,8 +1096,9 @@ export interface HeldVersion {
     * that says what callers may see could not be read yet, so it answers nothing.
     */
    error?: Error;
-   /** Where its extracts are refused. */
+   /** Where its extracts are refused; `forQueries` is what a query hears in place of `error`. */
    extracts?: {
+      forQueries: string;
       findings: readonly ExtractDeclarationFinding[];
    };
    /** No try can load it: its files are refused as they are. */
@@ -7039,7 +7040,11 @@ export class Environment {
    private async loadHeld(row: Version) {
       const held = await this.versionHolder.load(this.environmentName, row);
       if (held.record === undefined || held.error) {
-         throw notHeldError(held);
+         throw notHeldError(
+            held,
+            held.extracts &&
+               `The version is not loaded. ${held.extracts.forQueries}`,
+         );
       }
       const loaded = await this.packageOf(
          held,

@@ -33,10 +33,6 @@
  * rules and the permit have judged.
  */
 
-import {
-   PackageManifestUnavailableError,
-   StoredTableUnavailableError,
-} from "../../../errors";
 import type { Pinned, UnplannedReason } from "../domain/binding";
 import type { RefusedCode } from "../domain/resolver";
 import type {
@@ -73,14 +69,12 @@ export type WholeQueryChoice =
         because: readonly ReachedTable[];
      }
    | {
-        unavailable:
-           | StoredTableUnavailableError
-           | PackageManifestUnavailableError;
-        /** The table to rebuild, or to find in the manifest. */
-        table: ReachedTable;
+        /** The table to rebuild, or, where it is `unread`, to find in the manifest. */
+        unavailable: ReachedTable;
      }
    | {
         refused: {
+           /** The table's own source, where it is known. */
            sourceName: string | undefined;
            code: RefusedCode;
            reason?: ServedCopyProblemReason;
@@ -97,28 +91,15 @@ export function chooseForQuery(
    reached: readonly ReachedTable[],
    /** Whether there is a form for the file whose gates are the base model's. */
    hasForm: boolean,
-   /**
-    * The source that the query runs on (`queriedSourceName`), which a refusal names
-    * where the table's own source is not known.
-    */
-   asked?: string,
    /** Whether the form is there and could not be read. */
    formUnread = false,
 ): WholeQueryChoice {
-   /** Both refusals name the table's own source: nobody can rebuild one that is not named. */
-   const nameFor = ({ sourceName }: ReachedTable) => sourceName ?? asked;
-   const unavailable = (table: ReachedTable) => ({
-      unavailable:
-         table.state === "unread"
-            ? new PackageManifestUnavailableError(nameFor(table))
-            : new StoredTableUnavailableError(nameFor(table)),
-      table,
-   });
+   const unavailable = (table: ReachedTable) => ({ unavailable: table });
    const refused = (table: ReachedTable) => {
       const { code = "load-table-unbuilt", reason, unplanned } = table;
       return {
          refused: {
-            sourceName: nameFor(table),
+            sourceName: table.sourceName,
             code,
             ...(reason && { reason }),
             ...(unplanned && { unplanned }),

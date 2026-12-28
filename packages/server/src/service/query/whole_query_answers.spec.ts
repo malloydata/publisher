@@ -92,6 +92,7 @@ async function serve(
    made: Awaited<ReturnType<typeof version>>,
    states: Record<string, State>,
    fallback: "live" | "refuse" = "refuse",
+   curated = false,
 ): Promise<ServedVersion> {
    const bound = Object.entries(states).filter(([, s]) => s !== "absent");
    const served = await servedVersion(
@@ -99,6 +100,7 @@ async function serve(
       Object.fromEntries(bound.map(([name]) => [name, TABLES[name]!])),
       {
          build: `build_${++builds}`,
+         curated,
          entries: Object.fromEntries(
             bound.map(([name, state]) => [
                name,
@@ -154,7 +156,7 @@ async function ask(
       };
    } catch (error) {
       if (error instanceof StoredTableUnavailableError) {
-         const source = /source (\S+)/.exec(error.message)?.[1];
+         const source = /table of source (\S+)/.exec(error.message)?.[1];
          return { answer: `503 ${source}` };
       }
       if (error instanceof PackageManifestUnavailableError) {
@@ -299,18 +301,27 @@ describe("a query over several stored tables", () => {
 
    it("is refused where its rollup, stored view or stored query must answer it, and does not", async () => {
       const made = await version();
-      for (const [query, table, rows] of [
+      // The caller is told of a source, never of a generated name; a stored
+      // query has none.
+      for (const [query, table, rows, source] of [
          [
             "run: sums -> { group_by: category; aggregate: total }",
             "sums__rollup__category__99d996f9",
             '[{"category":"rollup","total":9}]',
+            "sums",
          ],
          [
             "run: views -> by_cat",
             "views__by_cat__view",
             '[{"category":"view","t":7}]',
+            "views",
          ],
-         ["run: top_cat", "top_cat__query", '[{"category":"query","m":8}]'],
+         [
+            "run: top_cat",
+            "top_cat__query",
+            '[{"category":"query","m":8}]',
+            undefined,
+         ],
       ] as const) {
          const got: Record<string, string> = {};
          for (const state of STATES) {
@@ -319,9 +330,9 @@ describe("a query over several stored tables", () => {
          }
          expect(got).toEqual({
             good: `database ${rows}`,
-            absent: `409 ${table} load-table-unbuilt`,
-            expired: `409 ${table} load-table-expired`,
-            lost: `503 ${table}`,
+            absent: `409 ${source} load-table-unbuilt`,
+            expired: `409 ${source} load-table-expired`,
+            lost: `503 ${source}`,
          });
       }
    });
@@ -397,9 +408,9 @@ query: top_cat is raw -> { group_by: category; aggregate: m is amount.max() }
          "run: strict -> { aggregate: n }": "503 manifest strict",
          [BOTH]: "503 manifest strict",
          "run: sums -> { group_by: category; aggregate: total }":
-            "503 manifest sums__rollup__category__99d996f9",
-         "run: views -> by_cat": "503 manifest views__by_cat__view",
-         "run: top_cat": "503 manifest top_cat__query",
+            "503 manifest sums",
+         "run: views -> by_cat": "503 manifest views",
+         "run: top_cat": "503 manifest undefined",
       };
       for (const how of [undefined, "compiling"] as const) {
          const got: Record<string, string> = {};
@@ -416,6 +427,37 @@ query: top_cat is raw -> { group_by: category; aggregate: m is amount.max() }
       expect(
          (await ask(served, gated, { role: "one", refusedInput: true })).answer,
       ).toBe("409 gated load-table-missing");
+   });
+
+   it("names the source that was queried where the table's own is not listed", async () => {
+      const made = await version({
+         ...FILES,
+         "index.malloy": `import "base.malloy"
+source: shown is raw extend { join_one: strict with id }
+export { shown }
+`,
+      });
+      const query = "run: shown -> { aggregate: s is strict.n }";
+      const unread = await servedVersion(
+         made,
+         {},
+         { manifestUnread: true, curated: true },
+      );
+      const got: string[] = [];
+      for (const served of [
+         await serve(made, { strict: "absent" }, "refuse", true),
+         await serve(made, { strict: "expired" }, "refuse", true),
+         await serve(made, { strict: "lost" }, "refuse", true),
+         unread,
+      ]) {
+         got.push((await ask(served, query, { file: "index.malloy" })).answer);
+      }
+      expect(got).toEqual([
+         "409 shown load-table-unbuilt",
+         "409 shown load-table-expired",
+         "503 shown",
+         "503 manifest shown",
+      ]);
    });
 
    it("tells a denied caller of no table, and of a refused input before it", async () => {

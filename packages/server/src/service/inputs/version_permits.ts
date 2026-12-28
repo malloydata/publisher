@@ -27,7 +27,7 @@ import {
    inputCheckMode,
 } from "./binding_check";
 import { type AsRead, asReadIn, readsOf } from "./columns_read";
-import { callerFinding, notesOfGone } from "./explanation";
+import { callerFinding, notesOfGone, readerNamed } from "./explanation";
 import type { InputContract } from "./contract";
 import type { VersionKey } from "./held_inputs";
 import type { InputStanding } from "./input_state";
@@ -102,11 +102,18 @@ export class VersionPermits {
       compiled: QueryWithGivens,
       {
          sourceName,
+         queried,
          modelPath,
          runs,
          isStored,
          declares,
-      }: Asker & { runs: boolean },
+      }: Omit<Asker, "sourceName"> & {
+         /** Undefined where the caller may not see the source. */
+         sourceName: string | undefined;
+         /** The source that the query is on, for the log. */
+         queried?: string;
+         runs: boolean;
+      },
    ): Promise<
       | Extract<PermitAnswer, { permit: unknown } | { waiting: true }>
       | { refused: LoadFinding }
@@ -124,7 +131,14 @@ export class VersionPermits {
          declares,
       });
       return "refused" in answer
-         ? { refused: this.finding(answer.refused, compiled, sourceName) }
+         ? {
+              refused: this.finding(
+                 answer.refused,
+                 compiled,
+                 sourceName,
+                 queried,
+              ),
+           }
          : answer;
    }
 
@@ -327,7 +341,8 @@ export class VersionPermits {
    private finding(
       refused: Refused,
       compiled: QueryWithGivens,
-      sourceName: string,
+      sourceName: string | undefined,
+      logged = sourceName,
    ): LoadFinding {
       const { version, environmentName } = this.parts;
       if (refused.kind !== "input") {
@@ -336,7 +351,7 @@ export class VersionPermits {
             environmentName,
             packageName: version.packageName,
             versionId: version.versionId,
-            sourceName,
+            sourceName: logged,
             ...refused,
          });
       }
@@ -368,27 +383,28 @@ export class VersionPermits {
 
 function notRunnable(
    kind: Exclude<Refused["kind"], "input">,
-   sourceName: string,
+   sourceName: string | undefined,
 ): FindingDraft {
+   const reader = readerNamed(sourceName);
    const said = {
       scope: "source",
       severity: "error",
       code: "load-table-unreadable",
-      location: { sourceName },
+      ...(sourceName !== undefined && { location: { sourceName } }),
    } as const;
    return kind === "sql"
       ? {
            ...said,
            cause: "connection",
            fixedBy: "operator",
-           message: `SQL that source ${sourceName} reads may not run on its connection as it is set up now.`,
+           message: `SQL that ${reader} reads may not run on its connection as it is set up now.`,
            why: "Let the connection read what the SQL names again, or publish a new version of the package that does not read it. The server's log names it.",
         }
       : {
            ...said,
            cause: "contract",
            fixedBy: "author",
-           message: `Source ${sourceName} reads something that its version was not published with.`,
+           message: `${reader[0].toUpperCase()}${reader.slice(1)} reads something that its version was not published with.`,
            why: "Publish a new version of the package. The server's log names what it reads.",
         };
 }

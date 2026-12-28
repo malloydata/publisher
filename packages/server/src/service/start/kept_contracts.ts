@@ -562,6 +562,7 @@ export const asNotMade =
       if (!(error instanceof ExtractDeclarationsRefusedError)) {
          throw connectionAway(error);
       }
+      const codes = [...new Set(error.findings.map(({ code }) => code))];
       const isOfConnections = areOfConnections(error.findings);
       throw new NotMadeError(callerVisibleText(error.message, folder), {
          cause: error,
@@ -574,6 +575,11 @@ export const asNotMade =
                   detail: callerVisibleText(each.detail, folder),
                }),
             })),
+            forQueries: `An extract that the package declares is refused (${codes.sort().join(", ")}). ${
+               isOfConnections
+                  ? "The operator can cure it: GET /status gives the details."
+                  : "Ask the package's author to publish a new version. The operator finds the details in GET /status."
+            }`,
          },
       });
    };

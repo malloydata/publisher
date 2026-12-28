@@ -12,12 +12,20 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { InputCheckPendingError, SourceRefusedError } from "../../errors";
+import {
+   InputCheckPendingError,
+   errorDetailFields,
+   internalErrorToHttpError,
+   SourceRefusedError,
+} from "../../errors";
+import { getMalloyErrorDetails } from "../../mcp/error_messages";
+import { logger } from "../../logger";
 import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
+import { QueryPrivileges } from "../query/model_query_request";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import { inputKey } from "../model/ir/column_reads";
@@ -469,6 +477,75 @@ export { by_k }`,
       expect(refused).toBeInstanceOf(SourceRefusedError);
       expect(refused.finding).not.toHaveProperty("fields");
       expect(JSON.stringify(refused.finding)).not.toContain("Column k");
+   });
+
+   it("names no source to its caller that is not listed for them, and does in the log", async () => {
+      const refusals = async (unlisted: string) => {
+         await close();
+         await open({
+            "base.malloy": MODEL.replaceAll("open_t", unlisted),
+            "index.malloy": `##! experimental.sql_functions
+import "base.malloy"
+query: listed is ${unlisted} -> { select: k }
+query: less is ${unlisted} -> { group_by: n is sql_number("5 -\${k}") }
+export { other, listed, less }`,
+         });
+         hold();
+         const ask = async (queryName: string, seesAll = false) => {
+            const error = await pkg
+               .getModel("index.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { queryName },
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: seesAll }),
+               )
+               .then(
+                  () => undefined,
+                  (thrown: unknown) => thrown,
+               );
+            if (!(error instanceof SourceRefusedError)) throw error;
+            const { status, json } = internalErrorToHttpError(error);
+            expect(status).toBe(409);
+            return {
+               finding: error.finding,
+               answers: JSON.stringify([
+                  json,
+                  getMalloyErrorDetails("run", "shop", error),
+                  errorDetailFields(error),
+               ]),
+            };
+         };
+         recordConnectionType(lake, "duckdb", {
+            managed: true,
+            schemas: managedSchemas(),
+         });
+         const warn = spyOn(logger, "warn");
+         const sql = await ask("less");
+         const logged = JSON.stringify(warn.mock.calls);
+         warn.mockRestore();
+         expect(logged).toContain(unlisted);
+         await lake.runSQL("ALTER TABLE t ALTER k TYPE VARCHAR");
+         return {
+            sql,
+            column: await ask("listed"),
+            seen: await ask("listed", true),
+         };
+      };
+      const one = await refusals("one_t");
+      const { sql, column, seen } = await refusals("other_t");
+      for (const { finding, answers } of [sql, column]) {
+         expect(answers).not.toContain("other_t");
+         expect(finding).not.toHaveProperty("location");
+         expect(finding).not.toHaveProperty("fields");
+         expect(finding.message).toContain("this query reads");
+      }
+      expect(sql.finding.id).toBe(one.sql.finding.id);
+      expect(column.finding.id).toBe(one.column.finding.id);
+      expect(seen.finding).toMatchObject({
+         location: { sourceName: "other_t" },
+         fields: [{ name: "k" }],
+      });
+      expect(seen.finding.message).toContain("source other_t reads");
    });
 
    it("says when its inputs were last checked, only once that is overdue", async () => {
