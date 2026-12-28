@@ -268,6 +268,7 @@ import {
    LateExtracts,
    NotAskedYetError,
 } from "./extract_plan_waits";
+import { ALL_SILENT_MS, SchemaWaits } from "./extract_schema_waits";
 import { renameIdentifiers } from "./extract_rename";
 import { settings } from "../../settings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
@@ -3274,6 +3275,21 @@ export class ExtractBoundConnection implements Connection {
  */
 const checkOpens = new AsyncLocalStorage<Map<string, Promise<Connection>>>();
 
+/**
+ * What the compiles of one load, or of one compile check, wait for their
+ * databases. None in a plan, whose waits have their own limit
+ * ({@link ExtractPlanWaits}).
+ */
+const schemaWaits = new AsyncLocalStorage<SchemaWaits>();
+const newSchemaWaits = () =>
+   new SchemaWaits(
+      DEFAULT_DESCRIBE_TIMEOUT_MS,
+      (error) =>
+         unreachableError(error) ||
+         // node-pg's words where a connect ran out of time.
+         /\btimeout expired\b/.test(errMessage(error)),
+   );
+
 /** The translations one scan's compiles share ({@link translationScope}). */
 interface ScanTranslations {
    /** Each extract's own text, and the definitions extracts share, by text. */
@@ -3545,6 +3561,8 @@ function unreachableError(error: unknown): boolean {
    return lines.some(
       (l) =>
          isTransientDatabaseError(l) ||
+         // A schema read that a load gave up ({@link SchemaWaits}).
+         /\bDescribeTimeoutError: /.test(l) ||
          // A schema read whose driver said nothing (an AggregateError's
          // empty message, its codes dropped on the way): never taken for
          // the origin's answer. Refused alone, which fails closed.
@@ -4114,7 +4132,10 @@ export class ExtractBinder {
     */
    private base(name?: string): Promise<Connection> {
       const opens = checkOpens.getStore();
-      if (!opens) return this.openConnection(name);
+      if (!opens) {
+         const open = () => this.openConnection(name);
+         return schemaWaits.getStore()?.ask(name ?? "duckdb", open) ?? open();
+      }
       const key = name ?? "";
       let open = opens.get(key);
       if (!open) {
@@ -4843,15 +4864,37 @@ export class ExtractBinder {
       const scan = await this.current();
       let texts = this.rerootedTextsOf.get(scan);
       if (!texts) {
-         // Every re-rooted file of the scan at once: each declaration's
-         // re-root compiled once, not once per file.
-         texts = this.rerootedFiles(scan).then(
-            (files) => new Map(files.map((f) => [f.modelPath, f.source])),
-         );
+         const make = () => this.makeTexts(scan);
+         const waits = schemaWaits.getStore() ?? this.waitsOf.get(scan);
+         texts = waits ? schemaWaits.run(waits, make) : make();
          this.rerootedTextsOf.set(scan, texts);
          texts.catch(() => this.rerootedTextsOf.delete(scan));
       }
       return texts;
+   }
+
+   /**
+    * Every re-rooted file of the scan at once: each declaration's re-root
+    * compiled once, not once per file.
+    */
+   private async makeTexts(
+      scan: ExtractScan,
+   ): Promise<ReadonlyMap<string, string>> {
+      const files = await this.rerootedFiles(scan);
+      return new Map(files.map((f) => [f.modelPath, f.source]));
+   }
+
+   /**
+    * {@link rerootedTexts} for a plan, which has its own limit for them: kept
+    * once made, so that nothing else waits for ones that never are.
+    */
+   private async textsForPlan(scan: ExtractScan): Promise<void> {
+      if (this.rerootedTextsOf.has(scan)) {
+         await this.rerootedTextsOf.get(scan);
+         return;
+      }
+      const texts = await this.makeTexts(scan);
+      this.rerootedTextsOf.set(scan, Promise.resolve(texts));
    }
 
    /** The generated queries that those texts name, with the views they stand for. */
@@ -5031,6 +5074,14 @@ export class ExtractBinder {
          return checkOpens.run(new Map(), () =>
             this.scan(overlay, whatIf, refreshOrigins),
          );
+      }
+      if (!schemaWaits.getStore()) {
+         const waits = newSchemaWaits();
+         const scan = await schemaWaits.run(waits, () =>
+            this.scan(overlay, whatIf, refreshOrigins),
+         );
+         this.waitsOf.set(scan, waits);
+         return scan;
       }
       if (!translationScope.getStore()?.open) {
          return inOneOperation(() =>
@@ -5310,9 +5361,11 @@ export class ExtractBinder {
       const beside = scan.declarations.filter(
          (o) => o.modelPath === d.modelPath,
       );
+      // In a load or a check, longer than one read's own limit: a read that is
+      // given up is then known to be, and its connection not waited for again.
       const newDeadline = () =>
          waits?.comparison(d, beside) ??
-         new DescribeDeadline(DEFAULT_DESCRIBE_TIMEOUT_MS);
+         new DescribeDeadline(DEFAULT_DESCRIBE_TIMEOUT_MS + ALL_SILENT_MS);
       try {
          let deadline = newDeadline();
          // The extract's own text first: one it cannot compile is never
@@ -6423,12 +6476,14 @@ export class ExtractBinder {
       fn: () => Promise<T>,
    ): Promise<T> {
       return checkOpens.run(new Map(), () =>
-         inOneOperation(async () => {
-            const scan = await this.scan(overlay, true);
-            // A what-if's queries are checked against its own targets' copies.
-            await this.readShapes(scan);
-            return whatIf.run({ binder: this, scan }, fn);
-         }),
+         inOneOperation(() =>
+            schemaWaits.run(newSchemaWaits(), async () => {
+               const scan = await this.scan(overlay, true);
+               // A what-if's queries are checked against its own targets' copies.
+               await this.readShapes(scan);
+               return whatIf.run({ binder: this, scan }, fn);
+            }),
+         ),
       );
    }
 
@@ -6526,12 +6581,24 @@ export class ExtractBinder {
             const { capture } = this.env;
             if (bound) return capture?.answered(bound) ?? bound;
             const origin = await this.answeredBase(name);
-            return readAt === undefined || capture
-               ? origin
-               : readSince(origin, readAt);
+            return this.waitedFor(
+               readAt === undefined || capture
+                  ? origin
+                  : readSince(origin, readAt),
+            );
          },
       };
    }
+
+   /** `connection` for a compile, which waits for it no longer than its load or check does. */
+   private waitedFor(connection: Connection): Connection {
+      return connection instanceof ExtractBoundConnection
+         ? connection
+         : (schemaWaits.getStore()?.reading(connection) ?? connection);
+   }
+
+   /** What each scan waited for: its load's texts wait for the same databases, and not again. */
+   private readonly waitsOf = new WeakMap<ExtractScan, SchemaWaits>();
 
    /**
     * When each scan of a refreshing load (a publish, a reload) began: its
@@ -6550,9 +6617,10 @@ export class ExtractBinder {
          lookupConnection: async (name?: string) => {
             const connection = await bound.lookupConnection(name);
             const { capture, answered } = this.env;
-            return (
-               (capture ?? { answered }).answered?.(connection) ?? connection
-            );
+            const has = (capture ?? { answered }).answered?.(connection);
+            return connection instanceof ExtractBoundConnection
+               ? (has ?? connection)
+               : this.waitedFor(has ?? connection);
          },
       };
    }
@@ -6572,7 +6640,7 @@ export class ExtractBinder {
          const bound = await this.lookup(name, scan);
          if (bound) return has.answered(bound);
       }
-      return this.answeredBase(name);
+      return this.waitedFor(await this.answeredBase(name));
    }
 
    /** Connection `name`, unbound, for a compile of the package's own text. */
@@ -6689,8 +6757,8 @@ export class ExtractBinder {
       if (!limits.meetsSilence(scan.declarations)) {
          await limits
             .texts()
-            .bound("the package's extracts", this.rerootedTexts())
-            .catch(() => this.rerootedTextsOf.delete(scan));
+            .bound("the package's extracts", this.textsForPlan(scan))
+            .catch(() => undefined);
       }
       const planned: PlannedExtract[] = [];
       this.meetsOutage = false;

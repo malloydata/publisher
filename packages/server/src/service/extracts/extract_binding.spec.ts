@@ -5255,7 +5255,7 @@ describe("what an extract keeps when compared with its live query", () => {
             fn: () => void,
             ms = 0,
          ) =>
-            ms < 5_000
+            ms < 1_000
                ? setReal(fn, ms)
                : setReal(() => {
                     waited += ms;
@@ -5288,7 +5288,7 @@ describe("what an extract keeps when compared with its live query", () => {
          });
       async function loaded(
          files: Record<string, string>,
-         connections: Record<string, Connection>,
+         connections: Record<string, Connection | (() => Promise<never>)>,
          more: Partial<ExtractEnvironment> = {},
       ) {
          const id = `stuck_plan_${++loadedPackages}`;
@@ -5297,8 +5297,13 @@ describe("what an extract keeps when compared with its live query", () => {
             { packageName: id, packagePath: writePackage(id, files) },
             { ...env, ...more },
             async (n) => {
-               const found = { credible: managed, ...connections }[n ?? ""];
-               if (found) return found as Connection;
+               const known: typeof connections = {
+                  credible: managed,
+                  ...connections,
+               };
+               const found = known[n ?? ""];
+               if (typeof found === "function") return found();
+               if (found) return found;
                throw new UnconfiguredConnectionError(n ?? "");
             },
          );
@@ -5320,6 +5325,66 @@ describe("what an extract keeps when compared with its live query", () => {
          ).toEqual(unread.map(() => ["extract-origin-unreachable", "build"]));
          return planned.filter((p) => p.sql && !p.refusal).map((p) => p.table);
       }
+
+      for (const [what, silent] of [
+         ["takes a read and never answers", () => stuckAt(second, () => true)],
+         ["never opens", () => never],
+      ] as const) {
+         for (const describes of [true, false]) {
+            it(`is loaded, its texts too, after one wait for a database that ${what}, ${describes ? "described at the load" : "described later"}`, async () => {
+               const several = [1, 2, 3, 4, 5, 6, 7, 8];
+               const binder = await loaded(
+                  {
+                     ...Object.fromEntries(
+                        several.map((i) => [
+                           `s${i}.malloy`,
+                           i % 2
+                              ? over(`s${i}`, "pg2")
+                              : `source: d${i} is pg2.table('main.src_orders')\n#(extract) into="credible.s${i}"\nquery: s${i} is d${i} -> { select: id }\n`,
+                        ]),
+                     ),
+                     "z.malloy": over("answers", "pg"),
+                  },
+                  { pg: origin, pg2: silent() },
+                  {
+                     connections: () =>
+                        ["pg", "pg2", "credible"].map((name) => ({ name })),
+                     ...(describes
+                        ? { describe: describeExtractColumns }
+                        : { lastOriginFindings: {} }),
+                  },
+               );
+               const texts = await binder.rerootedTexts();
+               // Those described side by side wait side by side, each its own.
+               const first = describes ? LOAD_DESCRIBE_CONCURRENCY : 1;
+               expect(waited).toBeGreaterThanOrEqual(30_000);
+               expect(waited).toBeLessThanOrEqual(first * 31_000 + 5_000);
+               expect(texts.get("z.malloy")).toContain("credible.table");
+               expect(await buildable(binder)).toEqual(["answers"]);
+            }, 60_000);
+         }
+      }
+
+      it("is waited for once by a check of its file, which reads a table there for the first time", async () => {
+         const text = `source: d is pg.table('main.src_orders')\n#(extract) into="credible.s1"\nquery: s1 is d -> { select: id }\n`;
+         const binder = await loaded(
+            { "a.malloy": text },
+            { pg: stuckAt(origin, (asked) => asked.includes("fresh")) },
+            {
+               connections: () => ["pg", "credible"].map((name) => ({ name })),
+               describe: describeExtractColumns,
+            },
+         );
+         const edited = `${text}source: fresh is pg.table('main.fresh')\n`;
+         waited = 0;
+         const compiled = await binder.withWhatIf(
+            new Map([["a.malloy", edited]]),
+            () => binder.rerootedText("a.malloy", edited),
+         );
+         expect(compiled).toContain("credible.table");
+         expect(waited).toBeGreaterThan(0);
+         expect(waited).toBeLessThanOrEqual(35_000);
+      }, 60_000);
 
       it("is planned within the plan's one limit, with several extracts on a database that no longer answers", async () => {
          let isSilent = false;
