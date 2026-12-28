@@ -189,6 +189,9 @@ beforeEach(async () => {
          environmentId: "e",
          loadedAt: new Date(0),
          reads,
+         sql: [],
+         facts: [],
+         scopes: () => new Map(),
          runs: true,
       });
       if ("permit" in answer) return undefined;

@@ -12,15 +12,19 @@
  * - `models`: what is saved of a few fixed texts, the facts included;
  * - `changes`: one sentence for each change of ours that `models` does not
  *   show. Sentences, not a number: two branches that both count up would merge
- *   without a conflict, and one value would stand for two outputs.
+ *   without a conflict, and one value would stand for two outputs;
+ * - `sqlFacts`: the files of ours that say what an author's SQL is, as each model's
+ *   save holds it, by their hashes.
  *
- * Three more are in the key of a version alone, whose file holds its listing and the
+ * Four more are in the key of a version alone, whose file holds its listing and the
  * plan of its stored tables, so that a change of these compiles no model again:
  *
  * - `storedTables`: what is planned of a few fixed packages;
  * - `listings`: what is listed of a few fixed packages;
+ * - `sqlRules`: the files of ours that say which of an author's SQL no load may
+ *   serve, by their hashes, since a version's file keeps what they said;
  * - `planChanges`: one sentence for each change of what a file of a version holds
- *   that the two do not show.
+ *   that these do not show.
  *
  * And two are in the key of a model alone that Publisher writes over stored tables
  * (`materialization/written_models.ts`), so that a change of what it writes compiles
@@ -38,36 +42,47 @@ import * as path from "path";
 import stated from "./compiler_output.json";
 import { digest } from "./digest";
 
-const {
+/** What goes into the keys, for what the file states. */
+export function outputsOf({
    storedTables,
    listings,
+   sqlRules,
    planChanges,
    written,
    writtenChanges,
    ...compiled
-} = stated;
+}: typeof stated) {
+   const compilerOutput = digest([
+      "publisher-compiler-output/1",
+      compiled,
+      ...(path.sep === "\\" ? ["windows"] : []),
+   ]);
+   return {
+      compilerOutput,
+      versionOutput: digest([
+         "publisher-version-output/1",
+         compilerOutput,
+         { storedTables, listings, sqlRules, planChanges },
+      ]),
+      writtenOutput: digest([
+         "publisher-written-output/1",
+         compilerOutput,
+         { written, writtenChanges },
+      ]),
+   };
+}
+
+const outputs = outputsOf(stated);
 
 /**
  * In the key of each model. A saved model names its files by URLs that hold a drive
  * on Windows (core/compile_root.ts), so a server root that Windows and another
  * system use in turn holds saves of its own for each.
  */
-export const COMPILER_OUTPUT = digest([
-   "publisher-compiler-output/1",
-   compiled,
-   ...(path.sep === "\\" ? ["windows"] : []),
-]);
+export const COMPILER_OUTPUT = outputs.compilerOutput;
 
 /** In the key of each version. */
-export const VERSION_OUTPUT = digest([
-   "publisher-version-output/1",
-   COMPILER_OUTPUT,
-   { storedTables, listings, planChanges },
-]);
+export const VERSION_OUTPUT = outputs.versionOutput;
 
 /** In the key of each model that Publisher writes over stored tables. */
-export const WRITTEN_OUTPUT = digest([
-   "publisher-written-output/1",
-   COMPILER_OUTPUT,
-   { written, writtenChanges },
-]);
+export const WRITTEN_OUTPUT = outputs.writtenOutput;

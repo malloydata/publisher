@@ -120,6 +120,7 @@ const connectionOf = async () => lake as unknown as Connection;
 const asked = (loadedAt: Date) => ({
    version: VERSION,
    loadedAt,
+   facts: [],
    connectionOf,
    isStored: () => false,
 });
@@ -327,6 +328,31 @@ describe("LiveChecks", () => {
       expect(await permit()).toMatchObject({
          refused: { finding: { kind: "connection_removed" } },
       });
+   });
+
+   it("waits for a connection that does not open, and refuses SQL on one that was removed", async () => {
+      checks.hold(VERSION, contract(tableT));
+      const ask = () =>
+         checks.permit({
+            ...asked(now()),
+            facts: [
+               {
+                  connection: "lake",
+                  what: "A .sql() source",
+                  sql: "SELECT 1",
+                  definitions: [],
+                  reads: [],
+               },
+            ],
+            connectionOf: async () => {
+               throw new Error("It is down.");
+            },
+            compiled: over("t"),
+            runs: true,
+         });
+      expect(await ask()).toEqual({ waiting: true, unread: "input" });
+      settings = undefined;
+      expect(await ask()).toMatchObject({ refused: { kind: "sql" } });
    });
 
    it("learns a proxy's dialect from its first open, and calls it no change", async () => {

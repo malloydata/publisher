@@ -15,6 +15,7 @@ import type {
    StoredTables,
    WrittenSaves,
 } from "../materialization";
+import type { AuthorSqlFact } from "../model/author_sql_facts";
 import type { SurfaceFile } from "../model/published_surface";
 import type { ModelFacts } from "../model/version_facts";
 import type { LoadPackageOutcome } from "./load/package_load_pool";
@@ -61,6 +62,8 @@ export interface VersionToServe {
    surfaceFiles(): SurfaceFile[];
    /** Why there is no model of the file at `path`; undefined when it can be read. */
    errorOf(path: string): Error | undefined;
+   /** The SQL that the file at `path` is written with; of every file with no path. */
+   authorSql(path?: string): readonly AuthorSqlFact[];
    /** Absent: it stores nothing. `failed`: that could not be planned. */
    readonly stored?: StoredTables | { failed: string };
    /** What is bound now. */

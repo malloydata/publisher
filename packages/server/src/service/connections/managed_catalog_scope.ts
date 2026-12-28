@@ -446,12 +446,24 @@ export async function modelTextOutOfScope(
    );
 }
 
-/** What model text on a managed connection may name, by its settings at one moment. */
-interface ManagedTextScope {
+/** What model text on a managed connection may name, by its settings. */
+export interface ManagedTextScope {
    /** The schemas it reads ({@link managedSchemas}). */
    schemas: ReadonlySet<string>;
    /** The schemas storage destinations over its catalog write into (`publisherSchemasOf`). */
    publisherSchemas: ReadonlySet<string>;
+   /**
+    * Set where the connection is bound to its package's extracts: the
+    * destination that holds them, lower case. Only the schemas are judged
+    * then. Every other rule of a text, and which extracts it may read, no
+    * setting changes, and {@link boundCatalogReads} holds each statement to.
+    */
+   extracts?: {
+      catalog: string;
+      schema: string;
+      /** The targets that the package declares on the connection. */
+      targets: ReadonlySet<string>;
+   };
 }
 
 const TABLE_SOURCE = "A .table() source";
@@ -510,6 +522,31 @@ export async function savedTargetRefusal(
 }
 
 /**
+ * Why text on a connection bound to its package's extracts may not run: the
+ * first table it names in a schema that the settings do not let it read.
+ */
+function boundTextOutOfSchemas(
+   references: readonly SqlReference[],
+   alias: string,
+   { schemas, publisherSchemas }: ManagedTextScope,
+   { catalog, schema }: { catalog: string; schema: string },
+): string | undefined {
+   const named = namesSavedTarget(references);
+   if (named) return shownTable(named);
+   for (const reference of references) {
+      if ("neverManaged" in reference) continue;
+      const { catalog: c, schema: s } = reference;
+      // With no schema it is a CTE, or refused at the load.
+      if (!s || (c && c !== catalog && c !== alias.toLowerCase())) continue;
+      if (s === schema) continue;
+      if (!schemas.has(s) || publisherSchemas.has(s)) {
+         return shownTable(reference);
+      }
+   }
+   return undefined;
+}
+
+/**
  * The first of `references` that model text on the managed connection
  * `alias` makes past its own schemas: a table of one of `publisherSchemas`,
  * which only an extract-bound connection's checked statements read, or any
@@ -535,16 +572,22 @@ function textOutOfScope(
 
 /**
  * Why model text on a managed connection may not run under `scope`, as its
- * author reads it; undefined when it may. The one rule for it: the load asks
- * it of the text it parsed ({@link managedTextFact}), and a query of what was
- * kept of that text.
+ * author reads it; undefined when it may. The one rule for
+ * it: the load asks it of the text it parsed ({@link managedTextFact}), and a
+ * query of what was kept of that text.
  */
 export function managedTextRefusal(
    { connection, what, reads }: ManagedText,
-   { schemas, publisherSchemas }: ManagedTextScope,
+   scope: ManagedTextScope,
 ): string | undefined {
+   const { schemas, publisherSchemas, extracts } = scope;
    if (reads === null)
       return managedCatalogMessage(what, connection, NO_SELECT);
+   if (extracts) {
+      if (readsSavedTarget(what, reads, extracts.targets)) return undefined;
+      const past = boundTextOutOfSchemas(reads, connection, scope, extracts);
+      return past && managedCatalogMessage(what, connection, past);
+   }
    const outOfScope = textOutOfScope(reads, connection, publisherSchemas);
    if (outOfScope) {
       return extractReadOutOfScopeMessage(what, connection, outOfScope);

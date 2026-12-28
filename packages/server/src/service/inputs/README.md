@@ -79,7 +79,8 @@ The other outside imports below are ratchet entries in
   it, with a check that begins at the step.
 - [`permit.ts`](./permit.ts): `askPermit`, leave to run SQL that reads live
   inputs, or why there is none. [`query_reads.ts`](./query_reads.ts) says what
-  a compiled query reads.
+  a compiled query reads, and [`forbidden_schemas.ts`](./forbidden_schemas.ts)
+  whether it reaches SQL that its connection's settings do not allow.
   `query/model_serving.ts` asks through its host.
 - [`version_permits.ts`](./version_permits.ts): the permits of one version, and
   what a query's caller or a run's report hears without one. `package/package.ts`

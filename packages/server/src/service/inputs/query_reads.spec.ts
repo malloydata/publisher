@@ -10,17 +10,32 @@ import type {
    InputContract,
    VersionContract,
 } from "./contract";
-import { liveReads } from "./query_reads";
-import { type CompiledQuery, relationsReached } from "./refusal";
+import { liveReads, ReachedSqlLists, sqlReached } from "./query_reads";
+import { relationsReached } from "./refusal";
 
 const MODEL = testFileURL("/m.malloy");
-const ONES = "SELECT 1 AS id";
+const OTHER = testFileURL("/n.malloy");
 const FILES: Record<string, string> = {
-   [MODEL]: `source: ones is duckdb.sql("${ONES}")
+   [MODEL]: `##! experimental { composite_sources sql_functions givens }
+given: G :: number is sql_number("33")
+import { people is persons } from "${OTHER}"
+source: ones is duckdb.sql("SELECT 1 AS id")
+source: marked is ones extend { dimension: mark is sql_number("11") }
 source: things is duckdb.table('things') extend {
-  join_one: o is ones on id = o.id
-}`,
+  join_one: o is marked on id = o.id
+}
+source: either is compose(ones, things)
+query: tagged is things -> { select: tag is sql_number("22") }
+source: from_query is tagged extend { dimension: t is tag }`,
+   [OTHER]: `source: hidden is duckdb.sql("SELECT 5 AS id")
+source: persons is hidden extend { dimension: p is id }`,
 };
+const ONES = "SELECT 1 AS id";
+const HIDDEN = "SELECT 5 AS id";
+const MARK = "SELECT 11";
+const TAG = "SELECT 22";
+const GIVEN = "SELECT 33";
+const THINGS = "SELECT * FROM things";
 
 let connection: DuckDBConnection;
 let model: ModelMaterializer;
@@ -34,91 +49,184 @@ beforeAll(async () => {
 });
 afterAll(() => connection.close());
 
-async function compile(malloy: string): Promise<CompiledQuery> {
+async function compile(
+   malloy: string,
+): Promise<Parameters<typeof sqlReached>[0]> {
    const prepared = (await model.loadQuery(malloy).getPreparedQuery()) as {
       _query: unknown;
-      _modelDef: { contents: Record<string, unknown> };
+      _modelDef: { contents: Record<string, unknown>; givens?: unknown };
    };
-   return { query: prepared._query, contents: prepared._modelDef.contents };
+   const { contents, givens } = prepared._modelDef;
+   return { query: prepared._query, contents, givens };
 }
 
-describe("liveReads", () => {
-   const held = (input: Partial<InputContract>): InputContract => ({
-      connectionName: "duckdb",
-      handle: "things",
-      kind: "table",
-      origin: "inferred",
-      columns: [],
-      ...input,
-   });
-   const settings = {
-      tableOf: (_: string, handle: string) => `bound.${handle}`,
-      isStored: (_: string, handle: string) => handle === "addr",
-   };
+describe("sqlReached", () => {
+   const cases: [string, string[]][] = [
+      ["run: ones -> { select: id }", [ONES]],
+      ["run: marked -> { select: id }", [ONES, MARK]],
+      ["run: things -> { select: id }", [ONES, MARK, THINGS]],
+      ["run: either -> { select: id }", [ONES, MARK, THINGS]],
+      ["run: people -> { select: p }", [HIDDEN]],
+      ["run: people extend { dimension: z is 1 } -> { select: z }", [HIDDEN]],
+      [
+         "source: s is ones extend { dimension: y is id }\nrun: s -> { select: y }",
+         [ONES],
+      ],
+      [
+         "run: ones extend { join_one: w is people on id = w.id } -> { select: w.id }",
+         [ONES, HIDDEN],
+      ],
+      // The query's own text, however the caller goes on from it.
+      ["run: tagged", [ONES, MARK, TAG, THINGS]],
+      ["run: tagged -> { select: tag }", [ONES, MARK, TAG, THINGS]],
+      ["run: from_query -> { select: t }", [ONES, MARK, TAG, THINGS]],
+   ];
+   for (const [malloy, texts] of cases) {
+      it(malloy, async () => {
+         const reached = sqlReached(await compile(malloy));
+         expect(
+            [...new Set(reached.map(({ sql }) => sql.trim()))].sort(),
+         ).toEqual([...texts, GIVEN].sort());
+         expect(new Set(reached.map(({ connection }) => connection))).toEqual(
+            new Set(["duckdb"]),
+         );
+      });
+   }
+});
 
-   it("names each input as its database is asked for it, and leaves out what the query does not reach", async () => {
-      const compiled = await compile("run: things -> { select: id }");
-      const sqlHandle = [...relationsReached(compiled.query, compiled.contents)]
-         .map((key) => (JSON.parse(key) as [string, string])[1])
-         .find((handle) => handle.startsWith("sql:")) as string;
-      const contract = {
-         inputs: [
-            held({}),
-            held({ kind: "sql", handle: sqlHandle, selectStr: ONES }),
-            held({ handle: "others" }),
-            held({ connectionName: "wh" }),
+type Compiled = Parameters<typeof sqlReached>[0];
+
+describe("the list of a source, which its queries share", () => {
+   const all = new ReachedSqlLists();
+   const lists = { of: (compiled: Compiled) => all.of(compiled, () => true) };
+   const textsOf = (compiled: Compiled) =>
+      [...new Set(lists.of(compiled).map(({ sql }) => sql.trim()))].sort();
+
+   it("is made once for the queries that add no text", async () => {
+      const first = lists.of(await compile("run: marked -> { select: id }"));
+      for (const query of [
+         "run: marked -> { group_by: mark; where: id > 1 }",
+         "run: marked -> { index: id }",
+         "run: marked -> { group_by: x is round(id, 1); nest: n is { group_by: id } }",
+      ]) {
+         expect(lists.of(await compile(query))).toBe(first);
+      }
+   });
+
+   it("holds no query's own text, and no other query goes without its own", async () => {
+      const plain = "run: marked -> { select: id }";
+      const before = textsOf(await compile(plain));
+      for (const [query, own] of [
+         ['run: marked -> { select: x is sql_number("44") }', "SELECT 44"],
+         [
+            'run: marked -> { select: id; where: sql_number("45") > 1 }',
+            "SELECT 45",
          ],
-      } as unknown as VersionContract;
-      expect(
-         liveReads(compiled, contract, settings).inputs.map(({ name }) => name),
-      ).toEqual([
-         { connectionName: "duckdb", kind: "table", asked: "things" },
-         { connectionName: "duckdb", kind: "sql", asked: ONES },
-      ]);
+         [
+            "run: marked extend { join_one: w is people on id = w.id } -> { select: w.id }",
+            HIDDEN,
+         ],
+      ]) {
+         expect(textsOf(await compile(query))).toEqual([...before, own].sort());
+         expect(textsOf(await compile(plain))).toEqual(before);
+      }
    });
 
-   it("asks for the table that a virtual handle is bound to", () => {
-      const capturedBy = { publisher: "0.30.0" } as ContractRelease;
-      const input = held({ kind: "virtual", handle: "h", origin: "declared" });
-      const query = {
-         structRef: { type: "virtual", name: "h", connection: "duckdb" },
+   it("is kept of no source that a query declares itself", async () => {
+      const [own, plain] = await Promise.all(
+         [
+            "source: q1 is marked\nrun: q1 -> { select: id }",
+            "run: marked -> { select: id }",
+         ].map(compile),
+      );
+      const { q1, marked } = own.contents as Record<string, { fields: object }>;
+      expect(q1.fields).toBe(marked.fields);
+      const declares = (name: string) => name in plain.contents!;
+      const first = all.of(own, declares);
+      expect(all.of(own, declares)).not.toBe(first);
+      expect(all.of(own, declares)).toEqual(first);
+      expect(all.of(plain, declares)).toBe(all.of(plain, declares));
+   });
+
+   it("is made again for a model that is compiled again, and for a changed definition", async () => {
+      const compiled = await compile("run: marked -> { select: id }");
+      const first = lists.of(compiled);
+      const again = structuredClone(compiled);
+      expect(lists.of(again)).not.toBe(first);
+      expect(lists.of(again)).toEqual(first);
+      const { contents = {}, givens } = again;
+      const ones = {
+         ...(contents.ones as object),
+         selectStr: "SELECT 6 AS id",
       };
+      const marked = contents.marked as { fields: object[] };
+      const mark = { ...marked, fields: [...marked.fields, ones] };
       expect(
-         liveReads(
-            { query, contents: undefined },
-            { inputs: [input], capturedBy } as unknown as VersionContract,
-            settings,
-         ).inputs,
-      ).toEqual([
-         {
-            name: { connectionName: "duckdb", kind: "table", asked: "bound.h" },
-            contract: input,
-            capturedBy,
-         },
-      ]);
+         textsOf({ ...again, contents: { ...contents, marked: mark } }),
+      ).toContain("SELECT 6 AS id");
+      expect(textsOf({ ...again, givens: {} })).not.toContain(GIVEN);
+      expect(textsOf({ ...again, givens })).toContain(GIVEN);
    });
 
-   it("tells of a relation that is neither an input nor a stored table", () => {
-      const relation = (name: string) => ({
-         type: "virtual",
-         name,
+   it("is of one source, not of another with the same fields", async () => {
+      const { contents = {}, ...rest } = await compile(
+         "run: ones -> { select: id }",
+      );
+      const text = {
+         node: "genericSQLExpr",
+         kids: { args: [] },
+         src: ["SELECT_OF_OTHER"],
+      };
+      const other = { ...(contents.ones as object), filterList: [{ e: text }] };
+      const query = { ...(rest.query as object), structRef: "other" };
+      const both = { ...contents, other };
+      const before = textsOf({ ...rest, contents: both });
+      expect(textsOf({ ...rest, query, contents: both })).toEqual(
+         [...before, "SELECT SELECT_OF_OTHER"].sort(),
+      );
+      expect(textsOf({ ...rest, contents: both })).toEqual(before);
+   });
+
+   it("is made again when a source that it names by name is another", () => {
+      const table = (tablePath: string) => ({
+         type: "table",
+         name: tablePath,
+         tablePath,
+         dialect: "duckdb",
          connection: "duckdb",
          fields: [],
       });
-      const query = {
-         structRef: { ...relation("addr"), fields: [relation("late")] },
+      const outer = {
+         type: "query_source",
+         dialect: "duckdb",
+         connection: "duckdb",
+         fields: [],
+         query: { type: "query", structRef: "inner", pipeline: [] },
       };
-      expect(
-         liveReads(
-            { query, contents: undefined },
-            { inputs: [] } as unknown as VersionContract,
-            settings,
-         ),
-      ).toEqual({
-         inputs: [],
-         outside: [{ connectionName: "duckdb", handle: "late" }],
-      });
+      const query = { type: "query", structRef: "outer", pipeline: [] };
+      const readsOver = (tablePath: string) =>
+         textsOf({
+            query,
+            contents: { outer, inner: table(tablePath) },
+            givens: undefined,
+         });
+      expect(readsOver("a")).toEqual(["SELECT * FROM a"]);
+      expect(readsOver("b")).toEqual(["SELECT * FROM b"]);
    });
+});
+
+it("reads a chain of query sources to its end, however long", async () => {
+   const chain = Array.from(
+      { length: 150 },
+      (_, i) => `source: c${i + 1} is c${i} -> { select: id }`,
+   );
+   const compiled = await compile(
+      ["source: c0 is ones", ...chain, "run: c150 -> { select: id }"].join(
+         "\n",
+      ),
+   );
+   expect(relationsReached(compiled.query, compiled.contents).size).toBe(1);
+   expect(sqlReached(compiled).map(({ sql }) => sql)).toContain(ONES);
 });
 
 describe("the relations of a build", () => {

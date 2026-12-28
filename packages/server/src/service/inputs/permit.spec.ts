@@ -45,9 +45,28 @@ const ask = (inputs: string[], request: Partial<PermitRequest> = {}) => {
       environmentId: "e",
       loadedAt: new Date(0),
       reads: { inputs: inputs.map(input), outside: [] },
+      sql: [],
+      facts: [],
+      scopes: () => new Map(),
       runs: true,
       ...request,
    });
+};
+const managed = {
+   scopes: () =>
+      new Map([
+         [
+            "lake",
+            { schemas: new Set(["main"]), publisherSchemas: new Set<string>() },
+         ],
+      ]),
+   sql: [
+      {
+         connection: "lake",
+         what: "A .sql() source",
+         sql: "SELECT * FROM hr.t",
+      },
+   ],
 };
 
 describe("askPermit", () => {
@@ -88,6 +107,9 @@ describe("askPermit", () => {
                   environmentId: "e",
                   loadedAt: new Date(0),
                   reads: { inputs: [whole], outside: [] },
+                  sql: [],
+                  facts: [],
+                  scopes: () => new Map(),
                   runs: true,
                   asRead: async () => (one) => ({
                      ...one,
@@ -141,12 +163,34 @@ describe("askPermit", () => {
       }
    });
 
-   it("lets a broken input pass where breaks are only reported", async () => {
+   it("lets a broken input pass where breaks are only reported, and nothing else", async () => {
       const reportsBreaks = true;
       expect(await ask(["broken"], { reportsBreaks })).toHaveProperty("permit");
       expect(await ask(["broken", "waiting"], { reportsBreaks })).toEqual({
          waiting: true,
       });
+      expect(
+         await ask(["broken"], { reportsBreaks, ...managed }),
+      ).toHaveProperty("refused");
+   });
+
+   it("asks the settings first: SQL they do not allow starts no check", async () => {
+      expect(await ask(["waiting"], managed)).toMatchObject({
+         refused: { kind: "sql", detail: expect.stringContaining("'hr.t'") },
+      });
+      expect(asked).toEqual([]);
+   });
+
+   it("waits for a connection that does not open, also where breaks are only reported", async () => {
+      const { sql } = managed;
+      const scopes = () => new Map([["lake", "away" as const]]);
+      for (const reportsBreaks of [false, true]) {
+         expect(await ask(["bound"], { sql, scopes, reportsBreaks })).toEqual({
+            waiting: true,
+            unread: "input",
+         });
+      }
+      expect(asked).toEqual([]);
    });
 
    it("refuses a relation the contract does not hold, and starts no check", async () => {
@@ -155,5 +199,16 @@ describe("askPermit", () => {
          refused: { kind: "outside", connectionName: "wh", handle: "late" },
       });
       expect(asked).toEqual([]);
+   });
+
+   it("asks the settings again after the check, for an edit made while it ran", async () => {
+      const answer = await ask(["waiting"], {
+         ...managed,
+         scopes: () =>
+            asked.length > 0
+               ? managed.scopes()
+               : new Map([["lake", "not_held" as const]]),
+      });
+      expect(answer).toMatchObject({ refused: { kind: "sql" } });
    });
 });

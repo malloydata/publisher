@@ -81,6 +81,7 @@ import {
    textOfExpression,
    type AuthorSqlExpression,
    type AuthorSqlInventory,
+   minusBeforeArgument,
 } from "../model/author_sql_inventory";
 import { runSQLBounded } from "../core/bounded_sql";
 import { Lock } from "../locks";
@@ -2233,11 +2234,11 @@ export interface AuthorSqlWarning {
  * comment (pinned in author_sql_places.spec.ts).
  */
 async function toleratedExpression(
-   { fragments, argCount, inQuery }: AuthorSqlExpression,
+   expression: AuthorSqlExpression,
    held: (connection: string) => Promise<boolean>,
 ): Promise<AuthorSqlWarning | undefined> {
-   const minus = fragments.some((f, i) => i < argCount && f.endsWith("-"));
-   if (!inQuery || !minus) return undefined;
+   const { fragments, argCount, inQuery } = expression;
+   if (!inQuery || !minusBeforeArgument(expression)) return undefined;
    if (
       containsStatementSeparator(fragments.join("")) ||
       introspectionIn(

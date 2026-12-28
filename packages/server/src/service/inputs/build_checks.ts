@@ -12,7 +12,7 @@
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import type { InputChecker, InputState, VersionInput } from "./checker";
 import type { PermitRequest } from "./permit";
-import { liveReads } from "./query_reads";
+import { liveReads, sqlReached } from "./query_reads";
 import type { CompiledQuery } from "./refusal";
 
 /**
@@ -41,15 +41,22 @@ export function checksForBuild(
 
 /**
  * What a build's permit is asked for: the live reads of `built`, the form that
- * runs. `written` is the form its author wrote, by which a refusal names it.
+ * runs, and the author SQL of `written`, the form its author wrote. A stored
+ * table answers for the schema of what it was built from, and not for the SQL
+ * of its source, so `built` over a stored table holds too little of that. One
+ * form is both where it still holds the definitions of its sources.
  */
 export function readsOfBuild(
-   { built, written }: { built: CompiledQuery; written: CompiledQuery },
+   {
+      built,
+      written,
+   }: { built: CompiledQuery; written: Parameters<typeof sqlReached>[0] },
    contract: Parameters<typeof liveReads>[1],
    settings: Parameters<typeof liveReads>[2],
-): Pick<PermitRequest, "reads"> {
+): Pick<PermitRequest, "reads" | "sql"> {
    return {
       reads: liveReads({ ...built, asWritten: written }, contract, settings),
+      sql: sqlReached(written),
    };
 }
 
