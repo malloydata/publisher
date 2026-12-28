@@ -187,6 +187,15 @@ describe("macsToSkip", () => {
     expect(skip([before(8, lost), before(7, failed)])).toEqual([]);
     expect(skip([before(8, {}), before(7, failed)])).toEqual([P + MAC]);
   });
+  it("never reads a run without Macs as their pass", () => {
+    const windowsOnly = {
+      ...before(8, {}),
+      jobs: [job(WIN), job("Platform: (Windows)")],
+    };
+    expect(skip([windowsOnly, before(7, failed)])).toEqual([]);
+    // And the gates' own run, had it none, has no Mac to go without.
+    expect(macs(...windowsOnly.jobs)).toEqual([]);
+  });
   it("lets the run's own earlier attempt clear a failure before it, never one after it", () => {
     const own = (more: Partial<Run> = {}, first: object = {}): Run => ({
       ...now,

@@ -17,7 +17,10 @@
 #   suites in shards (four on Windows, three on macOS) and the client suites in
 #   a job of their own on Windows and in the last server shard on macOS. The
 #   `Platform: (macOS, Windows)` job needs every one of them, and
-#   release-gates.yml marks the commit from it.
+#   release-gates.yml marks the commit from it. With `macos: false` (a
+#   release-branch push) only the Windows jobs run, and the roll-up is named
+#   `Platform: (Windows)`, so nothing that asks for the first name takes such a
+#   run for a Mac pass.
 #
 # Both default to what build.yml wants, so a bare `uses:` runs the Linux split.
 
@@ -36,6 +39,13 @@ on:
         type: boolean
         required: false
         default: false
+      macos:
+        description: >-
+          With macos_windows, whether the macOS jobs run. Without them the
+          roll-up is named `Platform: (Windows)`.
+        type: boolean
+        required: false
+        default: true
       skip_tests:
         description: >-
           build.yml's test gate skips (.github/actions/test-gate): the Linux
@@ -440,6 +450,8 @@ jobs:
   # with `clients` runs the client steps; one with a `shard` runs that server
   # shard. `suites` is the rest of its name.
   #
+  # A release-branch push leaves the macOS jobs out (`macos: false`).
+  #
   # `Platform: (macOS, Windows)` needs every one of these jobs and passes only
   # when all of them passed; release-gates.yml marks the commit from it.
   #
@@ -458,15 +470,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-latest, clients: true, suites: "SDK, Console, skills, examples, scripts, CLI" }
-          - { os: windows-latest, shard: 1, of: 4, suites: "server (1/4)" }
-          - { os: windows-latest, shard: 2, of: 4, suites: "server (2/4)" }
-          - { os: windows-latest, shard: 3, of: 4, suites: "server (3/4)" }
-          - { os: windows-latest, shard: 4, of: 4, suites: "server (4/4)" }
-          - { os: macos-latest, shard: 1, of: 3, suites: "server (1/3)" }
-          - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
-          - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
+        # One JSON row per job; the macOS rows are left out with `macos: false`.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+          '{"os":"windows-latest","clients":true,"suites":"SDK, Console, skills, examples, scripts, CLI"},
+          {"os":"windows-latest","shard":1,"of":4,"suites":"server (1/4)"},
+          {"os":"windows-latest","shard":2,"of":4,"suites":"server (2/4)"},
+          {"os":"windows-latest","shard":3,"of":4,"suites":"server (3/4)"},
+          {"os":"windows-latest","shard":4,"of":4,"suites":"server (4/4)"}',
+          inputs.macos && ',{"os":"macos-latest","shard":1,"of":3,"suites":"server (1/3)"},
+          {"os":"macos-latest","shard":2,"of":3,"suites":"server (2/3)"},
+          {"os":"macos-latest","shard":3,"of":3,"clients":true,"suites":"server (3/3), SDK, Console, skills, examples, scripts, CLI"}' || '')) }}
     runs-on: ${{ matrix.os }}
     # A slow macOS machine has needed more than 60 minutes for a server shard,
     # nearly twice the Linux time. A Windows shard takes up to about 40: the
@@ -710,14 +724,17 @@ jobs:
   # Skipped itself when the caller asks for Linux only, and a skipped job is
   # not a success to the gate.
   cross_platform_test:
-    name: "Platform: (macOS, Windows)"
+    # Its own name without the Macs: a run that left them out is never read as
+    # a pass of both (PLATFORM_CHECK in scripts/release/markers.mjs).
+    name: >-
+      ${{ inputs.macos && 'Platform: (macOS, Windows)' || 'Platform: (Windows)' }}
     if: ${{ !cancelled() && inputs.macos_windows }}
     needs:
       - cross_platform
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every macOS and Windows job to pass
+      - name: Require every job that was asked for to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

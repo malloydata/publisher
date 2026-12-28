@@ -141,7 +141,8 @@ a failure.
 
 ## Merge a PR
 
-Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand.
+Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand
+(the coordinating agent has [one exception](../../../docs/release-process.md#merging-into-a-release-branch-with-administrator-rights), into a release branch only).
 It pins the head, waits for any queued or running run of a workflow that reports a required check,
 then for every check the base branch's rules require (passed or skipped), retries through GitHub
 outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR
@@ -151,7 +152,7 @@ commit, or a comment whose first line is exactly `Maintainer review (YYYY-MM-DD)
 head <the full 40-character sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
-review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
+review's on a security path), and holds the PR while the branch is red (Linux or Windows; [never a Mac](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)) unless it is labelled `branch-fix`; a
 landing needs the branch's tip green, release gates included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
 if any PR was held, a failed required check included: it never reruns one, so record a flake on its

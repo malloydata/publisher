@@ -34,6 +34,7 @@ import {
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { branchState as readBranchState } from "./branch-watch.mjs";
 import { fsTree, run as upgradeGuide } from "./upgrade-guide.mjs";
 import { isGitTransient, requiredCheckNames } from "./required-checks.mjs";
 
@@ -1180,6 +1181,27 @@ describe("mergeWhenGreen into a release branch", () => {
     );
     expect(lines.findIndex((l) => l.startsWith("7 MERGED"))).toBeGreaterThanOrEqual(0);
   });
+  it("does not wait for a Mac on the branch, and waits for Windows", async () => {
+    // The watcher's own reading of a tip with these checks, over a green commit.
+    const branch = (...checks: [string, string][]) => {
+      const row = (sha: string, checks: [string, string][]) => ({
+        sha, title: "x (#1)", date: "2026-12-20T09:00:00Z", parents: [],
+        checks: checks.map(([name, state]) => ({ name: `Cross Platform Tests / Platform: ${name}`, state, done: "2026-12-20T10:00:00Z" })),
+      });
+      const rows = [row(HEAD, [["(macOS, Windows)", "pass"], ...checks]), row(OLD, [["(windows-latest) server (1/4)", "pass"]])];
+      return readBranchState({
+        branch: "release/0.29", now: T0,
+        api: { firstParents: () => rows, checks: (sha: string) => rows.find((x) => x.sha === sha)!.checks } as never,
+      });
+    };
+    const merge = (b: object) => run({ ...into, files: ["README.md"], comments: [reviewed], branch: b }, { dryRun: true });
+    for (const state of ["fail", "pending"]) {
+      const r = await merge(branch(["(macos-latest) server (1/3)", state], ["(windows-latest) server (1/4)", "pass"]));
+      expect(r.lines).toContain("would merge (--squash)");
+    }
+    const held = await merge(branch(["(macos-latest) server (1/3)", "pass"], ["(windows-latest) server (1/4)", "fail"]));
+    expect(held.lines).toContain("merges held until it is green");
+  });
   it("merges a branch-fix PR or a sync merge into a red branch", async () => {
     const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
     const fix = await run({ ...into, files: ["README.md"], comments: [reviewed], branch: red, labels: ["branch-fix"] });
@@ -1469,6 +1491,15 @@ describe("mergeWhenGreen landing a release branch on main", () => {
       const at = (mac: object, sha: string) => land(lost, {}, [...rest, rollup, scan(MAC, "cancel")], { mac, sha });
       for (const sha of [HEAD, OLD]) expect((await at(failed, sha)).lines).toContain("is not green");
       expect((await at({}, OLD)).lines).toContain("would merge (--merge)");
+    });
+    it("waits for the gates when the tip's own push run passed without Macs", async () => {
+      const P = "Cross Platform Tests / Platform: ";
+      const r = await run({
+        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")],
+        allChecks: [...rest, scan(`${P}(windows-latest) server (1/4)`), scan(`${P}(Windows)`)],
+      }, { dryRun: true });
+      expect(r.lines).toContain("would wait");
+      expect(r.lines).toContain(gates[0].name);
     });
     it("stops on a Windows job that never started", async () => {
       const r = await land(lost, lost, [...rest, rollup, scan(MAC, "cancel")]);

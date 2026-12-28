@@ -46,8 +46,12 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on a release candidate, as a release gate, and marks
   each commit it tests with the result (see _Publishing_). `cross-platform-nightly.yml` runs it on
-  `workflow_dispatch` against any ref, on a push to `release/**` whose coalesced diff (from the last
-  push run's commit) the shared rule matches. On a PR into `main` it never runs on a push: its
+  `workflow_dispatch` against any ref. On a push to `release/**` whose coalesced diff (from the last
+  passed push run's commit) the shared rule matches, it runs the Windows jobs only (`macos: false`): merges into a
+  release branch ignore the Macs
+  ([Mac failures that do not hold a release](../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
+  The roll-up is then named `Platform: (Windows)`, so nothing that needs `Platform: (macOS, Windows)`, such as a
+  release gate or a flagged PR, takes that run for a Mac pass. On a PR into `main` it never runs on a push: its
   `select` job labels a ready PR whose diff the rule matches `cross-platform`, for display only, and
   the suite runs once per flagged PR, on its reviewed head. `merge-when-green.mjs` runs the same
   rule on the diff at the pinned head and, with no run of `Platform: (macOS, Windows)` on that

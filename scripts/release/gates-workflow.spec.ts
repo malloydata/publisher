@@ -99,9 +99,17 @@ describe("release-gates.yml and GATES", () => {
     for (const m of marks) {
       const [, job] = gateOf(m.prefix)!;
       const called = workflow(job.uses!.replace(/^\.\//, ""));
-      const names = Object.values(called.jobs).map(
-        (j) => `${job.name} / ${j.name}`,
-      );
+      // A name chosen by an input (`inputs.macos && 'A' || 'B'`) is read with
+      // what the gate passes, else the input's default.
+      const on = called.on as any;
+      const input = (key: string) =>
+        (job as any).with?.[key] ?? on.workflow_call.inputs[key].default;
+      const names = Object.values(called.jobs).map((j) => {
+        const by = /^\$\{\{ inputs\.(\w+) && '(.*)' \|\| '(.*)' \}\}$/.exec(
+          String(j.name).trim(),
+        );
+        return `${job.name} / ${by ? (input(by[1]) ? by[2] : by[3]) : j.name}`;
+      });
       expect(m.required.length).toBeGreaterThan(0);
       for (const name of m.required) expect(names).toContain(name);
     }

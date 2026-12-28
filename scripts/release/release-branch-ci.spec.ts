@@ -14,7 +14,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PATH_FILTERED_WORKFLOWS } from "./branch-watch.mjs";
+import { PATH_FILTERED_WORKFLOWS, WINDOWS_ROLLUP } from "./branch-watch.mjs";
+import { ROLLUP } from "./unavailable-macs.mjs";
 
 // CI for release branches (docs/release-process.md, "What runs where"): a PR
 // into release/<minor> runs no CI (its independent reviewer's clean local run
@@ -204,6 +205,60 @@ describe("release branch CI", () => {
     expect(jobs.cross_platform_test.if).toContain(
       "github.event_name == 'push' && needs.push_select.outputs.match == 'true'",
     );
+  });
+
+  /** An Actions expression's value; its `&&`, `||` and strings read as JavaScript's. */
+  const evaluate = (text: string, context: object) => {
+    const format = (s: string, ...a: string[]) =>
+      s.replace(/\{(\d)\}/g, (_, n) => a[Number(n)]);
+    const scope = { ...context, format, fromJSON: JSON.parse };
+    const js = /^\$\{\{([\s\S]*)\}\}$/.exec(text.trim())![1];
+    return new Function(...Object.keys(scope), `return (${js});`)(
+      ...Object.values(scope),
+    );
+  };
+  it("leaves the Macs out of a push, by a roll-up name no gate or landing takes for both", () => {
+    const suite = doc("cross-platform-tests.yml").jobs as Record<string, any>;
+    const include = suite.cross_platform.strategy.matrix.include;
+    const jobs = (macos: boolean) =>
+      (
+        evaluate(include, { inputs: { macos } }) as {
+          os: string;
+          suites: string;
+        }[]
+      ).map((r) => `${r.os} ${r.suites}`);
+    const all = "SDK, Console, skills, examples, scripts, CLI";
+    const windows = [
+      `windows-latest ${all}`,
+      ...[1, 2, 3, 4].map((n) => `windows-latest server (${n}/4)`),
+    ];
+    expect(jobs(false)).toEqual(windows);
+    expect(jobs(true)).toEqual([
+      ...windows,
+      "macos-latest server (1/3)",
+      "macos-latest server (2/3)",
+      `macos-latest server (3/3), ${all}`,
+    ]);
+    const rollup = (macos: boolean) =>
+      evaluate(suite.cross_platform_test.name, { inputs: { macos } });
+    expect(rollup(true)).toBe(ROLLUP);
+    expect(rollup(false)).toBe(WINDOWS_ROLLUP);
+
+    // Only a push: a hand dispatch and the release gates run both.
+    const called = doc("cross-platform-nightly.yml").jobs
+      .cross_platform_test as any;
+    const asks = (event_name: string) =>
+      evaluate(called.with.macos, { github: { event_name } });
+    expect(asks("push")).toBe(false);
+    expect(asks("workflow_dispatch")).toBe(true);
+    const raw = (file: string) =>
+      Bun.YAML.parse(readFileSync(path.join(WORKFLOWS, file), "utf8")) as any;
+    expect(
+      raw("cross-platform-tests.yml").on.workflow_call.inputs.macos.default,
+    ).toBe(true);
+    const gate = raw("release-gates.yml").jobs["cross-platform"].with;
+    expect(gate.macos_windows).toBe(true);
+    expect(gate).not.toHaveProperty("macos");
   });
 
   it("never runs the platform suites on a pull request's push, labelled or not", () => {

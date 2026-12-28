@@ -1,7 +1,8 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The whole test suite on macOS and Windows, off the default pull-request
+# The whole test suite on macOS and Windows (on a release-branch push, Windows
+# only), off the default pull-request
 # path. Pull requests and pushes to main run it on Linux only (build.yml); this
 # workflow runs the other two platforms. One rule decides what is
 # platform-sensitive in both lanes: scripts/ci/cross-platform-rules.json, read
@@ -21,9 +22,13 @@
 #   merge-when-green's own `gh`.
 # - A push to a release branch (coalesced, one run per merge or fewer): the
 #   `push_select` job runs the same rule over the diff from the commit of the
-#   last push run that passed to the new tip, and the suite runs when it
-#   matches, or when none has passed.
-# - `workflow_dispatch`, against whatever ref it is dispatched on.
+#   last push run that passed to the new tip, and the Windows suite runs when
+#   it matches, or when none has passed. The macOS jobs do not run: merges into
+#   a release branch do not wait for them (docs/release-process.md, "Mac
+#   failures that do not hold a release"), and the release gates run them on
+#   the final code.
+# - `workflow_dispatch`, against whatever ref it is dispatched on, both
+#   platforms.
 # - The schedule's `release_branches` job is paused (NIGHTLY_CROSS_PLATFORM)
 #   and on its way out (#2952); a landing's platform run is dispatched by hand.
 #
@@ -174,8 +179,8 @@ jobs:
           node-version: "24"
       # This run covers every merge since the last push run that passed: diff
       # from that run's commit, so a merge a dropped or a failed run covered is
-      # still tested. A run that missed only Macs that never started counts as
-      # passed (scripts/release/platform-base.mjs). No such run (a new branch, or
+      # still tested. Only its Windows jobs count
+      # (scripts/release/platform-base.mjs). No such run (a new branch, or
       # GitHub not answering) gives an empty base, which matches, as does one git
       # cannot read (a force push).
       - id: diff
@@ -205,3 +210,4 @@ jobs:
     with:
       linux: false
       macos_windows: true
+      macos: ${{ github.event_name != 'push' }}
