@@ -53,10 +53,10 @@ Write Malloy using only confirmed model names. Load `skill:malloy-queries` for s
 - **Aggregates:** Never put a measure or `min()`/`max()`/`sum()` in `group_by:`. In `calculate:`, measures work only inside window functions (`lag(revenue)`, `sum_cumulative(revenue)`). Never wrap a measure in another aggregate (`max(total_sales)`): aggregate per group first, then take the max in a second stage.
 - **Dates:** Use `?` for date ranges (`order_date ? @2025`); `~` is for strings and fails on Malloy < 0.0.439.
 - **Strings:** Use `concat(a, '-', b)` (not `+`, `++`, `||`). Double-quote strings with apostrophes (`"Joe's Diner"`).
-- **SQL Server models** refuse three things other databases run. Matching text with `~ '%text%'` works everywhere.
-  - No `nest:`. Return a flat list, one row per item with the parent's columns repeated. When the parent must qualify as a whole (orders with at least one X and one Y), find its keys first with `group_by:` and `having:`, then list the items of those keys in a second query. Check that no row limit cut the key list short.
-  - No regular expression (`~ r'text'`).
-  - No true/false output column. Write `is_late is pick 'yes' when <condition> else 'no'`. In `where:`, write a condition by itself, never `= true`; a stored `bit` is a number (`flag = 1`).
+- **Write what every database runs.** You often cannot tell which database a model is on, and SQL Server refuses three common forms:
+  - **Text match:** write `~ '%text%'`, not a regular expression (`~ r'text'`).
+  - **Yes/no column:** write `pick 'yes' when <condition> else 'no'`, not the bare condition, in `aggregate:` too. "Did any row have it" is `pick 'yes' when count() { where: <condition> } > 0 else 'no'`. A true/false field in SQL Server is a number: filter with `flag = 1`, not `= true`, and do not use `max()` or `sum()` on it.
+  - **Items under each parent:** prefer a flat list, one row per item with the parent's columns repeated, to `nest:`. When the parent must qualify as a whole (orders with at least one X and one Y), find its keys first with `group_by:` and `having:`, then list the items of those keys in a second query. Check that no row limit cut the key list short.
 - **Aliasing drops annotations:** `rev is net_revenue_amount` strips `#(doc)`, `# label`, and render tags. Query under the original name and rename only in prose.
 
 **Group by what the question asks for, nothing more.** Extra `group_by:` fields (a code or type alongside a policy, order, or customer) split one entity into multiple rows when multi-valued, breaking row counts. Add a detail column only if it cannot change row count, or run a separate query.
