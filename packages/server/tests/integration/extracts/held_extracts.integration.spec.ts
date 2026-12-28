@@ -29,6 +29,11 @@ import { runStoreBindingResolverFor } from "../../../src/service/materialization
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
 import { withModel } from "../../../src/service/package/load_package";
+import { DescribeTimeoutError } from "../../../src/service/extracts/describe_timeout";
+import {
+   ExtractPlanWaits,
+   NotAskedYetError,
+} from "../../../src/service/extracts/extract_plan_waits";
 import { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
@@ -714,6 +719,51 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`;
       },
       300_000,
    );
+
+   it("keeps its copy through a run of everything whose plan did not come to it, behind databases that never answer", async () => {
+      const LATE = "late";
+      await x.origin("CREATE TABLE public.answers AS SELECT 7::bigint AS id");
+      const over = (name: string) =>
+         `#(extract) into="credible.${name}_copy"
+query: ${name} is pg.table('public.answers') -> { select: id }
+`;
+      await publish(
+         `${over("silent")}${over("well")}
+source: reader is well extend { measure: revenue is id.sum() }`,
+         KEY[1],
+         LATE,
+      );
+      const both = { silent: "built", well: "built" };
+      expect(await build(LATE)).toEqual(both);
+      const before = await ask(BY_READER, LATE);
+      expect(before).toMatchObject({ servedFrom: "extract" });
+
+      // As a plan ends whose waits were used up before it came to `well`.
+      const waits = spyOn(
+         ExtractPlanWaits.prototype,
+         "ownRead",
+      ).mockImplementation(async ({ queryName }) => {
+         throw queryName === "well"
+            ? new NotAskedYetError(queryName, 60_000)
+            : new DescribeTimeoutError(queryName, 30_000);
+      });
+      try {
+         held.release({
+            environmentName: "e1",
+            packageName: LATE,
+            versionId: KEY[1],
+         });
+         unloadVersion(x.environment, LATE, KEY[1]);
+         expect(await build(LATE)).toEqual({
+            silent: "source_refused",
+            well: "source_refused",
+         });
+         expect(await ask(BY_READER, LATE)).toEqual(before);
+      } finally {
+         waits.mockRestore();
+      }
+      expect(await build(LATE)).toEqual(both);
+   }, 300_000);
 
    it("keeps its copy through a run of everything while what its SQL reads is away, builds the others, and is built once it is back", async () => {
       const AWAY = "away";

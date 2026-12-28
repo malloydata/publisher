@@ -34,7 +34,7 @@ export class ExtractPlanState {
    private pending = false;
    /** Whether a plan has landed, and whether the last planning failed. */
    private landed = false;
-   private lastFailed = false;
+   private hasFailed = false;
    /** When {@link again} may next plan, and how long it then waits. */
    private againAt = 0;
    private againAfterMs = AGAIN_AFTER_MS;
@@ -67,15 +67,23 @@ export class ExtractPlanState {
       return this.landed ? this.plan : undefined;
    }
 
+   /**
+    * Whether a load's or a refresh's planning failed and none landed since:
+    * the plan in force, if any, is of before.
+    */
+   get lastFailed(): boolean {
+      return this.hasFailed;
+   }
+
    /** Whether no plan is in force because its planning failed. */
    get failedFirst(): boolean {
-      return this.lastFailed && !this.landed;
+      return this.hasFailed && !this.landed;
    }
 
    /**
     * Plan again with `plan` in the background, one at a time and ever less
-    * often: what a plan left undecided ends without a load. The plan in force
-    * stays until this one lands.
+    * often: what a plan left undecided, or a planning that failed, ends
+    * without a load. The plan in force stays until this one lands.
     */
    again(
       plan: () => Promise<readonly PlannedExtract[]>,
@@ -90,16 +98,21 @@ export class ExtractPlanState {
    }
 
    /**
-    * What the plan leaves undecided, planned again before a run, which waits at
-    * most the bound. Past it the plan stays in force, so the run goes on without
-    * what is undecided. A planning that is under way is the one waited for.
+    * What the plan leaves undecided, or a planning that failed left as it was,
+    * planned again before a run, which waits at most the bound. Past it the
+    * plan stays in force, so the run goes on without what is undecided. A
+    * planning that is under way is the one waited for.
     */
    async settle(
       plan: () => Promise<readonly PlannedExtract[]>,
       landed: () => Promise<void>,
    ): Promise<void> {
       if (this.pending) return;
-      if (this.landed && !this.plan.some((p) => p.refusal?.undecided)) return;
+      const isDecided =
+         this.landed &&
+         !this.hasFailed &&
+         !this.plan.some((p) => p.refusal?.undecided);
+      if (isDecided) return;
       const planning = this.underway ?? this.start(plan, landed);
       await within(planning, this.timeoutMs, () => undefined, { unref: true });
    }
@@ -126,7 +139,7 @@ export class ExtractPlanState {
    private land(made: readonly PlannedExtract[]): void {
       this.plan = made;
       this.landed = true;
-      this.lastFailed = false;
+      this.hasFailed = false;
    }
 
    /**
@@ -154,7 +167,7 @@ export class ExtractPlanState {
                settled = true;
                if (latest()) {
                   this.pending = false;
-                  this.lastFailed = true;
+                  this.hasFailed = true;
                }
                this.failed(error);
             },

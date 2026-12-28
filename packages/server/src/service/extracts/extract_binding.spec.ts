@@ -21,7 +21,9 @@ import {
 } from "@malloydata/malloy";
 import {
    afterAll,
+   afterEach,
    beforeAll,
+   beforeEach,
    describe,
    expect,
    it,
@@ -5235,6 +5237,256 @@ describe("what an extract keeps when compared with its live query", () => {
          );
       } finally {
          away.mockRestore();
+      }
+   });
+
+   describe("beside a read that never ends", () => {
+      const over = (table: string, connection: string) =>
+         `#(extract) into="credible.${table}"\nquery: ${table} is ${connection}.table('main.src_orders') -> { select: id }\n`;
+      const never = () => new Promise<never>(() => {});
+      let waited = 0;
+      let declared = 0;
+      let timers: { mockRestore(): void };
+      beforeEach(() => {
+         // Each limit passes twenty times as fast, and counts in full.
+         const setReal = globalThis.setTimeout;
+         waited = 0;
+         timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+            fn: () => void,
+            ms = 0,
+         ) =>
+            ms < 5_000
+               ? setReal(fn, ms)
+               : setReal(() => {
+                    waited += ms;
+                    fn();
+                 }, ms / 20)) as never);
+      });
+      afterEach(() => {
+         timers.mockRestore();
+      });
+
+      /** `real` as a connection whose schema reads never end where `isStuck` says so. */
+      const stuckAt = (
+         real: DuckDBConnection,
+         isStuck: (asked: string) => boolean,
+      ) =>
+         new Proxy(real, {
+            get: (on, key) => {
+               const value = Reflect.get(on, key);
+               return key === "fetchSchemaForTables" ||
+                  key === "fetchSchemaForSQLStruct"
+                  ? (...args: unknown[]) =>
+                       isStuck(JSON.stringify(args[0]))
+                          ? never()
+                          : (value as (...a: unknown[]) => unknown).apply(
+                               on,
+                               args,
+                            )
+                  : value;
+            },
+         });
+      async function loaded(
+         files: Record<string, string>,
+         connections: Record<string, Connection>,
+         more: Partial<ExtractEnvironment> = {},
+      ) {
+         const id = `stuck_plan_${++loadedPackages}`;
+         declared = Object.values(files).join().split("#(extract)").length - 1;
+         const binder = new ExtractBinder(
+            { packageName: id, packagePath: writePackage(id, files) },
+            { ...env, ...more },
+            async (n) => {
+               const found = { credible: managed, ...connections }[n ?? ""];
+               if (found) return found as Connection;
+               throw new UnconfiguredConnectionError(n ?? "");
+            },
+         );
+         binder.adopt(await binder.scan());
+         return binder;
+      }
+      /** The extracts of `binder`'s next plan that can be built. */
+      async function buildable(binder: ExtractBinder) {
+         waited = 0;
+         const planned = await binder.planExtracts();
+         expect(waited).toBeGreaterThan(0);
+         expect(waited).toBeLessThanOrEqual(120_000);
+         // What was not planned is tried again.
+         expect(binder.planUndecided).toBe(true);
+         expect(planned).toHaveLength(declared);
+         const unread = planned.filter((p) => !p.sql);
+         expect(
+            unread.map((p) => [p.refusal?.code, p.refusal?.undecided]),
+         ).toEqual(unread.map(() => ["extract-origin-unreachable", "build"]));
+         return planned.filter((p) => p.sql && !p.refusal).map((p) => p.table);
+      }
+
+      it("is planned within the plan's one limit, with several extracts on a database that no longer answers", async () => {
+         let isSilent = false;
+         const binder = await loaded(
+            {
+               "a.malloy": over("s1", "pg2") + over("s2", "pg2"),
+               "b.malloy": over("s3", "pg2") + over("s4", "pg2"),
+               "c.malloy": over("s5", "pg2"),
+               "z.malloy": over("answers", "pg"),
+            },
+            { pg: origin, pg2: stuckAt(second, () => isSilent) },
+         );
+         isSilent = true;
+         expect(await buildable(binder)).toEqual(["answers"]);
+         expect(await buildable(binder)).toEqual(["answers"]);
+      }, 60_000);
+
+      it("is planned as refused for now, and by the next plan, where two other databases that never answer used up this one's waits", async () => {
+         let isSilent = false;
+         const binder = await loaded(
+            {
+               "a.malloy": over("s1", "pg2") + over("s2", "pg3"),
+               "z.malloy": over("answers", "pg"),
+            },
+            {
+               pg: origin,
+               pg2: stuckAt(second, () => isSilent),
+               pg3: stuckAt(second, () => isSilent),
+            },
+         );
+         isSilent = true;
+         const planned = await binder.planExtracts();
+         expect(
+            Object.fromEntries(planned.map((p) => [p.table, p.refusal])),
+         ).toEqual({
+            s1: {
+               code: "extract-origin-unreachable",
+               message: "s1 cannot be built now: its database did not answer",
+               undecided: "build",
+            },
+            s2: {
+               code: "extract-origin-unreachable",
+               message: "s2 cannot be built now: its database did not answer",
+               undecided: "build",
+            },
+            answers: {
+               code: "extract-origin-unreachable",
+               message:
+                  "answers cannot be built now: it is not planned yet, and is tried again",
+               undecided: "build",
+            },
+         });
+         expect(await buildable(binder)).toEqual(["answers"]);
+      }, 60_000);
+
+      it("is in no plan, rather than missing from one, while the connection it is extracted into never opens", async () => {
+         let isOpening = false;
+         const files = { "a.malloy": over("s1", "pg") };
+         const binder = new ExtractBinder(
+            {
+               packageName: "opening",
+               packagePath: writePackage("opening", files),
+            },
+            env,
+            async (n) => {
+               if (n === "credible" && isOpening) return never();
+               return n === "credible" ? managed : origin;
+            },
+         );
+         binder.adopt(await binder.scan());
+         isOpening = true;
+         waited = 0;
+         await expect(binder.planExtracts()).rejects.toThrow(
+            "credible did not answer within the describe's 30000 ms timeout",
+         );
+         expect(waited).toBe(30_000);
+         isOpening = false;
+         expect((await binder.planExtracts()).map((p) => p.table)).toEqual([
+            "s1",
+         ]);
+      }, 60_000);
+
+      for (const silentAt of ["after its load", "since its load"]) {
+         it(`is planned by the second plan, beside two databases of five extracts each that never answer ${silentAt}`, async () => {
+            let isSilent = silentAt === "since its load";
+            const five = (name: string, connection: string) =>
+               [1, 2, 3, 4, 5].map((i) => over(name + i, connection)).join("");
+            const binder = await loaded(
+               {
+                  "a.malloy": five("s", "pg2"),
+                  "b.malloy": five("t", "pg3"),
+                  "z.malloy": over("answers", "pg"),
+               },
+               {
+                  pg: origin,
+                  pg2: stuckAt(second, () => isSilent),
+                  pg3: stuckAt(second, () => isSilent),
+               },
+            );
+            isSilent = true;
+            await buildable(binder);
+            for (let plan = 2; plan <= 4; plan++) {
+               expect([plan, await buildable(binder)]).toEqual([
+                  plan,
+                  ["answers"],
+               ]);
+            }
+            // Once they answer, they are planned as any other.
+            isSilent = false;
+            let built: string[] = [];
+            for (let plan = 1; plan <= 2; plan++) {
+               waited = 0;
+               built = (await binder.planExtracts())
+                  .filter((p) => p.sql && !p.refusal)
+                  .map((p) => p.table);
+               expect(waited).toBe(0);
+            }
+            expect(built).toHaveLength(11);
+         }, 60_000);
+      }
+
+      it("asks an edited connection as one that never was silent", async () => {
+         let isSilent = false;
+         let connections = [{ name: "pg2" }];
+         const binder = await loaded(
+            {
+               "a.malloy": [1, 2, 3, 4]
+                  .map((i) => over(`s${i}`, "pg2"))
+                  .join(""),
+               "z.malloy": over("answers", "pg"),
+            },
+            { pg: origin, pg2: stuckAt(second, () => isSilent) },
+            { connections: () => connections },
+         );
+         isSilent = true;
+         const waits: number[] = [];
+         for (const isEdited of [false, false, true, false]) {
+            if (isEdited) connections = [{ name: "pg2" }];
+            expect(await buildable(binder)).toEqual(["answers"]);
+            waits.push(waited);
+         }
+         // The late ones' share alone, but where it was edited.
+         expect(waits.slice(1)).toEqual([30_000, 60_000, 30_000]);
+      }, 60_000);
+
+      for (const stuck of [1, 2]) {
+         it(`is planned from plan ${stuck + 1} on, where ${stuck} of its own database's reads never end since the load`, async () => {
+            const binder = await loaded(
+               {
+                  "a.malloy": Array.from(
+                     { length: stuck },
+                     (_, i) =>
+                        `#(extract) into="credible.stuck${i}"\nquery: stuck${i} is pg.sql("SELECT ${i} AS never_ends") -> { select: * }\n`,
+                  ).join(""),
+                  "b.malloy": over("one", "pg"),
+                  "c.malloy": over("two", "pg"),
+               },
+               { pg: stuckAt(origin, (asked) => asked.includes("never_ends")) },
+            );
+            for (let plan = 1; plan <= stuck; plan++) await buildable(binder);
+            for (let plan = stuck + 1; plan <= stuck + 2; plan++) {
+               expect([plan, await buildable(binder)]).toEqual([
+                  plan,
+                  ["one", "two"],
+               ]);
+            }
+         }, 60_000);
       }
    });
 
