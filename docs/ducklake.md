@@ -598,8 +598,8 @@ so a snapshot a server still reads is protected only by not being listed. Before
 
 - Leave off the list every snapshot a stored or bound manifest names, and the `snapshot` each serving
   replica's `/status` reports ([extracts.md](extracts.md)). A replica that names none for an extract it has
-  served (`awaiting_build` just after a rebind, or `catalog_unreadable`) may still read one: expire none of
-  that extract's until it does.
+  served (`awaiting_build` just after a rebind, `catalog_unreadable`, or `refused`) may still read one:
+  expire none of that extract's until it does.
 - Leave off the snapshot with an address's newest fence epoch while an older owner may still run, or that
   owner's build is no longer refused ([the fence](host-integration.md#the-fence-an-epoch-per-placement)).
 - After the last rebind, wait out running queries: the larger of `query.maxTimeoutMs`, `query.timeoutMs`

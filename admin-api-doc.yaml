@@ -1160,9 +1160,9 @@ paths:
         `query.maxTimeoutMs` 0 a request may ask for longer, so set a limit or
         check that none still runs), and keep the previous generation if you
         want to roll back to it. A replica whose `/status` names no `snapshot`
-        for an extract it has served (`awaiting_build` just after a rebind, or
-        `catalog_unreadable`) may still read one: expire none of that extract's
-        until it does. Deleting
+        for an extract it has served (`awaiting_build` just after a rebind,
+        `catalog_unreadable`, or `refused`) may still read one: expire none of
+        that extract's until it does. Deleting
         the newest materialization rolls a package back to the one before it,
         which reads nothing once its snapshot is expired.
 
