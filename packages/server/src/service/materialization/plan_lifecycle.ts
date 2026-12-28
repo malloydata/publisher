@@ -279,7 +279,19 @@ export class PlanLifecycle {
     * its bound, a BuildPlanRefreshingError (extract_plan_state.ts).
     */
    get extractPlan(): readonly PlannedExtract[] {
-      const planned = this.extracts.current();
+      return this.joinedExtracts(this.extracts.current());
+   }
+
+   /** {@link extractPlan} as the last planning that ended made it, or undefined. */
+   get lastExtractPlan(): readonly PlannedExtract[] | undefined {
+      const last = this.extracts.last;
+      return last && this.joinedExtracts(last);
+   }
+
+   /** `planned` joined to its stored upstreams, from the build plan in force. */
+   joinedExtracts(
+      planned: readonly PlannedExtract[],
+   ): readonly PlannedExtract[] {
       const buildPlan = this.buildPlan;
       // The author names of the plan's records, by sourceID: an upstream is
       // found by its record, never by parsing a name.
@@ -323,6 +335,19 @@ export class PlanLifecycle {
       plan: () => Promise<readonly PlannedExtract[]>,
    ): Promise<void> {
       return this.extracts.refresh(plan);
+   }
+
+   /** Whether the first planning failed, so none is in force. */
+   get extractPlanFailed(): boolean {
+      return this.extracts.failedFirst;
+   }
+
+   /** Plan them again in the background (extract_plan_state.ts). */
+   replanExtracts(
+      plan: () => Promise<readonly PlannedExtract[]>,
+      landed: () => Promise<void>,
+   ): void {
+      this.extracts.again(plan, landed);
    }
 
    /**

@@ -2680,7 +2680,11 @@ async function compileConnections(request: LoadPackageJob): Promise<{
    if (request.replacement) {
       overlay.set(request.replacement.modelPath, request.replacement.source);
    }
-   const scan = await binder.scan(overlay);
+   const scan = await binder.scan(
+      overlay,
+      false,
+      request.refreshSchemas === true,
+   );
    // Running an extract's target answers from its stored copy, never live:
    // the compile reads each declaring file with its targets re-rooted on
    // their tables (extracts/extract_binding.ts, rerootedFiles).

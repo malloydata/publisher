@@ -1310,7 +1310,8 @@ export class SkillSetsUnavailableError extends Error {
 
 /**
  * A package's build plan is being re-derived after a connection change and
- * the wait for it passed its cap: answered 503 with Retry-After, rather than
+ * the wait for it passed its cap, or it has not decided an extract a query
+ * reads: answered 503 with Retry-After, rather than
  * holding the request until the re-derivation finishes.
  */
 export class BuildPlanRefreshingError extends Error {
@@ -5475,7 +5476,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Retry in a few seconds: the build plan is being re-derived after a connection change.",
+            "Retry in a few seconds: the package's build plan is being made again (after a connection change, or for an extract its database could not answer for).",
          ],
       },
       mcpSetup: "package",

@@ -37,6 +37,53 @@ describe("storedDeclarationTexts", () => {
       ]);
    });
 
+   it("names each source and given that no file it imports declares or exports", async () => {
+      const unresolved = async (files: Record<string, string>) => {
+         const texts = await storedDeclarationTexts({
+            packagePath: packageOf(files),
+         });
+         return texts.get(storedTextKey("m.malloy", "stored"))?.unresolved;
+      };
+      const stored =
+         '##! experimental.givens\nimport "b.malloy"\nsource: stored is raw extend { where: id > $LEAST }\n';
+      const raw = "source: raw is duckdb.table('t')\n";
+      const given = "##! experimental.givens\ngiven: LEAST :: number is 0\n";
+      expect(await unresolved({ "m.malloy": stored })).toEqual([
+         "$LEAST",
+         "raw",
+      ]);
+      expect(
+         await unresolved({ "m.malloy": stored, "b.malloy": given }),
+      ).toEqual(["raw"]);
+      expect(await unresolved({ "m.malloy": stored, "b.malloy": raw })).toEqual(
+         ["$LEAST"],
+      );
+      expect(
+         await unresolved({
+            "m.malloy": stored,
+            "b.malloy": `${given}${raw}export { LEAST }\n`,
+         }),
+      ).toEqual(["raw"]);
+      expect(
+         await unresolved({ "m.malloy": stored, "b.malloy": given + raw }),
+      ).toEqual([]);
+   });
+
+   it("says what each name stands for only where one given is not all it reads renamed", async () => {
+      const links = async (where: string) => {
+         const texts = await storedDeclarationTexts({
+            packagePath: packageOf({
+               "g.malloy":
+                  "##! experimental.givens\ngiven: a :: number is 0\ngiven: b :: number is 1\n",
+               "m.malloy": `##! experimental.givens\nimport { x is a, y is b } from "g.malloy"\nsource: stored is duckdb.table('t') extend { where: ${where} }\n`,
+            }),
+         });
+         return texts.get(storedTextKey("m.malloy", "stored"))?.links;
+      };
+      expect(await links("id > $x")).toBeUndefined();
+      expect(await links("id > $x and id < $y")).toBeDefined();
+   });
+
    it("takes the nearest declaration of a given", async () => {
       const dir = packageOf({
          "a.malloy": "##! experimental.givens\ngiven: K :: number is 2\n",

@@ -1397,7 +1397,7 @@ export class PackageMaterialization {
    }
 
    /** The extract plan, or none while it is still being made. */
-   private extractPlanSoFar(): readonly PlannedExtract[] {
+   extractPlanSoFar(): readonly PlannedExtract[] {
       try {
          return this.plan.extractPlan;
       } catch {

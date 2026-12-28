@@ -5,7 +5,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type ModelMaterializer, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { testFileURL } from "../../test_helpers/test_file_url";
-import { inputKey } from "../model/ir/column_reads";
 import type {
    ContractRelease,
    InputContract,
@@ -308,28 +307,6 @@ describe("liveReads", () => {
          },
       ]);
    });
-
-   it.each([
-      ["0.30.1", []],
-      ["0.31.0", [{ connectionName: "duckdb", handle: "own" }]],
-   ])(
-      "tells of what an extract's own query reads by the release of the contract: %s",
-      (publisher, outside) => {
-         const compiled = {
-            query: { structRef: "none" },
-            contents: undefined,
-            inputs: [inputKey("duckdb", "own")],
-         };
-         const contract = { inputs: [], capturedBy: { publisher } };
-         expect(
-            liveReads(
-               compiled,
-               contract as unknown as VersionContract,
-               settings,
-            ),
-         ).toEqual({ inputs: [], outside });
-      },
-   );
 
    it("tells of a relation that is neither an input nor a stored table", () => {
       const relation = (name: string) => ({

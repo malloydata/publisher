@@ -13,7 +13,7 @@
  * | scheme | `publisher-stored/1` |
  * | environment and package | their names (D2: no sharing across packages) |
  * | connection | its name and its stored identity (`storedIdentity/1`) |
- * | text | the declaration's body without its name, each ancestor's `[name, text]`, the import renames, the `given:` declarations read, the compiler flags; for a rollup, its grain and measures; the annotation's content keys, canonical (annotation_key_classes.ts) |
+ * | text | the declaration's body without its name, each ancestor's `[name, text]`, the import renames, the `given:` declarations read, the compiler flags; which definition each name stands for, only when those alone do not say; for a rollup, its grain and measures; the annotation's content keys, canonical (annotation_key_classes.ts) |
  * | table fold | `name=` where a same-build source names another table |
  * | upstream fold | each upstream column the source reads, its type spelled by `addressSpelling/1` |
  * | package files | a file inside a published version: path, size and sha256, and every file of the version for a `.sql()` or `%{}` read on the package's sandbox; else its path; past the caps, the version id |
@@ -61,6 +61,12 @@ export interface StoredText {
    aliases: readonly string[];
    givens: readonly string[];
    flags: readonly string[];
+   /**
+    * Which definition each name the texts read stands for, only when the
+    * texts and the renames alone do not say: two definitions share a name,
+    * or one name is read as two.
+    */
+   links?: readonly unknown[];
    /** A rollup's grain and measures, canonical. */
    rollup?: { grain: readonly string[]; measures: readonly string[] };
    /** A `#(materialize)` annotation's content keys, canonical (`materializeContent`). */
@@ -170,6 +176,7 @@ export function storedTextAddress(
          ...(input.text.inheritedView !== undefined
             ? [["inherited view", input.text.inheritedView]]
             : []),
+         ...(input.text.links ? [["links", input.text.links]] : []),
       ],
       ["upstream", input.upstream],
       ...(input.tableFold ? [["table", input.tableFold]] : []),

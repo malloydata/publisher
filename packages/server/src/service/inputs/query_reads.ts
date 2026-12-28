@@ -10,7 +10,6 @@
 import { inputKey, inputOfKey } from "../model/ir/column_reads";
 import type { VersionInput } from "./checker";
 import type { InputContract, VersionContract } from "./contract";
-import { isBefore031 } from "./judge";
 import { type CompiledQuery, relationsReached } from "./refusal";
 
 /** What a query reads live, by the contract of its version. */
@@ -58,9 +57,6 @@ export function liveReads(
       build,
       asWritten,
    });
-   // A contract that an earlier release captured may lack what an extract's own
-   // query reads: its build runs without a check of that.
-   const unchecked = new Set(isBefore031(contract.capturedBy) ? inputs : []);
    for (const key of inputs) reached.add(key);
    const keyOf = (input: InputContract) =>
       inputKey(input.connectionName, input.handle);
@@ -70,7 +66,7 @@ export function liveReads(
          .filter((input) => reached.has(keyOf(input)))
          .map((input) => versionInput(contract, input, settings)),
       outside: [...reached]
-         .filter((key) => !held.has(key) && !unchecked.has(key))
+         .filter((key) => !held.has(key))
          .map(inputOfKey)
          .filter(
             (read) => !settings.isStored(read.connectionName, read.handle),

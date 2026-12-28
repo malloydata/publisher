@@ -253,7 +253,9 @@ export function contractFrom(
       }),
       inputs,
       upstreamSchemas: nativeTypes,
-      ...(needsTypes ? { needsTypes: true as const } : {}),
+      ...(needsTypes
+         ? { needsTypes: true as const, holdsExtractInputs: true as const }
+         : {}),
    };
 }
 

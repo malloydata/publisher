@@ -102,7 +102,11 @@ export function viewRunTarget(view: PreparedQueryView): string | undefined {
  * tiles and the probe compiler (`../probe_compiler.ts`) all read it here.
  */
 export function queryGivenUsageIds(prepared: unknown): string[] | undefined {
-   const usage = preparedQueryView(prepared).query?.givenUsage;
+   return givenUsageIds(preparedQueryView(prepared));
+}
+
+function givenUsageIds({ query }: PreparedQueryView): string[] | undefined {
+   const usage = query?.givenUsage;
    if (!Array.isArray(usage)) return undefined;
    return usage
       .map((g) => (g as { id?: unknown } | null)?.id)
@@ -138,6 +142,84 @@ export function resolveStructRefSource<T = SourceDef>(
       return entry && isSourceDef(entry) ? (entry as unknown as T) : undefined;
    }
    return ref && typeof ref === "object" ? (ref as T) : undefined;
+}
+
+/**
+ * Every struct the compiled query of `view` holds or names, at any depth: its
+ * own source, a join's, and those of each query it reads, embeds or nests.
+ */
+export function structsHeldBy({
+   query,
+   modelDef,
+}: PreparedQueryView): SourceDef[] {
+   const out: SourceDef[] = [];
+   const seen = new Set<unknown>();
+   const next: unknown[] = [query];
+   while (next.length > 0) {
+      const node = next.pop();
+      if (node === null || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      const { type, fields, structRef } = node as Record<string, unknown>;
+      if (typeof type === "string" && Array.isArray(fields)) {
+         out.push(node as SourceDef);
+      }
+      if (typeof structRef === "string") {
+         next.push(resolveStructRef(structRef, modelDef));
+      }
+      next.push(...Object.values(node));
+   }
+   return out;
+}
+
+/**
+ * The givens {@link queryGivenUsageIds} lists for `view`, each by its declared
+ * name, or its id where the model does not name it; undefined with no list.
+ */
+export function givensUsedBy(view: PreparedQueryView): string[] | undefined {
+   return givenUsageIds(view)?.map(
+      (id) => view.modelDef?.givens?.[id]?.name ?? id,
+   );
+}
+
+/**
+ * The names of the givens the compiled query of `view` reaches, by name:
+ * those its stages and its sources read, and those of each field or join
+ * whose name one of those reads. A field no name reaches is not counted; one
+ * that only shares a name is.
+ */
+export function givensReachedByName({
+   query,
+   modelDef,
+}: PreparedQueryView): string[] {
+   const names = new Set<string>();
+   const givens = new Set<string>();
+   for (let before = -1; before < names.size; ) {
+      before = names.size;
+      const seen = new Set<unknown>();
+      const next: unknown[] = [query];
+      while (next.length > 0) {
+         const node = next.pop();
+         if (node === null || typeof node !== "object" || seen.has(node)) {
+            continue;
+         }
+         seen.add(node);
+         const { fields, ...rest } = node as Record<string, unknown>;
+         if (rest.node === "given") givens.add(String(rest.refName));
+         if (Array.isArray(rest.path)) {
+            for (const name of rest.path) names.add(String(name));
+         }
+         if (typeof rest.structRef === "string") {
+            next.push(resolveStructRef(rest.structRef, modelDef));
+         }
+         if (Array.isArray(fields)) {
+            for (const field of fields as { as?: string; name?: string }[]) {
+               if (names.has(field.as ?? field.name ?? "")) next.push(field);
+            }
+         }
+         next.push(...Object.values(rest));
+      }
+   }
+   return [...givens];
 }
 
 /**

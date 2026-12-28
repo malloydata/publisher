@@ -573,9 +573,17 @@ source: joined is a extend { join_one: b on id = b.id }`,
       });
    }, 300_000);
 
-   it.each(["0.30.0", "0.30.1"])(
+   it.each([
+      ["0.30.0", { holdsExtractInputs: undefined }],
+      [
+         "0.30.1",
+         {
+            unstorable: [{ connectionName: "pg", handle: "public.own" }],
+         },
+      ],
+   ])(
       "builds everything of a version that %s published, whose contract lacks what its extract reads",
-      async (publisher) => {
+      async (publisher, says) => {
          const NAME = `upgraded-${publisher.replaceAll(".", "-")}`;
          // Only the extract reads it, so an earlier release did not capture it.
          const model = `#(extract) into="credible.${NAME.replaceAll("-", "_")}"
@@ -597,6 +605,7 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`;
             contentHash,
             contract: JSON.stringify({
                ...contract,
+               ...says,
                needsTypes: undefined,
                capturedBy: { ...contract.capturedBy, publisher },
                inputs: contract.inputs.filter((input) => !isOrigin(input)),
