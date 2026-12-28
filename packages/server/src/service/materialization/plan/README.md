@@ -57,6 +57,8 @@ Inside materialization:
 - A run enters `plan/` only through `../run/run_plan.ts`. It compiles the
   package and derives its `PackagePlan` as a load does. Only a run's plan
   compiles the key checks its builds run (`compileRunKeyChecks`).
+  `planToBuild` makes the same plan with no compile, from the version's file and the
+  build models of the load worker (`build_models.ts`). No run is given them yet.
 
 Imports from outside materialization that remain are each listed, with the
 step that removes it, in `packages/server/materialization_allowlists.mjs`:
@@ -168,6 +170,8 @@ One row per file, grouped by what it serves.
 | `string_reads.ts`                      | package plan      | What a database is asked about to learn how a source that reaches a stored table compares its strings, for the version's own file       |
 | `refusing_declarations.ts`             | package plan      | The sources declared never to be answered live, for a version whose stored tables cannot be planned                                     |
 | `plan_at_settings.ts`                  | package plan      | The plan of a version's stored tables under the connections of this moment, from its file and with no compile                           |
+| `build_models.ts`                      | package plan      | What a run needs that the version's file lacks: the generated models, made on the load worker, and each table's source from them        |
+| `run_key_checks.ts`                    | package plan      | The key checks that only a run's plan compiles                                                                                          |
 | `container_warnings.ts`                | package plan      | Which schemas and datasets a version's tables need, and a warning for each that is not there                                            |
 | `extract_plan.ts`                      | package plan      | Extracts in the plan, levelled after what they read                                                                                     |
 | `plan_diagnostics.ts`                  | package plan      | Findings returned to the caller instead of logged                                                                                       |

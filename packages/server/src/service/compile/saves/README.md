@@ -86,6 +86,12 @@ The server answers each version that it holds from these files: `service/start/`
    version published before 0.31.0 keeps its addresses, so its job says
    `keepsUntyped`: it asks for what 0.30 asked for, and an address holds no more.
 
+   **Build models.** A build run asks for what its version's file lacks with `buildModels`: the
+   generated models of the stored tables and the key checks of the run
+   ([`plan/build_models.ts`](../../materialization/plan/build_models.ts)). They cross
+   as plain data, each table with what its address is made of, and are kept nowhere. The job fails where a file has no save, since a
+   run has nothing else to build from. No run asks for them yet.
+
    **The key of a version.** `compileInputsHash` holds the inputs and the texts
    written for extracts, since the columns an extract's query gives are in no input,
    and all that the plan of the stored tables was made from.

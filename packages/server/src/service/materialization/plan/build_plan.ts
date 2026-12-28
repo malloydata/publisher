@@ -633,7 +633,7 @@ function addAnnotationFinding(
  * its model, and what its own definition says (its column origins and its
  * base chain), read here once.
  */
-function plannedFacts(
+export function plannedFacts(
    source: PersistSource,
    modelPath: string,
 ): Pick<
@@ -939,7 +939,7 @@ async function collectGeneratedMaterialize(
  * instead, and any other run refuses the extension with this reason before
  * building anything (instructed_build.ts, `assertPairLeafKeysOfParent`).
  */
-function pairParentUnusable(
+export function pairParentUnusable(
    plan: MaterializePlan,
    boundContract: BoundTableContract | undefined,
 ): string | undefined {
@@ -1577,14 +1577,24 @@ export async function collectModelBuildPlan(
       boundTableContract?: BoundTableContract;
       /** The caller adds the access reads itself, once it knows that a table is planned. */
       withoutAccessReads?: true;
+      /** What builds the tables, and nothing that is only told of the file. */
+      buildSourcesOnly?: true;
    },
 ): Promise<void> {
-   if (!args.withoutAccessReads) addAccessReads(parts, args.malloyModel);
-   addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
+   const isTold = !args.buildSourcesOnly;
+   if (isTold && !args.withoutAccessReads) {
+      addAccessReads(parts, args.malloyModel);
+   }
+   if (isTold) {
+      addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
+      await collectFileFindings(parts, args);
+   }
    await collectGeneratedTables(parts, args);
-   collectPersistLines(parts, args);
    const authorDef = modelDefOfModel(args.malloyModel);
-   addRefusedDeclarations(parts, authorDef, args.modelPath);
+   if (isTold) {
+      collectPersistLines(parts, args);
+      addRefusedDeclarations(parts, authorDef, args.modelPath);
+   }
    collectAddressReads(
       parts.addressReads,
       {
@@ -2432,25 +2442,11 @@ function typedQueryMetadataRefusal(finding: { code?: string }): boolean {
    return finding.code === QUERY_METADATA_INVALID_CODE;
 }
 
-/**
- * The tables a model's generated companions plan: `#(materialize)` sources,
- * `#@ persist` views and named queries, and rollups. Before the v1
- * walk's early returns: the author's model needs no persistence flag, since
- * each generated companion carries it.
- */
-async function collectGeneratedTables(
+/** What a load is told of the file's own lines, whatever tables it plans. */
+async function collectFileFindings(
    parts: BuildPlanParts,
-   args: CollectArgs,
+   { modelPath, packagePath, malloyModel, getRuntime }: CollectArgs,
 ): Promise<void> {
-   const {
-      modelPath,
-      packagePath,
-      materializer,
-      malloyModel,
-      getRuntime,
-      keyCheckCompilers,
-      crossFileCompanions,
-   } = args;
    // The model's own load-failure lines, read off the author's model as the
    // load reads them (modelAnnotationFindings).
    {
@@ -2478,6 +2474,27 @@ async function collectGeneratedTables(
       packagePath,
       malloyModel,
    });
+}
+
+/**
+ * The tables a model's generated companions plan: `#(materialize)` sources,
+ * `#@ persist` views and named queries, and rollups. Before the v1
+ * walk's early returns: the author's model needs no persistence flag, since
+ * each generated companion carries it.
+ */
+async function collectGeneratedTables(
+   parts: BuildPlanParts,
+   args: CollectArgs,
+): Promise<void> {
+   const {
+      modelPath,
+      packagePath,
+      materializer,
+      malloyModel,
+      getRuntime,
+      keyCheckCompilers,
+      crossFileCompanions,
+   } = args;
    // Each leg is contained: its throw costs its own sources in this file.
    // The view and rollup legs read the materialize leg's stored bases, so
    // when it fails they are left out too, rather than planned as though
@@ -3491,6 +3508,32 @@ function omittedIn(
    };
 }
 
+/** The connections of `builds`, and the digest that Malloy's keys hold of each. */
+export async function planConnections(
+   pkg: Pick<BuildPlanPackage, "getMalloyConnection">,
+   builds: readonly { connectionName: string }[],
+): Promise<{
+   connections: Map<string, MalloyConnection>;
+   connectionDigests: Record<string, string>;
+}> {
+   const connections = await resolvePackageConnections(
+      pkg,
+      builds.map((b) => b.connectionName),
+   );
+   const connectionDigests = await resolveConnectionDigests(
+      connections,
+      [...builds],
+      (connectionName) =>
+         reportPlanDiagnostic(
+            "warn",
+            "connection_digest_skipped",
+            "Skipping connection digest; connection did not resolve",
+            { connectionName },
+         ),
+   );
+   return { connections, connectionDigests };
+}
+
 /**
  * The one tail of every package plan, the load worker's and the main
  * thread's: each connection a build runs on resolved and its digest read,
@@ -3534,20 +3577,9 @@ export async function finishPackagePlan(
       storedAddressPort,
       ...finish
    } = ctx;
-   const connections = await resolvePackageConnections(
+   const { connections, connectionDigests } = await planConnections(
       { getMalloyConnection },
-      parts.builds.map((b) => b.connectionName),
-   );
-   const connectionDigests = await resolveConnectionDigests(
-      connections,
       parts.builds,
-      (connectionName) =>
-         reportPlanDiagnostic(
-            "warn",
-            "connection_digest_skipped",
-            "Skipping connection digest; connection did not resolve",
-            { connectionName },
-         ),
    );
    const upstreamSchemas = readUpstreamSchemas
       ? await readUpstreamSchemas(
@@ -3870,7 +3902,7 @@ function asOfBuildOf(
 }
 
 /** Each planned table as plain data: its compiled source and target left out. */
-function tablePlanDataOf(
+export function tablePlanDataOf(
    tables: Readonly<Record<string, TablePlan>>,
 ): Record<string, TablePlanData> {
    return Object.fromEntries(
@@ -3896,7 +3928,7 @@ function tablePlanDataOf(
 }
 
 /** {@link PackagePlan.compilerKeys}. */
-function compilerKeysOf(
+export function compilerKeysOf(
    compiled: Pick<
       CompiledBuildPlan,
       "tables" | "connectionDigests" | "tableFolds"
