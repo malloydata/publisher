@@ -100,7 +100,8 @@ class CostOrder(unittest.TestCase):
     def sets(self):
         rnd = random.Random(7)
         for _ in range(400):
-            yield [{"usd_per_day": rnd.choice([None, rnd.randint(0, 6)]), "cost_unit": rnd.choice(["bytes", "bytes", "ms"]),
+            yield [{"usd_per_day": rnd.choice([None, rnd.randint(0, 6)]), "usd_known_per_day": rnd.choice([0, rnd.randint(0, 6)]),
+                    "cost_unit": rnd.choice(["bytes", "bytes", "ms"]),
                     "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(0, 6)]),
                     "warehouse_ms_per_day": rnd.choice([None, rnd.randint(0, 6), rnd.randint(0, 6)])}
                    for _ in range(rnd.randint(1, 7))], rnd
@@ -128,6 +129,38 @@ class CostOrder(unittest.TestCase):
             x = {**a, "usd_per_day": None, "warehouse_ms_per_day": ms}
             at = cm.cost_order([a, b, x])
             self.assertLess(at[1], at[0], ms)
+
+    def test_none_goes_before_one_that_costs_no_more_than_its_known_part(self):
+        for os_, _ in self.sets():
+            at = cm.cost_order(os_)
+            for i, x in enumerate(os_):
+                for j, p in enumerate(os_):
+                    if x["usd_per_day"] is None and p["usd_per_day"] is not None and p["usd_per_day"] <= x["usd_known_per_day"]:
+                        self.assertGreater(at[i], at[j], (x, p))
+                        self.assertEqual(cm.compared_in(x, p), "usd")
+
+    def test_it_is_the_rule_as_written(self):
+        """Against the rule done the slow way, one option at a time."""
+        for os_, _ in self.sets():
+            known, places = [cm.costs_known(o) for o in os_], []
+            for unit in ("usd", "bytes", "ms"):
+                new = [i for i in range(len(os_)) if next((u for u in ("usd", "bytes", "ms") if u in known[i]), None) == unit]
+                spots = []
+                for i in new:
+                    start = 0 if unit == "usd" else max(
+                        [n + 1 for n, p in enumerate(places) for j in p if known[j].get("usd", 99) <= cm.least_usd(os_[i])],
+                        default=0)
+                    at = next((n for n in range(start, len(places)) if any(
+                        known[j].get(unit, -1) >= known[i][unit] for j in places[n])), len(places))
+                    joins = at < len(places) and max(known[j].get(unit, -1) for j in places[at]) == known[i][unit]
+                    spots.append(((at, 1 if joins else 0, 0 if joins else known[i][unit]), i))
+                slots = {(n, 1, 0): list(p) for n, p in enumerate(places)}
+                for spot, i in spots:
+                    slots.setdefault(spot, []).append(i)
+                places = [slots[k] for k in sorted(slots)]
+            places += [[i for i in range(len(os_)) if not known[i]]]
+            want = {i: n for n, p in enumerate(p for p in places if p) for i in p}
+            self.assertEqual(cm.cost_order(os_), [want[i] for i in range(len(os_))], os_)
 
     def test_nothing_goes_before_an_option_that_costs_nothing(self):
         for os_, _ in self.sets():

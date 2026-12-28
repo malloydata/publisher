@@ -39,7 +39,13 @@ def amount(o: dict[str, Any]) -> str:
     key, said = in_unit(o)
     low, high = ends(o, key)
     usd = ends(o, "usd_per_day")
-    dollars = "" if usd[0] is None or (usd[1] == 0 and not o.get("lake")) else f", {costmodel.usd_text(*usd)}"
+    least = costmodel.least_usd(o) if usd[0] is None else 0
+    dollars = (f", at least ${least:.3g}" if least else
+               "" if usd[0] is None or (usd[1] == 0 and not o.get("lake")) else f", {costmodel.usd_text(*usd)}")
+    if low is None and o.get("warehouse_ms_per_day_low") is not None:
+        # Its bytes are not known, so its time is what it was compared by.
+        return (f"{costmodel.times_text(*ends(o, 'warehouse_ms_per_day'))} of database time a day{dollars}: "
+                f"not every query's bytes are known")
     return f"{said(low, high)} a day{dollars}"
 
 
@@ -206,7 +212,14 @@ def cheapest_line(sim: dict[str, Any], cheap: dict[str, Any], picked: bool = Fal
     what = ("the model as it is" if not cheap.get("tables") else
             ("" if cheap["option"] == "cheapest" else f"{cheap['option']}, ")
             + f"{amount(cheap)}, p95 {costmodel.times_text(cheap['p95_after_ms'], cheap['p95_after_ms'])}")
-    lower = [o for o, u in units if o.get(f"{KEYS[u]}_low") is not None and o[f"{KEYS[u]}_low"] < cheap[KEYS[u]]]
+
+
+    def under(o: dict[str, Any], key: str) -> bool:
+        # Its least is below the cheapest's own least, in the unit both have.
+        least = cheap.get(f"{key}_low")
+        least = least if least is not None else cheap.get(key)
+        return None not in (o.get(f"{key}_low"), least) and o[f"{key}_low"] < least
+    lower = [o for o, u in units if under(o, KEYS[u])]
     never = cheap.get("never_picked") or {}
     barred = next(((o, t) for o in lower for t in map(costmodel.candidate_name, o.get("tables") or []) if t in never), None)
     short = [words for unit, words in IN_WORDS.items() if any(u == unit for _, u in units)]
@@ -214,7 +227,7 @@ def cheapest_line(sim: dict[str, Any], cheap: dict[str, Any], picked: bool = Fal
         o, table = barred
         key = KEYS[costmodel.compared_in(cheap, o)]
         most = o.get(f"{key}_high")
-        verb = "is forecast to cost less" if most is not None and most < cheap[key] else "may cost less"
+        verb = "is forecast to cost less" if most is not None and cheap.get(key) is not None and most < cheap[key] else "may cost less"
         reason = (f"Option {o['option']} {verb} ({amount(o)}), but the search never picks one of its tables: {table} "
                   f"({never[table]})")
     elif short:

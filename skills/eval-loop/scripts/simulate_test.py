@@ -493,6 +493,24 @@ class ModelChanges(unittest.TestCase):
             got, how = sim.choose(rows, [u, p], {**OBJ, "objective": "p95_ms"})
         self.assertEqual([t["name"] for t in got], ["p"], how)
 
+    def test_a_query_of_unknown_bytes_does_not_hide_what_the_others_cost(self):
+        """q1 reads 20 GB 10 times a day, at least $1.14; q2's bytes are not logged. The table answers both, and its one
+        build a day reads 20 GB: $0.115. As it is the database works less time, and it cannot cost less."""
+        rows = [row("q1", ["status"], [], 2500, count=10), row("q2", ["status"], [], 400, count=10)]
+        rows[0]["query_cost_bytes"], rows[1]["query_cost_bytes"] = 20 * 10 ** 9, None
+        t = {"kind": "rollup", "source": "order_items", "grain": ["status"], "measures": [], "rows": 5, "bytes": 1000,
+             "build_ms": 60_000, "build_bytes": 20 * 10 ** 9}
+        obj = {**OBJ, "objective": "targets", "targets": sim.domains.settings(lambda k: None), "warehouse_billing": "bytes",
+               "usd_per_tib_scanned": 6.25, "usd_per_gb_month": 0.02}
+        opts, preds = sim.options(rows, [t], obj, False)
+        base = next(o for o in opts if o["option"] == "baseline")
+        self.assertIsNone(base["usd_per_day"])
+        self.assertAlmostEqual(base["usd_known_per_day"], 1.137, 3)
+        cheap = next(o for o in opts if sim.is_option(o, "cheapest"))
+        self.assertEqual(len(cheap["tables"]), 1)
+        self.assertAlmostEqual(cheap["usd_per_day"], 0.115, 3)
+        self.assertLess(base["warehouse_ms_per_day"], cheap["warehouse_ms_per_day"])
+
     def test_no_option_named_cheapest_costs_more_than_another_allowed_set_that_was_scored(self):
         """Over random workloads, prices and sizes, for the exact and the greedy search and every objective: the
         cheapest is first in one order of every allowed set scored, so none has fewer known dollars."""
@@ -535,7 +553,8 @@ class ModelChanges(unittest.TestCase):
                 scored[names] = ts
                 if case % 8 < 4:
                     if names not in drawn:
-                        drawn[names] = {"usd_per_day": rnd.choice([None, rnd.randint(1, 9)]), "cost_unit": "bytes",
+                        drawn[names] = {"usd_per_day": rnd.choice([None, rnd.randint(1, 9)]),
+                                        "usd_known_per_day": rnd.randint(0, 9), "cost_unit": "bytes",
                                         "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(1, 9)]),
                                         "warehouse_ms_per_day": rnd.randint(1, 9)}
                     got = {**got, **drawn[names]}
@@ -544,7 +563,7 @@ class ModelChanges(unittest.TestCase):
             with mock.patch.object(sim, "score", score), mock.patch.object(sim, "EXACT_LIMIT", limit):
                 opts, _ = sim.options(rows, tables, dict(obj), False)
             cheap = next((o for o in opts if sim.is_option(o, "cheapest") and o["feasible"]), None)
-            if cheap is None or cheap["usd_per_day"] is None:
+            if cheap is None:
                 continue
             base = score(rows, [], obj, "baseline")[0]
             full = {**obj, "baseline_cost": sim.today_of(base), "baseline_live_bytes": base["live_bytes_per_day"]}
@@ -553,6 +572,10 @@ class ModelChanges(unittest.TestCase):
                     continue
                 o = score(rows, ts, full, "x")[0]
                 if o["feasible"] and o["usd_per_day"] is not None:
+                    # With no price, what its known part costs is the least it can cost.
+                    if cheap["usd_per_day"] is None:
+                        self.assertLess(sim.costmodel.least_usd(cheap), o["usd_per_day"], (case, limit, names))
+                        continue
                     self.assertLessEqual(cheap["usd_per_day"], o["usd_per_day"], (case, limit, obj["objective"], names))
             named, greedy = named + 1, greedy + (limit == 0)
         self.assertGreater(min(greedy, named - greedy), 25, "too few cases reached the check")

@@ -36,6 +36,7 @@ from __future__ import annotations
 import bisect
 import functools
 import math
+import re
 from typing import Any
 
 import rules
@@ -711,6 +712,12 @@ def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | 
     return "about even" if reads < need[1] else "yes"
 
 
+def without_paths(text: str) -> str:
+    """Text with each table's short name: Publisher names a source it refused `<name>@file://<its file>`, a path on
+    the machine that ran the dry run."""
+    return re.sub(r"@file://[^\s,;:)\]\"']*", "", text)
+
+
 def candidate_name(t: dict[str, Any]) -> str:
     """The name a search gives a table it leaves out (choose), and the report looks it up by."""
     return t.get("name") or f"{t['kind']} {t['source']}"
@@ -731,11 +738,17 @@ def costs_known(o: dict[str, Any]) -> dict[str, float]:
             if o.get(k) is not None and (u != "bytes" or o.get("cost_unit") == "bytes")}
 
 
+def least_usd(o: dict[str, Any]) -> float:
+    """The fewest dollars an option's day can cost: its price, or with none what its known parts cost (`usd_known_per_day`),
+    since the rest adds to that and never takes from it."""
+    return o["usd_per_day"] if o.get("usd_per_day") is not None else o.get("usd_known_per_day") or 0.0
+
+
 def compared_in(a: dict[str, Any], b: dict[str, Any]) -> str | None:
     """The unit two options' costs are compared in: the first of dollars, bytes read and database time that both
-    have. Dollars too when one costs none, since the other cannot cost less."""
+    have. Dollars too when one has no price and its known part alone costs as much as the other."""
     x, y = costs_known(a), costs_known(b)
-    if 0 in (x.get("usd"), y.get("usd")):
+    if "usd" in x and least_usd(b) >= x["usd"] or "usd" in y and least_usd(a) >= y["usd"]:
         return "usd"
     return next((u for u, _ in COMPARED_IN if u in x and u in y), None)
 
@@ -744,34 +757,57 @@ def cost_order(options: list[dict[str, Any]]) -> list[int]:
     """Each option's place by cost, cheapest first; two equal costs share one.
 
     1. Options with a dollar cost are ordered by it.
-    2. One with no dollars but known bytes goes just before the first placed
+    2. One with no price goes after every priced option that costs no more
+       than its known part (least_usd): it cannot cost less than that.
+    3. Past those, one with known bytes goes just before the first placed
        option that reads no fewer; with none, last so far.
-    3. One with only its database time goes in the same way, by time.
-    4. One with nothing known comes last, and `cheapest` is then not said.
-    5. None goes before one that costs $0: nothing can cost less.
+    4. One with only its database time goes in the same way, by time.
+    5. One with nothing known comes last, and `cheapest` is then not said.
 
     So known dollars are never overturned, an option whose cost is less known
     never changes the order of the better known ones, and none is placed for
     lacking a number, only by one it shares with the option it is put beside.
-    With no price anywhere this is the fewest bytes, or the least time."""
+    Each option is put into a list that is already in order, by its own
+    numbers alone, so the result is an order: no cycles, and the order they
+    are given in never matters. With no price anywhere this is the fewest
+    bytes, or the least time."""
     known = [costs_known(o) for o in options]
     places: list[list[int]] = []
     left = set(range(len(options)))
     for unit, _ in COMPARED_IN:
-        mine = sorted((i for i in left if unit in known[i]), key=lambda i: known[i][unit])
+        mine = sorted(i for i in left if unit in known[i])
         left -= set(mine)
-        free = 1 if unit != "usd" and places and known[places[0][0]].get("usd") == 0 else 0
-        tops: list[float] = []       # the most any option placed so far costs in this unit: it never falls
-        for place in places[free:]:
-            tops.append(max([known[i][unit] for i in place if unit in known[i]] + tops[-1:], default=-math.inf))
-        before: dict[tuple[int, float], list[int]] = {}
+        # The priced places, and what each costs: they rise.
+        priced = [(n, known[place[0]]["usd"]) for n, place in enumerate(places) if "usd" in known[place[0]]]
+        costs = [usd for _, usd in priced]
+        starts: dict[int, list[int]] = {}
         for i in mine:
-            x = known[i][unit]
-            at = bisect.bisect_left(tops, x)
-            if at < len(tops) and tops[at] == x:
-                places[free + at].append(i)
-            else:
-                before.setdefault((free + at, x), []).append(i)
+            under = bisect.bisect_right(costs, least_usd(options[i])) if unit != "usd" else 0
+            starts.setdefault(priced[under - 1][0] + 1 if under else 0, []).append(i)
+        most = [max((known[i][unit] for i in place if unit in known[i]), default=-math.inf) for place in places]
+        before: dict[tuple[int, float], list[int]] = {}
+        joins: list[tuple[int, int]] = []
+        # Walked from the end: `ahead` holds the places that read more than
+        # every one between the start and them, the nearest last.
+        ahead: list[int] = []
+        neg: list[float] = []
+        for start in range(len(places), -1, -1):
+            if start < len(places):
+                while neg and -neg[-1] <= most[start]:
+                    neg.pop()
+                    ahead.pop()
+                neg.append(-most[start])
+                ahead.append(start)
+            for i in starts.get(start, []):
+                x = known[i][unit]
+                hit = bisect.bisect_right(neg, -x) - 1
+                at = ahead[hit] if hit >= 0 else len(places)
+                if hit >= 0 and most[at] == x:
+                    joins.append((at, i))
+                else:
+                    before.setdefault((at, x), []).append(i)
+        for at, i in joins:
+            places[at].append(i)
         for (at, _x), its in sorted(before.items(), reverse=True):
             places.insert(at, its)
     if left:

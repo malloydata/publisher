@@ -354,15 +354,17 @@ The first option is `fastest`: the set of tables with the lowest objective
 `max_query_ms`). `cheapest` stands beside it, and is never the pick under
 `latency`. Options with a dollar cost are ordered by it. One with no price is
 placed among them by the bytes the warehouse reads, or with none by the time
-it works, so a missing price neither wins nor loses, and none goes before an
-option that costs $0; the report says what it compared. When no table fits the
-limits, `closest_to_limits` names the nearest option, and the report what
-stopped each. With no `max_usd_per_day`, any table that saves time is chosen,
-so set one. Up to 12 useful candidates every combination is scored; past that
-a greedy pick says it is not proven best. Each table in `fastest` earns its
-place (`latency-concepts.md`). `pareto` in `options.json` lists the sets no
-other beats on the objective, the table count and the build time at once,
-fewest tables first.
+it works, so a missing price neither wins nor loses. What its known queries
+and builds cost (`usd_known_per_day` in `options.json`) is the least it can
+cost, so it never goes before an option priced at or below that. The report
+says what it compared. When no table fits the limits, `closest_to_limits`
+names the nearest option, and the report what stopped each. With no
+`max_usd_per_day`, any table that saves time is chosen, so set one. Up to 12
+useful candidates every combination is scored; past that a greedy pick says it
+is not proven best. Each table in `fastest` earns its place
+(`latency-concepts.md`). `pareto` in `options.json` lists the sets no other
+beats on the objective, the table count and the build time at once, fewest
+tables first.
 
 Each option also carries `surfaces`: per surface its queries and runs, its p95
 and share over `slow_query_ms` today and forecast, and its open time.

@@ -232,9 +232,9 @@ class Cheapest(unittest.TestCase):
     """No option is called cheapest for having a price the others lack."""
     NO_STORAGE = {k: v for k, v in BIGQUERY.items() if k != "usd_per_gb_month"}
 
-    def line(self, obj, objective="latency"):
+    def line(self, obj, objective="latency", count=50):
         # Read often enough that a table costs less by any measure.
-        rows = replay(count=50, logged=None)
+        rows = replay(count=count, logged=None)
         s = simulated(rows, tables(), {**obj, "objective": objective})
         named = {n: o for o in s["options"] for n in [o["option"], *(o.get("also") or [])]}
         self.assertTrue(named["cheapest"]["tables"])
@@ -243,7 +243,7 @@ class Cheapest(unittest.TestCase):
     def test_a_lake_with_no_price_is_compared_in_bytes(self):
         s, cheap, said = self.line({**BIGQUERY, "table_storage": "lake"})
         self.assertIsNone(cheap["usd_per_day"])
-        self.assertIn("Option all is forecast to cost less (1.22 TB read a day), but the search never picks one of its "
+        self.assertIn("Option all is forecast to cost less (1.22 TB read a day, at least $6.93), but the search never picks one of its "
                       "tables: checklists (large and unmeasured, so its read time is a guess)", said)
         cheap["never_picked"] = {}
         said = cost_report.cheapest_line(s, cheap)
@@ -252,8 +252,16 @@ class Cheapest(unittest.TestCase):
         self.assertIn("the managed lake's own work is not in that", said)
 
     def test_an_unpriced_table_on_an_uptime_warehouse_is_compared_in_time(self):
-        s, cheap, _ = self.line({**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0})
-        said = cost_report.cheapest_line(s, {**cheap, "never_picked": {}})
+        """And when what its known compute costs is already as much as today, today is the cheapest."""
+        obj = {**self.NO_STORAGE, "warehouse_billing": "uptime", "usd_per_compute_hour": 2.0}
+        s = simulated(replay(count=50, logged=None), tables(), {**obj, "objective": "latency"})
+        cheap = next(o for o in s["options"] if "cheapest" in [o["option"], *(o.get("also") or [])])
+        self.assertEqual(cheap["tables"], [])
+        table = next(o for o in s["options"] if o["option"] == "fastest")
+        self.assertIsNone(table["usd_per_day"])
+        self.assertGreaterEqual(table["usd_known_per_day"], cheap["usd_per_day"])
+        s["options"] = [cheap, {**table, "usd_known_per_day": 0.0}]
+        said = cost_report.cheapest_line(s, cheap)
         self.assertIn("An option with no price is compared by the time the database works", said)
         self.assertIn("the storage price is unset", said)
 
@@ -275,6 +283,46 @@ class Cheapest(unittest.TestCase):
         self.assertIn("Cheapest, as predicted: the model as it is", said)
         self.assertIn("Option all may cost less (8.16 to 11.9 GB read a day, $0.0466 to $0.0684), but the search never "
                       "picks one of its tables: checklists (large and unmeasured", said)
+
+    def option(self, name, **more):
+        return {"option": name, "tables": [{"kind": "rollup", "source": name}], "builds": [{}], "feasible": True,
+                "cost_unit": "bytes", "p95_after_ms": 900.0, "usd_per_day": None, "warehouse_bytes_per_day": None,
+                "warehouse_ms_per_day": None, "cost_unknown": "the bytes of 1 query are not reported", **more}
+
+    def test_an_option_whose_known_part_costs_more_is_never_said_to_cost_less(self):
+        cheap = self.option("a", usd_per_day=0.115, usd_per_day_low=0.115, usd_per_day_high=0.115, warehouse_ms_per_day=90.0,
+                            warehouse_ms_per_day_low=90.0, warehouse_ms_per_day_high=90.0)
+        dear = self.option("b", usd_known_per_day=1.14, warehouse_ms_per_day=29.0, warehouse_ms_per_day_low=29.0,
+                           warehouse_ms_per_day_high=29.0)
+        self.assertNotIn("cost less", cost_report.cheapest_line({"options": [cheap, dear]}, cheap))
+        dear["usd_known_per_day"] = 0.05
+        said = cost_report.cheapest_line({"options": [cheap, {**dear, "tables": [{"kind": "rollup", "source": "b"}]}]},
+                                         {**cheap, "never_picked": {"rollup b": "large and unmeasured"}})
+        self.assertIn("Option b is forecast to cost less (29 ms of database time a day, at least $0.05: not every query's "
+                      "bytes are known)", said)
+
+    def test_an_option_whose_least_is_no_lower_is_left_out(self):
+        a, b = (self.option(n, usd_per_day=x + 0.001, usd_per_day_low=x, usd_per_day_high=None, warehouse_bytes_per_day=1e9,
+                            warehouse_bytes_per_day_low=1e9, warehouse_bytes_per_day_high=None)
+                for n, x in (("a", 0.0606), ("b", 0.0616)))
+        a["usd_per_day"] = 0.0650
+        self.assertNotIn("Option b", cost_report.cheapest_line({"options": [a, b]}, a))
+
+    def test_a_report_prints_a_tables_short_name_and_no_path(self):
+        path = "turns@file:///Users/someone/models/.staging/x/latency/turns.malloy"
+        cheap = self.option("a", usd_per_day=1.0, usd_per_day_low=1.0, usd_per_day_high=1.0,
+                            never_picked={path: "large and unmeasured"})
+        other = self.option("all", usd_per_day=0.5, usd_per_day_low=0.5, usd_per_day_high=0.5,
+                            tables=[{"kind": "materialized", "source": "turns", "name": path}])
+        said = costmodel.without_paths(cost_report.cheapest_line({"options": [cheap, other]}, cheap))
+        self.assertIn("one of its tables: turns (large and unmeasured)", said)
+        s = simulated(replay(), [{**tables()[1], "name": path}], BIGQUERY)
+        self.assertIn(path, sim.full_report(s))
+        self.assertNotIn("file://", sim.report(s))
+        with tempfile.TemporaryDirectory() as d:
+            sim.write_csvs(pathlib.Path(d), s)
+            for f in pathlib.Path(d).glob("*.csv"):
+                self.assertNotIn("file://", f.read_text(), f.name)
 
     def test_the_line_is_one_sentence_for_the_result_and_one_for_the_reason(self):
         for obj in (BIGQUERY, self.NO_STORAGE, {**BIGQUERY, "table_storage": "lake"}):

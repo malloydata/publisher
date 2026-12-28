@@ -2540,6 +2540,15 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         got = (wh, *costmodel.lake_usd(obj, ms, lake_build_day, stores_lake),
                costmodel.storage_usd(obj, stores, "usd_per_gb_month"))
         ends[end] = None if any(x is None for x in got) else round(sum(got), 6)
+    # What the known parts cost, when some part has no price: a minimum, the
+    # rest adds to it (costmodel.least_usd). Each part leaves out what it
+    # does not know: the bytes, or on a bill by time the times.
+    need = "bytes" if costmodel.billing(obj) == "bytes" else "ms"
+    usd_known = usd if usd is not None else round(sum(x or 0.0 for x in (
+        costmodel.warehouse_usd(obj, [q for q in warehouse if q[need] is not None],
+                                [b for b in builds if b[need] is not None], per_day)[0],
+        *costmodel.lake_usd(obj, lake_read_ms or 0.0, sum(x for x in lake_ms if x is not None), lake_stored),
+        costmodel.storage_usd(obj, stored_bytes - lake_stored, "usd_per_gb_month"))), 6)
     # Bytes a day, None when any query or build it adds up did not report
     # its bytes: a sum missing some would read as the whole. Then
     # `bytes_unreported` counts what was missing.
@@ -2717,7 +2726,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # Tables whose stored size is unknown: stored_bytes is null when any is.
         "stored_bytes_unreported": size_unknown,
         "staleness_hours": round(24 / per_day, 2),
-        "usd_per_day": usd,
+        "usd_per_day": usd, "usd_known_per_day": usd_known,
         # `list_price` when a warehouse price came from public list prices
         # (costmodel.with_list_prices), `price_card` when the set gave them all.
         "price_basis": obj.get("price_basis"),
@@ -3789,7 +3798,10 @@ TEMPLATE = HERE.parent / "templates" / "speed-options-package"
 
 def csv_value(v: Any) -> Any:
     # yes/no, not True/False, which DuckDB would read as a boolean column.
-    return ("yes" if v else "no") if isinstance(v, bool) else v
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    # A list or a dict is written as its text, which may name a table by its path.
+    return v if v is None or isinstance(v, (int, float)) else costmodel.without_paths(str(v))
 
 
 def pick(sim: dict[str, Any]) -> dict[str, Any] | None:
@@ -3881,7 +3893,7 @@ def write_package(dir_: pathlib.Path, sim: dict[str, Any]) -> pathlib.Path:
         w.writerow(["kind", "text"])
         w.writerow(["objective", report(sim).splitlines()[0].capitalize() + "."])
         for a in sim["assumptions"]:
-            w.writerow(["assumption", a])
+            w.writerow(["assumption", costmodel.without_paths(a)])
     return pkg
 
 
@@ -3928,6 +3940,10 @@ DECLARED = "; already in the model, so it is not proposed again; a confirm repla
 
 
 def report(sim: dict[str, Any]) -> str:
+    return costmodel.without_paths(full_report(sim))
+
+
+def full_report(sim: dict[str, Any]) -> str:
     o = sim["objective"]
     budget = []
     if o.get("max_cost_vs_baseline"):
@@ -4948,7 +4964,7 @@ def main(argv: list[str] | None = None) -> int:
         out.write_text(json.dumps(got, indent=1))
         for line in reconcile_jobs.lines(got.get("jobs_reconcile")):
             print(line)
-        print("\n".join(check_lines(got, a.against)))
+        print(costmodel.without_paths("\n".join(check_lines(got, a.against))))
         if got["tables_not_in_replay"]:
             print(f"  ! the replay never used {', '.join(got['tables_not_in_replay'])}: "
                   f"{len(got['skipped'])} predictions about them (or about tables the option does "
@@ -5091,7 +5107,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Invalid --tables {a.tables}: {bad}")
         for t in answers:
             if t.get("rows") == 1:
-                print(f"note: {table_name(t)} holds one row. When its query aggregates with no group_by, Publisher never "
+                print(f"note: {costmodel.without_paths(table_name(t))} holds one row. When its query aggregates with no group_by, Publisher never "
                       f"reads its table: {ONE_ROW_FIX}. Its kind here is then `materialized`", file=sys.stderr)
     else:
         tables = proposed_tables(rows, obj)
@@ -5142,7 +5158,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.candidate and obj["gated_package"] and (left_out := [
             f"{table_name(t)}: {p['why']}" for t in tables for p in t.get("predicted_refusals") or []
             if p["code"] == "inherited_filter_unverified" and not p["stays"]]):
-        raise SystemExit(f"Invalid --candidate {a.candidate}: " + "\n  ".join(["", *left_out]))
+        raise SystemExit(f"Invalid --candidate {a.candidate}: " + costmodel.without_paths("\n  ".join(["", *left_out])))
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
