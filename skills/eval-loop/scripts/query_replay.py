@@ -205,6 +205,19 @@ def line_qid(r: dict[str, Any], default_model: str | None) -> str:
     return r.get("qid") or "wl-" + hashlib.sha256(key.encode()).hexdigest()[:10]
 
 
+def both_logged(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """What the log says of one query on two lines (workload_from_logs.py's `logged`): two surfaces' runs together."""
+    out = {**a, "runs": a["runs"] + b["runs"]}
+    for k in ("bytes", "bytes_runs", "cached_runs"):
+        if k in a or k in b:
+            out[k] = a.get(k, 0) + b.get(k, 0)
+    if "at" in a and "at" in b:
+        out["at"] = sorted(a["at"] + b["at"])
+    else:
+        out.pop("at", None)
+    return out
+
+
 def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, Any]]:
     """The queries of a workload file: what people actually ran, from a host's logs.
 
@@ -213,7 +226,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
     workload built from logs gives runs a day, which can be a fraction), `qid` and `report`
     (the path of the report the query is a tile of, when the log says; a
     query run with a report's path as its model is read as a tile without
-    it, simulate.py's domains check). A rewritten query may say what its caller
+    it, simulate.py's domains check). `logged` (workload_from_logs.py) says the
+    runs were counted in a log; the replay's rows keep it. A rewritten query may say what its caller
     runs when it returns no rows (`when_empty`): both are then timed. The same
     query, givens and model on two lines is one query whose counts add. With no
     `qid` a query is named by a hash of those three, so the same query has the
@@ -258,6 +272,10 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
                 raise SystemExit(f"Invalid when_empty on {path}:{n}: expected the same one on every line of query {qid}, got "
                                  f"{when_empty!r} after {merged[qid].get('when_empty')!r}. Fix: give each its own qid")
             merged[qid]["count"] += count
+            if r.get("logged") and merged[qid].get("logged"):
+                merged[qid]["logged"] = both_logged(merged[qid]["logged"], r["logged"])
+            else:       # one line somebody typed: the runs are no longer the log's
+                merged[qid].pop("logged", None)
         else:
             merged[qid] = {"qid": qid, "tags": r.get("tags") or [], "query": r["query"],
                            "givens": r.get("givens"), "modelPath": model, "count": count,
@@ -266,6 +284,8 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
                 merged[qid]["report"] = report.strip()
             if when_empty:
                 merged[qid]["when_empty"] = when_empty
+            if isinstance(r.get("logged"), dict):
+                merged[qid]["logged"] = r["logged"]
         if surface:
             # One query asked from two surfaces is still one query to time;
             # its runs are kept per surface, so the time splits by them.

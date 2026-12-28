@@ -34,7 +34,9 @@ Three inputs:
   lines, so a replay can split its time by surface). `session`, `caller` (any
   ids) and `question` (what the person or the test asked) say who repeats what:
   below. `durationMs`, `version` (of the package) and `decision` (`bypassed`
-  when the gates were skipped) are read for the logged time and the reuse.
+  when the gates were skipped) are read for the logged time and the reuse, and
+  `scannedBytes` (what the warehouse read for the run, 0 from its result
+  cache) for what the log cost.
 
 Every run counts, however often a question repeats: popular is not scheduled.
 With sessions, each line also says in how many (`sessions`), how often in all
@@ -60,6 +62,14 @@ it is left out and counted, never guessed. A refused query (access denied, a
 source not queryable: 403 or 404, or an `outcome` of `denied_*` or
 `refused_*`) and a failed one (any other status not 2xx) are left out and
 counted apart. Identical queries (same text, model and givens) are one line.
+
+Each line's `logged` says the runs were counted, not typed: `runs` over
+`days`, and, where the log holds bytes, `bytes` over the `bytes_runs` that
+reported them and `cached_runs` (those that read 0). Its `log` says the same
+of every run of the package that ended well, the ones left out included, so a
+simulation can say what share of the cost it prices. `--run-times` adds when
+each run started, in seconds from the first (`at`): a warehouse billed while
+it runs costs less when its runs come together.
 
 `count` is runs a day, which is how `simulate` reads it: the runs in the
 window divided by the window's days. The window is `--days`, else the span of
@@ -241,7 +251,8 @@ def from_store(base: str, package: str,
     if environment is not None:
         where += f" and environment = {publisher_rest.malloy_literal(environment)}"
     fields = ["event_id", "recorded_at", "environment", "model_path", "query_name",
-              "requested_source", "ad_hoc", "outcome", "status", "given_names", "version", "duration_ms", "decision"]
+              "requested_source", "ad_hoc", "outcome", "status", "given_names", "version", "duration_ms", "decision",
+              "scanned_bytes"]
     for r in publisher_rest.logs_rows(base, "queries", fields, where=where,
                                       fallback="--publisher-log <its log at debug level>"):
         at = stamp(r.get("recorded_at"))
@@ -252,18 +263,19 @@ def from_store(base: str, package: str,
         if why:
             yield {"skip": why, "at": at, "environment": env}
             continue
+        ran = {"scanned": number(r.get("scanned_bytes")), "ran": 1}
         if r.get("given_names"):
-            yield {"skip": "names givens without their values", "at": at, "environment": env}
+            yield {"skip": "names givens without their values", "at": at, "environment": env, **ran}
             continue
         if r.get("ad_hoc") or not r.get("query_name"):
             yield {"skip": "ad-hoc query text is not in the logs store", "at": at,
-                   "environment": env}
+                   "environment": env, **ran}
             continue
         yield {"query": query_text({"queryName": r["query_name"],
                                     "sourceName": r.get("requested_source")}),
                "modelPath": r.get("model_path"), "givens": None, "count": 1,
                "environment": r.get("environment"), "at": at, "ms": number(r.get("duration_ms")),
-               "version": r.get("version"), "decision": r.get("decision")}
+               "version": r.get("version"), "decision": r.get("decision"), "scanned": ran["scanned"]}
 
 
 def from_rows(lines: Iterable[str], package: str, environment: str | None = None,
@@ -294,7 +306,8 @@ def from_records(records: Iterable[dict[str, Any]], package: str, environment: s
         missing = [k for k in r.get("givenKeys") or [] if (r.get("givens") or {}).get(k) is None]
         filled = {k: fill[k] for k in missing if k in fill} if fill else {}
         if len(filled) < len(set(missing)):
-            yield {"skip": "names givens without their values", "at": at, "environment": env}
+            yield {"skip": "names givens without their values", "at": at, "environment": env,
+                   "scanned": number(r.get("scannedBytes")), "ran": int(r.get("count") or 1)}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": {**(r.get("givens") or {}), **filled} or None, "count": int(r.get("count") or 1),
@@ -303,7 +316,7 @@ def from_records(records: Iterable[dict[str, Any]], package: str, environment: s
                "session": r.get("session") or None, "question": r.get("question") or None,
                "caller": r.get("caller") or None,
                "at": at, "ms": number(r.get("durationMs")), "version": r.get("version"),
-               "decision": r.get("decision")}
+               "decision": r.get("decision"), "scanned": number(r.get("scannedBytes"))}
 
 
 LIKELY_TEST = "likely_test"
@@ -584,11 +597,38 @@ def weighed(w: dict[str, Any], tests: str) -> dict[str, Any]:
     return {**w, "runs": w["count"], "count": once if tests == "once" else w["count"], "count_once": once}
 
 
-def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+def counted(items: list[dict[str, Any]], days: float) -> dict[str, Any]:
+    """What the log says of these runs: how many over `days`, and, of those that reported their bytes, how many
+    bytes and how many runs read none (the warehouse's result cache answered them)."""
+    of = [(it.get("scanned"), it.get("count") or it.get("ran") or 0) for it in items]
+    said = [(b, n) for b, n in of if b is not None]
+    return {"runs": sum(n for _, n in of), "days": round(days, 4),
+            **({"bytes": round(sum(b for b, _ in said)), "bytes_runs": sum(n for _, n in said),
+                "cached_runs": sum(n for b, n in said if b == 0)} if said else {})}
+
+
+def with_logged(lines: list[dict[str, Any]], runs: list[list[dict[str, Any]]], items: list[dict[str, Any]],
+                days: float, times: bool) -> list[dict[str, Any]]:
+    """Each line with its `logged`: its own `runs`, and the whole log's (`log`). With `times`, when each run started
+    (`at`), in seconds from the log's first; left out when a row stands for several runs or names no time."""
+    log = counted([it for it in items if "skip" not in it or it.get("ran")], days)
+    first = min((it["at"] for it in items if it.get("at") is not None), default=0.0)
+    out = []
+    for line, its in zip(lines, runs):
+        known = times and all(it.get("at") is not None and it["count"] == 1 for it in its)
+        out.append({**line, "logged": {**counted(its, days), "log": log,
+                                       **({"at": sorted(round(it["at"] - first, 1) for it in its)} if known else {})}})
+    return out
+
+
+def workload(items: Iterable[dict[str, Any]], runs: list[list[dict[str, Any]]] | None = None
+             ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """(one line per distinct query with its count, most frequent first;
-    how many of each kind were left out)."""
+    how many of each kind were left out). `runs`, a list to fill, gets the
+    logged runs each line stands for, in the lines' order."""
     merged: dict[tuple[str, ...], dict[str, Any]] = {}
     sessions: dict[tuple[str, ...], set[str]] = {}
+    logged: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     skipped: dict[str, int] = {}
     for it in items:
         if "skip" in it:
@@ -611,9 +651,10 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             # stay here: the file says only how many there were.
             merged[key] = {k: v for k, v in it.items()
                            if v is not None and k not in ("environment", "at", "session", "question", "caller", "ms",
-                                                          "version", "decision", "countable", "avoided")}
+                                                          "version", "decision", "countable", "avoided", "scanned")}
             if RELATIVE.search(re.sub(r"(?m)(?://|--).*$", "", it["query"])):
                 merged[key]["relative_date"] = True
+        logged.setdefault(key, []).append(it)
         if "avoided" in it:
             r = merged[key].setdefault("reuse", {"logged_runs": 0, "counted_runs": 0, "avoided": {
                 w: {"runs": 0, "ms": 0.0} for w in it["avoided"]}})
@@ -624,8 +665,10 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
                     r["avoided"][w] = {"runs": r["avoided"][w]["runs"] + 1, "ms": round(r["avoided"][w]["ms"] + ms, 1)}
     for key, ids in sessions.items():
         merged[key]["sessions"] = len(ids)
-    out = sorted(merged.values(), key=lambda w: (-w["count"], w["query"]))
-    return out, skipped
+    order = sorted(merged, key=lambda k: (-merged[k]["count"], merged[k]["query"]))
+    if runs is not None:
+        runs += [logged[k] for k in order]
+    return [merged[k] for k in order], skipped
 
 
 def given_values(said: list[str]) -> dict[str, Any]:
@@ -681,6 +724,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reuse-windows", default=None, metavar="SECONDS,...",
                     help="also count the runs and the logged time an answer reused for this long would have avoided, such "
                          "as 600,3600,86400")
+    ap.add_argument("--run-times", action="store_true",
+                    help="also write when each run started, in seconds from the log's first. Only a warehouse billed "
+                         "while it runs needs it (reference/cost-model.md)")
     ap.add_argument("--repeated-sessions", type=int, default=REPEATED_SESSIONS, metavar="N",
                     help="in how many sessions a question must come before its caller or its timing can mark it a "
                          f"likely test. Default {REPEATED_SESSIONS}")
@@ -726,7 +772,8 @@ def main(argv: list[str] | None = None) -> int:
                  for it in items]
     items = grouped(items, a.repeated_sessions, a.test_caller, a.test_question, a.not_test_question)
     windows = sorted({int(w) for w in windows})
-    lines, skipped = workload(with_reuse(items, windows) if windows else items)
+    runs: list[list[dict[str, Any]]] = []
+    lines, skipped = workload(with_reuse(items, windows) if windows else items, runs)
     given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
@@ -737,6 +784,7 @@ def main(argv: list[str] | None = None) -> int:
               "its counts cannot be made runs a day. Fix: pass --days <the window in days>",
               file=sys.stderr)
         return 2
+    lines = with_logged(lines, runs, items, days or 1.0, a.run_times)
     total = sum(w["count"] for w in lines)
     out = sorted((weighed(w, a.likely_tests) for w in lines), key=lambda w: -w["count"])
     for w in per_day(out, days or 1.0):
@@ -748,6 +796,10 @@ def main(argv: list[str] | None = None) -> int:
           + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
           + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
+    if lines and "bytes" in (log := lines[0]["logged"]["log"]):
+        print(f"the warehouse read {log['bytes'] / log['days'] / 1e9:,.3g} GB a day for {log['bytes_runs']} of the "
+              f"{log['runs']} runs that ended well, on lines or left out; {log['cached_runs'] / (log['bytes_runs'] or 1):.0%} of "
+              f"them read 0 bytes (its result cache answered)", file=sys.stderr)
     tests = [w for w in lines if w.get("group") == LIKELY_TEST]
     if tests:
         why = "; ".join(sorted({w["why_test"] for w in tests}))

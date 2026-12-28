@@ -289,7 +289,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
         calls.append(call(i, bust))
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "report", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
+    for k in ("surfaces", "logged", "report", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
               "as_of_not_applied"):
         if q.get(k):
             row[k] = q[k]
