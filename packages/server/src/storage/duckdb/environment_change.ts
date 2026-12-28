@@ -12,9 +12,8 @@ import {
    storedEntry,
    writeSettings,
 } from "../secrets";
-import { configDiffers } from "../entry_copies";
+import { configDiffers, settledConfig } from "../entry_copies";
 import { sealConfig } from "../secret_cipher";
-import { unreadableSecretField } from "../sealed_values";
 import { newId } from "./rows";
 import { replaceSyncs } from "./SyncRepository";
 import { canonicalJson } from "../../service/address/digest";
@@ -150,9 +149,9 @@ async function replaceList(
          await writeSettings(tx, table, row.id, item.config, now);
       } else if (sent && configDiffers(table, row, kept.get(row.id)!)) {
          // Sent as it is in use, which is a choice between the row's two
-         // copies: `config` takes it too, and the entry itself is unchanged.
+         // copies: the other one goes, and the entry itself is unchanged.
          await tx.run(`UPDATE ${table} SET config = ? WHERE id = ?`, [
-            configFor(row.id),
+            await settledConfig(tx, table, row.id, configFor(row.id)),
             row.id,
          ]);
       }
@@ -168,18 +167,14 @@ function joinedOf(config: Record<string, unknown>): Record<string, unknown> {
 /**
  * Whether two entries, as the store keeps them, are one. Keys sorted: a
  * resend that orders them another way moves no revision. An environment
- * writes every entry it holds, so one whose secret no key opens, carried
- * through unchanged, is left alone with the only copy of its secret; its
- * `attributes`, which the server adds as it loads, are not a change, since
- * writing them beside that secret would be refused.
+ * writes every entry it holds, with the `attributes` the server adds as it
+ * loads, which are not a change: a write would be refused where no key opens
+ * the entry's secret, and would store an encrypted one as plaintext.
  */
 function sameEntry(
    stored: Record<string, unknown>,
    next: Record<string, unknown>,
 ): boolean {
-   if (unreadableSecretField(stored) === undefined) {
-      return canonicalJson(stored) === canonicalJson(next);
-   }
    const { attributes: _stored, ...before } = stored;
    const { attributes: _next, ...after } = next;
    return canonicalJson(before) === canonicalJson(after);

@@ -10,7 +10,8 @@ import { Client } from "pg";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { SPEC_BACKEND } from "../test_helpers/spec_catalog";
-import { makeKeyring } from "./secret_cipher";
+import { makeKeyring, sealSecretRow } from "./secret_cipher";
+import { looksSealed } from "./sealed_values";
 import { resealSecrets } from "./secrets";
 import { StorageManager } from "./StorageManager";
 
@@ -97,6 +98,20 @@ describe("an entry whose config differs from the entry in use", () => {
    /** What 0.26.1 and earlier leave: `config` alone. */
    const writeConfig = (table: string, config: unknown) =>
       db().run(`UPDATE ${table} SET config = ?`, [JSON.stringify(config)]);
+   /** The `secrets` rows as a release that seals writes them; nothing else changes. */
+   const sealRows = async () => {
+      const ring = makeKeyring(KEY, undefined, true);
+      for (const row of await db().all<{ ref: string; ciphertext: string }>(
+         "SELECT ref, ciphertext FROM secrets",
+      )) {
+         if (looksSealed(row.ciphertext)) continue;
+         const sealed = sealSecretRow(row.ciphertext, row.ref, ring);
+         await db().run(
+            "UPDATE secrets SET ciphertext = ?, key_id = ? WHERE ref = ?",
+            [sealed.ciphertext, sealed.keyId, row.ref],
+         );
+      }
+   };
    /** Every row an entry is stored in, as text. */
    const rows = async () =>
       JSON.stringify(
@@ -221,7 +236,8 @@ describe("an entry whose config differs from the entry in use", () => {
             db(),
             makeKeyring(KEY, undefined, true),
          );
-         expect(outcome.resealed).toBeGreaterThan(0);
+         expect(outcome.unreadable).toEqual([]);
+         expect(await rows()).not.toContain(SECRET);
       };
       await seal();
       expect(await start(KEY)).toEqual([]);
@@ -235,6 +251,49 @@ describe("an entry whose config differs from the entry in use", () => {
       expect(await start()).toEqual([]);
       expect(await start(KEY)).toEqual([CONNECTION]);
       expect(logged).not.toContain(OTHER_SECRET);
+   });
+
+   it("is not warned of when config only lacks the entry's secrets", async () => {
+      for (const password of [undefined, null]) {
+         const config = {
+            ...warehouse("a.internal"),
+            postgresConnection: {
+               ...warehouse("a.internal").postgresConnection,
+               password,
+            },
+         };
+         await writeConfig("connections", config);
+         expect(await start()).toEqual([]);
+         await sealRows();
+         expect(await start(KEY)).toEqual([]);
+      }
+      const { password: _taken, ...other } =
+         warehouse("b.internal").postgresConnection;
+      await writeConfig("connections", { postgresConnection: other });
+      expect(await start(KEY)).toEqual([CONNECTION]);
+   });
+
+   it("is named on one line, whatever its name holds", async () => {
+      const name = 'w"\nerror: forged\u001b[31m\u009b31m\u2028';
+      const hostile = await repo().createEnvironment({
+         name: "e\nv\u0007",
+         path: "/tmp/h",
+      });
+      await repo().createConnection({
+         environmentId: hostile.id,
+         name,
+         type: "postgres",
+         config: { ...warehouse("a.internal"), name },
+      });
+      await db().run("UPDATE connections SET config = ? WHERE name = ?", [
+         JSON.stringify(warehouse("b.internal")),
+         name,
+      ]);
+      const [line, ...others] = await start();
+      expect(others).toEqual([]);
+      expect(line).toStartWith(
+         String.raw`Connection "w\"\nerror: forged\u001b[31m\u009b31m\u2028" in environment "e\nv\u0007" is stored`,
+      );
    });
 
    describe("sent again", () => {
@@ -284,6 +343,27 @@ describe("an entry whose config differs from the entry in use", () => {
          expect(await inUse()).toEqual(before);
          expect(await start()).toEqual([]);
          expect(await inUse()).toEqual(before);
+      });
+
+      it("as it is in use, while its secret is encrypted: the warning ends, and no secret is written as plaintext", async () => {
+         await start(KEY);
+         // The other copy without its secret, so any in the store is new.
+         const { password: _taken, ...other } =
+            warehouse("b.internal").postgresConnection;
+         await writeConfig("connections", { postgresConnection: other });
+         await writeConfig("storage_destinations", { ducklakeConnection: {} });
+         await sealRows();
+         await repo().applyEnvironmentChange(envId, {
+            ...sentLists("a.internal", "s3://a"),
+            sent: true,
+         });
+         expect(await rows()).not.toContain(SECRET);
+         expect(await inUse()).toMatchObject({
+            host: "a.internal",
+            bucketUrl: "s3://a",
+         });
+         expect(await start(KEY)).toEqual([]);
+         expect(await inUse()).toMatchObject({ host: "a.internal" });
       });
 
       it("as the other copy, by an environment update: that one is used, and the warning ends", async () => {
