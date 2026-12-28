@@ -61,6 +61,37 @@ export function dropCachedSchema(connection: object, key: string): void {
    }
 }
 
+/** What a Malloy connection remembers of a table or an SQL text; a read that succeeds puts a new one there. */
+type Remembered = { isUnread?: true };
+
+function rememberedOf(connection: object, key: string): Remembered | undefined {
+   const { schemaCache } = connection as {
+      schemaCache?: Record<string, Remembered | undefined>;
+   };
+   return schemaCache?.[key];
+}
+
+/**
+ * Marks what `connection` remembers of `key`, whose last read failed. The columns
+ * stay: every version shares them, and an extract is planned from them while its
+ * table is away. Only a compile check asks for the mark ({@link pastUnread}).
+ */
+export function markUnread(connection: object, key: string): void {
+   const remembered = rememberedOf(connection, key);
+   if (remembered) remembered.isUnread = true;
+}
+
+/** `options` for a compile check, which reads `key` again where its last read failed. */
+export function pastUnread(
+   connection: object,
+   key: string,
+   options: FetchSchemaOptions,
+): FetchSchemaOptions {
+   return rememberedOf(connection, key)?.isUnread
+      ? { ...options, refreshTimestamp: nextRefreshTimestamp() }
+      : options;
+}
+
 let lastRefreshTimestamp = 0;
 
 /**
