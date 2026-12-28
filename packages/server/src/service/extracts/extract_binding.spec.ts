@@ -5248,17 +5248,20 @@ describe("what an extract keeps when compared with its live query", () => {
       let declared = 0;
       let timers: { mockRestore(): void };
       beforeEach(() => {
-         // Each limit passes twenty times as fast, and counts in full.
+         // Each limit passes twenty times as fast, and counts in full: to the
+         // second, since a limit is the time left at a clock that runs. A
+         // timer of more than a minute is another's in this process, such as
+         // the idle close of a package that an earlier spec left open.
          const setReal = globalThis.setTimeout;
          waited = 0;
          timers = spyOn(globalThis, "setTimeout").mockImplementation(((
             fn: () => void,
             ms = 0,
          ) =>
-            ms < 1_000
+            ms < 1_000 || ms > 60_000
                ? setReal(fn, ms)
                : setReal(() => {
-                    waited += ms;
+                    waited += Math.round(ms / 1_000) * 1_000;
                     fn();
                  }, ms / 20)) as never);
       });
