@@ -20,7 +20,7 @@ acting. This skill is the short list of what an agent is asked to do and how.
 ## The model in five lines
 
 - Every merge that changes shipped code is in the next release, and in a `canary` (npm and Docker, one version) when a maintainer builds one. Nothing has to be remembered for a change to ship.
-- A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check,
+- A release is tags on a commit already on `main`. The gates (Windows, the main-thread check,
   the upgrade test, `release-gates.yml`) run only on release candidates, dispatched, never on a
   push (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), and mark each commit they
   test with commit statuses; a release, dispatched by a repository admin (`release.yml`,
@@ -90,7 +90,7 @@ A patch is cut only for a serious problem, and not while a minor is close
   that lacks the three marks; the notes and version count only up to it.
 - **Now, including a commit that has not been gated yet:** gate it,
   `gh workflow run release-gates.yml --repo malloydata/publisher --ref main -f commit=<sha>` (about an
-  hour for the macOS and Windows legs), then task `release` with `-f commit=<sha>`.
+  hour; it also starts the Mac tests, which hold nothing), then task `release` with `-f commit=<sha>`.
 - **Now, at a version chosen by hand** (repository admins only; the Publisher line only): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
   The plan refuses a version that is not plain `X.Y.Z`, is not above npm `latest` and every
   Publisher tag, or is already a tag, GitHub Release or npm version. The breaking notes stay as they

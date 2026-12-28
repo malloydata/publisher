@@ -768,7 +768,7 @@ cut until it lands.
   Each of them must have run and passed; one that failed (or hit its time limit) stays red until that
   same job passes. The report names each Mac job whose last result is a failure, "for information", so that
   somebody looks at it: a Mac failure starts no bisect, no revert and no issue, and the final code
-  [still needs its Mac run](#mac-failures-that-do-not-hold-a-release).
+  [gets its Mac run](#mac-failures-that-do-not-hold-a-release).
 - **On red it names the culprit.** For the failed checks it finds the newest older commit where
   those same checks passed. When every merge between is accounted for, the oldest failing one is
   the culprit. When the red run covered several untested merges, it bisects them automatically,
@@ -848,7 +848,7 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   rule matches also runs the Windows suite, as does one with no passed run before it. A run counts as
   passed here when every job of the Windows suite did. It runs no Mac, and its roll-up is named
   `Platform: (Windows)`, not `Platform: (macOS, Windows)`, so no gate or landing reads it as a Mac pass.
-  The landing's platform run on the tip, with both, is dispatched by hand (section 3).
+  The final code's Mac tests are started with the release gates (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
 and the specs. It flags a `path.relative`, `path.join`, `path.resolve`, `path.dirname` or
@@ -966,7 +966,7 @@ once, as the review of the PR that lands it on `main`.
    each PR that departed from the plan or touched public API, a removal, a security property or a
    consumer contract, so the review is spent there.
 4. **Scripted checks.** The branch is green at its tip: every check of the tip's push run, the
-   security scans, and the release gates (`Gate (macOS, Windows)`, `Gate (main thread)` and
+   security scans, and the release gates (`Gate (Windows)`, `Gate (main thread)` and
    `Gate (upgrade)`, `GATE_CHECKS` in `merge-when-green.mjs`) passed on that commit (after the last
    sync merge, dispatch them: `gh workflow run release-gates.yml --ref release/<minor>`).
    GitHub does not list a dispatched run among a pull request's checks, so `merge-when-green.mjs` reads
@@ -975,8 +975,8 @@ once, as the review of the PR that lands it on `main`.
    from anywhere else counts for nothing. A gate that a run reused is read from the run that its posted
    roll-up names, and waits when there is no such roll-up. The image scan must pass on every platform
    `image-scan.yml` lists.
-   `merge-when-green.mjs` refuses the landing otherwise, except for a Mac that
-   [never ran](#mac-failures-that-do-not-hold-a-release). That run is the release's gate run: off
+   `merge-when-green.mjs` refuses the landing otherwise. It waits for no Mac, and names each Mac job that
+   [has not passed](#mac-failures-that-do-not-hold-a-release). That run is the release's gate run: off
    `main` it posts no marks, but it records its result, and the landing commit, which has the tip's
    tree, is marked from it. The last heavy run is green on the branch's head. Every breaking
    changeset has an upgrade row. Every register entry due is removed. Every consumer confirmation is
@@ -1262,7 +1262,7 @@ the rules above allow one. Any other ships with the next release.
    `gh workflow run release-gates.yml --ref main -f commit=<full sha>`. No push starts them. Once
    its three marks pass, the agent records that commit's full sha in the ledger, as the
    `outputs.commit` of its `gates-on-main` step. A patch releases when its gates are green on
-   that commit, or red only for [Mac failures that do not hold it](#mac-failures-that-do-not-hold-a-release), and
+   that commit ([no Mac holds them](#mac-failures-that-do-not-hold-a-release)) and
    the release is announced on #2227. Then a
    repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and
    `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is
@@ -1272,7 +1272,8 @@ the rules above allow one. Any other ships with the next release.
    older tagged release is unfinished, fails rather than releasing something else. The patch's
    notes and version count only the changes up to that commit, and a later merge waits for the
    next patch or minor.
-5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
+5. **Confirm.** The agent watches the Mac tests of the release to their end and fixes what fails
+   ([how](#mac-failures-that-do-not-hold-a-release)). The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
 6. **An open release branch gets the patch later,** with
@@ -1305,53 +1306,33 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
 
 ### Mac failures that do not hold a release
 
-**Merges into a release branch ignore the Macs.** They need the branch's Linux and Windows results only
-([the branch watcher](#the-branch-watcher)). The Mac tests run once, on the final code, with the release gates on the
-branch's tip. Look at a Mac failure the watcher names before then: a break found only at the end has more merges to
-search ([decision of 2026-12-28](process-decisions/accepted/2026-12-28-macs-do-not-hold-merges-into-a-release-branch.md)).
-The rest of this section is about that final run, and a pull request into `main`.
+**No merge into a release branch, landing or release waits for a Mac,** patch or minor. A Mac job that waits, runs, got no
+machine, was cancelled or failed holds none of them. Windows, Linux, the upgrade test and the main-thread check must
+still pass, a Windows job that never started holds, and publishing still needs the maintainer's yes
+([merges](process-decisions/accepted/2026-12-28-macs-do-not-hold-merges-into-a-release-branch.md) and
+[landings and releases](process-decisions/accepted/2026-12-28-a-release-does-not-wait-for-the-mac-tests.md), decisions of
+2026-12-28).
 
-**Never wait for GitHub's Mac machines,** for a pull request into `main`, a landing or a release, patch or minor. A Mac job that had
-not started when every other gate job had finished counts as unavailable, whether it is still queued or GitHub gave it up.
-Windows, Linux, the upgrade test and the main-thread check must still pass, a Windows job that never started holds, and
-publishing still needs the maintainer's yes. A Mac test that ran and failed still counts: when a missing Mac job failed
-the last time it ran, on this commit or an earlier one of the same line (a pull request's branch, or the history of a
-landing's tip or a release's commit), it holds until that same job runs and passes. Only a run of reviewed workflow files clears it (a commit in that history
-or on `main`; for a pull request, its pinned head). A Mac a person stopped while it ran is no result for a later run. The
-last 100 runs of each workflow are read.
+- **The Mac tests run once, on the final code.** The gate run starts them on the commit it gates, as a run of their own,
+  [`release-macs.yml`](../.github/workflows/release-macs.yml), so the gates end and post their marks without them. A gate
+  run that reuses an earlier one's platform gate starts none: that run's Mac tests are the ones of this code.
+- **Each Mac job that has not passed is named** as running, waiting, missing, cancelled or failed
+  (`scripts/release/unavailable-macs.mjs`): in the description of the `publisher/cross-platform` mark, in what
+  `merge-when-green.mjs` says of a landing, and in `release.yml`'s warning. No `skip_gates` is needed.
+- **The coordinating agent watches them, after the release too,** until each Mac job has passed on that code:
+  `gh run list --workflow release-macs.yml`, then `gh run watch <id>`. One that got no machine is run again
+  (`gh run rerun <id> --failed`). For one that failed, the agent opens the fix at once, and it ships by
+  [the patch flow](#the-patch-flow). A test that is only unreliable is
+  [diagnosed first](#flakes-are-diagnosed-before-a-rerun).
+- **Look at a Mac failure the branch watcher names** before the final run: a break found only at the end has more merges to
+  search.
 
-The tools apply this and name each Mac they went without (`scripts/release/unavailable-macs.mjs`):
-
-- `merge-when-green.mjs` merges a pull request into `main`, or a landing, without such a Mac.
-- The gate run marks `publisher/cross-platform` a success, described "Macs unavailable" with their names, so the release
-  needs no `skip_gates`, and `release.yml` prints that as a warning. The marks are posted only once the run ends. If only
-  Macs are still queued, cancel the run (`gh run cancel <run id>`): it then posts its marks.
-
-**A Mac test that ran and failed** holds a minor. A patch may still be published on its one approval when Windows, the
-upgrade test and the main-thread check pass on the candidate commit, and for each Mac job that ran and did not pass:
-
-- **Every test that failed was already on record as unreliable.** That means the test failed and passed on macOS, on the
-  same commit, and an open `ci:flake` issue names that one test, not a shard. The issue and both runs are older than
-  this candidate's gate run. A test that fails on macOS and passes only on Linux is a real break. A job that crashes or
-  times out without naming a test does not count. A security test, as `scripts/ci/flake-security.mjs` defines it, never
-  counts.
-
-Anything else goes back to the maintainer
-([decision of 2026-12-23](process-decisions/accepted/2026-12-23-known-mac-failures-do-not-hold-a-patch.md)). How a
-failure on record is let through with today's tools:
-
-1. **Read each job of the gate run, not only the marks.** `publisher/cross-platform` is one mark for macOS and Windows, so
-   a Mac failure also hides a Windows pass.
-2. **Check Windows, upgrade and the main thread by hand, and record it first,** in the ledger's `gates-on-main` step: the
-   gate run, each Windows job, the upgrade test and the main-thread check as passed, and for each Mac failure its issue
-   with the older failing and passing macOS runs of one commit. `flake.mjs` does not check that pass; the agent does.
-3. **Only then a repository admin dispatches `release.yml` with `skip_gates` and `commit=<that sha>`,** on the patch's one
-   approval. That is how the rule is applied today. `skip_gates` drops the other two marks too, not only the one with the
-   Mac part, so nothing after step 2 checks Windows, upgrade or the main thread. In this case only, the landing's
-   approval is the yes that `skip_gates` needs. The failing tests are still fixed right after the release.
-
-This covers publishing. A Mac test that ran and failed on the branch's tip still stops the landing on `main`, on record
-or not.
+**A platform-sensitive pull request into `main` is stricter.** It never waits for a Mac machine either: a Mac job that had
+not started when every other job of the run had finished counts as unavailable, whether it is still queued or GitHub gave
+it up, and `merge-when-green.mjs` merges without it and names it. But a Mac test that ran and failed counts: when a missing
+Mac job failed the last time it ran on the pull request's branch, it holds until that same job runs and passes, in a run
+of the pinned head's own workflow files. A Mac a person stopped while it ran is no result for a later run. The last 100
+runs of each workflow are read.
 
 ### Limits
 
@@ -1404,9 +1385,8 @@ The steps, once the fix has merged into `release/<minor>`:
 1. Check that the branch's head is what was reviewed: its parent is the line's last release, and its
    tree (`git rev-parse <sha>^{tree}`) is the reviewed commit's. Then merge the entry, naming the head's full sha, into
    `main`, with both results in its pull request.
-2. `gh workflow run release-gates.yml --ref main -f commit=<sha>`, and wait for the three marks. A Mac
-   that never got a machine [holds nothing](#mac-failures-that-do-not-hold-a-release), as on `main`;
-   a Mac test that ran and failed does, on record as unreliable or not, since `skip_gates` is refused.
+2. `gh workflow run release-gates.yml --ref main -f commit=<sha>`, and wait for the three marks. No Mac
+   [holds them](#mac-failures-that-do-not-hold-a-release), as on `main`.
 3. A repository admin dispatches the release:
    `gh workflow run release.yml --ref main -f task=release -f version=<x.y.z> -f commit=<sha>`.
    A release that stops after its tag is finished by the same dispatch. It cannot be abandoned. Until it is finished,
@@ -1639,7 +1619,7 @@ by reading the tracking issue.
 ### Costs
 
 - **CI runners.** A PR's CI runs once on its own head; a merge into the release branch runs the
-  branch tier once. macOS, the scarcest runners (5 concurrent jobs across the organization), runs in the heavy tier and on a flagged PR into `main` only. The
+  branch tier once. macOS, the scarcest runners (5 concurrent jobs across the organization), runs once on a release's final code and on a flagged PR into `main` only. The
   `cross-platform` label goes only on platform-sensitive PRs, and runs them once, on the reviewed head. Rerun failed jobs only, and only after
   the flake is recorded ([Flakes](#flakes-are-diagnosed-before-a-rerun)). A second sighting within
   7 days quarantines the spec, never a security test, for at most 7 days while the fix lands

@@ -16,7 +16,7 @@
 // cancelled or skipped check is no verdict. The macOS jobs never decide: a
 // platform run is judged by its Windows jobs alone (windowsPassed), while its
 // Macs still wait or run too, and a Mac job that failed is only named in the
-// report (macFailures). The final code's Mac run is the release gates'. A failed
+// report (macFailures). The final code's Mac run is release-macs.yml's. A failed
 // check of a workflow whose newest run on the branch failed is held against
 // each newer merge that did not run it (a path-filtered suite: connection
 // integration, main thread, store migrations, skills), until it reports again.
@@ -93,6 +93,8 @@ import {
 import {
   everyWindowsJob,
   GATE_PREFIX,
+  MAC_TESTS,
+  MAC_WORKFLOW,
   ROLLUP,
   runJobs,
 } from "./unavailable-macs.mjs";
@@ -126,6 +128,7 @@ export const IGNORED = [
   /coderabbit/i,
   /\(not required\)/i,
   new RegExp(`^${LANDING_DRY_RUN}$`),
+  new RegExp(`^${MAC_TESTS} / `),
 ];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
@@ -175,8 +178,11 @@ const PLATFORM_PREFIXES = [
   GATE_PREFIX,
 ];
 
-const isMac = (name) =>
-  PLATFORM_PREFIXES.some((p) => name.startsWith(`${p}Platform: (macos-`));
+/** Whether a check is one of the suite's Mac jobs, by its name. */
+export const isMac = (name) =>
+  [...PLATFORM_PREFIXES, `${MAC_TESTS} / `].some((p) =>
+    name.startsWith(`${p}Platform: (macos-`),
+  );
 const isWindows = (name) => /Platform: \(windows-/.test(name);
 const isRollup = (name) =>
   name.endsWith(ROLLUP) || name.endsWith(WINDOWS_ROLLUP);
@@ -635,7 +641,11 @@ export function branchApi(gh = defaultGh) {
     // a result.
     macFailures(branch) {
       const last = new Map();
-      const runs = ["cross-platform-nightly.yml", "release-gates.yml"]
+      const runs = [
+        "cross-platform-nightly.yml",
+        "release-gates.yml",
+        MAC_WORKFLOW,
+      ]
         .flatMap((workflow) => runsPage(branch, workflow, 1))
         .filter((r) => ["push", "workflow_dispatch"].includes(r.event))
         .sort((a, b) => b.run - a.run);
@@ -652,8 +662,8 @@ export function branchApi(gh = defaultGh) {
         .map((j) => ({ name: j.name, url: j.html_url ?? "", sha: j.sha }));
     },
     // Workflow runs not finished for a commit, including one queued behind a
-    // coalesced run, which has no check run yet. The landing dry run is left
-    // out: it is advisory, and no revert waits on it. So is a PR's run.
+    // coalesced run, which has no check run yet. The landing dry run and the
+    // release's Mac tests are left out: no revert waits on them. So is a PR's run.
     activeRuns(sha) {
       let n = 0;
       for (const status of ACTIVE_RUN_STATES) {
@@ -666,7 +676,10 @@ export function branchApi(gh = defaultGh) {
             ".workflow_runs[] | {name, event, branch: .head_branch} | tojson",
           ]),
         ).filter(
-          (r) => r.name !== LANDING_DRY_RUN && !isPullRequestRun(r),
+          (r) =>
+            r.name !== LANDING_DRY_RUN &&
+            r.name !== MAC_TESTS &&
+            !isPullRequestRun(r),
         ).length;
       }
       return n;

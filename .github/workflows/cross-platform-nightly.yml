@@ -25,16 +25,16 @@
 #   last push run that passed to the new tip, and the Windows suite runs when
 #   it matches, or when none has passed. The macOS jobs do not run: merges into
 #   a release branch do not wait for them (docs/release-process.md, "Mac
-#   failures that do not hold a release"), and the release gates run them on
+#   failures that do not hold a release"), and release-macs.yml runs them on
 #   the final code.
 # - `workflow_dispatch`, against whatever ref it is dispatched on, both
 #   platforms.
 # - The schedule's `release_branches` job is paused (NIGHTLY_CROSS_PLATFORM)
-#   and on its way out (#2952); a landing's platform run is dispatched by hand.
+#   and on its way out (#2952); a landing's platform runs are the release gates'.
 #
-# The runs against main are release-gates.yml's, dispatched on a release
-# candidate, which mark the commit they tested (publisher/cross-platform) so the release can choose a commit that
-# passed. Nothing here is a required check.
+# The runs against main are release-gates.yml's (Windows) and release-macs.yml's,
+# on a release candidate. The first marks the commit it tested
+# (publisher/cross-platform) so the release can choose a commit that passed. Nothing here is a required check.
 
 name: Cross Platform (macOS, Windows)
 

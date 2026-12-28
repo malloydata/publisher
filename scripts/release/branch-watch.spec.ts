@@ -192,12 +192,16 @@ describe("branchState", () => {
       ),
     );
   });
-  it("does not count a landing dry run still going as a pending fix", () => {
+  it("does not count a landing dry run or the release's Mac tests still going as a pending fix", () => {
     const dry = JSON.stringify({ name: LANDING_DRY_RUN, event: "push" });
+    const macs = JSON.stringify({
+      name: "Release Mac tests",
+      event: "workflow_dispatch",
+    });
     const ci = JSON.stringify({ name: "CI", event: "push" });
     const runs = (args: string[]) =>
       args[2].includes("status=queued")
-        ? `${dry}\n`
+        ? `${dry}\n${macs}\n`
         : args[2].includes("status=in_progress")
           ? `${dry}\n${ci}\n`
           : "";
@@ -1336,6 +1340,23 @@ describe("a platform run is judged by its Windows jobs", () => {
         },
       ]),
     ).toContain("the Mac jobs' results could not be read: HTTP 404");
+  });
+  it("takes no verdict from the release's own Mac tests, and names their failure", async () => {
+    const T = "Release Mac tests / Platform: ";
+    const jobs = [
+      ran(`${T}(macos-latest) server (1/3)`, "failure"),
+      going(`${T}(macos-latest) server (2/3)`),
+      ran(`${T}(macOS)`, "failure"),
+    ];
+    const macs = { ...at("tip", 12, jobs), workflow: "release-macs.yml" };
+    const suitePassed = at("tip", 11, suite(), "success");
+    expect(stateOf([macs, suitePassed])).toMatchObject({
+      state: "green",
+      at: "tip",
+    });
+    expect(await reportOf([macs, suitePassed])).toContain(
+      `for information, holds no merge: ${T}(macos-latest) server (1/3) failed at tip`,
+    );
   });
   it("starts nothing on a Mac failure: no bisect, revert or issue", () => {
     const s = stateOf([

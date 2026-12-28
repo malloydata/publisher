@@ -230,6 +230,8 @@ type Fixture = {
   platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
   /** The macOS and Windows runs at the head: their jobs, by run id. */
   platformRuns?: Record<number, { name: string }[]>;
+  /** The runs of release-macs.yml, or "down" when they cannot be read; default none. */
+  macRuns?: { id: number; title: string; jobs: object[] }[] | "down";
   /** The branch's runs of release-gates.yml; default one at the head, run 9, with the gate jobs in `allChecks`. */
   gateRuns?: GateRun[];
   /** Checks of a gate's name that `gh pr checks` lists, from another workflow or App. */
@@ -301,6 +303,13 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       if (fx.gatesDown === "runs") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
       return tsv(gateRuns.map(({ id, sha = HEAD, title = `Release gates on ${sha}`, at = "2026-12-20T10:00:00Z", status = "completed" }) => [JSON.stringify({ id, sha, title, at, status })]));
     }
+    const macRuns = fx.macRuns ?? [];
+    if (args[0] === "api" && args[1]?.includes("/release-macs.yml/runs")) {
+      if (macRuns === "down") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
+      return tsv(macRuns.map(({ id, title }) => [JSON.stringify({ id, title, url: `https://github.com/o/r/actions/runs/${id}` })]));
+    }
+    const ofMacs = macRuns !== "down" && macRuns.find((r) => args[2]?.includes(`/runs/${r.id}/jobs?filter=latest`));
+    if (ofMacs) return tsv(ofMacs.jobs.map((j) => [JSON.stringify(j)]));
     if (args[0] === "api" && args[2]?.includes("/jobs?filter=latest")) {
       if (fx.gatesDown === "jobs") return { status: 1, stdout: "", stderr: "HTTP 403: Forbidden" };
       const id = Number(/runs\/(\d+)\/jobs/.exec(args[2])![1]);
@@ -448,7 +457,7 @@ const scansPass = [
 ].map((n) => scan(n));
 const dco = scan("DCO");
 const gates = [
-  "Gate (macOS, Windows) / Platform: (macOS, Windows)",
+  "Gate (Windows) / Platform: (Windows)",
   "Gate (main thread) / main-thread regression",
   "Gate (upgrade) / upgrade test",
 ].map((n) => scan(n));
@@ -1334,7 +1343,7 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const noGates = await run(
       { ...landing, commits, reviews: [approve("ada")], allChecks: [...pass, ...scansPass], gateRuns: [] }, { dryRun: true },
     );
-    expect(noGates.lines).toContain("Gate (macOS, Windows) / Platform: (macOS, Windows) (not reported)");
+    expect(noGates.lines).toContain("Gate (Windows) / Platform: (Windows) (not reported)");
     expect(noGates.lines).toContain("gh workflow run release-gates.yml --ref release/0.29");
     const red = await run({ ...landing, commits, reviews: [approve("ada")], allChecks: [...tipGreen, scan("npx test", "fail")] });
     expect(red.merges).toEqual([]);
@@ -1380,7 +1389,7 @@ describe("mergeWhenGreen landing a release branch on main", () => {
       expect(await land([again(1), failed])).toContain(MERGES);
       expect(await land([again(1, "fail"), { id: 9, at: mid, jobs: ok }])).toContain("is not green");
       // The same inside a gate: another job's re-run brings a new roll-up, and not a new Windows result.
-      const G = "Gate (macOS, Windows) / ";
+      const G = "Gate (Windows) / ";
       const [win, mac] = ["windows-latest", "macos-latest"].map((os) => `${G}Platform: (${os}) server (1/3)`);
       const job = (name: string, bucket: string, startedAt: string) => ({ ...jobOf({ name, bucket }), startedAt });
       const a = { id: 8, at: later, jobs: [...again(0).jobs, job(win, "pass", early), job(mac, "pass", later)] };
@@ -1459,93 +1468,94 @@ describe("mergeWhenGreen landing a release branch on main", () => {
       expect(await land([cancelled, { id: 10, at: "2026-12-20T12:00:00Z", jobs: ok }])).toContain(MERGES);
     });
   });
-  describe("whose tip lacks a Mac", () => {
-    const G = "Gate (macOS, Windows) / ";
-    const MAC = `${G}Platform: (macos-latest) server (1/3)`;
-    const rest = [...pass, ...scansPass, ...gates.slice(1)];
-    const rollup = scan(gates[0].name, "fail");
-    const land = (mac: object, win: object, allChecks: unknown[], before?: { mac: object; sha: string }) =>
-      run({
-        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], allChecks: allChecks as Fixture["allChecks"],
-        ...(before ? { earlierRuns: [{ id: 8, sha: before.sha, branch: "release/0.29" }], onBranch: { [OLD]: [HEAD] } } : {}),
-        platformRuns: { ...(before ? { 8: [osJob(G, "macos-latest", before.mac)] } : {}), 9: [osJob(G, "windows-latest", win), osJob(G, "macos-latest", mac)] },
-      }, { dryRun: true });
-    const says = "Macs unavailable, so not run: server (1/3)";
+  describe("waits for no Mac", () => {
+    const OLD_GATE = "Gate (macOS, Windows) / ";
+    const PUSH = "Cross Platform Tests / ";
+    const suites = [...[1, 2, 3, 4].map((n) => `server (${n}/4)`), "SDK, Console, skills, examples, scripts, CLI"];
+    const named = (prefix: string, os: string, suite: string, over: object = {}) => ({ ...osJob(prefix, os, over), name: `${prefix}Platform: (${os}) ${suite}` });
+    /** The Windows jobs, all passed but the first, which is `first`. */
+    const windows = (prefix: string, first: object = {}) => suites.map((n, i) => named(prefix, "windows-latest", n, i ? {} : first));
+    /** The Linux jobs a gate run lists too, skipped. */
+    const linux = (prefix: string) => ["Linux: server integration", "Linux: quarantined tests (not required)"].map((n) => ({ ...osJob(prefix, "ubuntu-latest", { conclusion: "skipped" }), name: prefix + n }));
+    const failed = { conclusion: "failure" };
+    const running = { status: "in_progress", conclusion: null };
+    const macs = (prefix: string, ...over: object[]) => over.map((o, i) => named(prefix, "macos-latest", `server (${i + 1}/3)`, o));
+    const said = "Macs not passed: server (1/3) failed, server (2/3) running, server (3/3) cancelled";
+    const land = async (fx: Fixture) =>
+      (await run({ ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], ...fx }, { dryRun: true })).lines;
+    const MERGES = "would merge (--merge)";
+    const newGate = [...windows("Gate (Windows) / "), ...linux("Gate (Windows) / "), ...gates.map(jobOf)];
+    const others = gates.slice(1).map(jobOf);
+    const macRun = (jobs: object[], sha = HEAD) => [{ id: 70, title: `Release Mac tests on ${sha}`, jobs }];
 
-    it("lands without a Mac that was cancelled before a runner took it, and names it", async () => {
-      const r = await land(lost, {}, [...rest, rollup, scan(MAC, "cancel")]);
-      expect(r.lines).toContain("would merge (--merge)");
-      expect(r.lines).toContain(says);
+    it("lands with the Mac tests running, missing or failed, and names each", async () => {
+      const at = (macRuns?: Fixture["macRuns"]) => land({ gateRuns: [{ id: 9, jobs: newGate }], macRuns });
+      const some = await at(macRun(macs("Release Mac tests / ", failed, running, lost)));
+      expect(some).toContain(MERGES);
+      expect(some).toContain(said);
+      // None started, or only on another commit: no pass is claimed.
+      for (const runs of [undefined, macRun(macs("Release Mac tests / ", {}, {}, {}), OLD)]) {
+        const none = await at(runs);
+        expect(none).toContain(MERGES);
+        expect(none).toContain("Macs not passed: server (1/3) missing, server (2/3) missing, server (3/3) missing");
+      }
+      const all = await at(macRun(macs("Release Mac tests / ", {}, {}, {})));
+      expect(all).toContain(MERGES);
+      expect(all).not.toContain("Macs");
     });
-    it("lands without a Mac still queued, whose roll-up has not reported", async () => {
-      const r = await land(queued, {}, [...rest, scan(MAC, "pending")]);
-      expect(r.lines).toContain("would merge (--merge)");
-      expect(r.lines).toContain(says);
-      const early = await land(queued, { status: "in_progress", conclusion: null }, [...rest, scan(MAC, "pending")]);
-      expect(early.lines).toContain("would wait");
-    });
-    it("stops on a Mac that ran and failed, in this run or an earlier one, of the tip or a commit before it", async () => {
-      const failed = { conclusion: "failure" };
-      const r = await land(failed, {}, [...rest, rollup, scan(MAC, "fail")]);
-      expect(r.lines).toContain("is not green");
-      const at = (mac: object, sha: string) => land(lost, {}, [...rest, rollup, scan(MAC, "cancel")], { mac, sha });
-      for (const sha of [HEAD, OLD]) expect((await at(failed, sha)).lines).toContain("is not green");
-      expect((await at({}, OLD)).lines).toContain("would merge (--merge)");
-    });
-    it("waits for the gates when the tip's own push run passed without Macs", async () => {
-      const P = "Cross Platform Tests / Platform: ";
-      const r = await run({
-        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")],
-        allChecks: [...rest, scan(`${P}(windows-latest) server (1/4)`), scan(`${P}(Windows)`)],
-      }, { dryRun: true });
-      expect(r.lines).toContain("would wait");
-      expect(r.lines).toContain(gates[0].name);
-    });
-    it("stops on a Windows job that never started", async () => {
-      const r = await land(lost, lost, [...rest, rollup, scan(MAC, "cancel")]);
-      expect(r.lines).toContain("is not green");
-    });
-    it("names the Macs a reused gate went without, from the run that ran it", async () => {
+    it("reads the Mac tests of the commit a reused gate was run on", async () => {
       const reused = [...gates.map((g) => ({ ...jobOf(g), name: g.name.split(" / ")[0], conclusion: "skipped" })), jobOf(scan("Mark the gates"))];
-      const ran = [osJob(G, "windows-latest"), osJob(G, "macos-latest", lost), jobOf(rollup), ...gates.slice(1).map(jobOf)];
-      const at = (mac: object) =>
-        run({
-          ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")],
-          gateRuns: [{ id: 9, jobs: reused, at: "2026-12-20T12:00:00Z" }, { id: 8, jobs: ran }],
-          reusedFrom: Object.fromEntries(gates.map((g) => [g.name, 8])),
-          platformRuns: { 8: [osJob(G, "windows-latest"), osJob(G, "macos-latest", mac)], 9: reused },
-        }, { dryRun: true });
-      const r = await at(lost);
-      expect(r.lines).toContain("would merge (--merge)");
-      expect(r.lines).toContain(says);
-      expect((await at({ conclusion: "failure" })).lines).toContain("is not green");
+      const lines = await land({
+        gateRuns: [{ id: 9, jobs: reused, at: "2026-12-20T12:00:00Z" }, { id: 8, sha: OLD, jobs: newGate }],
+        trees: { [OLD]: P1, [HEAD]: P1 }, reusedFrom: Object.fromEntries(gates.map((g) => [g.name, 8])),
+        macRuns: macRun(macs("Release Mac tests / ", failed, running, lost), OLD),
+      });
+      expect(lines).toContain(MERGES);
+      expect(lines).toContain(said);
     });
-    it("reads the Macs of the run that decides, not of the one with the highest number", async () => {
-      const late = [osJob(G, "windows-latest"), osJob(G, "macos-latest", lost), jobOf(rollup), ...gates.slice(1).map(jobOf)];
-      const r = await run({
-        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")],
-        gateRuns: [{ id: 9, jobs: gates.map(jobOf) }, { id: 8, at: "2026-12-20T12:00:00Z", jobs: late }],
-        platformRuns: { 8: late, 9: [osJob(G, "windows-latest"), osJob(G, "macos-latest")] },
-      }, { dryRun: true });
-      expect(r.lines).toContain("would merge (--merge)");
-      expect(r.lines).toContain(says);
+    it("says so when the Mac tests cannot be read, and lands", async () => {
+      const lines = await land({ gateRuns: [{ id: 9, jobs: newGate }], macRuns: "down" });
+      expect(lines).toContain(MERGES);
+      expect(lines).toContain("Macs not read (");
     });
-    it("leaves no Mac out when the newest jobs are of two runs", async () => {
-      const at = "2026-12-20T12:00:00Z";
-      const job = (j: { name: string }, startedAt: string) => ({ ...j, startedAt }) as ReturnType<typeof jobOf>;
-      // Run 9 lost its Mac; then run 8's Windows job alone ran again, and passed.
-      const nine = [osJob(G, "windows-latest"), osJob(G, "macos-latest", lost), jobOf(rollup), ...gates.slice(1).map(jobOf)];
-      const eight = [job(osJob(G, "windows-latest"), at), ...[osJob(G, "macos-latest", lost), jobOf(rollup)].map((j) => job(j, "2026-12-20T09:00:00Z"))];
-      const lines = async (gateRuns: GateRun[]) => (await run({
-        ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], gateRuns, platformRuns: { 8: eight, 9: nine },
-      }, { dryRun: true })).lines;
-      expect(await lines([{ id: 9, jobs: nine }])).toContain(says);
-      expect(await lines([{ id: 9, jobs: nine }, { id: 8, at, jobs: [...eight, ...gates.slice(1).map(jobOf)] }])).toContain("is not green");
+    it("reads a platform gate that still runs the Macs by its Windows jobs, every one of them", async () => {
+      const at = (jobs: object[], status = "in_progress") => land({ gateRuns: [{ id: 9, status, jobs: [...jobs, ...linux(OLD_GATE), ...others] as GateRun["jobs"] }] });
+      const mac = macs(OLD_GATE, failed, running, lost);
+      const going = await at([...windows(OLD_GATE), ...mac]);
+      expect(going).toContain(MERGES);
+      expect(going).toContain(said);
+      const rollup = jobOf(scan(`${OLD_GATE}Platform: (macOS, Windows)`, "fail"));
+      expect(await at([...windows(OLD_GATE), ...macs(OLD_GATE, failed, {}, {}), rollup], "completed")).toContain(MERGES);
+      for (const missing of suites) {
+        const part = await at([...windows(OLD_GATE).filter((j) => !j.name.endsWith(missing)), ...mac]);
+        expect(part).toContain("would wait");
+        expect(part).toContain(gates[0].name);
+      }
+      expect(await at([...windows(OLD_GATE, running), ...mac])).toContain("would wait");
+      for (const bad of [failed, lost]) expect(await at([...windows(OLD_GATE, bad), ...mac, rollup], "completed")).toContain("is not green");
     });
-    it("still stops on any other check", async () => {
-      const r = await land(lost, {}, [...rest.slice(0, -1), rollup, scan(MAC, "cancel"), scan(gates[2].name, "fail")]);
-      expect(r.lines).toContain("is not green");
-      expect(r.lines).toContain(gates[2].name);
+    it("counts the Windows jobs of the tip's own push run, never its Macs or the roll-up over them", async () => {
+      const bucket = (j: { name: string }, b: string) => scan(j.name, b);
+      const at = (win: string, mac: string) => land({
+        gateRuns: [{ id: 9, jobs: newGate }],
+        allChecks: [
+          ...pass, ...scansPass, ...windows(PUSH).map((j, i) => bucket(j, i ? "pass" : win)),
+          ...macs(PUSH, {}, {}, {}).map((j) => bucket(j, mac)), scan(`${PUSH}${"Platform: (macOS, Windows)"}`, mac === "pending" ? "pending" : "fail"),
+        ],
+      });
+      for (const mac of ["fail", "pending", "cancel"]) expect(await at("pass", mac)).toContain(MERGES);
+      expect(await at("fail", "fail")).toContain("is not green");
+      expect(await at("pending", "fail")).toContain("would wait");
+    });
+    it("waits for the gates when the tip's own push run passed", async () => {
+      const lines = await land({ gateRuns: [{ id: 9, jobs: others }], allChecks: [...pass, ...scansPass, ...windows(PUSH).map((j) => scan(j.name)), scan(`${PUSH}Platform: (Windows)`)] });
+      expect(lines).toContain("would wait");
+      expect(lines).toContain(gates[0].name);
+    });
+    it("still stops on any other gate", async () => {
+      const lines = await land({ gateRuns: [{ id: 9, jobs: newGate.map((j) => (j.name === gates[2].name ? { ...j, ...failed } : j)) }] });
+      expect(lines).toContain("is not green");
+      expect(lines).toContain(gates[2].name);
     });
   });
   it("refuses an approval from someone who wrote a commit on the branch", async () => {

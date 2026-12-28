@@ -1,0 +1,51 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The Mac tests of a release candidate: the whole suite on macOS, once, on the
+# final code. release-gates.yml starts it on the commit it gates, as a run of
+# its own, so that no gate, mark, landing or release waits for a Mac machine
+# (docs/release-process.md, "Mac failures that do not hold a release"). It
+# marks nothing. The platform mark, a landing and release.yml name each Mac job
+# of it that has not passed (scripts/release/unavailable-macs.mjs), and the
+# coordinating agent watches it and fixes what fails.
+#
+# To run it again by hand:
+# `gh workflow run release-macs.yml --ref <main or release/...> -f commit=<sha>`.
+
+name: Release Mac tests
+# The tested commit, by which unavailable-macs.mjs finds the run.
+run-name: Release Mac tests on ${{ inputs.commit || github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Full sha of the commit to test; empty tests --ref's head"
+        type: string
+        required: false
+        default: ""
+      older_line:
+        description: "The commit is an older line's: no flake quarantine and no test report"
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-macs-${{ github.ref_name }}-${{ inputs.commit || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  macs:
+    name: Release Mac tests
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cross-platform-tests.yml
+    with:
+      linux: false
+      macos_windows: true
+      windows: false
+      restore_cache: false
+      ref: ${{ inputs.commit || github.sha }}
+      older_line: ${{ inputs.older_line }}

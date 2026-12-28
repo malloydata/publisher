@@ -199,7 +199,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
    `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
    objects before the dispatch, do not release, and stop.
-6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
+6. **Confirm.** Watch the release's Mac tests to their end and open the fix for one that fails
+   ([how](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)). The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
 7. **An open release branch** gets the patch with the minor's own sync of `main`, at the end

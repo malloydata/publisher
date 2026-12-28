@@ -155,13 +155,47 @@ describe("chooseCandidate", () => {
 });
 
 describe("macsNote", () => {
+  const sha = "a".repeat(40);
   const mark = (description: string) =>
-    new Map([["publisher/cross-platform", { state: "success", description }]]);
-  it("repeats a mark that names the Macs its run went without", () => {
-    const said = "success; Macs unavailable: server (1/3)";
-    expect(macsNote(mark(said))).toBe(said);
-    expect(macsNote(mark("success"))).toBeNull();
-    expect(macsNote(new Map())).toBeNull();
+    new Map([
+      [
+        "publisher/cross-platform",
+        {
+          state: "success",
+          description,
+          target_url: "https://github.com/o/r/actions/runs/5",
+        },
+      ],
+    ]);
+  const gh = (third: object) => (args: string[]) => {
+    const at = args.find((a) => a.startsWith("repos/"))!;
+    if (at.endsWith("/actions/runs/5")) return `Release gates on ${sha}\n`;
+    const rows = at.includes("release-macs.yml")
+      ? [{ id: 7, title: `Release Mac tests on ${sha}`, url: "https://x/7" }]
+      : [1, 2, 3].map((n) => ({
+          name: `Release Mac tests / Platform: (macos-latest) server (${n}/3)`,
+          status: "completed",
+          conclusion: "success",
+          ...(n === 3 ? third : {}),
+        }));
+    return rows.map((r) => JSON.stringify(r)).join("\n");
+  };
+  const down = () => {
+    throw new Error("HTTP 403");
+  };
+  const then = "success; Macs not passed: server (3/3) running";
+  it("names each Mac job that has not passed now, whatever the mark said then", () => {
+    expect(macsNote(mark(then), gh({ conclusion: "failure" }))).toBe(
+      "Macs not passed: server (3/3) failed (https://x/7)",
+    );
+    expect(macsNote(mark(then), gh({}))).toBeNull();
+  });
+  it("claims no pass it could not read, and repeats what the mark said", () => {
+    expect(macsNote(mark(then), down)).toBe(
+      "Macs not read (HTTP 403); when marked: Macs not passed: server (3/3) running",
+    );
+    expect(macsNote(mark("success"), down)).toBe("Macs not read (HTTP 403)");
+    expect(macsNote(new Map(), down)).toContain("Macs not read");
   });
 });
 

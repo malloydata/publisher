@@ -12,15 +12,16 @@
 # - `macos_windows` (cross-platform-nightly.yml on dispatch, which is how a
 #   platform-sensitive PR runs it once on its reviewed head, on a
 #   platform-sensitive release-branch push;
-#   release-gates.yml's gate on a release candidate, checked out by `ref`): the
+#   release-gates.yml and release-macs.yml on a release candidate, checked out by `ref`): the
 #   whole suite on each OS, split the same way into eight jobs: the server
 #   suites in shards (four on Windows, three on macOS) and the client suites in
 #   a job of their own on Windows and in the last server shard on macOS. The
-#   `Platform: (macOS, Windows)` job needs every one of them, and
-#   release-gates.yml marks the commit from it. With `macos: false` (a
-#   release-branch push) only the Windows jobs run, and the roll-up is named
-#   `Platform: (Windows)`, so nothing that asks for the first name takes such a
-#   run for a Mac pass.
+#   `Platform: (macOS, Windows)` job needs every one of them. With
+#   `macos: false` (a release-branch push, and the release gates) only the
+#   Windows jobs run, and with `windows: false` (release-macs.yml) only the Mac
+#   ones. The roll-up is then named `Platform: (Windows)` or
+#   `Platform: (macOS)`, so nothing takes a run of one for a pass of both.
+#   release-gates.yml marks the commit from the Windows one.
 #
 # Both default to what build.yml wants, so a bare `uses:` runs the Linux split.
 
@@ -43,6 +44,13 @@ on:
         description: >-
           With macos_windows, whether the macOS jobs run. Without them the
           roll-up is named `Platform: (Windows)`.
+        type: boolean
+        required: false
+        default: true
+      windows:
+        description: >-
+          With macos_windows, whether the Windows jobs run. Without them the
+          roll-up is named `Platform: (macOS)`.
         type: boolean
         required: false
         default: true
@@ -450,10 +458,12 @@ jobs:
   # with `clients` runs the client steps; one with a `shard` runs that server
   # shard. `suites` is the rest of its name.
   #
-  # A release-branch push leaves the macOS jobs out (`macos: false`).
+  # A release-branch push and the release gates leave the macOS jobs out
+  # (`macos: false`); release-macs.yml runs those alone (`windows: false`).
   #
-  # `Platform: (macOS, Windows)` needs every one of these jobs and passes only
-  # when all of them passed; release-gates.yml marks the commit from it.
+  # The roll-up, `Platform: (macOS, Windows)` for both, needs every one of these
+  # jobs and passes only when all of them passed; release-gates.yml marks the
+  # commit from the Windows one.
   #
   # The Windows steps that come first: a temp directory on D:, and Defender's
   # real-time monitoring off (see the note at the top).
@@ -470,15 +480,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One JSON row per job; the macOS rows are left out with `macos: false`.
+        # One JSON row per job; `macos: false` leaves the macOS rows out,
+        # `windows: false` the Windows ones.
         include: >-
-          ${{ fromJSON(format('[{0}{1}]',
-          '{"os":"windows-latest","clients":true,"suites":"SDK, Console, skills, examples, scripts, CLI"},
+          ${{ fromJSON(format('[{0}{1}{2}]',
+          inputs.windows && '{"os":"windows-latest","clients":true,"suites":"SDK, Console, skills, examples, scripts, CLI"},
           {"os":"windows-latest","shard":1,"of":4,"suites":"server (1/4)"},
           {"os":"windows-latest","shard":2,"of":4,"suites":"server (2/4)"},
           {"os":"windows-latest","shard":3,"of":4,"suites":"server (3/4)"},
-          {"os":"windows-latest","shard":4,"of":4,"suites":"server (4/4)"}',
-          inputs.macos && ',{"os":"macos-latest","shard":1,"of":3,"suites":"server (1/3)"},
+          {"os":"windows-latest","shard":4,"of":4,"suites":"server (4/4)"}' || '',
+          inputs.windows && inputs.macos && ',' || '',
+          inputs.macos && '{"os":"macos-latest","shard":1,"of":3,"suites":"server (1/3)"},
           {"os":"macos-latest","shard":2,"of":3,"suites":"server (2/3)"},
           {"os":"macos-latest","shard":3,"of":3,"clients":true,"suites":"server (3/3), SDK, Console, skills, examples, scripts, CLI"}' || '')) }}
     runs-on: ${{ matrix.os }}
@@ -718,16 +730,17 @@ jobs:
           expect: ${{ matrix.shard && 'unit,component,integration' || '' }}
 
   # The roll-up release-gates.yml marks the commit from: green only when every
-  # macOS and Windows job above ran and passed. A failed, cancelled or skipped
+  # macOS and Windows job asked for above ran and passed. A failed, cancelled or skipped
   # job fails it, so resharding never touches the gate. `!cancelled()` rather
   # than `always()`, so a cancelled run reports this job cancelled, not red.
   # Skipped itself when the caller asks for Linux only, and a skipped job is
   # not a success to the gate.
   cross_platform_test:
-    # Its own name without the Macs: a run that left them out is never read as
-    # a pass of both (PLATFORM_CHECK in scripts/release/markers.mjs).
+    # Its own name for one platform: a run of one is never read as a pass of
+    # both (PLATFORM_CHECK in scripts/release/markers.mjs).
     name: >-
-      ${{ inputs.macos && 'Platform: (macOS, Windows)' || 'Platform: (Windows)' }}
+      ${{ inputs.windows && inputs.macos && 'Platform: (macOS, Windows)'
+      || inputs.windows && 'Platform: (Windows)' || 'Platform: (macOS)' }}
     if: ${{ !cancelled() && inputs.macos_windows }}
     needs:
       - cross_platform

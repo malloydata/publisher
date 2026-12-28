@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { evaluate } from "./actions-expression";
 import { GATE_CHECKS } from "./merge-when-green.mjs";
 import { GATES } from "./statuses.mjs";
 
@@ -99,16 +100,23 @@ describe("release-gates.yml and GATES", () => {
     for (const m of marks) {
       const [, job] = gateOf(m.prefix)!;
       const called = workflow(job.uses!.replace(/^\.\//, ""));
-      // A name chosen by an input (`inputs.macos && 'A' || 'B'`) is read with
-      // what the gate passes, else the input's default.
-      const on = called.on as any;
-      const input = (key: string) =>
-        (job as any).with?.[key] ?? on.workflow_call.inputs[key].default;
+      // A name chosen by inputs is read with what the gate passes, else their defaults.
+      const declared = (called as any).on.workflow_call.inputs as Record<
+        string,
+        { default?: unknown }
+      >;
+      const inputs = {
+        ...Object.fromEntries(
+          Object.entries(declared).map(([k, v]) => [k, v.default]),
+        ),
+        ...(job as any).with,
+      };
       const names = Object.values(called.jobs).map((j) => {
-        const by = /^\$\{\{ inputs\.(\w+) && '(.*)' \|\| '(.*)' \}\}$/.exec(
-          String(j.name).trim(),
-        );
-        return `${job.name} / ${by ? (input(by[1]) ? by[2] : by[3]) : j.name}`;
+        const name = String(j.name).trim();
+        const said = /^\$\{\{.*\}\}$/s.test(name)
+          ? evaluate(name, { inputs })
+          : name;
+        return `${job.name} / ${said}`;
       });
       expect(m.required.length).toBeGreaterThan(0);
       for (const name of m.required) expect(names).toContain(name);
@@ -365,24 +373,44 @@ describe("release-gates.yml runs on release candidates", () => {
     );
   });
 
-  // The mark step itself, run with a gh that answers the run's jobs.
-  const markWith = (jobs: object[], result: string, passed: string[]) => {
+  // The mark step itself, run with a gh that answers the run's jobs, and the
+  // jobs of the Mac tests of `tested`, the commit gate run 1 or 2 names.
+  const OWN = "a".repeat(40);
+  const EARLIER = "b".repeat(40);
+  const markWith = (
+    macs: Record<string, object[]> | null,
+    env: Record<string, string> = {},
+    passed = GATE_CHECKS,
+  ) => {
     const bin = scratch("gates-mark-");
-    const answer = (name: string, rows: string[]) => {
-      writeFileSync(`${bin}/${name}`, rows.join("\n") + "\n");
+    const answer = (name: string, rows: object[] | string[]) => {
+      const text = rows.map((r) =>
+        typeof r === "string" ? r : JSON.stringify(r),
+      );
+      writeFileSync(`${bin}/${name}`, text.join("\n") + "\n");
       return `cat "${bin}/${name}"`;
     };
-    const all = jobs.map((j) => JSON.stringify(j));
+    const shas = Object.keys(macs ?? {});
     writeFileSync(
       `${bin}/gh`,
       `#!/bin/sh
 case "$*" in
-  *filter=latest*) ${answer(
+  */runs/1/jobs*) ${answer(
     "latest",
     passed.map((n, i) => `${i}\tsuccess\t${n}`),
   )} ;;
-  *filter=all*) ${answer("all", all)} ;;
-  */actions/workflows/*) ;;
+  ${macs ? "" : "*) exit 1 ;;"}
+  */workflows/release-macs.yml/runs*) ${answer(
+    "runs",
+    shas.map((sha, i) => ({
+      id: 70 + i,
+      title: `Release Mac tests on ${sha}`,
+      url: "",
+    })),
+  )} ;;
+${shas.map((sha, i) => `  */runs/${70 + i}/jobs*) ${answer(`macs${i}`, macs![sha])} ;;`).join("\n")}
+  */runs/1" "*) echo "Release gates on ${OWN}" ;;
+  */runs/2" "*) echo "Release gates on ${EARLIER}" ;;
   *) exit 1 ;;
 esac
 `,
@@ -399,8 +427,8 @@ esac
         GITHUB_REPOSITORY: "o/r",
         GITHUB_RUN_ID: "1",
         RUN_TOKEN: "t",
-        SHA: "a".repeat(40),
-        CROSS_PLATFORM: result,
+        SHA: OWN,
+        CROSS_PLATFORM: "success",
         MAIN_THREAD: "success",
         UPGRADE: "success",
         UPGRADE_FROM: "0.29.0",
@@ -409,6 +437,7 @@ esac
         MARKS: `${bin}/marks.tsv`,
         ON_MAIN: "false",
         RUN_URL: "https://example.test/runs/1",
+        ...env,
       },
     });
     expect(r.exitCode).toBe(0);
@@ -417,74 +446,102 @@ esac
         .trim()
         .split("\n")
         .map((l) => l.split("\t"))
-        .map(([context, state, description]) => [
+        .map(([context, state, description, url]) => [
           context,
-          [state, description],
+          [state, description, url],
         ]),
     );
   };
-  const job = (os: string, suites: string, over: object = {}) => ({
-    name: `Gate (macOS, Windows) / Platform: (${os}) ${suites}`,
-    status: "completed",
-    conclusion: "success",
-    run_attempt: 1,
-    runner_id: 7,
-    labels: [os],
-    steps: [{}],
-    ...over,
+  const mac = (n: number, status: string, conclusion: string | null) => ({
+    name: `Release Mac tests / Platform: (macos-latest) server (${n}/3)`,
+    status,
+    conclusion,
   });
-  const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
-  const others = [
-    "Gate (main thread) / main-thread regression",
-    "Gate (upgrade) / upgrade test",
+  const ok = [1, 2, 3].map((n) => mac(n, "completed", "success"));
+  const open = [
+    mac(1, "in_progress", null),
+    mac(2, "completed", "failure"),
+    ok[2],
   ];
+  const PLATFORM = "publisher/cross-platform";
+  const NAMED =
+    "success; Macs not passed: server (1/3) running, server (2/3) failed";
 
   // Not on Windows: node cannot start the shell script that stands in for gh.
   const posix = it.skipIf(process.platform === "win32");
 
-  posix(
-    "marks the platform gate passed without a Mac that never ran, and names it",
-    () => {
-      // Given up by GitHub (the roll-up fails), and a run a person cancelled.
-      for (const result of ["failure", "cancelled"]) {
-        const marks = markWith(
-          [
-            job("windows-latest", "server (1/4)"),
-            job("macos-latest", "server (1/3)", lost),
-            job("macos-latest", "server (2/3)"),
-          ],
-          result,
-          others,
-        );
-        expect(marks["publisher/cross-platform"]).toEqual([
-          "success",
-          "success; Macs unavailable: server (1/3)",
-        ]);
-        expect(marks["publisher/main-thread"][0]).toBe("success");
-        expect(marks["publisher/upgrade"][1]).toBe(
-          "success from 0.29.0; downgrade passed",
-        );
-      }
-    },
-  );
+  posix("marks once the gates end, and names each Mac job not passed", () => {
+    // Nothing that marks waits for the Mac tests, whose start is best effort.
+    expect(gates.jobs.mark.needs).not.toContain("macs");
+    const some = markWith({ [OWN]: open });
+    expect(some[PLATFORM].slice(0, 2)).toEqual(["success", NAMED]);
+    expect(some["publisher/main-thread"][1]).toBe("success");
+    expect(some["publisher/upgrade"][1]).toBe(
+      "success from 0.29.0; downgrade passed",
+    );
+    expect(markWith({ [OWN]: ok })[PLATFORM][1]).toBe("success");
+    // None started for this commit; and none could be read.
+    expect(markWith({ [EARLIER]: ok })[PLATFORM][1]).toBe(
+      "success; Macs not passed: server (1/3) missing, server (2/3) missing, server (3/3) missing",
+    );
+    expect(markWith(null)[PLATFORM][1]).toBe("success; Macs not read");
+  });
 
-  posix("does not when a Mac failed, or a Windows machine never came", () => {
-    for (const [os, over] of [
-      ["macos-latest", { conclusion: "failure" }],
-      ["windows-latest", lost],
-    ] as const) {
-      const marks = markWith(
-        [
-          job("windows-latest", "server (1/4)"),
-          job("macos-latest", "server (1/3)", lost),
-          job(os, "server (2/3)", over),
-        ],
-        "cancelled",
-        others,
+  posix("says of a reused gate what its Mac tests have not passed now", () => {
+    const url = "https://github.com/o/r/actions/runs/2";
+    const reused = (description: string) => ({
+      CROSS_PLATFORM: "skipped",
+      REUSED: JSON.stringify({ [PLATFORM]: { url, description } }),
+    });
+    const was = "success; Macs not passed: server (3/3) waiting";
+    expect(
+      markWith({ [EARLIER]: open, [OWN]: ok }, reused(was))[PLATFORM],
+    ).toEqual(["success", NAMED, url]);
+    expect(markWith({ [EARLIER]: ok }, reused(was))[PLATFORM][1]).toBe(
+      "success",
+    );
+  });
+
+  posix("lets no Mac pass a Windows failure", () => {
+    const failed = markWith({ [OWN]: ok }, { CROSS_PLATFORM: "failure" }, [
+      ...GATE_CHECKS.slice(1),
+    ]);
+    expect(failed[PLATFORM].slice(0, 2)).toEqual(["failure", "failure"]);
+    // Nor a run whose Windows roll-up never passed.
+    expect(
+      markWith({ [OWN]: ok }, {}, [...GATE_CHECKS.slice(1)])[PLATFORM][0],
+    ).toBe("failure");
+  });
+
+  posix("starts the Mac tests once per commit, on the ref it gates", () => {
+    const job = gates.jobs.macs as any;
+    expect(job["continue-on-error"]).toBe(true);
+    expect(job.permissions).toEqual({ actions: "write" });
+    expect(job.if).toBe(gates.jobs["cross-platform"].if!);
+    const go = (started: number) => {
+      const bin = scratch("gates-macs-");
+      writeFileSync(
+        `${bin}/gh`,
+        `#!/bin/sh\necho "$@" >> "${bin}/calls"\n[ "$1" = api ] && echo ${started}\nexit 0\n`,
+        { mode: 0o755 },
       );
-      expect(marks["publisher/cross-platform"]).toBeUndefined();
-      expect(marks["publisher/upgrade"][0]).toBe("success");
-    }
+      const r = Bun.spawnSync(["bash", "-c", job.steps[0].run], {
+        env: {
+          ...process.env,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          GITHUB_REPOSITORY: "o/r",
+          GITHUB_REF_NAME: "release/0.32",
+          SHA: OWN,
+          OLDER_LINE: "false",
+        },
+      });
+      expect(r.exitCode).toBe(0);
+      return readFileSync(`${bin}/calls`, "utf8");
+    };
+    expect(go(0)).toContain(
+      `workflow run release-macs.yml --repo o/r --ref release/0.32 -f commit=${OWN} -f older_line=false`,
+    );
+    expect(go(1)).not.toContain("workflow run");
   });
 
   // Three bash starts, which took up to 1.9 s on a Windows runner.
