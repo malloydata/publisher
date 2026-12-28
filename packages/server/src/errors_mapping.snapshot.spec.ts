@@ -72,6 +72,7 @@ import {
    VersionLoadRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
+   DestinationInUseError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ContractLocationUnreadableError,
@@ -701,6 +702,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new PackageManifestUnavailableError("orders"),
    ],
    [
+      "StoredTableUnavailableError (an extract)",
+      () => new StoredTableUnavailableError({ extract: "lake.orders" }),
+   ],
+   [
       "ExtractCatalogUnreadableError",
       () =>
          new ExtractCatalogUnreadableError(
@@ -1039,6 +1044,14 @@ const CASES: Array<[string, () => unknown]> = [
          new MaterializedTableDropRefusedError(
             "TABLE_OWNERSHIP_UNVERIFIED",
             "nothing proves analytics.orders is this package's",
+         ),
+   ],
+   [
+      "DestinationInUseError",
+      () =>
+         new DestinationInUseError(
+            ["lake"],
+            [{ packageName: "sales", versionId: "1.0.0" }],
          ),
    ],
    ["WriteConflictError", () => new WriteConflictError("file changed")],

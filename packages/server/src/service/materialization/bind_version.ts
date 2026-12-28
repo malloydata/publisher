@@ -18,6 +18,7 @@
 import { errorCodeOf } from "../../error_code";
 import type { PackageAnnotationFinding } from "../core/annotations/annotation_reader";
 import { COMPILE_ROOT } from "../core/compile_root";
+import type { BoundTables } from "../extracts/extract_places";
 import type { Snapshot } from "./domain/binding";
 import type { PackagePlan } from "./domain/package_plan";
 import { contractWithoutPassedKeys } from "./domain/column_contract";
@@ -104,18 +105,6 @@ export interface BindReads {
 export type ConnectionNow = NonNullable<
    ReturnType<BindVersion["connection"]>
 > & { config: object | undefined; login: string | undefined };
-
-/** The tables that a version's manifest names when it is bound. */
-interface BoundTables {
-   /** The manifest's, as it was given. */
-   location: string;
-   digest: string | null;
-   /** By address: a warehouse's, and those in a storage destination. */
-   tables: Readonly<FreshnessManifest>;
-   extracts: Readonly<Record<string, ManifestEntry>>;
-   /** The keys of the saved models that answer from these tables, which so stay on disk. */
-   models?: readonly string[];
-}
 
 export interface BoundVersion {
    /** Null: the stored tables could not be planned, or the version plans none. */

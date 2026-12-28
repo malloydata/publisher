@@ -249,8 +249,9 @@ const EXTRACTS = /^service\/extracts(\/|$)/;
 // the staged origin rows a build loads, DuckDB's, Databricks' and Trino's
 // type grammars (each build's exact read walks its nested types), the address
 // rename a chained build applies, the rerooter a served copy compiles
-// under, the query pin a bind's background work steps out of, and the
-// join of an extract to its stored upstreams the plan lifecycle makes.
+// under, the query pin a bind's background work steps out of, the join of an
+// extract to its stored upstreams the plan lifecycle makes, and where the
+// bound builds are, which a build that extends or copies one asks.
 const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
    "service/materialization/run/staged_origin_read",
@@ -260,6 +261,7 @@ const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
    "service/extracts/extract_pin",
+   "service/extracts/extract_places",
    "service/extracts/extract_stored_upstreams",
 ]);
 const MZ_FACADE = new Set([
@@ -466,7 +468,7 @@ export const IMPORT_DIRECTION_RULES = [
       to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
       allowTypeImports: false,
       message:
-         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, databricks_type, trino_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, databricks_type, trino_type, extract_rename, extract_rerooter, extract_pin, extract_places and extract_stored_upstreams",
    },
    {
       id: "H5",

@@ -302,6 +302,9 @@ export const INCREMENTAL_STEP_REASONS = [
    "head_mismatch",
    // An extract's base generation's snapshot, or its table, is gone.
    "base_snapshot_missing",
+   // An extract's base generation was written before its storage destination
+   // moved to another files path or store.
+   "base_moved",
    // Skips.
    "frontier_unreadable",
    "not_advanced",
@@ -726,7 +729,8 @@ export function recordScheduledFire(
 /**
  * Why a query an extract would answer was refused at serve time: its
  * extract's state (`awaiting_build`, `refused`, `expired`, the 409s: an
- * extract past its bound answers `SOURCE_REFUSED`), what
+ * extract past its bound answers `SOURCE_REFUSED`; an `awaiting_build` one
+ * whose destination moved since its build, a 503), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
  * destination catalog, or a version's manifest, that could not be read
  * (`catalog_unreadable`, `manifest_unread`, the 503s).
@@ -745,7 +749,8 @@ export type ExtractRefusalReason = (typeof EXTRACT_REFUSAL_REASONS)[number];
 const extractRefusalsCounter = lazyCounter(
    "publisher_extract_refusals_total",
    "Queries an extract would answer, refused at serve time. Label: reason " +
-      "('awaiting_build'|'expired'|'refused': the extract's state, a 409; " +
+      "('awaiting_build'|'expired'|'refused': the extract's state, a 409, or a " +
+      "503 where its destination moved since its build; " +
       "'refinement'|'timezone': what the query asked of the copy, " +
       "a 400; 'catalog_unreadable': the destination's catalog could not " +
       "be read, a 503; 'manifest_unread': nor the version's manifest, a 503).",

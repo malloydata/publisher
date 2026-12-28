@@ -28,7 +28,7 @@ query checks**. It does not:
 
 ## Interface
 
-**Public files:** `describe_extract.ts`, `extract_binding.ts`,
+**Public files:** `describe_extract.ts`, `extract_binding.ts`, `extract_places.ts`,
 `extract_scan.ts`, `extract_types.ts`, `glob_re.ts` and `origin_checks.ts`.
 
 Other outside imports are recorded ratchet entries (`MODULE_PUBLIC_ALLOWLIST`)
@@ -63,6 +63,9 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   the last time is long ago. The findings are kept with the version's last check.
 - [`extract_status_cache.ts`](./extract_status_cache.ts):
   `ExtractStatusCache`, used by `package/package.ts` for `/status`.
+- [`extract_places.ts`](./extract_places.ts): `ExtractPlaces`, held by
+  `environment/version_slot.ts`, answered by `package/package.ts`, and asked
+  by a build (`run/extract_catalog.ts`).
 - [`extract_pin.ts`](./extract_pin.ts),
   [`extract_rerooter.ts`](./extract_rerooter.ts),
   [`extract_rename.ts`](./extract_rename.ts),
@@ -115,6 +118,15 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   ([`extract_rename.ts`](./extract_rename.ts)). A target with nothing bound
   is refused (`load-table-unbuilt`); one past `freshness.max` is refused
   (`load-table-expired`).
+- **Place** ([`extract_places.ts`](./extract_places.ts)): where each bound
+  build is, kept by the environment for each version from the build's first
+  bind on. A statement compares it with the settings its own session was
+  opened with, and a build does the same before it extends or copies one. A
+  build elsewhere is lost until another build, though the catalog lists it.
+  Its commit's id is read right after the bind. A published version's are also
+  in its row of `version_bindings`, read before its first bind after a restart. The
+  row also holds the tables of its last manifest, and the keys of the saved models
+  that its bind uses, which a start then does not delete.
 - **Pin** ([`extract_pin.ts`](./extract_pin.ts)): a query pins the binding
   store once. Every statement it runs reads the generations that pin holds,
   and expiry is measured at the query's start.

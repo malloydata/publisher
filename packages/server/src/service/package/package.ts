@@ -101,6 +101,7 @@ import {
    describeExtractColumns,
    describeOutputTypes,
 } from "../extracts/describe_extract";
+import type { ExtractPlaces } from "../extracts/extract_places";
 import type { ReRootedView } from "../extracts/extract_scan";
 import {
    type ExtractQueryTarget,
@@ -986,9 +987,16 @@ export class Package implements LoadGatedPackage {
       publishedSurface: () => this.publishedSurface(),
       extractGenerationBound: (entries, planned) =>
          plannedExtractGenerationBound(
-            entries as readonly ExtractManifestEntry[],
+            (entries as readonly ExtractManifestEntry[]).filter(
+               (entry) =>
+                  !extractBinderOf(this.malloyConfig)?.isElsewhere(entry),
+            ),
             planned,
             Date.now(),
+         ),
+      extractsBound: (entries) =>
+         extractBinderOf(this.malloyConfig)?.entriesBound(
+            entries as readonly ExtractManifestEntry[],
          ),
       incompatibleFound: (addresses) => this.incompatibleFound?.(addresses),
       copiesAsIfBuilt: () => this.copiesAsIfBuilt(),
@@ -2458,7 +2466,7 @@ export class Package implements LoadGatedPackage {
          }
       }
       pkg.inputFindings = [...pkg.standingFindings];
-      await pkg.serveExtracts();
+      await pkg.serveExtracts({ dryRun });
       if (origins) await pkg.askOrigins(origins);
       return pkg;
    }
@@ -4049,6 +4057,11 @@ export class Package implements LoadGatedPackage {
       );
    }
 
+   /** See {@link MaterializationPackage.extractPlaces}. */
+   public extractPlaces(): ExtractPlaces | undefined {
+      return extractBinderOf(this.malloyConfig)?.places();
+   }
+
    /** See {@link MaterializationPackage.extractPackageFilesChanged}. */
    public async extractPackageFilesChanged(
       planned: PlannedExtract,
@@ -4067,7 +4080,7 @@ export class Package implements LoadGatedPackage {
    ) => describeExtractColumns(connection, { sql, columns: [] }, options);
 
    /** Plan the package's extracts, and have their readers read what is bound. */
-   private async serveExtracts(): Promise<void> {
+   private async serveExtracts({ dryRun }: { dryRun: boolean }): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
       // The generation each extract's readers read, and its dataAsOf, from
@@ -4076,6 +4089,7 @@ export class Package implements LoadGatedPackage {
       binder.setManifestEntries(() =>
          this.mz.boundTables().boundExtractEntries(),
       );
+      if (!dryRun) binder.keepPlacesFor(() => this.getVersionId());
       // An extract whose stored upstream the build plan refused is refused
       // alone: its readers answer 409 naming that upstream.
       binder.setUpstreamRefusals((address) =>

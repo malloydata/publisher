@@ -4,10 +4,14 @@
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
 import {
+   buildPlaceDigest,
+   catalogServerOf,
    connectionIdentity,
    destinationPlace,
+   placeOf,
    sameDestination,
 } from "./connection_identity";
+import { storedIdentity, UnknownConnectionKeys } from "./stored_identity";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -355,5 +359,138 @@ describe("sameDestination", () => {
       expect(sameDestination(unnamed, set(unnamed, files, "s3://x"))).toBe(
          false,
       );
+   });
+
+   const endpoint = "ducklakeConnection.storage.s3Connection.endpoint";
+   const at = (path: string, value: unknown) => set(LAKE, path, value);
+
+   it("compares an S3 endpoint in one spelling", () => {
+      for (const [a, b, same] of [
+         ["store.internal", "https://store.internal", true],
+         ["store.internal", "store.internal:443", true],
+         ["Store.Internal", "https://store.internal:443/", true],
+         ["store.internal:9000", "https://store.internal:9000", true],
+         ["store.internal:9000", "http://store.internal:9000", true],
+         ["http://store.internal", "store.internal:80", true],
+         ["store.internal/a", "https://store.internal/a/", true],
+         ["store.internal", "http://store.internal", false],
+         ["store.internal:9000", "store.internal:9001", false],
+         ["store.internal:9000", "other.internal:9000", false],
+         ["store.internal/a", "store.internal/b", false],
+         ["store.internal", undefined, false],
+      ] as const) {
+         expect(
+            `${a} ${b}: ${sameDestination(at(endpoint, a), at(endpoint, b))}`,
+         ).toBe(`${a} ${b}: ${same}`);
+      }
+   });
+
+   it("tells two Azure containers of one account apart, however the path is written", () => {
+      const to = (path: string) => at(files, path);
+      const a = to("abfss://a@acct.dfs.core.windows.net/data");
+      expect(
+         sameDestination(a, to("abfss://b@acct.dfs.core.windows.net/data")),
+      ).toBe(false);
+      expect(
+         sameDestination(a, to("abfss://acct.dfs.core.windows.net/a/data/")),
+      ).toBe(true);
+   });
+
+   it("tells two Azure containers apart where a table's address does not", () => {
+      const to = (container: string) =>
+         at(files, `abfss://${container}@acct.dfs.core.windows.net/data`);
+      const identity = (of: ApiConnection) =>
+         storedIdentity(of, {
+            driverDigest: () => "",
+            unknownKeys: new UnknownConnectionKeys(() => {}),
+         });
+      expect(identity(to("a"))).toEqual(identity(to("b")));
+      expect(placeOf(to("a"))).not.toBe(placeOf(to("b")));
+      expect(buildPlaceDigest(to("a"))).not.toBe(buildPlaceDigest(to("b")));
+   });
+
+   it("names the catalog's server apart from the place, and no credential in either", () => {
+      const moved = set(LAKE, server, "other.internal");
+      expect(placeOf(moved)).toBe(placeOf(LAKE));
+      expect(catalogServerOf(moved)).not.toBe(catalogServerOf(LAKE));
+      expect(
+         catalogServerOf(set(LAKE, `${catalog}.postgresConnection.port`, 5432)),
+      ).toBe(catalogServerOf(LAKE));
+      expect(placeOf(LAKE) + catalogServerOf(LAKE)).not.toMatch(
+         /K1|"p"|"s"|"u"/,
+      );
+   });
+
+   describe("buildPlaceDigest", () => {
+      it("is the digest of the files path and its store", () => {
+         // Kept in the catalogs that builds wrote: a new value would take
+         // every table that carries this one out of use.
+         expect(buildPlaceDigest(LAKE)).toBe(
+            "6db19aceb46d50fa3fd45b627da20600c3f729ea2ed426f6659569a68c70ddf8",
+         );
+         expect(buildPlaceDigest(at(endpoint, "minio:9000"))).toBe(
+            "e09fcd9c3e1a9a9b697d541ccbf91f8e98854495afb0c231309c7483d395cf09",
+         );
+      });
+
+      it("changes with the files path, the endpoint and the account, and with nothing else", () => {
+         const place = buildPlaceDigest(LAKE);
+         for (const [path, value] of [
+            [files, "s3://lake/other"],
+            [files, undefined],
+            [endpoint, "minio:9000"],
+            [
+               "ducklakeConnection.storage.azureConnection",
+               { accountName: "a" },
+            ],
+         ] as const) {
+            expect(buildPlaceDigest(at(path, value))).not.toBe(place);
+         }
+         for (const [path, value] of [
+            [server, "other.internal"],
+            [`${catalog}.postgresConnection.databaseName`, "other"],
+            [`${catalog}.postgresConnection.password`, "rotated"],
+            ["ducklakeConnection.storage.s3Connection.accessKeyId", "K2"],
+            [files, "s3://lake/data/"],
+         ] as const) {
+            expect(buildPlaceDigest(at(path, value))).toBe(place);
+         }
+         expect(buildPlaceDigest(at(endpoint, "https://minio:9000/"))).toBe(
+            buildPlaceDigest(at(endpoint, "minio:9000")),
+         );
+      });
+
+      it("reads no login that an endpoint holds", () => {
+         expect(buildPlaceDigest(at(endpoint, "key:s@minio:9000"))).toBe(
+            buildPlaceDigest(at(endpoint, "minio:9000")),
+         );
+      });
+
+      it("tells the place of the files where the settings do not name the catalog", () => {
+         const unnamed = at(`${catalog}.postgresConnection`, {});
+         expect(destinationPlace(unnamed)).toBeUndefined();
+         expect(buildPlaceDigest(unnamed)).toBe(buildPlaceDigest(LAKE));
+         expect(
+            buildPlaceDigest(set(unnamed, files, "s3://lake/other")),
+         ).not.toBe(buildPlaceDigest(LAKE));
+      });
+
+      it("keeps apart two paths that differ after a character a URL gives a meaning", () => {
+         const paths = [
+            "s3://b/a",
+            "s3://b/a#1",
+            "s3://b/a#2",
+            "s3://b/a/#1",
+            "s3://b/a?1",
+            "s3://b/a%231",
+         ];
+         expect(
+            new Set(paths.map((path) => buildPlaceDigest(at(files, path))))
+               .size,
+         ).toBe(paths.length);
+         expect(
+            sameDestination(at(files, "s3://b/a#1"), at(files, "s3://b/a#2")),
+         ).toBe(false);
+      });
    });
 });

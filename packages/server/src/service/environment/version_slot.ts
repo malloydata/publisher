@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { InputCheckState, InputVerdict } from "../inputs/verdict";
+import { ExtractPlaces } from "../extracts/extract_places";
 import { Lock } from "../locks";
 import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
@@ -99,7 +100,7 @@ export type VersionCleanupEvent =
    /**
     * The version was deleted, alone (onVersionDeleted) or with its package
     * (deletePackage): everything it held goes, timers included: its owner,
-    * its binding record and verdicts, its bind attempts, and its transient retries.
+    * its binding record and verdicts, its bind attempts, its transient retries and where its extract builds are.
     */
    | { type: "delete" }
    /**
@@ -202,6 +203,8 @@ export class VersionSlot<C extends object = object> {
    readonly retries = new Map<string, TransientRetryEntry>();
    /** For each manifest bind's retry, what the failures it counts were binding. */
    readonly bindAttempts = new Map<string, string>();
+   /** Where the extract builds its copies bound are: kept when a copy goes. */
+   readonly extractPlaces = new ExtractPlaces();
    /** Materializations of the version running now, and who waits for them. */
    readonly builds: {
       inFlight: number;
@@ -258,6 +261,7 @@ export class VersionSlot<C extends object = object> {
             !(phase.kind === "registered" && phase.cause === null)) ||
          this.retries.size > 0 ||
          this.bindAttempts.size > 0 ||
+         this.extractPlaces.size > 0 ||
          this.builds.inFlight > 0 ||
          this.builds.waiters.length > 0 ||
          this.copies.retired.length > 0 ||
@@ -312,6 +316,7 @@ export class VersionSlot<C extends object = object> {
             this.discardRecord();
             this.forgetTimers();
             this.bindAttempts.clear();
+            this.extractPlaces.clear();
             if (this.inputs.recheck) this.inputs.recheck.previous = undefined;
             return;
          case "closed":

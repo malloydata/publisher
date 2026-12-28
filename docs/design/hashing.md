@@ -156,6 +156,8 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Readable table name, `publisher-table/1` (`materialization/domain/table_name.ts`)                                | `short(digest, 8)`                                 |
 | Stored identity, `storedIdentity/1`                                                                              | `canonicalJson`                                    |
 | Connection identity, `connectionIdentity/1` (`address/connection_identity.ts`)                                   | `digest`, over primitive 3's fields and the login  |
+| Destination place, `destinationPlace/1` (`address/connection_identity.ts`)                                       | `digest`, over `canonicalJson` of its settings     |
+| Build place, `publisher-build-place/1` (`address/connection_identity.ts`)                                        | `digest`, over the files path and its store        |
 | Input key, `inputKey/1` (`address/input_key.ts`)                                                                 | `digest`                                           |
 | Contract row guard, `publisher-contract-row/1` (`address/contract_row_guard.ts`)                                 | `digest`                                           |
 | A whole contract's `contract_hash` (`storage/duckdb/VersionContractRepository.ts`)                               | `sha256Hex(text)`                                  |

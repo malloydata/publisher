@@ -15,6 +15,7 @@ import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
 import { InputObservationRepository } from "./InputObservationRepository";
+import { VersionBindingRepository } from "./VersionBindingRepository";
 import { VersionContractRepository } from "./VersionContractRepository";
 import { VersionRepository } from "./VersionRepository";
 
@@ -34,6 +35,7 @@ export function createDuckDBRepository(
    const packageLists = new PackageListRepository(db);
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
+   const bindings = new VersionBindingRepository(db);
    const observations = new InputObservationRepository(db);
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
@@ -220,6 +222,16 @@ export function createDuckDBRepository(
          ),
       getContractMark: (environmentId, packageName, versionId) =>
          contracts.getMark(environmentId, packageName, versionId),
+      getVersionBinding: (environmentId, packageName, versionId) =>
+         bindings.getVersionBinding(environmentId, packageName, versionId),
+      listVersionBindings: () => bindings.listVersionBindings(),
+      putVersionBinding: (environmentId, packageName, versionId, binding) =>
+         bindings.putVersionBinding(
+            environmentId,
+            packageName,
+            versionId,
+            binding,
+         ),
       getCaptureRequests: (environmentId, packageName, versionId) =>
          contracts.getRequests(environmentId, packageName, versionId),
       putCaptureRequests: (

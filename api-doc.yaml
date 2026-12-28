@@ -286,6 +286,8 @@ paths:
         409 `ENVIRONMENT_NAME_CASE_CONFLICT`: on a case-insensitive file system both would resolve
         to one directory. A package with no name or no location is refused with a 400.
         A `syncs` list is stored with the environment: see `Environment.syncs`.
+        For an environment that exists already, this is an update, and answers
+        409 `DESTINATION_IN_USE` as `PATCH` does.
       requestBody:
         required: true
         content:
@@ -382,6 +384,8 @@ paths:
         every one of them, as an update of the connection must, or the request answers 400 naming
         the fields left out and changes nothing. A `connections` or `storageDestinations` entry that
         carries `syncs` is refused with a 400.
+        A `storageDestinations` entry that would move a destination published versions read their
+        tables in is refused with 409 `DESTINATION_IN_USE`; the rest of the request is applied.
       parameters:
         - name: environmentName
           in: path
@@ -408,6 +412,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -15046,6 +15052,23 @@ components:
                 statements wait in it. `login_rate`: the connection's login
                 token bucket. `total`: this server's sessions across every
                 connection (`sessions.total`).
+        affectedVersions:
+          x-audience: host
+          type: array
+          description: >-
+            With `reason: DESTINATION_IN_USE`: the published versions that
+            read a table in a storage destination the request would move, or
+            whose manifest could not be read to tell. Absent otherwise.
+          items:
+            type: object
+            required: [packageName, versionId]
+            properties:
+              packageName:
+                x-audience: host
+                type: string
+              versionId:
+                x-audience: host
+                type: string
         heldBy:
           x-audience: host
           type: object
@@ -15298,11 +15321,15 @@ components:
 
             STORED_TABLE_UNAVAILABLE, on a 503 with `Retry-After: 60`, means the
             query reads a stored table that is past its freshness bound, or no
-            longer where its connection points, and one of its sources must
-            not be answered live (`freshness.fallback="refuse"`). The
-            message names the source whose table must be rebuilt; retry after
-            that. An extract does not cause it: the query reads the extract
-            from its own copy, and the rest live.
+            longer where its connection or storage destination points, and one
+            of its sources must not be answered live
+            (`freshness.fallback="refuse"`). The message names the source whose
+            table must be rebuilt; retry after that. An extract beside such a
+            table does not cause it: the query reads the extract from its own
+            copy, and the rest live. An extract causes it when its storage
+            destination has moved since its build (another files path or store,
+            catalog database, metadata schema or `destinationSchema`): the message
+            names its target, and a build at the new place repairs it.
 
             PACKAGE_MANIFEST_UNAVAILABLE, on a 503 with `Retry-After: 60`, means
             this server cannot read the manifest that names the version's stored
@@ -15504,7 +15531,9 @@ components:
 
             A query that reads an extract (a `.table()` of a target the
             package declares with `#(extract) into=`) whose table cannot
-            answer it answers 409 SOURCE_REFUSED since 0.25.0: none for the
+            answer it answers 409 SOURCE_REFUSED since 0.25.0 (one whose
+            destination moved since its build answers 503
+            STORED_TABLE_UNAVAILABLE instead): none for the
             target here (`load-table-unbuilt`), refused when the package
             loaded (the extract's own `extract-*` code), or past its
             freshness bound (`load-table-expired`); none of
@@ -15577,6 +15606,18 @@ components:
             the version removed. `heldBy` names the holder
             when one package or version holds it; without it, the message
             says what to do.
+
+            DESTINATION_IN_USE, on a 409 from an environment update, means it
+            would move a storage destination in which published versions read
+            their tables; `affectedVersions` lists them. A move is a new
+            `storage.bucketUrl`, S3 endpoint, Azure account, catalog
+            database, `metadataSchema` (unset is `public`) or
+            `destinationSchema` and, where no
+            `storage.bucketUrl` is set, a new host or port of the catalog's
+            server. A new password, role or SSL setting is no move, and
+            neither is removing the destination. That destination stays as it
+            was, and the rest of the request is applied. Archive those
+            versions, then send it again.
 
             CONTRACT_UNREADABLE, on a 424 (400 before 0.30.1) from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
@@ -15783,7 +15824,7 @@ components:
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
-            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID, FENCE_STALE,
+            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, DESTINATION_IN_USE, BUILD_INSTRUCTIONS_INVALID, FENCE_STALE,
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,

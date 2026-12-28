@@ -26,6 +26,7 @@ import type { InputCheckPendingError, SourceRefusedError } from "../../errors";
 import type { ApiConnection } from "../package/model";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
+import type { ExtractPlaces } from "../extracts/extract_places";
 import type { ExtractDescription } from "../extracts/extract_types";
 import type {
    extractTargetFormOf,
@@ -147,6 +148,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
    extractPackageFilesChanged?(
       planned: PlannedExtract,
    ): Promise<string | undefined>;
+   /** Where the extract builds it has bound are. Absent: only their commits say. */
+   extractPlaces?(): ExtractPlaces | undefined;
    /**
     * Why a build of the source `name`, compiled as `root` in
     * `modelDef`, may not read its inputs: this server's last check found one

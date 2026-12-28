@@ -10,12 +10,16 @@ import * as os from "os";
 import * as path from "path";
 import { resetDeprecatedUsageMetricsForTest } from "../../deprecations/deprecated_usage_metrics";
 import { logger } from "../../logger";
-import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import type {
+   ResourceRepository,
+   VersionBindingStore,
+} from "../../storage/DatabaseInterface";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { sha256Hex } from "../address/digest";
+import { ExtractBinder } from "../extracts/extract_binding";
 import { withModel } from "../package/load_package";
 import { Package } from "../package/package";
 
@@ -155,11 +159,12 @@ it("is refused by a check of its publish, and leaves none of its connections ope
    expect(stand.held.all()).toEqual([]);
 });
 
-it("counts and logs nothing as served", async () => {
+it("counts and logs nothing as served, and keeps no place of an extract", async () => {
    const { environment } = stand.server;
    const metrics = await startMetricsHarness();
    resetDeprecatedUsageMetricsForTest();
    const warn = spyOn(logger, "warn");
+   const keeps = spyOn(ExtractBinder.prototype, "keepPlacesFor");
    const files = {
       ...FILES,
       "skills/old/SKILL.md": "---\nname: old\ndescription: d\n---\n\nbody\n",
@@ -177,6 +182,7 @@ it("counts and logs nothing as served", async () => {
          "publisher_deprecated_usage_total",
          { feature: "skills_dir" },
       ),
+      kept: keeps.mock.calls.length,
    });
    try {
       const codes = await environment.dryRunInstall(
@@ -191,8 +197,8 @@ it("counts and logs nothing as served", async () => {
          },
       );
       expect(codes).toContain("workflow-not-served");
-      expect(await seen()).toEqual({ logged: 0, counted: 0 });
-      // Published, it is both.
+      expect(await seen()).toEqual({ logged: 0, counted: 0, kept: 0 });
+      // Published, it is all of these.
       await environment
          .getVersionService()!
          .publish(
@@ -201,9 +207,10 @@ it("counts and logs nothing as served", async () => {
                void writePackageFiles(staging, files, { manifest }),
             { sourceLocation: "test", promotion: "on-publish" },
          );
-      const { logged, counted } = await seen();
-      expect(Math.min(logged, counted)).toBeGreaterThan(0);
+      const { logged, counted, kept } = await seen();
+      expect(Math.min(logged, counted, kept)).toBeGreaterThan(0);
    } finally {
+      keeps.mockRestore();
       warn.mockRestore();
       await metrics.shutdown();
    }
@@ -263,7 +270,15 @@ it("does not count a stored entry with no generation, which each bind of the ver
    }
 });
 
-it("leaves the version as it was, with the manifest that it last bound", async () => {
+/** What the environment holds of the versions that it bound. */
+interface Kept {
+   lastBoundManifests: Map<string, unknown>;
+   stateSlot(...of: typeof KEY): {
+      extractPlaces: { content: unknown; tables: unknown };
+   };
+}
+
+it("leaves the version as it was: its row, its manifest and what is in memory", async () => {
    const { server, held } = stand;
    await server.publish(FILES);
    await server.build();
@@ -276,15 +291,26 @@ it("leaves the version as it was, with the manifest that it last bound", async (
       manifest,
       JSON.stringify({ entries: run!.manifest!.entries }),
    );
-   const bound = () => [
-      ...(environment as unknown as { lastBoundManifests: Map<string, object> })
-         .lastBoundManifests,
-   ];
+   const seen = async () => {
+      const kept = environment as unknown as Kept;
+      const { content, tables } = kept.stateSlot(...KEY).extractPlaces;
+      return structuredClone({
+         row: await (repo as VersionBindingStore).getVersionBinding(
+            "env-1",
+            ...KEY,
+         ),
+         manifests: [...kept.lastBoundManifests],
+         memory: { content, tables },
+      });
+   };
    try {
       const versions = environment.getVersionService()!;
       await versions.setManifest(...KEY, manifest);
-      const before = { bound: bound(), held: held.get(NAME) };
-      expect(before.bound).toHaveLength(1);
+      const before = { ...(await seen()), held: held.get(NAME) };
+      expect(before.row?.manifestPath).toBe(manifest);
+      expect(JSON.parse(before.row!.binding).models.keys).not.toEqual([]);
+      expect(before.manifests).toHaveLength(1);
+      expect(before.memory.tables).toBeDefined();
       for (const added of ["", "\nsource: more is orders"]) {
          await environment.dryRunInstall(
             "pkg",
@@ -296,8 +322,9 @@ it("leaves the version as it was, with the manifest that it last bound", async (
                ),
             { describe: () => undefined },
          );
-         expect(bound()).toEqual(before.bound);
-         expect(held.get(NAME)).toBe(before.held!);
+         const { held: heldBefore, ...rest } = before;
+         expect(await seen()).toEqual(rest);
+         expect(held.get(NAME)).toBe(heldBefore!);
       }
       const { loaded } = (await versions.getLoaded(...KEY))!;
       expect(await answer(loaded)).toMatchObject({ servedFrom: "database" });

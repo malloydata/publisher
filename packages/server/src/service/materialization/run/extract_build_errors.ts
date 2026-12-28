@@ -34,7 +34,8 @@ export class ExtractBuildRefusedError extends Error {
 
 /**
  * An incremental build that cannot extend its base: the table's head is not
- * the snapshot it extends, that snapshot is gone or unknown, or the delta's
+ * the snapshot it extends, that snapshot is gone or unknown, its files are in
+ * another place than the destination's now, or the delta's
  * merge keys are NULL (`extract-merge-key-null`) or repeated
  * (`extract-merge-key-not-unique`). A
  * standalone run builds a full generation instead, in the same run; a
@@ -47,6 +48,7 @@ export class ExtractReseedError extends ExtractBuildRefusedError {
       readonly reason:
          | "head_mismatch"
          | "base_snapshot_missing"
+         | "base_moved"
          | "merge_key_invalid"
          | "shape_mismatch",
       override readonly code?: string,

@@ -279,10 +279,10 @@ describe("materialization_metrics", () => {
          "swept",
       ]);
       // 16 (table_rebuilt_since_ledger the newest), plus head_mismatch and
-      // base_snapshot_missing (an extract's), address_scheme_changed (the
+      // base_snapshot_missing and base_moved (an extract's), address_scheme_changed (the
       // flip's one reseed), and upstream_types_changed and
       // upstream_types_unrecorded (an upstream column retyped).
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(21);
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(22);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other

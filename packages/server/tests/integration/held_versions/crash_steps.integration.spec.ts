@@ -203,8 +203,10 @@ describe("a bind that is cut off", () => {
       ["save-unfinished", undefined, "live"],
       ["first-save", undefined, "live"],
       ["row", undefined, "one"],
+      ["binding-row", undefined, "one"],
       // The same tables under other names: no save is made.
       ["row", "one", "two"],
+      ["binding-row", "one", "two"],
    ] satisfies [Step, Build | undefined, Build | "live"][]) {
       const to = before ? "two" : "one";
       it(
@@ -264,6 +266,21 @@ describe("a start that is cut off", () => {
          TEST_MS,
       );
    }
+
+   it(
+      "after its bind of another manifest is kept answers from that one",
+      async () => {
+         const { kept, added, manifest } = await twoVersions();
+         fs.copyFileSync(await rig.manifest("two"), manifest);
+         await rig.stop();
+         await rig.killedDuring(() => rig.start("binding-row"));
+         await rig.serving();
+         await isWhole();
+         expect(await kept.answersFrom()).toBe("two");
+         expect(await added.answersFrom()).toBe("live");
+      },
+      TEST_MS,
+   );
 
    it(
       "while it deletes what nothing lists keeps what the versions use",

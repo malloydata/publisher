@@ -177,12 +177,21 @@ describe.skipIf(!url)("a managed database whose Postgres is down", () => {
       message:
          "The database connection is down: the database could not be reached, so the query did not run.",
    };
+   /** Of a query on `source`, whose tables have not been read since the start. */
+   const unread = (source: string) => ({
+      status: 503,
+      reason: "INPUT_CHECK_PENDING",
+      retryAfter: "60",
+      message: `Source ${source} cannot answer yet: the last check of something it reads got no answer from its database. It is tried again by the first query after a minute. The server's log names it and the reason.`,
+   });
+   type Down = typeof TABLE_DOWN | typeof EXTRACT_DOWN;
    /**
     * Each query, asked twice: a first failure decides nothing for the next.
-    * `beside` is the answer of a stored table and of a live query beside an
-    * extract, whose binding checks their statements once its catalog was attached.
+    * `beside` and `alone` are the answers of a stored table and of a live
+    * query: beside an extract, whose binding checks their statements once its
+    * catalog was attached, and in the package with none.
     */
-   const down = async (beside: typeof TABLE_DOWN | typeof EXTRACT_DOWN) => {
+   const down = async (beside: [Down, Down], alone: [Down, Down]) => {
       for (const again of [false, true]) {
          expect([
             again,
@@ -191,14 +200,7 @@ describe.skipIf(!url)("a managed database whose Postgres is down", () => {
             await ask(LIVE),
             await ask(STORED, "plain"),
             await ask(LIVE, "plain"),
-         ]).toEqual([
-            again,
-            EXTRACT_DOWN,
-            beside,
-            beside,
-            TABLE_DOWN,
-            TABLE_DOWN,
-         ]);
+         ]).toEqual([again, EXTRACT_DOWN, ...beside, ...alone]);
       }
    };
    /** A build is a failure to retry, never a refusal. */
@@ -326,7 +328,8 @@ describe.skipIf(!url)("a managed database whose Postgres is down", () => {
    it("says to retry when it was down at the start, and answers once it is back", async () => {
       await relay.close();
       await start();
-      await down(TABLE_DOWN);
+      const pending: [Down, Down] = [unread("kept"), unread("amounts")];
+      await down(pending, pending);
       await noneBuilt();
       await relay.open();
       await recovered();
@@ -337,7 +340,7 @@ describe.skipIf(!url)("a managed database whose Postgres is down", () => {
       await start();
       await recovered();
       await relay.close();
-      await down(EXTRACT_DOWN);
+      await down([EXTRACT_DOWN, EXTRACT_DOWN], [TABLE_DOWN, TABLE_DOWN]);
       await noneBuilt();
       await relay.open();
       await recovered();

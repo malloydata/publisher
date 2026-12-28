@@ -27,6 +27,8 @@ export const STEPS = [
    "marked",
    /** The version's row is committed, or the row of a bind. */
    "row",
+   /** The row that keeps what is bound is there. */
+   "binding-row",
    /** The first save that nothing lists is deleted. */
    "first-delete",
 ] as const;
@@ -77,11 +79,19 @@ if (HOLD_DIR) {
       const { VersionRepository } = await import(
          "../../../../src/storage/duckdb/VersionRepository"
       );
+      const { VersionBindingRepository } = await import(
+         "../../../../src/storage/duckdb/VersionBindingRepository"
+      );
       const { startWorkersFrom } = await import("./in_workers");
       after(VersionStore.prototype, "place", () => "folder");
       after(VersionStore.prototype, "markCommitting", () => "marked");
       after(VersionRepository.prototype, "commitPublish", () => "row");
       after(VersionRepository.prototype, "bindVersion", () => "row");
+      after(
+         VersionBindingRepository.prototype,
+         "putVersionBinding",
+         () => "binding-row",
+      );
       startWorkersFrom(new URL("./hold_worker.ts", import.meta.url));
    }
 }

@@ -2802,6 +2802,9 @@ function extractRefusalReasonOf(
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
+   if (error instanceof StoredTableUnavailableError && error.extract) {
+      return "awaiting_build";
+   }
    if (error instanceof ExtractCatalogUnreadableError) {
       return "catalog_unreadable";
    }

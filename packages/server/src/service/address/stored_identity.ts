@@ -414,7 +414,7 @@ const DEFAULT_PORTS: Readonly<Record<string, string>> = {
  * userinfo, query and fragment dropped, a trailing slash dropped. Text that
  * is not a URL loses only what looks like userinfo, a query and a fragment.
  */
-function canonicalUrl(url: string): string {
+export function canonicalUrl(url: string): string {
    let u: URL;
    try {
       u = new URL(url);

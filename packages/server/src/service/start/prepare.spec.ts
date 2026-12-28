@@ -10,7 +10,11 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { Version } from "../../storage/DatabaseInterface";
+import type {
+   ResourceRepository,
+   Version,
+   VersionBindingStore,
+} from "../../storage/DatabaseInterface";
 import {
    contractServer,
    type ContractServer,
@@ -372,4 +376,58 @@ it("keeps the compiled models of a version that is published while unused ones a
       .map(String)
       .filter((file) => file.includes(key));
    expect(files).not.toEqual([]);
+}, 60_000);
+
+it("keeps the tables of the manifest before until the row names the new one", async () => {
+   const { held } = await holder();
+   const repo = server.store as unknown as ResourceRepository &
+      Required<VersionBindingStore>;
+   expect((await server.build()).status).toBe("MANIFEST_FILE_READY");
+   const [run] = await repo.listMaterializations("env-1", "pkg");
+   const files = ["one.json", "two.json"].map((name) => {
+      const file = path.join(directory, name);
+      fs.writeFileSync(
+         file,
+         JSON.stringify({ entries: run!.manifest!.entries, name }),
+      );
+      return file;
+   });
+   const bindTo = async (manifestPath: string, isDropped = false) => {
+      const next = await held.prepare(
+         "e1",
+         { ...(await theRow()), manifestPath },
+         { signal: signal() },
+      );
+      if (isDropped) {
+         next.drop();
+         return undefined;
+      }
+      const { version: row } = (await repo.bindVersion(
+         ...KEY,
+         (await theRow()).contentHash,
+         {
+            ...next.commit,
+            manifestPath,
+            hostOwned: true,
+         },
+      ))!;
+      await next.hold(row);
+      const { record } = held.get(NAME) as typeof next.version & {
+         state: "loaded";
+      };
+      return record.current.binding;
+   };
+   const one = (await bindTo(files[0]!))!;
+   expect(Object.keys(one.tables)).toHaveLength(1);
+   expect(one.manifestDigest).toMatch(/^[0-9a-f]{64}$/);
+   const kept = () => repo.getVersionBinding(...KEY);
+   expect(await kept()).toMatchObject({ manifestPath: files[0] });
+   await bindTo(files[1]!, true);
+   expect(await kept()).toMatchObject({ manifestPath: files[0] });
+   const two = (await bindTo(files[1]!))!;
+   expect(two.manifestDigest).not.toBe(one.manifestDigest!);
+   expect(await kept()).toMatchObject({
+      manifestPath: files[1],
+      manifestDigest: two.manifestDigest!,
+   });
 }, 60_000);

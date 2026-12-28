@@ -49,8 +49,8 @@ export interface ReachedTable {
    /** Absent: no source of the model is known to hold it. */
    sourceName?: string;
    /**
-    * `lost`: it is bound, and its connection no longer points to where it was
-    * built. `absent`: never built, or left out by the bind.
+    * `lost`: it is bound, and its connection or destination no longer points to
+    * where it was built. `absent`: never built, or left out by the bind.
     * `unread`: not bound, as the manifest that may name it could not be read.
     * `uncompiled`: bound, and the form was made without it ({@link reason}).
     */

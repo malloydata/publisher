@@ -1631,7 +1631,8 @@ Where the expired table's own source says `refuse`, the query gets 409 `SOURCE_R
 table's does, the same retryable 503.
 
 **An extract is never read live.** It is read from the copy that is bound for it, whatever happens to the tables beside it, and a
-query whose extract has no copy to read is refused with 409 `SOURCE_REFUSED`, as when it is read alone. Such
+query whose extract has no copy to read is refused with 409 `SOURCE_REFUSED`, as when it is read alone. Where the extract's
+storage destination has moved since its build, the query gets the retryable 503, until a build at the new place. Such
 an answer has two moments: the extract's rows are as old as its copy, and the live rows are of now. The [path
 report](#which-table-answered-a-query-the-path-report) says which part came from where: `servedBy` has `kind` `extract` and lists each extract with
 its `dataAsOf`, and `considered` names the table that was not read, with `STALE`. Access filters, gates and givens hold on

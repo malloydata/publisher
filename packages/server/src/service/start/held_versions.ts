@@ -232,7 +232,9 @@ export class HeldVersions implements VersionHolder {
                  folderOf: async () => dryRunIn,
                  folderPath: () => dryRunIn,
                  // Of the version that is held: a dry run binds nothing to it.
+                 manifestTables: async () => undefined,
                  isBoundTo: () => {},
+                 keepBound: async () => true,
                  runTables: async () => ({
                     from: "runs",
                     tables: {},

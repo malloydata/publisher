@@ -12,7 +12,10 @@ import {
    storeRowsMissingRefusal,
    type UnsettledLeftover,
 } from "./store_rows_missing";
-import type { VersionContractStore } from "../../storage/DatabaseInterface";
+import type {
+   VersionBindingStore,
+   VersionContractStore,
+} from "../../storage/DatabaseInterface";
 import {
    enterLoadPhase,
    packageLoadSignal,
@@ -49,6 +52,7 @@ import {
 import {
    BadRequestError,
    ConnectionSaveError,
+   type DestinationInUseError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    internalErrorToHttpError,
@@ -2811,6 +2815,9 @@ export class EnvironmentStore
          ...(versionContractStoreOf(repository)
             ? { contracts: versionContractStoreOf(repository) }
             : {}),
+         ...(repository.getVersionBinding && repository.putVersionBinding
+            ? { bindings: repository as VersionBindingStore }
+            : {}),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,
@@ -3979,6 +3986,7 @@ export class EnvironmentStore
                existingEnvironment,
                environmentName,
             );
+            let refusal: DestinationInUseError | undefined;
             const updatedEnvironment = await existingEnvironment.update(
                environment,
                {
@@ -3989,6 +3997,9 @@ export class EnvironmentStore
                         change,
                         syncPlan,
                      ),
+                  onMoveRefused: (error) => {
+                     refusal = error;
+                  },
                },
             );
             this.environments.set(
@@ -4004,6 +4015,7 @@ export class EnvironmentStore
             // Loads its packages, and writes a row for any that has none (a
             // first create whose package row did not save): never over one.
             await this.writePackageRows(updatedEnvironment, environmentId);
+            if (refusal) throw refusal;
             return updatedEnvironment;
          }
          const updatedEnvironment =
@@ -4228,6 +4240,7 @@ export class EnvironmentStore
          );
          // Writes only what the body carried, before memory changes: a readme
          // alone writes the description, and no connection or package.
+         let refusal: DestinationInUseError | undefined;
          const updatedEnvironment = await existingEnvironment.update(
             planned.environment,
             {
@@ -4238,6 +4251,9 @@ export class EnvironmentStore
                      change,
                      planned.plan,
                   ),
+               onMoveRefused: (error) => {
+                  refusal = error;
+               },
             },
          );
          this.environments.set(
@@ -4250,6 +4266,8 @@ export class EnvironmentStore
                planned.environment.connections !== undefined ||
                planned.environment.storageDestinations !== undefined,
          });
+         // The rest of the request stands.
+         if (refusal) throw refusal;
          // v0 answers with the environment's packages loaded, as before.
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
