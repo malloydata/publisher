@@ -632,9 +632,8 @@ each release's store opens on the release before it:
 
 - **This release reads encrypted secrets, and writes none.** With `store.secretsKey` set (and, while
   a key rotates, `store.secretsKeyPrevious`), a value a later release encrypted is decrypted when it
-  is read. Every write stores plaintext, and a boot with a key set writes any encrypted value it
-  finds back as plaintext, logging how many, so this release's store also opens on the release
-  before it.
+  is read, and stays encrypted in the store. Every write stores plaintext: a new entry, and an entry
+  that is changed, all of its secrets included.
 - **0.32.0 encrypts** what it writes under `store.secretsKey`. Since the releases before it, from
   this one on, read what it writes, rolling back from it needs only the key, still set.
 
@@ -655,6 +654,13 @@ value copied to another row or field, by someone who can write the store but not
 not decrypt, and a row made to name another row's secret is not read: like one no key opens, only its
 own entry fails, until its secret is sent again. A rename keeps a row's id, so it changes nothing.
 
+- **Turning encryption off.** Set the key as `store.secretsKeyPrevious` and unset `store.secretsKey`.
+  The next start writes every value that key opens back as plaintext, and logs how many; after it, no
+  key is needed. 0.30.0 to 0.31.2 write encrypted values back as plaintext at any start with a key set.
+- **Rotating the key.** Set the new key as `store.secretsKey` and the old one as
+  `store.secretsKeyPrevious`. This release reads with both and does not encrypt a value again, so what
+  the old key encrypted still needs it: each start warns how many entries do. Keep the old key set
+  until that warning is gone. A release that encrypts writes them again under the new key at its start.
 - **A wrong or missing key.** A value no configured key opens is never read as text. Only its
   connection or storage destination fails: each package that uses the connection reports a
   `loadErrors` entry naming the connection, the field and `store.secretsKey`, never the value, and

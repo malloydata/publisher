@@ -626,22 +626,40 @@ interface ResealOutcome {
     * `secrets` row by its ref), each with the field that does not open.
     */
    unreadable: string[];
+   /**
+    * Rows this pass left sealed under `store.secretsKeyPrevious`, which must
+    * stay set while there are any.
+    */
+   underPrevious: number;
 }
 
 /**
- * Bring every stored secret to the form this release writes, at boot. While
- * it seals ({@link Keyring.seals}) with `store.secretsKey` set: seal what is
- * plaintext or sealed under another key (rotation). Otherwise, with any key
- * set (`store.secretsKey` or `store.secretsKeyPrevious`): open every sealed
- * value back to plaintext, so the store opens on the release before this
- * one. With no key: change nothing, and count the plaintext. One
- * transaction. A row a key cannot open is left as it is and named.
+ * Bring every stored secret to the form the keys set ask for, at boot, in one
+ * transaction:
+ *
+ * - `store.secretsKey` set, in a release that seals ({@link Keyring.seals}):
+ *   seal what is plaintext or sealed under another key (rotation).
+ * - `store.secretsKey` set, in one that does not: change nothing. What a
+ *   release that seals wrote stays sealed, and is read with its key.
+ * - `store.secretsKeyPrevious` alone, which is how sealing is turned off: open
+ *   every sealed value back to plaintext.
+ * - No key: change nothing, and count the plaintext.
+ *
+ * A row no key opens is left as it is and named.
  */
 export async function resealSecrets(
    db: CatalogDriver,
    ring: Keyring = keyring(),
 ): Promise<ResealOutcome> {
-   const outcome: ResealOutcome = { resealed: 0, plaintext: 0, unreadable: [] };
+   const outcome: ResealOutcome = {
+      resealed: 0,
+      plaintext: 0,
+      unreadable: [],
+      underPrevious: 0,
+   };
+   const keeps = ring.current !== undefined && !ring.seals;
+   const isPrevious = (id: string) =>
+      id !== ring.current?.id && ring.byId.has(id);
    const target = ring.seals ? (ring.current?.id ?? null) : null;
    const active = ring.byId.size > 0;
    await db.transaction(async (tx) => {
@@ -678,6 +696,12 @@ export async function resealSecrets(
                );
                continue;
             }
+            if (keeps) {
+               if ([...state.keyIds].some(isPrevious)) {
+                  outcome.underPrevious += 1;
+               }
+               continue;
+            }
             await tx.run(`UPDATE ${table} SET config = ? WHERE id = ?`, [
                JSON.stringify(sealConfig(opened.config, binding, ring)),
                row.id,
@@ -709,6 +733,12 @@ export async function resealSecrets(
             sealed = sealSecretRow(openSecretRow(row, ring), row.ref, ring);
          } catch {
             outcome.unreadable.push(row.ref);
+            continue;
+         }
+         if (keeps) {
+            if (sealedUnder !== null && isPrevious(sealedUnder)) {
+               outcome.underPrevious += 1;
+            }
             continue;
          }
          await tx.run(
