@@ -12,6 +12,7 @@ import {
    storedEntry,
    writeSettings,
 } from "../secrets";
+import { configDiffers } from "../entry_copies";
 import { sealConfig } from "../secret_cipher";
 import { unreadableSecretField } from "../sealed_values";
 import { newId } from "./rows";
@@ -59,6 +60,7 @@ export async function applyEnvironmentChange(
             change.connections,
             now,
             change.prune?.connections ?? true,
+            change.sent ?? false,
          );
       }
       if (change.storageDestinations !== undefined) {
@@ -69,6 +71,7 @@ export async function applyEnvironmentChange(
             change.storageDestinations,
             now,
             change.prune?.storageDestinations ?? true,
+            change.sent ?? false,
          );
       }
       if (change.syncs !== undefined) {
@@ -84,6 +87,7 @@ async function replaceList(
    next: readonly NamedSettings[],
    now: string,
    prune: boolean,
+   sent: boolean,
 ): Promise<void> {
    const wantedNames = new Set(next.map((item) => item.name));
    const rows = await tx.all<{
@@ -144,6 +148,13 @@ async function replaceList(
             [item.type, config, now, row.id],
          );
          await writeSettings(tx, table, row.id, item.config, now);
+      } else if (sent && configDiffers(table, row, kept.get(row.id)!)) {
+         // Sent as it is in use, which is a choice between the row's two
+         // copies: `config` takes it too, and the entry itself is unchanged.
+         await tx.run(`UPDATE ${table} SET config = ? WHERE id = ?`, [
+            configFor(row.id),
+            row.id,
+         ]);
       }
    }
 }

@@ -18,6 +18,7 @@ import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
 import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
 import type { CatalogDriver } from "./catalog_driver";
+import { warnOfDifferingEntries } from "./entry_copies";
 import {
    isConnectionFailure,
    recordStoreBackend,
@@ -400,6 +401,12 @@ export class StorageManager {
          }),
       );
       await reportSecretsAtRest(catalog);
+      // Not fatal: it only warns.
+      await warnOfDifferingEntries(catalog).catch((error: unknown) =>
+         logger.warn("Could not compare the stored copies of each entry", {
+            code: errorCodeOf(error),
+         }),
+      );
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server
