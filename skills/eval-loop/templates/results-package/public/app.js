@@ -100,8 +100,10 @@ function headline(now, was) {
 }
 
 function scoreCard(label, now, was, since, key, more) {
-  const same = now && was && was.question_count === now.question_count
-  return { label, more, now: now ? `${now[key]} of ${now.question_count}` : 'not measured', was: now && was && `${was[key]} of ${was.question_count} ${since}`,
+  // A score over no questions measured nothing: no golden names a field, say.
+  if (!now?.question_count) return { label, more, now: 'not measured' }
+  const same = was && was.question_count === now.question_count
+  return { label, more, now: `${now[key]} of ${now.question_count}`, was: was && `${was[key]} of ${was.question_count} ${since}`,
     tone: same ? (now[key] > was[key] ? 'good' : now[key] < was[key] ? 'bad' : '') : '' }
 }
 
@@ -125,7 +127,8 @@ function runTable(runs, search, answers, changes) {
   const fromTo = (r, score, key) => {
     if (r.loop !== 'quality') return ''
     const [was, now] = [r.base_model_version, r.final_model_version].map((m) => m && score(r.run_id, m))
-    if (!was) return h('span', { cls: 'muted' }, 'not measured')
+    if (!(was?.question_count || now?.question_count)) return h('span', { cls: 'muted' }, 'not measured')
+    if (!was) return `${now[key]} of ${now.question_count}`
     return !now || r.base_model_version === r.final_model_version ? `${was[key]} of ${was.question_count}${r.status === 'running' ? ' so far' : ''}` : `${was[key]} to ${now[key]}, of ${now.question_count}`
   }
   const counted = (r) => ['kept', 'dropped', 'waits', 'undecided'].map((x) => [changes.filter((c) => c.run_id === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ') || 'none'
@@ -137,11 +140,11 @@ function runTable(runs, search, answers, changes) {
 }
 
 /** How high in the results the needed fields came back, for each model. */
-const positions = (load, name = (r) => (r.candidate_n == null ? modelName(r) : changeLink({ ...r, title: modelName(r) }))) => section('How high the needed fields came back', 'Search returns a list, best first. An agent reads the top of it most.', load, (all) => { const rows = all.filter((r) => searchScore(all, r.run_id, r.model_version) === r); return rows.length ? table([
+const positions = (load, name = (r) => (r.candidate_n == null ? modelName(r) : changeLink({ ...r, title: modelName(r) }))) => section('How high the needed fields came back', 'Search returns a list, best first. An agent reads the top of it most.', load, (all) => { const rows = all.filter((r) => searchScore(all, r.run_id, r.model_version) === r && (r.share_at_top != null || r.median_position != null)); return rows.length ? table([
   { h: 'Model', get: name },
   { h: 'First', n: true, get: (r) => percent(r.share_at_top) }, { h: 'In the top five', n: true, get: (r) => percent(r.share_in_top_5) },
   { h: 'Middle position', n: true, get: (r) => r.median_position ?? 'not known' },
-  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none('No search was saved.') })
+  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none(all.length ? 'Not known: no golden here names a field to look for.' : 'No search was saved.') })
 
 const changeTable = (list) => (list.length ? table([
   { h: 'Change', get: changeLink },
