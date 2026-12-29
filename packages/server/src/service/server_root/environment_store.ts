@@ -6,6 +6,7 @@ import {
    configuredOnThisBoot,
    findRowlessPackageFolders,
    findCommittingPlacements,
+   folderOnDisk,
    RecoveryUnsettledError,
    rowsAreAuthoritative,
    StoreRowsMissingError,
@@ -991,6 +992,8 @@ export class EnvironmentStore
     * cleanup of folders no row names is skipped for this process.
     */
    private rowCheckFailed = false;
+   /** The store held environments whose names differ only in letter case at boot. */
+   private storeHoldsCaseVariants = false;
 
    /**
     * The store this boot could not use and did not recreate, when that is
@@ -2038,9 +2041,10 @@ export class EnvironmentStore
             await refuseCaseVariantStorePackages(
                this.storageManager.getRepository(),
             );
-            await warnOnCaseVariantStoreEnvironments(
-               this.storageManager.getRepository(),
-            );
+            this.storeHoldsCaseVariants =
+               await warnOnCaseVariantStoreEnvironments(
+                  this.storageManager.getRepository(),
+               );
          }
 
          await this.cleanupAndCreatePublisherPath();
@@ -2405,9 +2409,11 @@ export class EnvironmentStore
          const stored = new Map<string, Set<string>>();
          for (const row of existingEnvironments) {
             const packages = await repository.listPackages(row.id);
+            const folder = await this.folderNameOnDisk(row.name);
             stored.set(
-               row.name,
+               folder,
                new Set([
+                  ...(stored.get(folder) ?? []),
                   ...packages.map((p) => p.name),
                   ...(creating.get(row.name) ?? []),
                ]),
@@ -2431,6 +2437,15 @@ export class EnvironmentStore
          );
       }
       if (refusal) throw refusal;
+   }
+
+   /** The name `publisher_data/<name>/` has on disk ({@link folderOnDisk}). */
+   private async folderNameOnDisk(name: string): Promise<string> {
+      return path.basename(
+         await folderOnDisk(
+            path.join(this.serverRootPath, PUBLISHER_DATA_DIR, name),
+         ),
+      );
    }
 
    /** Each `.creating/` stage: its entry, the environment it is for, its path. */
@@ -2513,9 +2528,13 @@ export class EnvironmentStore
       // with no row has none.
       const environments = new Map<string, Set<string>>();
       for (const row of existingEnvironments) {
+         const folder = await folderOnDisk(path.resolve(row.path));
          environments.set(
-            path.resolve(row.path),
-            new Set((await repository.listPackages(row.id)).map((p) => p.name)),
+            folder,
+            new Set([
+               ...(environments.get(folder) ?? []),
+               ...(await repository.listPackages(row.id)).map((p) => p.name),
+            ]),
          );
       }
       for (const entry of await fs.promises
@@ -2538,7 +2557,9 @@ export class EnvironmentStore
       if (!authoritative) {
          const storedVersions = new Map<string, Map<string, Set<string>>>();
          for (const row of existingEnvironments) {
-            const versions = new Map<string, Set<string>>();
+            const folder = await this.folderNameOnDisk(row.name);
+            const versions =
+               storedVersions.get(folder) ?? new Map<string, Set<string>>();
             for (const version of await repository.listVersionsByEnvironment(
                row.id,
             )) {
@@ -2546,7 +2567,7 @@ export class EnvironmentStore
                dirs.add(version.dirName);
                versions.set(version.packageName, dirs);
             }
-            storedVersions.set(row.name, versions);
+            storedVersions.set(folder, versions);
          }
          for (const placement of await findCommittingPlacements(
             this.serverRootPath,
@@ -2864,12 +2885,28 @@ export class EnvironmentStore
       }
       try {
          const owned = new Map<string, Set<string>>();
-         for (const version of newRow
-            ? []
-            : await repository.listVersionsByEnvironment(environmentId)) {
-            const dirs = owned.get(version.packageName) ?? new Set<string>();
-            dirs.add(version.dirName);
-            owned.set(version.packageName, dirs);
+         const ownedByKey = new Map<string, Set<string>>();
+         // With the rows of any environment that shares its folder, whose
+         // files this cleanup must leave.
+         const ids = [environmentId];
+         if (this.storeHoldsCaseVariants && !newRow) {
+            for (const row of await this.sharingFolderWith(
+               environmentName,
+               environment.getEnvironmentPath(),
+            )) {
+               ids.push(row.id);
+            }
+         }
+         for (const id of newRow ? [] : ids) {
+            for (const version of await repository.listVersionsByEnvironment(
+               id,
+            )) {
+               // One set for `Reports` and `reports`, one in each.
+               const key = packageKeyOf(version.packageName);
+               const dirs = ownedByKey.get(key) ?? new Set<string>();
+               ownedByKey.set(key, dirs.add(version.dirName));
+               owned.set(version.packageName, dirs);
+            }
          }
          // Every package with a row, unversioned ones included, so a folder
          // only a crashed first publish left (no row at all) can go. Not for
@@ -2878,9 +2915,11 @@ export class EnvironmentStore
          const packagesWithRows = newRow
             ? undefined
             : new Set(
-                 (await repository.listPackages(environmentId)).map(
-                    (row) => row.name,
-                 ),
+                 (
+                    await Promise.all(
+                       ids.map((id) => repository.listPackages(id)),
+                    )
+                 ).flatMap((rows) => rows.map((row) => row.name)),
               );
          // The boot could not compare publisher_data/ with the store's rows
          // (#2345): a folder no row names may be all that is left of rows the
@@ -4459,8 +4498,17 @@ export class EnvironmentStore
 
       const environmentPath = environment.metadata?.location;
       // Before anything is removed: a folder another environment also
-      // serves from is refused, never shared in a delete.
-      await this.assertFolderNotShared(environment, environmentPath);
+      // serves from is refused, never shared in a delete. One it shares only
+      // because the file system does not tell their names apart stays, with
+      // every file in it.
+      const sharing = environmentPath
+         ? await this.sharingFolderWith(environmentName, environmentPath)
+         : [];
+      await this.assertFolderNotShared(
+         environment,
+         environmentPath,
+         new Set(sharing.map((row) => row.name)),
+      );
       // Lookups answer 404 from here (composite 1, SD-F7). Then every
       // package is deleted as `DELETE …/packages/{pkg}` deletes it: its
       // runs aborted and settled, and its warehouse tables dropped before
@@ -4473,7 +4521,7 @@ export class EnvironmentStore
          // publish that resolved the environment first) finishes before
          // the packages are listed, so none lands after.
          await environment.drainPackageWrites();
-         await this.deleteEveryPackage(environment);
+         await this.deleteEveryPackage(environment, sharing);
       } catch (error) {
          environment.markDeleting(false);
          throw error;
@@ -4490,15 +4538,16 @@ export class EnvironmentStore
       // environment no row names, which the next boot reads as rows the store
       // lost. Put back when the row's delete fails; a crash between the two
       // is put back at boot (settleDeletedEnvironments).
-      const aside = environmentPath
-         ? await this.setEnvironmentAside(environmentName, environmentPath)
+      const removes = sharing.length === 0 ? environmentPath : undefined;
+      const aside = removes
+         ? await this.setEnvironmentAside(environmentName, removes)
          : null;
       try {
          await this.deleteEnvironmentFromDatabase(environmentName);
       } catch (error) {
-         if (aside && environmentPath) {
+         if (aside && removes) {
             await fs.promises
-               .rename(aside, environmentPath)
+               .rename(aside, removes)
                .catch((err) =>
                   logger.error(
                      "Could not put back an environment directory after its delete failed",
@@ -4516,7 +4565,7 @@ export class EnvironmentStore
             .writeFile(path.join(aside, DELETE_COMMITTED), "")
             .catch(() => {});
       }
-      const removing = aside ?? environmentPath;
+      const removing = aside ?? removes;
       if (removing) {
          try {
             await fs.promises.rm(removing, {
@@ -4569,13 +4618,33 @@ export class EnvironmentStore
    }
 
    /**
+    * The other stored environments `name` shares its folder with because their
+    * names differ only in letter case (`Prod` and `prod`, which a store
+    * written before 0.29.0 may hold) and the file system does not tell them
+    * apart. From the rows, so one that failed to load counts.
+    */
+   private async sharingFolderWith(
+      name: string,
+      folder: string,
+   ): Promise<DbEnvironment[]> {
+      const own = await folderOnDisk(folder);
+      const sharing: DbEnvironment[] = [];
+      for (const row of await this.storageManager
+         .getRepository()
+         .listEnvironments()) {
+         if (caseVariantOf(name, [row.name]) === undefined) continue;
+         if ((await folderOnDisk(row.path)) === own) sharing.push(row);
+      }
+      return sharing;
+   }
+
+   /**
     * Refuse the delete of an environment whose folder is also another
     * registered environment's, or holds it, or lies inside it: 409
-    * `ENVIRONMENT_FOLDER_SHARED`. Environments are registered as spelled
-    * until 0.28 (SD-Q1), and config may load `Prod` and `prod`, which a
-    * case-insensitive file system (macOS's and Windows's defaults) gives one
-    * folder; a config `location` may also put one environment's folder
-    * inside another's. Deleting one would remove the other's files, its
+    * `ENVIRONMENT_FOLDER_SHARED`. Not for those in `sharing`
+    * ({@link sharingFolderWith}), whose files the delete leaves. A link, or a
+    * config `location`, may make one environment's folder another's, or put
+    * it inside another's. Deleting one would remove the other's files, its
     * packages' folders included, and leave it registered with its folder
     * gone, so the delete fails closed with nothing removed. Two folders are
     * one when they are one directory on disk (device and inode, read as
@@ -4585,6 +4654,7 @@ export class EnvironmentStore
    private async assertFolderNotShared(
       environment: Environment,
       environmentPath: string | undefined,
+      sharing: ReadonlySet<string>,
    ): Promise<void> {
       if (!environmentPath) return;
       const own = await folderChain(environmentPath);
@@ -4603,12 +4673,12 @@ export class EnvironmentStore
                  : own.includes(theirs[0])
                    ? "lies inside"
                    : undefined;
-         if (!how) continue;
          const otherName = other.getEnvironmentName();
+         if (!how || sharing.has(otherName)) continue;
          throw new PackageVersionError(
             "ENVIRONMENT_FOLDER_SHARED",
             `Environment ${environment.getEnvironmentName()} was not deleted: its folder ${how} environment ` +
-               `${otherName}'s folder${how === "is also" ? " (their names differ only in letter case, and the file system does not tell them apart)" : ""}, ` +
+               `${otherName}'s folder, ` +
                `so deleting it would delete ${otherName}'s files. Nothing was removed. Remove one of the two from ` +
                `publisher.config.json and restart, or give them folders apart.`,
          );
@@ -4772,14 +4842,21 @@ export class EnvironmentStore
     * of a package deleted before), so nothing it owns outlives it. Throws
     * `DELETE_INCOMPLETE` naming the environment when one cannot be.
     */
-   private async deleteEveryPackage(environment: Environment): Promise<void> {
+   private async deleteEveryPackage(
+      environment: Environment,
+      sharing: readonly DbEnvironment[],
+   ): Promise<void> {
       // Listed again until a listing finds no name not yet deleted: a
       // package a listing missed is deleted by the next. A name listed
       // again (an orchestrated run's record, which the reclaim keeps) is
       // not deleted twice.
       let done = new Set<string>();
       for (;;) {
-         const deleted = await this.deleteEveryPackageOnce(environment, done);
+         const deleted = await this.deleteEveryPackageOnce(
+            environment,
+            done,
+            sharing,
+         );
          if (deleted.size === 0) return;
          done = new Set([...done, ...deleted]);
       }
@@ -4792,6 +4869,7 @@ export class EnvironmentStore
    private async deleteEveryPackageOnce(
       environment: Environment,
       done: ReadonlySet<string>,
+      sharing: readonly DbEnvironment[],
    ): Promise<Set<string>> {
       const deletedNow = new Set<string>();
       const environmentName = environment.getEnvironmentName();
@@ -4823,6 +4901,13 @@ export class EnvironmentStore
             add(run.packageName);
          }
       }
+      // The packages of the environments it shares its folder with.
+      const theirs = new Set<string>();
+      for (const other of sharing) {
+         for (const pkg of await repository.listPackages(other.id)) {
+            theirs.add(packageKeyOf(pkg.name));
+         }
+      }
       const steps = [
          ...[...spelled.values()].map((name) => ({ name, variant: false })),
          ...variants.map((name) => ({ name, variant: true })),
@@ -4838,8 +4923,21 @@ export class EnvironmentStore
                continue;
             }
             await environment.deletePackage(packageName, {
-               removeRecords: () =>
-                  this.deletePackageFromDatabase(environmentName, packageName),
+               keepFiles: sharing.length > 0,
+               removeRecords: async () => {
+                  if (
+                     sharing.length > 0 &&
+                     !theirs.has(packageKeyOf(packageName))
+                  ) {
+                     await new VersionStore(
+                        environment.getEnvironmentPath(),
+                     ).markLeftBehind(packageName);
+                  }
+                  return this.deletePackageFromDatabase(
+                     environmentName,
+                     packageName,
+                  );
+               },
             });
          } catch (error) {
             if (
@@ -5544,18 +5642,20 @@ async function refuseCaseVariantStorePackages(
 /**
  * Warn, code `store_environment_name_case_variant`, for each pair of
  * environments the store holds whose names differ only in letter case (rows
- * an earlier release wrote from a config pair). Both still restore and serve
- * until 0.31.0 refuses the boot. A remedy ships before that.
+ * an earlier release wrote from a config pair). Both still restore and serve;
+ * deleting either is the way out. Answers whether there is such a pair.
  */
 async function warnOnCaseVariantStoreEnvironments(
    repository: ResourceRepository,
-): Promise<void> {
+): Promise<boolean> {
    const seen: string[] = [];
+   let found = false;
    for (const row of await repository.listEnvironments()) {
       const variant = caseVariantOf(row.name, seen);
       if (variant !== undefined) {
+         found = true;
          logger.warn(
-            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.31.0 refuses to start with it.`,
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Delete one of the two by its exact name (DELETE /api/v0/environments/<name>), and publish it again under another name if it is needed. A later release refuses to start with both.`,
             {
                code: "store_environment_name_case_variant",
                environments: [variant, row.name],
@@ -5564,6 +5664,7 @@ async function warnOnCaseVariantStoreEnvironments(
       }
       seen.push(row.name);
    }
+   return found;
 }
 
 /**

@@ -310,7 +310,8 @@ encrypted secret.
 - **Environments whose names differ only in case.** On macOS or Windows, deleting either of two
   environments in `publisher.config.json` whose names differ only in case
   (`GET /api/v0/environments` lists both) answers 409 `ENVIRONMENT_FOLDER_SHARED`. Keep one of them
-  in the config, or rename one, before you need to delete it.
+  in the config, or rename one, before you need to delete it. From 0.31.3 the delete goes ahead
+  ([local-state.md](local-state.md#two-environments-whose-names-differ-only-in-letter-case)).
 - **Scripts and orchestrators that delete packages or environments.** A delete now waits for its
   warehouse drops and can answer 503 `DELETE_INCOMPLETE`. Treat it as retryable and send the same
   delete again: it drops only what is still owed.

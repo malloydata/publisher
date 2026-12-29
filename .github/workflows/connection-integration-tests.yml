@@ -94,6 +94,7 @@ on:
       - "packages/server/tests/component/materialize_case_folded_names.component.spec.ts"
       - "packages/server/tests/component/r4/**"
       - "packages/server/tests/integration/materialization/**"
+      - "packages/server/tests/integration/durability/environment_case_twin.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
@@ -246,6 +247,7 @@ on:
       - "packages/server/tests/component/materialize_case_folded_names.component.spec.ts"
       - "packages/server/tests/component/r4/**"
       - "packages/server/tests/integration/materialization/**"
+      - "packages/server/tests/integration/durability/environment_case_twin.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
@@ -812,6 +814,15 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 300000 --max-workers=1 ./tests/integration/materialization/mixed_scopes_postgres.integration.spec.ts
+
+      # Deleting one of two environments whose names differ only in letter
+      # case, on a Postgres catalog and with an extract in a DuckLake.
+      - name: Run the environment delete with a case twin on Postgres
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 300000 --max-workers=1 ./tests/integration/durability/environment_case_twin.integration.spec.ts
 
       # The crash matrix's Postgres rows: a run that dies between its extract
       # and its manifest, whose DuckLake catalog is in Postgres, and two

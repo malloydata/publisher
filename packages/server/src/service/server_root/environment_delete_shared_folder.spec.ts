@@ -2,42 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A store written by an earlier release may hold two environments whose names
- * differ only in letter case (`Prod` and `prod`), which a config could
- * declare until 0.29.0 refused it at boot; they are registered as spelled
- * (SD-Q1). On a case-insensitive file system (macOS's and Windows's defaults) the two
- * share one folder, so deleting one would remove the other's files and
- * leave it registered with its folder gone. The delete is refused, 409
- * `ENVIRONMENT_FOLDER_SHARED`, with nothing removed. On a case-sensitive
- * file system the two folders are apart, and the delete goes ahead.
+ * An environment whose folder is also another's through a link, or holds it,
+ * or lies inside it, is not deleted: 409 `ENVIRONMENT_FOLDER_SHARED`, with
+ * nothing removed. Two that share a folder only because their names differ in
+ * letter case are environment_delete_case_twin.spec.ts's.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PUBLISHER_CONFIG_NAME } from "../../constants";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
-import { writePackageFiles } from "../../test_helpers/temp_package";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName } from "../core/identity";
 
 let root: string;
 let serverRoot: string;
 let store: EnvironmentStore;
 let restoreSettings: () => void;
-
-/** Whether `dir`'s file system tells `X` from `x`. */
-function caseInsensitive(dir: string): boolean {
-   const probe = path.join(dir, "CaseProbe");
-   fs.writeFileSync(probe, "");
-   try {
-      return fs.existsSync(path.join(dir, "caseprobe"));
-   } finally {
-      fs.rmSync(probe);
-   }
-}
 
 beforeEach(async () => {
    root = fs.realpathSync(
@@ -45,34 +27,9 @@ beforeEach(async () => {
    );
    serverRoot = path.join(root, "server");
    fs.mkdirSync(serverRoot);
-   for (const name of ["a", "b"]) {
-      writePackageFiles(
-         path.join(serverRoot, name),
-         { "model.malloy": "source: one is duckdb.sql('SELECT 1 AS x')\n" },
-         { manifest: { name, version: "1.0.0" } },
-      );
-   }
-   fs.writeFileSync(
-      path.join(serverRoot, PUBLISHER_CONFIG_NAME),
-      JSON.stringify({
-         environments: [
-            { name: "Prod", packages: [{ name: "a", location: "./a" }] },
-         ],
-      }),
-   );
    restoreSettings = installSettings({ cwd: serverRoot }).restore;
    store = startedStore(new EnvironmentStore(serverRoot));
    await store.finishedInitialization;
-   // `prod` as a store from an earlier release restores it: through the
-   // boot's path, which a create's case check does not run on.
-   await store.addEnvironment(
-      {
-         name: "prod",
-         packages: [{ name: "b", location: path.join(serverRoot, "b") }],
-         connections: [],
-      } as never,
-      true,
-   );
 });
 
 afterEach(async () => {
@@ -90,42 +47,28 @@ const names = () =>
       .map((e) => e.getEnvironmentName())
       .sort();
 
-describe("deleting one of two environments whose names differ only in case", () => {
-   it("is refused when they share a folder, and removes nothing; else it goes ahead", async () => {
-      expect(names()).toEqual(["Prod", "prod"]);
-      const folder = path.join(serverRoot, "publisher_data", "Prod");
-      const shared = caseInsensitive(serverRoot);
-      if (!shared) {
-         // Apart on a case-sensitive file system: nothing is at risk.
-         await store.deleteEnvironment("prod");
-         expect(names()).toEqual(["Prod"]);
-         expect(fs.existsSync(folder)).toBe(true);
-         return;
+describe("deleting an environment whose folder is a link to another's", () => {
+   it("is refused, and removes nothing", async () => {
+      await store.addEnvironment({ name: "one", connections: [] } as never);
+      await store.addEnvironment({ name: "two", connections: [] } as never);
+      const data = path.join(serverRoot, "publisher_data");
+      fs.writeFileSync(path.join(data, "one", "keep.txt"), "one's");
+      fs.rmSync(path.join(data, "two"), { recursive: true, force: true });
+      fs.symlinkSync(path.join(data, "one"), path.join(data, "two"));
+      for (const name of ["one", "two"]) {
+         const refused = await store
+            .deleteEnvironment(name)
+            .catch((error: unknown) => error);
+         expect(refused).toMatchObject({
+            reason: "ENVIRONMENT_FOLDER_SHARED",
+            status: 409,
+         });
+         expect(String((refused as Error).message)).toContain("is also");
       }
-      const before = fs.readdirSync(folder).sort();
-      const refused = await store
-         .deleteEnvironment("prod")
-         .catch((error: unknown) => error);
-      expect(refused).toMatchObject({
-         reason: "ENVIRONMENT_FOLDER_SHARED",
-         status: 409,
-      });
-      expect(String((refused as Error).message)).toContain("Prod");
-      // Both are still registered and served, and the folder is untouched.
-      expect(names()).toEqual(["Prod", "prod"]);
-      expect(fs.readdirSync(folder).sort()).toEqual(before);
-      for (const name of ["Prod", "prod"]) {
-         const environment = await store.getEnvironment(
-            parseEnvironmentName(name),
-            false,
-         );
-         expect(environment.deleting).toBe(false);
-      }
-      expect(
-         await store.storageManager
-            .getRepository()
-            .getEnvironmentByName("prod"),
-      ).not.toBeNull();
+      expect(fs.readFileSync(path.join(data, "one", "keep.txt"), "utf8")).toBe(
+         "one's",
+      );
+      expect(names()).toEqual(["one", "two"]);
    });
 });
 

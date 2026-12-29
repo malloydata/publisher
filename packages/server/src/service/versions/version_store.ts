@@ -39,6 +39,7 @@ import {
    type PackageManifestRead,
    readPackageManifest,
 } from "../core/package_manifest";
+import { packageKeyOf } from "../core/registry_keys";
 
 /** Downloads in progress, shared with the unversioned install path. */
 const STAGING_DIR_NAME = ".staging";
@@ -280,21 +281,7 @@ export class VersionStore {
          throw err;
       }
       if (options.pending) {
-         const marker = this.pendingMarker(staged.packageName, staged.dirName);
-         // A settle of another version can remove the emptied folder between
-         // the two calls; then the folder is made again.
-         for (let attempt = 1; ; attempt++) {
-            await fs.promises.mkdir(path.dirname(marker), { recursive: true });
-            try {
-               // Whole on disk before the folder it is for: one a power loss
-               // emptied would read as `committing`, and refuse the boot.
-               await writeFileDurably(marker, PLACING);
-               break;
-            } catch (err) {
-               if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-               if (attempt >= 3) throw err;
-            }
-         }
+         await this.markPlacing(staged.packageName, staged.dirName);
       }
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(
@@ -309,6 +296,44 @@ export class VersionStore {
          }
       }
       return true;
+   }
+
+   /** Write a version folder's `placing` marker: no row names the folder. */
+   private async markPlacing(
+      packageName: string,
+      dirName: string,
+   ): Promise<void> {
+      const marker = this.pendingMarker(packageName, dirName);
+      // A settle of another version can remove the emptied folder between
+      // the two calls; then the folder is made again.
+      for (let attempt = 1; ; attempt++) {
+         await fs.promises.mkdir(path.dirname(marker), { recursive: true });
+         try {
+            // Whole on disk before the folder it is for: one a power loss
+            // emptied would read as `committing`, and refuse the boot.
+            await writeFileDurably(marker, PLACING);
+            return;
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+            if (attempt >= 3) throw err;
+         }
+      }
+   }
+
+   /**
+    * Mark each version folder of a package whose rows are about to go while
+    * its files stay, so the next boot does not take them for rows the store
+    * lost (#2345); its {@link cleanup} then removes them.
+    */
+   async markLeftBehind(packageName: string): Promise<void> {
+      assertSafePackageName(packageName);
+      const entries = await fs.promises
+         .readdir(safeJoinUnderRoot(this.environmentPath, packageName))
+         .catch(() => [] as string[]);
+      for (const dirName of entries) {
+         if (!DIR_NAME_RE.test(dirName)) continue;
+         await this.markPlacing(packageName, dirName);
+      }
    }
 
    /** The folders whose entries lead to a package's version folders, inner first. */
@@ -796,12 +821,13 @@ export class VersionStore {
       } catch {
          return;
       }
+      const held = new Set([...packagesWithRows].map(packageKeyOf));
       for (const entry of entries) {
          const name = entry.name;
          // A symlink is an older release's watch mount, and a dot-folder the
          // server's own.
          if (!entry.isDirectory() || name.startsWith(".")) continue;
-         if (packagesWithRows.has(name)) continue;
+         if (held.has(packageKeyOf(name))) continue;
          try {
             assertSafePackageName(name);
             const packagePath = safeJoinUnderRoot(this.environmentPath, name);

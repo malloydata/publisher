@@ -22,6 +22,7 @@
 import fs from "fs";
 import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../../constants";
+import { packageKeyOf } from "../core/registry_keys";
 import { BUILTIN_MARKER, takesBuiltinName } from "../logs/builtin_environment";
 import { readPendingPlacements } from "../versions/version_store";
 
@@ -112,10 +113,11 @@ export async function findRowlessPackageFolders(
       const environmentDir = path.join(data, environment);
       if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
       const storedPackages = stored.get(environment);
+      const storedKeys = new Set([...(storedPackages ?? [])].map(packageKeyOf));
       const configuredPackages = configured.get(environment);
       const pending = await readPendingPlacements(environmentDir);
       for (const packageName of await directories(environmentDir)) {
-         if (storedPackages?.has(packageName)) continue;
+         if (storedKeys.has(packageKeyOf(packageName))) continue;
          const versionFolders = await packageShape(
             path.join(environmentDir, packageName),
             new Set(pending.get(packageName)?.keys() ?? []),
@@ -137,6 +139,32 @@ export async function findRowlessPackageFolders(
       }
    }
    return found;
+}
+
+/**
+ * `folder`, an environment's, as the disk spells it. On a case-insensitive
+ * file system environments whose names differ only in letter case share one
+ * folder, named after whichever was made first, which may be deleted since.
+ */
+export async function folderOnDisk(folder: string): Promise<string> {
+   const parent = path.dirname(folder);
+   const folded = path.basename(folder).toLowerCase();
+   const id = await folderId(folder);
+   if (id === undefined) return folder;
+   for (const name of await directories(parent)) {
+      if (name.toLowerCase() !== folded) continue;
+      const onDisk = path.join(parent, name);
+      if ((await folderId(onDisk)) === id) return onDisk;
+   }
+   return folder;
+}
+
+/** A folder's device and inode, as bigints (Windows needs them); undefined when it is not there. */
+function folderId(folder: string): Promise<string | undefined> {
+   return fs.promises.stat(folder, { bigint: true }).then(
+      (stat) => `${stat.dev}:${stat.ino}`,
+      () => undefined,
+   );
 }
 
 /** A version folder whose `committing` marker no row settles. */

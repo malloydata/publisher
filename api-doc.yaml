@@ -460,10 +460,12 @@ paths:
             `SIMULATION_ACTIVE`: the server runs simulated materialization,
             which makes no materialization write (see SimulationActive).
             `ENVIRONMENT_FOLDER_SHARED`: the environment's folder is also
-            another registered environment's (their names differ only in
-            letter case, on a case-insensitive file system), or holds it, or
-            lies inside it, so deleting it would delete the other's files. Nothing was removed; remove one
-            from publisher.config.json, or rename one.
+            another registered environment's (through a link), or holds it,
+            or lies inside it, so deleting it would delete the other's files.
+            Nothing was removed; remove one from publisher.config.json, or
+            rename one. Not when the two share a folder only because their
+            names differ in letter case, on a case-insensitive file system:
+            the delete then goes ahead, and leaves the folder and its files.
           content:
             application/json:
               schema:
@@ -5655,9 +5657,9 @@ components:
             differs only in letter case from one the environment holds. Publish
             under that spelling, or choose a name that differs in more than case.
           * ENVIRONMENT_FOLDER_SHARED: an environment delete whose folder is
-            also another registered environment's (names that differ only in
-            case, on a case-insensitive file system), or holds it, or lies
-            inside it. Nothing was removed.
+            also another registered environment's (through a link, not by
+            names that differ only in case), or holds it, or lies inside it.
+            Nothing was removed.
           * ENVIRONMENT_NAME_CASE_CONFLICT: an environment create, or a GET
             that first loads a configured environment, named an environment
             whose name differs only in letter case from one the server holds. Use that spelling, or choose a name that differs in
@@ -15764,8 +15766,8 @@ components:
                 retry once the environment is added.
               * VERSION_ARCHIVED (410): the version is archived.
               * ENVIRONMENT_FOLDER_SHARED (409): an environment delete whose
-                folder is also another registered environment's (`Prod` and
-                `prod` on a case-insensitive file system), or holds it, or
+                folder is also another registered environment's (through a
+                link, not by names that differ only in case), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
               * ENVIRONMENT_NAME_CASE_CONFLICT (409): an environment create,

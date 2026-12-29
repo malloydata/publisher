@@ -930,6 +930,11 @@ interface DeletePackageOptions {
     * the versions read before it are reclaimed.
     */
    removeRecords?: () => Promise<string[] | void>;
+   /**
+    * Leave every file: the environment's folder is also that of one whose
+    * name differs only in letter case, which may serve from the same files.
+    */
+   keepFiles?: boolean;
 }
 
 /** What an environment request changed: an absent field was not carried. */
@@ -11394,6 +11399,14 @@ export class Environment {
       // cleaned up as deleting that version alone is: its own running
       // auto-runs stopped and its own tables reclaimed, in the background.
       let deletedVersions: string[] = [];
+      const setAside = async () =>
+         options.keepFiles ? null : this.retirePackageForDelete(packageName);
+      const removeInstallRecord = async () => {
+         if (options.keepFiles) return;
+         await fs.promises
+            .rm(this.installRecordPath(packageName), { force: true })
+            .catch(() => {});
+      };
       // Its builds stop before anything of it goes, so none writes into a
       // package being removed.
       await this.abortPackageRuns(packageName, true);
@@ -11414,7 +11427,9 @@ export class Environment {
             // and a stale entry would report a loadError for an unconfigured one.
             this.clearPackageLoadFailure(packageName);
             // Nor may a restore an earlier boot could not finish bring it back.
-            await this.discardPendingRestores(packageName);
+            if (!options.keepFiles) {
+               await this.discardPendingRestores(packageName);
+            }
 
             let _package = this.resident(packageName);
             // A watched package that also has published versions (an
@@ -11438,9 +11453,7 @@ export class Environment {
                   packageName,
                   this.packageDeletionCount(packageName) + 1,
                );
-               await fs.promises
-                  .rm(this.installRecordPath(packageName), { force: true })
-                  .catch(() => {});
+               await removeInstallRecord();
                _package = undefined;
             }
             if (!_package) {
@@ -11475,8 +11488,7 @@ export class Environment {
                   const removed = await this.withPackagePlacement(
                      packageName,
                      async () => {
-                        retiredPath =
-                           await this.retirePackageForDelete(packageName);
+                        retiredPath = await setAside();
                         let removed: unknown;
                         try {
                            removed = await options.removeRecords?.();
@@ -11525,7 +11537,7 @@ export class Environment {
                   await this.refreshStatusVersions(packageName);
                   if (retiredPath) {
                      this.removeRetiredInBackground(retiredPath);
-                  } else {
+                  } else if (!options.keepFiles) {
                      await new VersionStore(this.environmentPath).removePackage(
                         packageName,
                      );
@@ -11540,16 +11552,11 @@ export class Environment {
                   // folder as before.
                   let retiredPath: string | null = null;
                   if (this.lifecycle.phaseOf(packageName) === "configured") {
-                     retiredPath =
-                        await this.retirePackageForDelete(packageName);
+                     retiredPath = await setAside();
                      this.transition(packageName, { type: "unregister" });
-                     await fs.promises
-                        .rm(this.installRecordPath(packageName), {
-                           force: true,
-                        })
-                        .catch(() => {});
+                     await removeInstallRecord();
                   }
-                  if (!retiredPath) {
+                  if (!retiredPath && !options.keepFiles) {
                      // The empty folder of a configured package whose first
                      // publish failed: left, the next boot would publish the
                      // package again (#3092). Before the rows, so a delete
@@ -11577,7 +11584,7 @@ export class Environment {
                _package.releaseConnections(),
             );
 
-            const retiredPath = await this.retirePackageForDelete(packageName);
+            const retiredPath = await setAside();
 
             this.dropResident(packageName);
             // Its own retries and timers go with it, as a version's do.
@@ -11587,9 +11594,7 @@ export class Environment {
                this.packageDeletionCount(packageName) + 1,
             );
             this.transition(packageName, { type: "unregister" });
-            await fs.promises
-               .rm(this.installRecordPath(packageName), { force: true })
-               .catch(() => {});
+            await removeInstallRecord();
             // Its rows, still under the lock: a first versioned publish that
             // waited for it must find the package gone, rows and all.
             await options.removeRecords?.();

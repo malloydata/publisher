@@ -360,6 +360,32 @@ A configured package's folder is not counted on a boot that publishes it again f
 unless it holds more than one version folder: that publish places one and takes over the folder, so
 any other version in it was published through the API and its row is what the store lost.
 
+### Two environments whose names differ only in letter case
+
+A store written before 0.29.0 may hold two environments such as `Sales` and `sales`. On a file system
+that ignores case (the default on macOS and Windows) the two share one folder under `publisher_data/`.
+Both are served, and each start warns, `store_environment_name_case_variant`. A later release refuses to
+start with them, so delete one by its exact name (from 0.31.3), and publish its packages again under
+another name if they are needed:
+
+```bash
+curl -X DELETE http://localhost:4000/api/v0/environments/sales
+```
+
+The delete removes that environment's rows and its stored tables, as any environment's delete does, and
+leaves the shared folder with every file in it. A later start removes the version folders no
+environment owns any more; other files of the deleted one may stay. On a file system that tells the two names
+apart, each has a folder of its own, and the deleted one's goes.
+
+- **`publisher.config.json`.** A start with environments in the store takes them from there, so a
+  deleted environment the file still names does not come back while the other is there: a request for it
+  answers 409 `ENVIRONMENT_NAME_CASE_CONFLICT`. Remove it from the file too, or `--init`, or a request
+  once the other is gone, makes it again. A file that names both fails the start, before the store is
+  opened: remove one from it first.
+- **`frozenConfig`.** The delete is refused with 403, as every change is. Start once with `frozenConfig`
+  off, delete one, and turn it on again.
+- **Three such names.** Each delete removes one. The start warns until one is left.
+
 A publish answers only once its version is flushed to disk. Each file and folder of the version is flushed
 where it was staged, then renamed into place, and the folders that name it are flushed before the row's
 transaction, so a power loss after the answer does not leave a version with files cut short. A flush

@@ -235,8 +235,10 @@ describe("a boot whose store holds two names that differ only in case", () => {
          expect(coded).toHaveLength(1);
          const message = String(coded[0][0]);
          expect(message).toContain("Sales and sales");
-         expect(message).toContain("--init");
-         expect(message).toContain("0.31.0");
+         expect(message).toContain(
+            "Delete one of the two by its exact name (DELETE /api/v0/environments/<name>), and publish it again under another name if it is needed.",
+         );
+         expect(message).not.toContain("--init");
          expect(second.getInitError()).toBeNull();
          expect(
             second

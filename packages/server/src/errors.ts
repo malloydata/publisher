@@ -406,7 +406,7 @@ export type PackageVersionErrorReason =
    // finishes it (SD-N7, SD-A7, SD-F7).
    | "DELETE_INCOMPLETE"
    // An environment delete whose folder is also another registered
-   // environment's (`Prod` and `prod` on a case-insensitive file system):
+   // environment's (through a link), or holds it, or lies inside it:
    // removing it would remove the other's files.
    | "ENVIRONMENT_FOLDER_SHARED"
    // An environment create whose name differs only in letter case from an
