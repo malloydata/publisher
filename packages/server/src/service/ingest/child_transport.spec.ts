@@ -1276,7 +1276,7 @@ describe("cancel", () => {
       expect(process.listeners("exit")).toEqual(before);
    });
 
-   it("leaves neither its grace timer nor a listener on the caller's signal once a run is over", async () => {
+   it("leaves none of its timers and no listener on the caller's signal once a run is over", async () => {
       const graceMs = 54_321;
       const timers: unknown[] = [];
       const set = globalThis.setTimeout;
@@ -1293,6 +1293,11 @@ describe("cancel", () => {
          expect((await run(inputFor(), { signal, graceMs })).outcome).toEqual({
             kind: "done",
          });
+         // Its output ends before its exit is seen.
+         useEvents([{ type: "unknown" }]);
+         expect((await run(inputFor(), { signal, graceMs })).outcome).toEqual(
+            failed("pipeline-protocol-error"),
+         );
       } finally {
          timer.mockRestore();
       }

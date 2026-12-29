@@ -305,7 +305,7 @@ async function workDirRefusal(): Promise<ChildOutcome | undefined> {
    }
 }
 
-/** Runs one child per docs/dlt-child-protocol.yaml; the caller checks its own signal before acting, even on `done`. In the gate it refuses the run (no child) while the work directory is not safe or what a failed cleanup left cannot be removed, and once the child is gone and its last event handled it empties the run's staging, so the next child (any run's, the same uid) reaches none of it.
+/** Runs one child per docs/dlt-child-protocol.yaml; the caller checks its own signal before acting, even on `done`. In the gate it refuses the run (no child) while the work directory is not safe or what a failed cleanup left cannot be removed, and once the child is gone and its last event handled it empties the run's staging, so the next child (any run's, the same uid) finds none of it; only a helper that left the group could still write there.
  * Every refusal is an outcome; it rejects only with what `onEvent` threw, or on a bug. Commit on the returned outcome, never on a `finished` event. An `onEvent` that never settles holds the gate. An object's `rows` and `bytes` are the child's word. */
 export async function runChild(
    input: RunRequest,
@@ -416,7 +416,7 @@ async function converse(
       stop();
    };
 
-   // Once the child has exited, what is left of its output has one `graceMs` in all, so no helper it left can hold the run by sending more; time spent claiming a range's files and in `onEvent` does not count.
+   // Once the child has exited, what is left of its output has one `graceMs` in all, so a helper it left cannot hold the run by sending more. Time spent claiming a range's files and in `onEvent` does not count, or a slow caller would lose events the child had already sent; so a helper whose events are slow to handle can hold it until a cancel.
    let exited = false;
    let handling = false;
    let left = graceMs;
@@ -549,11 +549,12 @@ async function converse(
          stop();
       }
    }
-   pause();
    // Its output is over, so whatever it still says is lost: a child that closed stdout and stays alive must not hold the gate.
    settle();
    const { spawnError } = await link.closed;
    clearTimeout(grace);
+   // Not before: the exit can come after the output ended, and starts this clock.
+   pause();
    signal.removeEventListener("abort", stop);
    const ended =
       outcome ??

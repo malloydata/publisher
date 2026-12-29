@@ -1300,7 +1300,7 @@ class ChildContractTests(ChildCase):
         self.assertEqual(events[-1]["type"], "planned")
         self.await_pull(child, fifo)  # mid-pull and idle: a source still writing could recreate scratch as it is removed, which the host's own removal covers
         child.stdin.close()  # as the host does, right after the request
-        child.send_signal(signal.SIGTERM)  # as the host does: to the child's pid, not its group
+        child.send_signal(signal.SIGTERM)  # the host signals the whole group; the child alone must be enough
         events = self.events(child, until=("finished",))
         self.assertEqual(events[-1], {"type": "finished", "outcome": "cancelled"})
         self.assertEqual(child.wait(10), 0)
