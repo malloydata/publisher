@@ -809,6 +809,26 @@ describe("docs/dlt-child-protocol.yaml", () => {
       expect(Object.values(names).every((n) => pattern.test(n))).toBe(true);
    });
 
+   it("lists the host's own verdicts the protocol never reads from a child, alike in both places", () => {
+      const listed = (text: string) =>
+         [...text.matchAll(/ingest-[a-z-]+/g)].map((m) => m[0]).sort();
+      const raw = fs.readFileSync(
+         path.join(__dirname, "../../../../../docs/dlt-child-protocol.yaml"),
+         "utf8",
+      );
+      const lists = [
+         ...raw.matchAll(/host's own verdicts\s*\(([^)]*)\)/g),
+         ...raw.matchAll(/Codes\s+the host decides itself\s*\(([^)]*)\)/g),
+      ].map((m) => listed(m[1]));
+      expect(lists).toHaveLength(2);
+      for (const list of lists)
+         expect(list).toEqual([
+            "ingest-path-outside-staging",
+            "ingest-plan-rejected",
+            "ingest-staging-unreadable",
+         ]);
+   });
+
    it("states the code grammar the host accepts", () => {
       expect(doc.components.schemas.ChildCode.pattern).toBe(CHILD_CODE.source);
    });
