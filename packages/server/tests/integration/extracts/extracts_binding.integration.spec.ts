@@ -357,8 +357,8 @@ query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
 source: tagged is credible.table('tagged') extend { measure: n is count() }
 `;
 
-/** Freshness: a max age, and an entry with no dataAsOf. */
-const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
+/** Freshness: a max age that a slow bind and first query fit in, and an entry with no dataAsOf. */
+const EDGES = `#(extract) into="credible.fresh" freshness.window="5s" freshness.max="5s"
 query: fresh_extract is pg.table('public.orders') -> { select: id }
 
 #(extract) into="credible.undated" freshness.window="1h" freshness.max="1h"
@@ -1079,7 +1079,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             "run: fresh -> { aggregate: n }",
          );
          expect([now.status, rows(now)]).toEqual([200, [{ n: 1 }]]);
-         await new Promise((resolve) => setTimeout(resolve, 2_100));
+         await new Promise((resolve) => setTimeout(resolve, 6_000));
          const later = await run(
             "edges",
             "edges.malloy",
