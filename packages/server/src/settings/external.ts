@@ -12,7 +12,8 @@ export type ExternalVariable =
    | "NODE_ENV"
    | "NODE_EXTRA_CA_CERTS"
    // The CA bundle OpenSSL reads, which Publisher gives DuckDB's httpfs and
-   // bigquery extensions first (duckdb/duckdb_lockdown.ts).
+   // bigquery extensions first (duckdb/duckdb_lockdown.ts); also passed on to
+   // a dlt child.
    | "SSL_CERT_FILE"
    | "OTEL_EXPORTER_OTLP_ENDPOINT"
    | "GOOGLE_APPLICATION_CREDENTIALS"
@@ -35,7 +36,18 @@ export type ExternalVariable =
    // Size the native pool DuckDB's blocking calls run on (libuv reads the
    // first; Bun both); read for statement_usage's `native_pool`.
    | "UV_THREADPOOL_SIZE"
-   | "GOMAXPROCS";
+   | "GOMAXPROCS"
+   // Passed on to a dlt child (service/ingest/child_transport.ts).
+   | "PATH"
+   | "HOME"
+   | "LANG"
+   | "LC_ALL"
+   | "UV_CACHE_DIR"
+   | "XDG_CACHE_HOME"
+   | "HTTP_PROXY"
+   | "HTTPS_PROXY"
+   | "NO_PROXY"
+   | "REQUESTS_CA_BUNDLE";
 
 export function externalEnv(name: ExternalVariable): string | undefined {
    return process.env[name];

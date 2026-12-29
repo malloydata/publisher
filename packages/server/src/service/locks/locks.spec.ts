@@ -40,6 +40,7 @@ describe("the ranks", () => {
          ["versionSlot", 40],
          ["versionSlotFiles", 45],
          ["packagePlacement", 47],
+         ["dltChild", 48],
          ["dltWorkDir", 49],
          ["tableSet", 50],
          ["tableName", 60],
