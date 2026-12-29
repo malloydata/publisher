@@ -1837,7 +1837,7 @@ describePosix("one child at a time", () => {
             const { createRunDirs, prepareWorkDir } = await import(${JSON.stringify(path.join(__dirname, "work_dir"))});
             // Not at the top level, where Bun prints an uncaught error and carries on.
             async function main() {
-            installSettings({ argv: dltFlags({ command: ["/bin/true"], workDir: process.argv[2] }) });
+            installSettings({ argv: dltFlags({ command: ["/bin/sh", "-c", "exit 0"], workDir: process.argv[2] }) });
             await prepareWorkDir(Promise.resolve(true));
             const run = async () => {
                const dirs = await createRunDirs("run-1");
