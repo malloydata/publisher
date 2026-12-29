@@ -68,6 +68,10 @@ KINDS = ("improve_latency", "measure_latency")
 NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
 
 
+class Unreadable(Stop):
+    """The simulator cannot read this model. Asking again gives the same."""
+
+
 class Place:
     """Where every query of this loop is sent, and every question about the served model."""
 
@@ -449,7 +453,8 @@ def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     except Stop:
         raise
     except (SystemExit, Exception) as e:  # noqa: BLE001
-        raise Stop(f"what a table would do could not be worked out: {type(e).__name__}: {e}") from e
+        s.place.status()        # a server that is down stops here, and can be asked again
+        raise Unreadable(f"what a table would do could not be worked out: {type(e).__name__}: {e}") from e
 
 
 def table_said(t: dict[str, Any]) -> str:
@@ -829,6 +834,10 @@ TAKES = {"pick": ("pick",), "draft": ("draft", "pick", "reject"), "publish": ("d
 def cmd_next(host: Any, kind: str | None) -> str:
     s = State(host)
     name = step(s)
+    if kind == "measure_latency" and (name in ASK or s.picked or (s.run and (s.run["status"], s.run["kind"]) == ("running", "improve_latency"))):
+        r = next((x for x in reversed(s.runs) if x["status"] in ("running", "waiting_for_person")), s.run)
+        raise Stop(f"nothing was measured: run {r['run_id']} ({r['kind']}) is still open: {r['stop_reason'] or r['status']}. Finish it first. "
+                   f"`next` without --kind says what it waits for")
     if name in ASK:
         return ASK[name](s)
     if name == "pin":
@@ -836,6 +845,9 @@ def cmd_next(host: Any, kind: str | None) -> str:
     try:
         said = DO[name](s)
     except Stop as e:       # the run goes on when the cause is gone. Until then its row says what stopped it
+        if name == "propose" and s.run["kind"] == "measure_latency" and (isinstance(e, Unreadable) or s.run["stop_reason"]):
+            why = "the model cannot be read" if isinstance(e, Unreadable) else "this failed twice"
+            return end(s, f"the queries are timed, and no table was proposed, because {why}: {e}")
         host.load("run", [{**s.run, "stop_reason": str(e)}])
         raise
     r = State(host).run

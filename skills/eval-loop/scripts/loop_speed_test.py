@@ -404,6 +404,26 @@ class Steps(unittest.TestCase):
         self.assertIn("nothing to do: no table is predicted", self.next(2))
         self.assertEqual(self.run_row()["status"], "ended")
 
+    def test_measuring_ends_with_its_times_when_no_table_can_be_worked_out(self):
+        for error, tries, why in ((ValueError("odd"), 1, "the model cannot be read: "), (loop.Stop("the server is down"), 2, "this failed twice: the server is down")):
+            self.setUp()
+            loop_speed.cmd_next(self.host, "measure_latency")
+            self.next()
+            with mock.patch.object(simulate, "predict", side_effect=error):
+                if tries == 2:          # the first time it may only be down for a moment
+                    with self.assertRaisesRegex(loop.Stop, "is down"):
+                        self.next()
+                    self.assertEqual(self.run_row()["status"], "running")
+                self.assertIn(why, self.next())
+            self.assertEqual((self.run_row()["status"], len(self.host.rows("query_time"))), ("ended", 6))
+
+    def test_measuring_says_that_an_older_run_waits(self):
+        self.offer()
+        self.next(3)
+        with self.assertRaisesRegex(loop.Stop, r"nothing was measured: run \S+ \(improve_latency\) is still open: a person picks one"):
+            loop_speed.cmd_next(self.host, "measure_latency")
+        self.assertIn("PICK", self.next())
+
     def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
         self.picked()
         self.host.load("candidate", [{**c, **other} for c in self.host.rows("candidate") for other in ({"diff": None}, {"candidate_n": 2, "diff": None})])

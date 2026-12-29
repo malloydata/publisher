@@ -127,6 +127,8 @@ publish that as a new version. No script does it.
 names the best table, the queries it is sure to make faster, and their time now and predicted, or says that no table
 clearly helps. Nobody is asked to pick, nothing is written in the model, and nothing is built. To act on a proposal,
 start an `improve_latency` run: it times the queries again and lists the tables for a person.
+When the tables cannot be worked out, the run keeps the times and ends with the reason. If a server only did not answer,
+it stops first, and one more `next` tries again. While an older run waits for a person, no measuring run starts.
 
 **Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
 `loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published
