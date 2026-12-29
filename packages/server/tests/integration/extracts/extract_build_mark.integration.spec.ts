@@ -5,7 +5,8 @@
  * The id a build writes in its commit, over DuckLake catalogs kept in
  * Postgres: a copy of the catalog's database, and another database with the
  * same names. The cases are extract_build_mark.spec.ts's; here the server's
- * own attach opens each catalog.
+ * own attach opens each catalog. And the drop of an extract's head table
+ * (orphan_head_cases.ts) there, where a build can commit during the drop.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -17,6 +18,7 @@ import { describe, setDefaultTimeout } from "bun:test";
 import type { components } from "../../../src/api";
 import { attachDuckLakeReadWrite } from "../../../src/service/connections/connection";
 import { buildMarkCases } from "../../../src/test_helpers/extract_build_mark_cases";
+import { orphanHeadCases } from "../../../src/test_helpers/orphan_head_cases";
 import {
    FIRST_CATALOG,
    type MovableLake,
@@ -111,5 +113,12 @@ describe.skipIf(!url)(
    "the id a build writes in its commit, on Postgres",
    () => {
       buildMarkCases(postgresLake);
+   },
+);
+
+describe.skipIf(!url)(
+   "the drop of an extract's head table, on Postgres",
+   () => {
+      orphanHeadCases(postgresLake, true);
    },
 );

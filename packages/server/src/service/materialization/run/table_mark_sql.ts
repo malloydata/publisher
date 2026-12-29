@@ -177,6 +177,18 @@ export function parseOwnedTableMark(
    return table === undefined ? undefined : { owner, table, ...stamped };
 }
 
+/**
+ * Whether a comment starts as an ownership mark does, whether or not
+ * {@link parseOwnedTableMark} reads the rest: a later release may write a
+ * field this one does not know. A drop refuses such a table.
+ */
+export function startsAsOwnedTableMark(comment: unknown): boolean {
+   return (
+      typeof comment === "string" &&
+      comment.trim().replace(/^"/, "").startsWith(OWNED_TABLE_MARK)
+   );
+}
+
 /** The build stamp a table's comment carries, or undefined when it carries none. */
 export function parseBuildStampComment(
    comment: unknown,
