@@ -34,7 +34,7 @@ ACCESS = r"(?:(?:public|internal|private)\s+)?"
 
 def in_place(text: str) -> str:
     """The text with each comment and annotation as spaces, so a place in it is the same place in the text."""
-    return rules._NOT_CODE.sub(lambda m: m["code"] or re.sub(r"[^\n]", " ", m.group(0)), text)
+    return rules._BLOCK_OR_NOT_CODE.sub(lambda m: m["code"] or re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
 def measure_blocks(code: str, at: int, end: int) -> list[tuple[int, int]]:

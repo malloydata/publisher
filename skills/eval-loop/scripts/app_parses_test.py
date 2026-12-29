@@ -55,6 +55,33 @@ class AppParses(unittest.TestCase):
         rows = json.dumps([{"move": m, "same_rows": s} for m, s, _ in cases])
         self.assertEqual(self.lib(f"{rows}.map(lib.compares)"), [want for *_, want in cases])
 
+    def test_a_query_on_one_line_is_laid_out_and_only_its_spaces_change(self):
+        def out(*queries):
+            return self.lib(f"{json.dumps(queries)}.map(lib.layOut)")
+        one = "run: orders extend { join_one: c is customers on id = c.id } -> { where: a = 'x; y' and b > 1; group_by: c, d aggregate: n, m is sum(x) { where: y = 1 } limit: 5 }"
+        self.assertEqual(out(one)[0], """run: orders extend {
+  join_one: c is customers on id = c.id
+} -> {
+  where: a = 'x; y' and b > 1;
+  group_by: c, d
+  aggregate: n, m is sum(x) { where: y = 1 }
+  limit: 5
+}""")
+        wide = "run: o -> { aggregate: first_long_name is count(pick a when b = 1, c), second_long_name is count() { where: y = 1 }, third is count(); order_by: third }"
+        self.assertEqual(out(wide)[0], """run: o -> {
+  aggregate:
+    first_long_name is count(pick a when b = 1, c),
+    second_long_name is count() { where: y = 1 },
+    third is count();
+  order_by: third
+}""")
+        self.assertEqual(out("run: o -> { nest: t is { group_by: q limit: 3 } aggregate: `where: r` }")[0],
+                         "run: o -> {\n  nest: t is {\n    group_by: q\n    limit: 3\n  }\n  aggregate: `where: r`\n}")
+        for same in ("run: o -> {\n group_by: a }", "run: o -> { group_by: a", "run: o -> { a } }", "run: o -> { where: a = 'x }", "run: o -> (a }", "run: o -> by_month", "", "not a query"):
+            self.assertEqual(out(same), [same])
+        comment = "run: o -> { group_by: a } // { where: b }"
+        self.assertTrue(out(comment)[0].endswith("// { where: b }"))
+
     def test_an_edit_kept_on_search_and_again_on_answers_is_one_edit(self):
         def row(n, stage, version, result, run="r", base="start"):
             return {"run_id": run, "candidate_n": n, "stage": stage, "model_version": version, "base_model_version": base, "result": result}

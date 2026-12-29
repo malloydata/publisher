@@ -46,6 +46,7 @@ import hashlib
 import importlib
 import json
 import pathlib
+import re
 import secrets
 import subprocess
 import sys
@@ -57,7 +58,7 @@ import loop_agents
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, MOVED_BY, NONE, FIX_OWNERS, PROOF, SOMETIMES, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, came_back, counted, current_goldens,
                         decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
-                        schema, search_rows, search_said, settled, slipped, stored_id, tally)
+                        read_line, schema, search_rows, search_said, settled, slipped, stored_id, tally)
 
 NOT_KEPT = 3         # a stage ends after this many edits in a row that were not kept
 RECENT_RUNS = 5      # earlier runs whose wrong tries are looked at too
@@ -878,12 +879,24 @@ def summary(s: State) -> str:
 
 # ------------------------------------------------------------------ what the conducting agent hands in
 
+def block_at(heading: str, after: str) -> str:
+    """The line that opened the block annotation a hunk starts in the middle of, or "". It goes in the hunk's heading, where
+    git keeps such a line too: without it the text of a long description cannot be told from code."""
+    at = re.search(r"\+(\d+)(,0)?", heading)
+    inside, opened = "", ""
+    for line in after.splitlines()[:int(at[1]) - (0 if at[2] else 1)]:
+        was, (inside, _) = inside, read_line(inside, line)
+        opened = line.strip() if inside and not was else opened
+    return opened if inside else ""
+
+
 def diff_of(changed: list[tuple[str, str | None, str | None]]) -> str:
     """The change as one diff `git apply` takes, from (path, text before, text after)."""
     out = []
     for path, before, after in changed:
         lines = difflib.unified_diff((before or "").splitlines(True), (after or "").splitlines(True),
                                      "/dev/null" if before is None else f"a/{path}", "/dev/null" if after is None else f"b/{path}")
+        lines = [f"{x.rstrip()} {opened}\n" if x.startswith("@@ ") and path.endswith(".malloy") and (opened := block_at(x, after or "")) else x for x in lines]
         out.append(f"diff --git a/{path} b/{path}\n" + ("new file mode 100644\n" if before is None else
                    "deleted file mode 100644\n" if after is None else "")
                    + "".join(x if x.endswith("\n") else x + "\n\\ No newline at end of file\n" for x in lines))

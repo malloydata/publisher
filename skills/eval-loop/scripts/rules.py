@@ -173,11 +173,11 @@ _NOT_CODE = re.compile(r'''(?P<code>""".*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\
 
 def code_only(text: str) -> str:
     """Malloy text with its comments (`//`, `--`, `/* */`) and annotations
-    (`#(doc) ...`, `# bar_chart`, `##! ...`, each to the end of its line)
+    (`#(doc) ...`, `# bar_chart`, `##! ...`, each to the end of its line, and a block, `#|(doc)` to `|#`)
     removed, so a reading of the code never takes a word of doc text or a
     comment for a join, a source or a field. Each removed span keeps its
     newlines, so line structure is unchanged."""
-    return _NOT_CODE.sub(lambda m: m["code"] or "\n" * m.group(0).count("\n"), text)
+    return _BLOCK_OR_NOT_CODE.sub(lambda m: m["code"] or "\n" * m.group(0).count("\n"), text)
 
 
 # A block annotation (`#|(doc) ... |#`) is kept whole, whatever it says.

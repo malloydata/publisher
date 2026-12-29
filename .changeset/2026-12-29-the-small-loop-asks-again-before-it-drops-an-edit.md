@@ -13,3 +13,6 @@ The small evaluation loop fixes more of what it finds
 - Propose says when a description is not enough and a new documented field or measure is the right edit.
 - The judge calls an answer right when its value matches the golden at the precision it gives, and names a skipped filter as a warning. Scoring notes that say the method matters still win.
 - An answering agent that ran a query and ends its turn without giving it is asked once, in the same conversation, for its final answer. `status` says how many had to be asked, and the transcript shows it.
+- Propose asks for a description longer than one line as one block, `#|(doc)` to `|#`, and the loop reads blocks: it no longer says that agents were not sent such an edit, and takes no word of one for a field.
+- The results page lays out a Malloy query that was stored on one line, one clause to a line. The stored text is not changed.
+- The question list says what its open rows are: questions not right on every try yet, and questions whose golden is not approved or is doubted.

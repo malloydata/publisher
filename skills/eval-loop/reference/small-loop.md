@@ -52,6 +52,9 @@ itself from a sentence, or when agents that were sent the sentence still answere
 measure that holds the rule, with a description, on the source the agents use. Do not change what a field gives when others
 may use it and a new one will do. Change it only when its own definition is wrong.
 
+Write a description longer than one line as one block: `#|(doc)`, the text on its own lines, then `|#`. When you edit a
+description that is stacked `#(doc)` lines, rewrite it as a block in the same edit, and leave those you do not edit alone.
+
 Do not commit. The script compares the files with the last commit, so an edit that was committed looks like no edit
 at all. The kept edits stay in the files, uncommitted, and a person commits them after the run.
 

@@ -70,6 +70,59 @@ export const share = (n, of, tone) => (of ? h('span', { cls: 'share' }, h('span'
 
 export const tag = (text, tone) => h('span', { cls: `tag ${tone || ''}` }, text)
 export const code = (text) => h('pre', { cls: 'code' }, text)
+
+const CLAUSE = /^(?:(?:public|internal|private)\s+)?(?:source|query|run|where|having|group_by|aggregate|calculate|nest|select|project|index|sample|order_by|limit|top|timezone|dimension|measure|view|join_one|join_many|join_cross|primary_key|rename|accept|except)\s*:(?!:)/
+// A text in quotes, a comment or an annotation is one piece, and nothing in it is read.
+const PIECE = /"""[\s\S]*?"""|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|(?:--|\/\/|#).*|\/\*[\s\S]*?\*\/|\s+|[\w$]+|->|[^]/y
+const WIDE = 90
+/** A Malloy query that was typed on one line, laid out for reading: one clause to a line, and a long list one item to a line. Only the
+ *  space between words changes. One that has line breaks of its own, or that this cannot follow, is given back as it is. */
+export function layOut(query) {
+  const all = String(query ?? ''), pieces = [], ends = new Map(), open = [], level = []
+  if (/[\r\n]/.test(all.trim())) return all
+  for (let at = 0; at < all.length;) {
+    const clause = !/[\w$.`]/.test(all[at - 1] ?? '') && CLAUSE.exec(all.slice(at))
+    PIECE.lastIndex = at
+    const text = clause ? clause[0] : PIECE.exec(all)[0]
+    pieces.push({ text, at, clause: !!clause, space: !text.trim() })
+    at += text.length
+  }
+  pieces.forEach((p, i) => {
+    if (/^[)\]}]$/.test(p.text)) { const from = open.pop(); if (!Number.isInteger(from) || pieces[from].text !== { ')': '(', ']': '[', '}': '{' }[p.text]) open.push(NaN); else ends.set(from, i) }
+    level[i] = open.length
+    if (/^[([{]$/.test(p.text)) open.push(i)
+    if (/^['"`]$/.test(p.text)) open.push(NaN)      // a quote that nothing closes
+  })
+  if (open.length) return all
+  const between = (from, to) => all.slice(pieces[from].at, to < pieces.length ? pieces[to].at : all.length)
+  const inside = (from, to) => pieces.slice(from + 1, to).filter((p) => !p.space)
+  const lines = [], lists = []
+  let line = '', depth = 0
+  const next = (by = 0) => { if (line.trim()) lines.push(line.trimEnd()); depth += by; line = '  '.repeat(depth) }
+  for (let i = 0; i < pieces.length; i++) {
+    const { text, clause, space } = pieces[i], list = lists.at(-1)
+    if (list && i >= list.end) { lists.pop(); if (text !== ';') next(-1); else { line += text; next(-1); continue } }
+    if (/^[([]$/.test(text)) { line += between(i, ends.get(i) + 1); i = ends.get(i) }
+    else if (text === '{') {
+      const end = ends.get(i), held = inside(i, end), from = pieces.slice(0, i).findLast((p) => !p.space)?.text
+      const small = !held.length || (from !== '->' && from !== 'extend' && /^where/.test(held[0].text) && held.filter((p) => p.clause || p.text === '{').length === 1 && between(i, end + 1).length <= WIDE)
+      if (small) { line += between(i, end + 1); i = end } else { line += text; next(1) }
+    } else if (text === '}') { next(-1); line += text }
+    else if (text === ';') { line = (line.trim() ? line : lines.pop() ?? '') + text; next() }
+    else if (clause) {
+      if (line.trim()) next()
+      line += text
+      let end = i + 1
+      while (end < pieces.length && level[end] >= level[i] && !(level[end] === level[i] && (pieces[end].clause || pieces[end].text === ';'))) end++
+      if (between(i, end).length > WIDE && pieces.slice(i, end).some((p, n) => p.text === ',' && level[i + n] === level[i])) { lists.push({ end, level: level[i] }); next(1) }
+    } else if (space) line += line.trim() ? ' ' : ''
+    else { line += text; if (text === ',' && list?.level === level[i]) next() }
+  }
+  next()
+  const out = lines.join('\n'), bare = (s) => s.replace(/\s+/g, '')
+  return bare(out) === bare(all) ? out : all
+}
+export const malloy = (text) => code(layOut(text))
 /** Words with the marks around code taken off. */
 export const plainCode = (s) => (typeof s === 'string' ? s.replace(/`([^`\n]+)`/g, '$1') : s)
 export const text = (value) => h('div', { cls: 'text' }, plainCode(value))
@@ -79,8 +132,8 @@ export function prose(value) {
   const inline = (s) => s.split(/\*\*(.+?)\*\*/g).map((x, i) => (i % 2 ? h('strong', {}, plainCode(x)) : plainCode(x)))
   const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((x) => x.trim())
   // A query in a fence is drawn as code. A cut answer may have lost the end of the last one.
-  const blocks = value.split(/```\w*\n([\s\S]*?)(?:```|$)/g)
-  if (blocks.length > 1) return h('div', {}, blocks.map((b, i) => (i % 2 ? code(b.trimEnd()) : b.trim() && prose(b.trim()))))
+  const blocks = value.split(/```(\w*)\n([\s\S]*?)(?:```|$)/g)
+  if (blocks.length > 1) return h('div', {}, blocks.map((b, i) => (i % 3 === 2 ? (blocks[i - 1] === 'malloy' ? malloy : code)(b.trimEnd()) : i % 3 === 0 && b.trim() && prose(b.trim()))))
   const parts = []
   for (const line of value.split('\n')) {
     const isRow = /^\s*\|/.test(line), last = parts.at(-1)

@@ -9,7 +9,7 @@
 //   #/change/<run>/<n>               one change: what it changed, gained and lost, and why it was kept or dropped
 //   #/latency                        each query's time, data read and cost: before, predicted, measured
 // ?target=<package> in the address chooses the package; with none, the one with the newest run.
-import { ask, bytes, code, compares, count, day, facts, failed, h, json, lit, long, ms, numbers, oncePerEdit, picker, percent, plainCode, plural, prose, section, share, sum,
+import { ask, bytes, code, compares, count, day, facts, failed, h, json, layOut, lit, long, malloy, ms, numbers, oncePerEdit, picker, percent, plainCode, plural, prose, section, share, sum,
   table, tag, tellApart, testedAgain, text, usd, when, worstFirst } from './lib.js'
 
 // ---- the queries
@@ -360,8 +360,10 @@ async function set(page, { target }) {
         { h: 'Approved by', get: (q) => q.golden_approved_by && `${q.golden_approved_by}, ${day(q.golden_approved_at)}` },
         { h: 'Now', get: (q) => word(now.get(q.question_id)?.result) || 'not measured' }], some)
       // What a person may have to act on: a golden the judge doubts or nobody approved, or a question that is not right now. The rest is counted.
-      const right = (q) => now.get(q.question_id)?.result === 'right', act = used.filter((q) => doubted(q) || q.golden_status !== 'approved' || (now.has(q.question_id) && !right(q))).sort((a, b) => doubted(b) - doubted(a)), fine = used.filter((q) => !act.includes(q))
-      return [act.length ? list(act) : h('p', {}, 'No question needs attention: every golden is approved, the judge doubts none, and no measured question is wrong or flaky.'),
+      const right = (q) => now.get(q.question_id)?.result === 'right', waits = (q) => doubted(q) || q.golden_status !== 'approved'
+      const golden = used.filter(waits).sort((a, b) => doubted(b) - doubted(a)), wrong = used.filter((q) => !waits(q) && now.has(q.question_id) && !right(q)), fine = used.filter((q) => !golden.includes(q) && !wrong.includes(q))
+      const shown = (some, words) => some.length > 0 && [h('h3', { cls: 'group' }, `${plural(some.length, 'question')} ${words}`), list(some)]
+      return [golden.length + wrong.length ? [shown(golden, 'with a golden that is not approved, or that the judge doubts'), shown(wrong, 'not right on every try yet')] : h('p', {}, 'No question needs attention: every golden is approved, the judge doubts none, and no measured question is wrong or flaky.'),
         folded(fine.filter(right), (n) => `${plural(n, 'question')} answered right, golden approved`, list), folded(fine.filter((q) => !right(q)), (n) => `${plural(n, 'question')} not measured yet, golden approved`, list),
         folded(questions.filter((q) => q.status === 'retired'), (n) => `${plural(n, 'retired question')}`, list)]
     }))
@@ -390,7 +392,7 @@ function value(stored) {
   return flat ? h('div', { cls: 'narrow' }, table(names.map((n) => ({ h: n, fit: true, get: (r) => (r[n] == null ? '' : String(r[n])) })), rows)) : long(stored, text)
 }
 const goldenBody = (g) => [labelled('The right answer', g.golden_value && g.golden_value !== 'null' && value(g.golden_value)), labelled('What counts as right', g.scoring_notes && scoring(g.scoring_notes)),
-  labelled('The query that gives it', g.golden_query && code(g.golden_query)), labelled('The fields it needs', g.needs && fields(g.needs))]
+  labelled('The query that gives it', g.golden_query && malloy(g.golden_query)), labelled('The fields it needs', g.needs && fields(g.needs))]
 
 // ---- Run
 
@@ -460,7 +462,7 @@ function answeredBy(q) {
 
 /** A query on one line, cut to fit. Opened, it has its full text and what the line had no room for. */
 const queryLine = (q, ...more) => h('details', { cls: 'query' }, h('summary', {}, h('code', {}, queryName(q).replace(/\s+/g, ' '))),
-  code(q.query_text || q.query_id), [q.runs_per_day != null && `${plural(q.runs_per_day, 'run')} a day`, ...more].filter(Boolean).map((x) => h('p', { cls: 'small muted' }, x)))
+  malloy(q.query_text || q.query_id), [q.runs_per_day != null && `${plural(q.runs_per_day, 'run')} a day`, ...more].filter(Boolean).map((x) => h('p', { cls: 'small muted' }, x)))
 const TOP = 10
 /** Why a timing failed, as the run saved it: the server's own message when it sent one, without the address, cut to a line. */
 function errorOf(said) {
@@ -549,7 +551,7 @@ const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
   labelled("The judge's reason", t.judge_reason && prose(t.judge_reason)),
   t.golden_doubted && h('p', { cls: 'note' }, 'The judge doubts the golden. The verdict still stands. ', plainCode(t.doubt_reason)),
   h('div', { cls: 'beside' }, h('div', {}, labelled('The answer', t.answer_text ? long(withoutQuery(t), prose, 1500) : none('None.'))), g && h('div', {}, goldenBeside(t, g))),
-  labelled('Its last query', t.final_query && long(t.final_query)),
+  labelled('Its last query', t.final_query && long(layOut(t.final_query))),
   labelled('Search', h('p', {}, SEARCH_CAME_TO[t.search_outcome], t.search_outcome !== 'search_failed' && t.missing_fields && [' Still missing: ', h('span', { cls: 'bad' }, t.missing_fields), '.'])),
   t.search_outcome !== 'no_search' && later('What it searched for', searches, (all) => { const mine = all.filter((s) => s.sent_by === 'agent' && s.try_n === t.try_n); return mine.length ? searchTable(mine) : none('No search was saved for this try.') }),
   transcript(where))
