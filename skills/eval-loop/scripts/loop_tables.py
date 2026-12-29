@@ -6,6 +6,7 @@ copy, which is read once and deleted. The agent still writes the picked table in
 from __future__ import annotations
 
 import difflib
+import hashlib
 import pathlib
 import re
 import shutil
@@ -22,7 +23,10 @@ JOINED = re.compile(r'\bAS\s+[`"]?(\w+)[`"]?\s+ON\s+([^\n]+)', re.I)       # eac
 NEVER = re.compile(r'on measure "([^"]+)" of source "([^"]+)": [^\n]*\[rollup-not-mergeable\]')
 
 TABLE_LINE = re.compile(r"#\((?:materialize|rollup)\)")
-ROLLUP = re.compile(r"#\(rollup\)\s+grain\s*=\s*\[([^\]]*)\]")
+ROLLUP = re.compile(r"#\(rollup\)\s+grain\s*=\s*\[([^\]]*)\](?:\s+name=\"([^\"]*)\")?")
+DATASET = re.compile(r"[\w-]+(\.[\w-]+)?")
+# What a server says of a table whose warehouse needs a dataset, when its line names none, or one it cannot use.
+NO_DATASET = re.compile(r"places its table in|needs_qualified_name|where a table needs a dataset|dataset-qualified name")
 ACCESS = r"(?:(?:public|internal|private)\s+)?"
 
 
@@ -67,9 +71,20 @@ def note_at(text: str, table: Row, measure: str = "") -> int | None:
     return None
 
 
+def stored_as(dataset: str, environment: str, package: str, table: Row) -> str:
+    """The `name=` of a table kept in this dataset: readable, and made unique by a hash, since a dataset may be shared by packages
+    and environments. A rollup's name may hold no `__`, and no name may end as the server's own do."""
+    what = [table["source"], "by", *table["grain"]] if table["kind"] == "rollup" else [table["source"]] if table["kind"] == "materialized" \
+        else [table["source"], table["view"]] if table["form"] == "view" else [table["view"]]
+    own = hashlib.sha256("\0".join([environment, package, table["kind"], *what]).encode()).hexdigest()[:6]
+    said = re.sub(r"[\W_]+", "_", "_".join([package, *what]), flags=re.A).strip("_").lower()[:48].rstrip("_")
+    return f"{dataset}.{'t_' if not said[:1].isalpha() else ''}{said}_{own}"
+
+
 def line_of(table: Row) -> str:
     """The one line that asks for this table."""
-    return "#(rollup) grain=[" + ", ".join(f'"{g}"' for g in table["grain"]) + "]" if table["kind"] == "rollup" else "#(materialize)"
+    name = f' name="{table["stored_as"]}"' if table.get("stored_as") else ""
+    return ("#(rollup) grain=[" + ", ".join(f'"{g}"' for g in table["grain"]) + "]" if table["kind"] == "rollup" else "#(materialize)") + name
 
 
 def parts(table: Row) -> list[str]:
@@ -156,7 +171,8 @@ def beside_table(before: dict[str, str], after: dict[str, str], table: Row) -> l
             continue
         for word, at in notes:
             here, grain = f"{path}, line {now.count(chr(10), 0, at) + 1}: {word}", ROLLUP.fullmatch(word)
-            same = grain and table["kind"] == "rollup" and sorted(g.strip().strip("\"'") for g in grain[1].split(",") if g.strip()) == sorted(table["grain"])
+            same = grain and table["kind"] == "rollup" and sorted(g.strip().strip("\"'") for g in grain[1].split(",") if g.strip()) == sorted(table["grain"]) \
+                and grain[2] == table.get("stored_as")
             got = goes_to(now, at, at + len(word), table)
             if not same and word != line_of(table):
                 out.append(f"{here}: the picked table's line is {line_of(table)}")
@@ -316,7 +332,7 @@ def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str, d
     table is None. The rollups are asked about together, and one that is missing then again alone. Any other table is asked
     about alone, since it changes what is built over it."""
     rollups = [t for t in tables if t["kind"] == "rollup"]
-    together, _, said = plan(at, repo, rollups) if rollups else ([], [], "")
+    together, warned_together, said = plan(at, repo, rollups) if rollups else ([], [], "")
     if any(t["source"] == "(package)" for t in together):       # one of them fails the whole package
         together = [b for t in rollups for b in plan(at, repo, [t])[0]]
     out, why = [], {}
@@ -325,6 +341,14 @@ def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str, d
         if found is None:       # asked about alone: beside others the server may refuse what it builds by itself
             got, warned, _ = plan(at, repo, [t])
             found = next((b for b in got if is_table(b, t)), None)
+        else:
+            warned = warned_together
+        # The plan keeps a table whose dataset is missing, or is in another place, and only warns. Its build would fail.
+        lost = [w for w in warned if "places its table in" in w and t.get("stored_as") and f'"{t["stored_as"].rpartition(".")[0]}"' in w]
+        if found and lost:
+            out.append(None)
+            why[n] = lost[0]
+            continue
         out.append(found)
         if found is None and any(b["kind"] == "unwritten" for b in got):
             why[n] = "not checked, because this script could not write it into a copy of the model"

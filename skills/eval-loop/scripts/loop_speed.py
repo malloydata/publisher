@@ -21,6 +21,8 @@ What it reads from loop.toml:
   package = "..."                    # serves the published package. Every step that sends a query asks this
   sign_in = "NAME"                   # place. sign_in: the environment variable that holds its Authorization header
   version = "1.2.0"                  # time this version, not the latest. For measure_latency only
+  dataset = "analytics"              # where stored tables go, on a warehouse where a table needs a dataset: one the
+                                     # connection may write to, or "project.dataset". Not set: the connection's own place
   top = 20                           # how many queries to time, the ones run most first
 
 RULES THIS FILE KEEPS
@@ -51,6 +53,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answe
 import loop
 import loop_tables
 import publisher_client
+import rules
 import simulate
 from boxes import measure_replay, same_rows, speed_rules
 from loop import Row, Rows, Stop, now
@@ -62,9 +65,10 @@ STEP_S = 420        # a call of `next` sends no query after this long: a host ma
 QUERY_S = 540       # a query that takes longer timed out. Its time is then "at least" this
 COUNT_S = 180       # a count of a table's rows that takes longer leaves its size unknown
 RETRY_S = 2
+BIGQUERY_MS = 1000  # on BigQuery a small table is not read faster than the fastest query here, and is taken to need no more than this
 SAVE_S = 20         # timed calls are saved when a query is done, and before that once its calls have taken this long
 TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and not about the server
-SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
+SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters", "stored_as")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
 NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
 
@@ -131,6 +135,18 @@ class Place:
                 with contextlib.suppress(publisher_client.CannotAsk):
                     out[path] = self.served.get(f"/models/{urllib.parse.quote(path)}?include=content&{at}").get("sourceText")
         return {p: text for p, text in out.items() if text is not None}
+
+    def bigquery(self, repo: pathlib.Path) -> bool:
+        """Whether the model reads BigQuery: a connection it names is one. False when the server does not say."""
+        env = measure_replay.SignedIn(self.publisher, self.environment, self.package, self.sign_in)
+        env.path = env.path.rpartition("/packages/")[0]
+        try:
+            got = env.get("/connections")
+        except publisher_client.CannotAsk:
+            return False
+        kinds = {c.get("name"): c.get("type") for c in got if isinstance(c, dict)} if isinstance(got, list) else {}
+        text = "\n".join(rules.code_only(f.read_text()) for f in simulate.config.malloy_files(repo))
+        return "bigquery" in {kinds.get(name) for name in re.findall(r"(\w+)`?\s*\.\s*(?:table|sql)\s*\(", text)}
 
     def send(self, *a: Any, **k: Any) -> Row:
         """One query. A call the server failed on (HTTP 500, 502, 503, or no answer) is sent once more."""
@@ -523,11 +539,20 @@ def time_rows(row: Row, took_s: float = 0) -> Rows:
     return [{**c, **same} for c in calls]
 
 
-def table_read(times: dict[str, Rows]) -> float:
+def table_read(times: dict[str, Rows], bigquery: bool = False) -> float:
     """How long a small stored table is predicted to take. The simulator's 40 ms was measured on a hosted warehouse. A
-    server that answers a query faster than that is taken to read a small table as fast as its fastest query."""
+    server that answers a query faster than that is taken to read a small table as fast as its fastest query. On BigQuery
+    even a tiny query takes several hundred ms, so there it is the fastest query, and at most BIGQUERY_MS."""
     here = [ms for ms in (middle(x, "ms") for x in times.values()) if ms is not None]
+    if bigquery:
+        return max(1.0, min([BIGQUERY_MS, *here]))
     return max(1.0, min([simulate.config.BUILTIN["performance", "table_read_ms"], *here]))
+
+
+def on_bigquery(s: State, times: dict[str, Rows]) -> bool:
+    """Whether the queries run on BigQuery. A server that does not list its connections still says the bytes a query read, and
+    of the databases it can use only BigQuery gives those."""
+    return any(x["bytes"] is not None for rows in times.values() for x in rows) or s.place.bigquery(s.host.repo)
 
 
 def no_rows(text: str) -> list[str]:
@@ -586,7 +611,7 @@ def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
         here = s.host.settings
         ask = (lambda tables: loop_tables.refused_measures(here, s.host.repo, tables)) if simulate.local_server(here["publisher"]) else None
         sim = simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask,
-                              table_read(times), asked.send)
+                              table_read(times, on_bigquery(s, times)), asked.send)
         return {**sim, "shapes": {x["qid"]: x["shape"] for x in rows}}
     except (Stop, Later):
         raise
@@ -705,12 +730,26 @@ def propose(s: State) -> str:
                             all_of.update(what)
         if served:
             planned.append((o, served))
-    said, refused, built, why_none = NOT_LOCAL, [], [o["tables"][0] for o, _ in planned], {}
-    if planned and simulate.local_server(s.host.settings["publisher"]):
+    dataset = (s.host.settings.get("speed") or {}).get("dataset")
+    if dataset:
+        if not loop_tables.DATASET.fullmatch(str(dataset)):
+            raise Stop(f'[speed] dataset in loop.toml is {dataset!r}. It names one dataset, such as "analytics" or "my-project.analytics"')
+        planned = [({**o, "tables": [{**t, "stored_as": loop_tables.stored_as(dataset, s.place.environment, s.place.package, t)} for t in o["tables"]]}, x) for o, x in planned]
+    said, refused, built, why_none, homeless = NOT_LOCAL, [], [o["tables"][0] for o, _ in planned], {}, []
+    if planned and not simulate.local_server(s.host.settings["publisher"]) and not dataset and on_bigquery(s, times):
+        built, why_none = [None] * len(planned), dict.fromkeys(range(len(planned)), "needs_qualified_name")
+    elif planned and simulate.local_server(s.host.settings["publisher"]):
         built, said, why_none = loop_tables.would_build(s.host.settings, s.host.repo, built)
     unique = key_check(s)
     for n, ((o, served), table) in enumerate(zip(planned, built)):
         title = table_said(o["tables"][0])
+        if table is None and loop_tables.NO_DATASET.search(why_none.get(n, "")):
+            now_ = {q: middle(times[q], "ms") or least[q] for q in served}
+            faster = {q: p["predicted_ms"] for q, p in served.items() if speed_rules.speed(now_[q], p["predicted_ms"]) == "faster"}
+            if faster:
+                homeless.append((-sum((now_[q] - ms) * (s.queries[q]["runs_per_day"] or 1) for q, ms in faster.items()), title + ": " + ", ".join(
+                    f"{q} ({'at least ' if q in least else ''}{ms_said(now_[q])} now, {ms_said(ms)} predicted)" for q, ms in sorted(faster.items()))))
+            continue
         if table is None:
             refused.append(f"{title} ({loop.clip(why_none.get(n, 'no reason given'), 400)})")
             continue
@@ -729,6 +768,10 @@ def propose(s: State) -> str:
     refused.sort()
     helped = {x["query_id"] for f in found for x in f[4] if helps(x, least)}
     waits = [model_said(kind, name, ids - helped, what) for (kind, name), (ids, what) in sorted(needs.items()) if ids - helped]
+    homeless.sort()
+    no_place = no_place_said([x[1] for x in homeless], dataset, next((x for x in why_none.values() if loop_tables.NO_DATASET.search(x)), ""))
+    if no_place and all(x[0] == 2 for x in found):
+        return end(s, ". ".join([no_place, *waits]))
     if all(x[0] == 2 for x in found):
         why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + sim["result_skips"]
         return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
@@ -744,18 +787,30 @@ def propose(s: State) -> str:
                                               **({"at_least_ms": slow} if slow else {})}), "stored_bytes": o["stored_bytes"],
                        "build_bytes": o["build_bytes"], "refreshes_per_day": o["refreshes_per_day"]})
         rows += [{**key, **c} for c in changes]
-    out = ([f"Not listed, because the server would not build them, or could not be asked: {'; '.join(refused)}."] if refused else []) \
+    out = ([f"{no_place}."] if no_place else []) + ([f"Not listed, because the server would not build them, or could not be asked: {'; '.join(refused)}."] if refused else []) \
         + ([f"For the person to know, and nothing to pick: {'; '.join(waits)}."] if waits else []) + ([f"Tell them: {said}."] if said else [])
     if r["kind"] == "measure_latency":
         s.host.load_all({"query_change": rows, "candidate": offers})
         best, why = best_table(s, offers, rows, least)
-        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {why}" + "".join(f". {x}" for x in waits))
-        return "\n".join([told, "", *option_said(State(s.host), best), *out])
+        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {why}" + "".join(f". {x}" for x in [*([no_place] if no_place else []), *waits]))
+        return "\n".join([told, "", *option_said(State(s.host), best), read_said(s, times), *out])
     s.host.load_all({"query_change": rows, "candidate": offers,
                      "run": [ended(r, "waiting_for_person", f"a person picks one of {len(offers)} tables, or none")]})
     left = [x[2] for x in found[OPTIONS:]]
     return (ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
             + "".join(f"\n{x}" for x in out))
+
+
+def no_place_said(tables: list[str], dataset: str | None, reason: str) -> str:
+    """The tables that would help and have no place to be stored, or "". None of them is offered."""
+    if not tables:
+        return ""
+    place = f"the dataset {dataset} cannot be used" if dataset else "no place to store it is set"
+    server = f". The server says: {loop.clip(reason, 400).rstrip('.')}" if dataset else ". On this warehouse a table needs a dataset"
+    more = f"; and {len(tables) - OPTIONS} more" if len(tables) > OPTIONS else ""
+    return (f"{len(tables)} {'tables' if len(tables) > 1 else 'table'} would help, and none can be picked. Not checked by the server: {place}: "
+            f"{'; '.join(tables[:OPTIONS])}{more}{server}. A person has to name one that the connection may write to, as `dataset` under [speed] in "
+            f"loop.toml, or where the host keeps its settings. Then start a new run")
 
 
 def model_said(kind: str, name: str, ids: set[str], what: set[str]) -> str:
@@ -883,6 +938,8 @@ def not_helped(s: State) -> list[str]:
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
            f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
+    if json.loads(c["table_spec"]).get("stored_as"):
+        out.append(f"   kept as {json.loads(c['table_spec'])['stored_as']}")
     least = limits(s.before(c))
     served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster" or r["candidate_ms"] is not None and r["query_id"] in least]
     if not any(helps(r, least) for r in served):
@@ -905,11 +962,16 @@ def option_said(s: State, c: Row) -> list[str]:
     return out + ([f"   and {len(flat)} more that it would answer, with no clear change"] if flat else [])
 
 
+def read_said(s: State, times: dict[str, Rows]) -> str:
+    big = on_bigquery(s, times)
+    return (f"A small table is assumed to answer in {ms_said(table_read(times, big))}: " +
+            (f"on BigQuery that is the fastest query here, and at most {ms_said(BIGQUERY_MS)}." if big else "40 ms, or as fast as the fastest query here when that is less."))
+
+
 def ask_pick(s: State) -> str:
     return "\n".join([
         "PICK. This choice is a person's, not yours. Show them this list and ask which one, or none. Nothing has been built, and "
-        "every number after `now` is a prediction. A small table is taken to answer in 40 ms, or as fast as the fastest query here "
-        "when that is less.", "", *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "",
+        "every number after `now` is a prediction. " + read_said(s, s.times(s.offered[0]["run_id"])), "", *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "",
         "When they have answered, submit a file holding", json.dumps({"pick": 1, "picked_by": "who picked", "reason": "what they said"}),
         "or, for none, the same with", json.dumps({"pick": 0}), "If no person is here to ask, stop now. The run waits."])
 

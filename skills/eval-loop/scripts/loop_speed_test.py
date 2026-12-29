@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import tempfile
 import types
 import unittest
@@ -276,6 +277,7 @@ class Steps(unittest.TestCase):
         self.host, self.asked, self.sent = Host(pathlib.Path(tmp.name)), set(), []
         (self.host.repo / "m.malloy").write_text("source: s is t extend { measure: n is count() }\n")
         self.model, self.built, self.options, self.answer = "m1", True, [], {}
+        self.bytes = None
         test = self
 
         def get(package, path="", timeout=60):
@@ -290,7 +292,7 @@ class Steps(unittest.TestCase):
             table = version == "v-m2"
             used = {"kind": "rollup", "tableId": "new", "sourceName": "s", "grain": ["g"], "outcome": "used"}
             got = {"rows": [{"n": 1}], "error": None, "executionTimeMs": 50 if table else 900, "servedFrom": "database" if table else None,
-                   "queryCostBytes": 5, "queryCorrelationId": None, "roundTripMs": 901, "rowsCapped": None,
+                   "queryCostBytes": self.bytes, "queryCorrelationId": None, "roundTripMs": 901, "rowsCapped": None,
                    "path": {"query": {"sourceName": "s", "groupedBy": ["g"]}, "servedBy": {"kind": "rollup", "tableId": "new"} if table else {"kind": "live"},
                             "considered": [used] if table else []}}
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
@@ -431,6 +433,58 @@ class Steps(unittest.TestCase):
             self.assertEqual(loop_speed.beside_table(s, changed)[0], [])
             self.assertIn("published text of m.malloy could not be read from the server, so that was compared with the model as it was before the draft", loop_speed.beside_table(s, changed)[1])
             self.assertIn("m.malloy: the file is new", loop_speed.beside_table(s, [("m.malloy", None, now)])[0])
+
+    def test_tables_with_no_place_to_store_them_are_told_and_never_a_pick_nor_nothing_to_do(self):
+        why = "s is refused: its connection 'w' is BigQuery, where a table needs a dataset, and neither the rollup nor its base names one."
+        wrong = 'its name= places its table in dataset "d", which connection "w" does not hold.'
+        for local, kind, dataset in ((True, "improve_latency", None), (True, "measure_latency", None), (False, "improve_latency", None), (True, "improve_latency", "d")):
+            self.setUp()
+            self.host.settings["speed"]["dataset"] = dataset
+            self.offer()
+            self.host.settings["publisher"], self.bytes = "http://localhost:1" if local else "http://draft.example.com", 5
+            loop_speed.cmd_next(self.host, kind)
+            with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: ([None] * len(tables), "", {0: wrong if dataset else why})):
+                shown = self.next(2)
+            said = self.run_row()["stop_reason"]
+            self.assertIn("The server says: its name= places its table in dataset" if dataset else
+                          "Not checked by the server: no place to store it is set: a rollup of s by g, holding n: ", said)
+            self.assertIn("(900 ms now, 60 ms predicted)", said)
+            self.assertIn("A person has to name one that the connection may write to", said)
+            self.assertNotIn("nothing to do", shown)
+            self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
+
+    def test_a_named_dataset_is_on_the_line_the_agent_writes(self):
+        self.host.settings["speed"]["dataset"] = "my-project.scratch"
+        self.bytes = 5
+        self.offer()
+        self.assertRegex(self.next(3), r"kept as my-project\.scratch\.sales_s_by_g_[0-9a-f]{6}\n")
+        line = re.search(r"`(#\(rollup\)[^`]*)`", self.submit(pick=1, picked_by="x"))[1]
+        self.assertRegex(line, r'^#\(rollup\) grain=\["g"\] name="my-project\.scratch\.sales_s_by_g_[0-9a-f]{6}"$')
+        was = (self.host.repo / "m.malloy").read_text()
+        now, spec = was.replace("measure:", f"\n{line}\n measure:"), json.loads(self.host.rows("candidate")[0]["table_spec"])
+        beside = loop_speed.loop_tables.beside_table
+        self.assertEqual(beside({"m": was}, {"m": now}, spec), [])
+        self.assertIn("the picked table's line is", beside({"m": was}, {"m": re.sub(' name="[^"]*"', "", now)}, spec)[0])
+        self.host.settings["speed"]["dataset"] = 'x" y'
+        self.host.tables.clear()
+        with self.assertRaisesRegex(loop.Stop, "It names one dataset"):
+            self.next(3)
+
+    def test_the_names_of_two_tables_differ(self):
+        name = lambda e, p, **t: loop_speed.loop_tables.stored_as("d", e, p, {**PICK, **t})  # noqa: E731
+        view = {"kind": "answer", "form": "view", "view": "v"}
+        got = [name("e", "a", source="b_c"), name("e", "a_b", source="c"), name("e2", "a", source="b_c"), name("e", "a", source="b__c"), name("e", "9a", **view),
+               name("e", "a", grain=[f"a_long_field_{n}" for n in range(9)]), name("e", "a", grain=[f"a_long_field_{n}" for n in range(8)])]
+        self.assertEqual(len(set(got)), len(got))
+        for x in got:
+            self.assertRegex(x, r"^d\.[a-z](?!.*__)[a-z0-9_]{1,60}$")
+
+    def test_a_table_whose_dataset_is_missing_is_not_offered(self):
+        """The server keeps it in its plan and warns. Its build would fail."""
+        t = {**PICK, "stored_as": "d.x"}
+        said = 'x: its name= places its table in dataset "d", which connection "w" does not hold, and no build creates one'
+        with mock.patch.object(loop_speed.loop_tables, "plan", lambda *a: ([{**PICK, "verdict": "serves"}], [said], "")):
+            self.assertEqual(loop_speed.loop_tables.would_build({}, pathlib.Path("."), [t]), ([None], "", {0: said}))
 
     def test_a_query_that_only_a_change_to_the_model_helps_is_said_and_never_offered(self):
         model = """source: base is d.table('x') extend { measure: n is count() view: v is { aggregate: n } }
@@ -651,6 +705,8 @@ source: s is base extend {
     def test_a_small_table_is_not_predicted_slower_than_the_fastest_query_here(self):
         self.assertEqual(loop_speed.table_read({"a": times(900, 910, 920), "b": times(24, 25, 26)}), 25)
         self.assertEqual(loop_speed.table_read({"a": times(900, 910, 920)}), 40)       # a warehouse: as before
+        self.assertEqual(loop_speed.table_read({"a": times(900, 910, 920), "b": times(410, 420, 430)}, True), 420)     # never 40 on BigQuery
+        self.assertEqual(loop_speed.table_read({"a": times(9000, 9100)}, True), 1000)
 
     def test_nothing_helps_ends_the_run_and_says_so(self):
         self.assertIn("nothing to do", self.next(3))

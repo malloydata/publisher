@@ -87,7 +87,7 @@ would do is a prediction until it is published.
    adds `"decided_by": "script"`.
 2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` directly before the
    source, view or query, or `#(rollup) grain=[...]` directly before each measure, with the grain and the measures the
-   list names, and no other key on the line. The malloy-materialization
+   list names. `next` prints the whole line, with a `name=` when a dataset is set. Write it so, with no other key. The malloy-materialization
    skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
    script reads what changed since the last commit. `submit` checks that the draft is the published model with
    exactly those lines added, that it compiles, and that the server would build the table that was picked. Any other
@@ -153,7 +153,10 @@ are worked out, the run ends as failed. Start a new one.
 **Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
 `loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published
 versions. Your draft's server is asked one thing only: which tables it would build.
-`scripts/loop_speed.py` lists what `[speed]` holds. The queries come from one file, the one
+`scripts/loop_speed.py` lists what `[speed]` holds.
+On a warehouse where a table needs a dataset, such as BigQuery, `dataset` names one that the connection may write to.
+Without it `next` names the tables that would help and their predicted times, which no server has checked, and offers none.
+Tell the person that, and that they have to name a dataset. Do not choose one yourself. The queries come from one file, the one
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
 `{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
 
