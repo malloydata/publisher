@@ -25,6 +25,7 @@ h1, h2, h3 { color: var(--ink); margin: 0; letter-spacing: -0.01em; text-wrap: b
 h1 { font-size: 28px; line-height: 1.25; font-weight: 600; max-width: 44ch; }
 h2 { font-size: 18px; font-weight: 600; }
 h3 { font-size: 15px; font-weight: 600; }
+.group { margin: 22px 0 0; }
 p { margin: 8px 0 0; max-width: 76ch; }
 button, select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; }
 button { cursor: pointer; } button:hover { background: var(--hover); }

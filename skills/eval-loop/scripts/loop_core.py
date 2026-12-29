@@ -190,20 +190,59 @@ def _words(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.lower()))
 
 
+OPENS = re.compile(r"\s*#?#\|(\(doc\))?(.*)")      # a block annotation, up to a line that starts with `|#`
+
+
+def read_line(inside: str, line: str) -> tuple[str, str | None]:
+    """One line of a .malloy file, `inside` a block annotation ("doc", "note" for any other) or not (""): what the next
+    line is inside of, and the description on this one. "" for a line with none that is not code either; None for code."""
+    if inside:
+        return ("", "") if re.match(r"\s*\|#", line) else (inside, line if inside == "doc" else "")
+    if block := OPENS.match(line):
+        return ("doc" if block[1] else "note"), block[2] if block[1] else ""
+    said = re.match(r"\s*#\(doc\)(.*)", line)
+    return "", said[1] if said else "" if re.match(r"\s*(#|/[/*]|--|$)", line) else None
+
+
+def _hunk_inside(heading: str, rest: Iterable[str]) -> str:
+    """What the first line of a hunk is inside of. `diff_of` writes the line that opened the block in the heading. A diff
+    without one starts inside a block when a line that closes one comes before any that opens one."""
+    if heading:
+        return read_line("", heading)[0]
+    for x in rest:
+        if x.startswith(("@@ ", "diff --git ")) or OPENS.match(x[1:]):
+            return ""
+        if re.match(r"\s*\|#", x[1:]):
+            return "doc"
+    return ""
+
+
 def written(diff: str) -> tuple[list[str], set[str]]:
-    """What an edit wrote that an agent can be sent: each run of RUN words of its descriptions, or of a guide, that was
-    not there before, and the names it defines. Neither, for a change no reply shows, such as a filter or a line taken out."""
-    said, old, names, path = [], [], set(), ""
-    for x in diff.splitlines():
+    """What an edit wrote that an agent can be sent: each run of RUN words of its descriptions, or of a guide, that holds
+    a new word and was not there before, and the names it defines. Neither, for a change no reply shows, such as a filter, a
+    line taken out, or the same words laid out in another way."""
+    # The descriptions of each side, one list of (word, the edit wrote it) for each stretch with no code in between.
+    sides: dict[str, list[list[tuple[str, bool]]]] = {"-": [[]], "+": [[]]}
+    names, path, inside, lines = set(), "", {"-": "", "+": ""}, diff.splitlines()
+    for n, x in enumerate(lines):
         if x.startswith("diff --git "):
-            path = x
-        elif about := re.match(r"([-+ ])(?!-- |\+\+ )" + ("" if path.endswith(".md") else r"\s*#\|?\(doc\)") + "(.*)", x):
-            (said if about[1] == "+" else old).append(about[2])
-        elif path.endswith(".malloy") and re.match(r"\+(?!\+\+ )\s*[^#/\s]", x):
-            names |= set(re.findall(r"(\w+)`?\s+is\s+(?!null\b|not\b)", x))
-    words, before = _words(" ".join(said)).split(), f" {_words(' '.join(old))} "
-    runs = [" ".join(words[n:n + RUN]) for n in range(max(1, len(words) - RUN + 1))] if words else []
-    return [x for x in runs if f" {x} " not in before], names
+            path, inside = x, {}
+        elif hunk := re.match(r"@@ [^@]*@@ ?(.*)", x):
+            inside = dict.fromkeys("-+", _hunk_inside(hunk[1], lines[n + 1:]))
+        elif inside and x[:1] in ("-", "+", " "):
+            for side in inside if x[0] == " " else x[0]:
+                inside[side], said = read_line(inside[side], x[1:]) if not path.endswith(".md") else ("", x[1:])
+                if said is None:
+                    sides[side].append([])
+                    names |= set(re.findall(r"(\w+)`?\s+is\s+(?!null\b|not\b)", x)) if x[0] == "+" and path.endswith(".malloy") else set()
+                else:
+                    sides[side][-1] += [(w, x[0] == "+") for w in _words(said).split()]
+    before = f" {' | '.join(' '.join(w for w, _ in words) for words in sides['-'])} "
+    parts = [words[n:n + RUN] for words in sides["+"] for n in range(max(1, len(words) - RUN + 1))]
+    runs = [(len(p), " ".join(w for w, _ in p)) for p in parts if any(mine for _, mine in p)]
+    runs = [(n, x) for n, x in runs if f" {x} " not in before]
+    # A description of fewer words tells little apart from other text: it counts only when nothing longer was written.
+    return list(dict.fromkeys(x for n, x in runs if n == max(m for m, _ in runs))), names
 
 
 def came_back(diff: str, replies: Iterable[str], returned: Iterable[str]) -> bool | None:

@@ -226,6 +226,10 @@ source: child is base extend { dimension: x is 1 }
                 (was.replace("view: w", "\n#(materialize)\n view: w"), view, "belongs directly before v"),
                 (was.replace("view: v", "\n#(materialize)\n view: v").replace("}  view: w", "}  w"), view, "view: w")):
             self.assertIn(said, "\n".join(beside(now, table)), now)
+        # A description in a block is no code, whatever it says, between the table's line and what it is for.
+        block = was.replace("#(doc) How many.", "#|(doc)\n    How many. n is a count, and view: v is { a list }\n    |#")
+        self.assertEqual(beside(block.replace("    #|(doc)", f"    {note}    #|(doc)"), one, block), [])
+        self.assertEqual(beside(block.replace("view: v is { aggregate", "\n#(materialize)\n view: v is { aggregate"), view, block), [])
         both = was.replace("}  view: w", "}  w")        # one `view:` that declares two
         self.assertIn("belongs", beside(both.replace("view: v", "\n#(materialize)\n view: v"), view, both)[0])
         self.assertEqual(beside(both.replace("view: v", "view:\n#(materialize)\n v"), view, both), [])

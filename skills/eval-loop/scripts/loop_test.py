@@ -379,6 +379,38 @@ class SlippedQuestions(unittest.TestCase):
         self.assertEqual([core.came_back(field, ["x"], [x]) for x in ("orders.net_total", "orders.total")], [True, False])
         self.assertIsNone(core.came_back(self.DIFF.replace("+  #(doc) Orders", "-  #(doc) Orders") + "+    where: paid\n", ["x"], []))
 
+    def test_a_description_in_a_block_is_read_as_one(self):
+        """The text lines of a block are the description: "the value is" names no field, and the same words laid out in another way are nothing new."""
+        text = [f"Line {n} says what the value is for case {n}." for n in range(20)]
+
+        def edit(was, now):
+            return loop.diff_of([("m.malloy", f"source: s is t extend {{\n{was}  measure: total is a.sum()\n}}\n", f"source: s is t extend {{\n{now}  measure: total is a.sum()\n}}\n")])
+
+        def block(lines):
+            return "".join(["  #|(doc)\n", *(f"  {x}\n" for x in lines), "  |#\n"])
+        stacked = "".join(f"  #(doc) {x}\n" for x in text)
+        added = edit(block(text[:2]), block([text[0], "Orders that were sent back to us are left out.", text[1]]))
+        self.assertEqual([core.came_back(added, [x], []) for x in ("orders that were sent back to us are left out", " ".join(text))], [True, False])
+        self.assertEqual(core.written(added)[1], set())
+        # In the middle of a long block the opening line is out of the diff's sight: the hunk's heading has it.
+        middle = edit(block(text), block([*text[:10], "The new figure is net of returns and of cancelled orders.", *text[10:]]))
+        self.assertNotIn(" #|(doc)\n", middle.replace("@@ #|(doc)\n", ""))
+        self.assertRegex(middle, r"(?m)^@@ .* @@ #\|\(doc\)$")
+        self.assertEqual((core.came_back(middle, ["the new figure is net of returns and of cancelled orders"], []), core.written(middle)[1]), (True, set()))
+        plain = edit(stacked, stacked.replace("total", "x") + "  dimension: d is 1\n")
+        self.assertNotIn("@@ #", plain)
+        self.assertEqual(core.written(plain), ([], {"d"}))
+        for same in (edit(stacked, block(text)), edit(block(text), stacked), edit(stacked, block([" ".join(text)]))):
+            self.assertIsNone(core.came_back(same, [" ".join(text)], []))
+        self.assertEqual([core.came_back(edit(stacked, block([*text, "Orders that were sent back to us are left out."])), [x], []) for x in
+                          ("orders that were sent back to us are left out", " ".join(text))], [True, False])
+        other = edit("", "  #|(authorize)\n  the value is not a description at all here\n  |#\n")
+        self.assertIsNone(core.came_back(other, ["the value is not a description at all here"], []))
+        with tempfile.TemporaryDirectory() as tmp:      # git takes a diff with the heading
+            (pathlib.Path(tmp) / "m.malloy").write_text(f"source: s is t extend {{\n{block(text)}  measure: total is a.sum()\n}}\n")
+            subprocess.run(["git", "apply", "-"], input=middle, text=True, cwd=tmp, check=True)
+            self.assertIn("net of returns", (pathlib.Path(tmp) / "m.malloy").read_text())
+
     def test_an_edit_no_agent_was_sent_says_so_and_names_where_to_put_it(self):
         s = self.edit(aim="WWW WWW")
         s.host.load("candidate", [{**s.open, "diff": self.DIFF}])
