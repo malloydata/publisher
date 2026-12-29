@@ -9939,7 +9939,7 @@ components:
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn`; 0.32.0 refuses
+            no effect and is ignored (one per mark; `warn`; 1.0.0 refuses
             a new publish with it, and a version already published keeps
             loading). Its 0.29.0 code is
             `agent-hidden-deprecated`, which follows it in `codes`; through
