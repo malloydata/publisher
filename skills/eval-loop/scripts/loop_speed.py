@@ -156,7 +156,7 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     by_table, broke = those(lambda r: r["table"]), those(lambda r: r["broke"])
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
     changed = those(lambda r: r["same_rows"] is False)
-    unsure = those(lambda r: r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
+    unsure = those(lambda r: r.get("unread") or r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
     late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
     if set(broke) & set(by_table):
         result, why = "dropped", f"{said(sorted(set(broke) & set(by_table)))} runs without the table and fails with it"
@@ -173,7 +173,7 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     elif slower:
         result, why = "dropped", f"{said(slower)} got slower"
     elif unsure:
-        result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, "
+        result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
                                 f"or the warehouse's cache answered every call. A cache is empty again after a day")
     elif not faster:
         result, why = "dropped", "no query the table answers got faster by more than its times spread"
@@ -493,11 +493,11 @@ def compare_rows(s: State, results: dict[str, Row], old: str, new: str) -> None:
     for qid in sorted(todo, key=lambda q: results[q]["same_rows"] is True):
         r, q = results[qid], s.queries[qid]
         if time.monotonic() - started > STEP_S:         # the hashes that are equal stand, and no other says anything
-            r["same_rows"] = r["same_rows"] or None
+            r.update(same_rows=r["same_rows"] or None, unread=r["same_rows"] is False)
             continue
         was, got = s.place.ask(q, old), s.place.ask(q, new)
         if any(x["error"] or x["rowsCapped"] for x in (was, got)):
-            r["same_rows"] = r["same_rows"] or None
+            r.update(same_rows=r["same_rows"] or None, unread=r["same_rows"] is False)
             continue
         found = same_rows.compare(was["rows"], got["rows"], lambda: s.place.ordered_by(q, new))
         if not found["same"] or r["same_rows"] is None:

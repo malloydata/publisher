@@ -367,6 +367,29 @@ class Steps(unittest.TestCase):
             self.assertEqual(d["result"], result)
             self.assertIn(said, d["reason"])
 
+    def test_different_rows_that_cannot_be_read_again_wait_for_a_person(self):
+        """run: s -> b, which the table does not answer, has other rows on the new version."""
+        live = {"path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}, "considered": []}, "servedFrom": None}
+        for cut_short in (False, True):
+            self.setUp()
+            self.picked()
+            self.model, stub = "m2", loop_speed.measure_replay.timed_query
+
+            def timed(*a, version=None, **k):
+                got = stub(*a, version=version, **k)
+                if "-> b" not in a[4]:
+                    return got
+                if self.reading and not cut_short:
+                    return {**got, "error": "HTTP 400: no"}
+                return {**got, **live, "rows": [{"n": 1 if version == "v-m1" else 2}]}
+            self.reading = False
+            with mock.patch.object(loop_speed.measure_replay, "timed_query", timed):
+                self.next(2)            # a new run, and its times
+                self.reading = True
+                with mock.patch.object(loop_speed, "STEP_S", -1 if cut_short else 420):
+                    self.assertIn("could not be read again", self.next())
+            self.assertEqual((self.host.rows("decision")[0]["result"], self.run_row()["status"]), ("waits", "waiting_for_person"))
+
     def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
         self.picked()
         self.host.load("candidate", [{**c, **other} for c in self.host.rows("candidate") for other in ({"diff": None}, {"candidate_n": 2, "diff": None})])
