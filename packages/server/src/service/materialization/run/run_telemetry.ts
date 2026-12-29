@@ -636,7 +636,7 @@ export function reportPlanMade(
 ): void {
    reportPlanDiagnostics(diagnostics, packageName);
    if (planMs === undefined) return;
-   recordBuildPlanComputeDuration(planMs, "worker");
+   recordBuildPlanComputeDuration(planMs);
    if (storedTables?.facts && "failed" in storedTables.facts) {
       recordBuildPlanComputeFailed();
    }

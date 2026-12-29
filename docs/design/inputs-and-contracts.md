@@ -92,7 +92,7 @@ no schema methods, and can only be made with a permit. So no compile can run a q
 the judge.
 
 **Only two places build a Malloy runtime,** and a lint rule holds that, with two named exceptions in 0.31.0: the plan of
-a build run, until 0.32.0, and the old job that loads a whole package, which only checks use, until 0.31.1. The maker
+a build run, which only specs compile from 0.32.0, and the old job that loads a whole package, which only checks use, until 0.31.1. The maker
 compiles model files. The query compiler compiles a caller's own query text over the saved models; its `SchemaSource` is the contract, so it reads no database either.
 
 ## 4. The contract

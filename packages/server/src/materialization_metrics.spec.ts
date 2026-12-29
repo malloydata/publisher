@@ -468,7 +468,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_incremental_step_total: () =>
       recordIncrementalStep("seed", "forced"),
    publisher_materialization_build_plan_compute_duration_ms: () =>
-      recordBuildPlanComputeDuration(1, "worker"),
+      recordBuildPlanComputeDuration(1),
    publisher_materialization_build_plan_compute_failed_total: () =>
       recordBuildPlanComputeFailed(),
    publisher_materialization_auto_load_total: () =>

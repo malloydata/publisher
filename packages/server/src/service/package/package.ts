@@ -532,6 +532,7 @@ export interface PackageOfVersion {
    runInputs?(
       signal: AbortSignal | undefined,
       copies: readonly ManifestEntry[],
+      of?: { asLoaded?: boolean },
    ): ReturnType<NonNullable<PackageToRun["runInputs"]>>;
    /** Whether a materialization of it runs, whose tables nothing is bound to yet. */
    isBuilding?(): boolean;
@@ -2456,8 +2457,8 @@ export class Package implements LoadGatedPackage {
       pkg.overBuilt = overBuilt;
       pkg.runInputs =
          runInputs &&
-         ((signal) =>
-            runInputs(signal, pkg.mz.boundTables().boundExtractEntries()));
+         ((signal, of) =>
+            runInputs(signal, pkg.mz.boundTables().boundExtractEntries(), of));
       pkg.versionFiles = files;
       pkg.keepsUntyped = keepsUntyped(versionId, {
          contract,

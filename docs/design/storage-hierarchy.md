@@ -47,8 +47,7 @@ to read a stored table gives another.
 2. **A save that is missing or damaged** is made again when a query needs it. Saves may be deleted at any time, so this
    cannot be ruled out.
 3. **A build run, and a request for a build plan,** compile the generated models of the stored tables on the worker, each
-   time ([part 8](#the-build-plan)). A build run does so from 0.32.0. A simulated build still compiles its plan on the
-   main thread, as every build run did in 0.31.0.
+   time ([part 8](#the-build-plan)), and so does a simulated build. In 0.31.0 they compiled on the main thread.
 
 There is no other. Nothing is retried by a compile after ready, no kind of package has a path of its own, and no setting
 turns saving off.
@@ -209,7 +208,7 @@ model is not served: the version reports `loaded: false` with the reason.
 
 **A guard keeps it so.** A lint rule allows two places to build a Malloy runtime: the maker, and the query compiler, which
 compiles a caller's own query text over saved models and can read no database. In 0.31.0 the rule also names two that serve
-nothing: the compile of a build's plan on the main thread, which only a simulated build uses from 0.32.0, and the job that loads a whole
+nothing: the compile of a build's plan on the main thread, which only specs use from 0.32.0, and the job that loads a whole
 package, which 0.31.1 is to delete ([part 11](#11-how-it-is-built)). A test makes Malloy's translator throw for any text but
 a caller's query, then starts, lists, queries and binds the test packages, all but one that does not compile. It lets
 through only what its preload `no_translation.ts` names. As the server starts, that is one made-up query that warms the translator, and the texts of notebooks and reports,
@@ -397,8 +396,8 @@ that were not tried because another table answered.
 
 ### The build plan
 
-**From 0.32.0 a build run compiles nothing on the main thread.** The next paragraph and the list describe it. A simulated
-build still compiles its plan there, as every build run did in 0.31.0.
+**From 0.32.0 nothing is compiled on the main thread for a build plan:** not for a build run, a simulated build or a load.
+In 0.31.0 the first two compiled the whole package there.
 
 A build plan comes from the version file and the settings of that moment, as a bind's does. So a build run and a load have
 one plan by construction, and neither a run nor a request for the plan compiles anything on the main thread.
@@ -428,6 +427,11 @@ one plan by construction, and neither a run nor a request for the plan compiles 
   table replaces the old one stop the run. It does not make another plan.
 - **If the worker cannot make its part,** the run fails and says so. It can be tried again when the cause is a timeout or a
   worker that died. The last good tables stay. There is no second path on the main thread.
+- **A simulated build** is planned from the files that the package answers from, not captured again. If the worker cannot
+  make its part, the log says why, and the package answers live.
+- **When the worker fails a load again of a package,** what was loaded before answers on, with its plan, and `loadErrors`
+  has an entry with `stale: true`. Where a loaded version's file says that its tables could not be planned, the package
+  has the warning `build-plan-unavailable`: `refuse` sources answer 409, and the others answer live.
 
 **Serving reads no plan.** 0.30.0 keeps one for each loaded version, and compiles it again after an edit of a connection
 it uses. In 0.31.0, the maker makes the plan once, together with a version's saves, and writes the facts that serving

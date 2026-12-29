@@ -47,9 +47,8 @@ rule R10 in `packages/server/eslint.config.mjs`). `index.ts` re-exports
 
 Inside materialization:
 
-- The facade (`../plan_lifecycle.ts`) calls `computeLoadPlan`
-  (`build_plan_compile.ts`) when the worker did not return a plan, and
-  `withExtractPlan` (`extract_plan.ts`). It reads the load-gate text off the
+- The facade (`../plan_lifecycle.ts`) calls `withExtractPlan`
+  (`extract_plan.ts`). It reads the load-gate text off the
   plan (`load_gate_text.ts`).
 - `../package_materialization.ts` and `../package_warnings.ts` read
   `loadGateText`, `freshnessGateFindings`, `freshnessCheckFindings`,
@@ -58,8 +57,8 @@ Inside materialization:
   package and derives its `PackagePlan` as a load does. Only a run's plan
   compiles the key checks its builds run (`compileRunKeyChecks`).
   `planToBuild` makes the same plan with no compile, from the version's file and the
-  build models of the load worker (`build_models.ts`). Each run of a held package is
-  planned so. A simulated build and a load whose worker left no plan still compile.
+  build models of the load worker (`build_models.ts`). Each run and each
+  simulated build of a held package is planned so. Only specs compile a plan here.
 
 Imports from outside materialization that remain are each listed, with the
 step that removes it, in `packages/server/materialization_allowlists.mjs`:

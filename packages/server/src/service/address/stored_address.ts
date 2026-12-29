@@ -45,7 +45,9 @@ export function storedTextKey(modelPath: string, name: string): string {
  * Each dialect's address epoch, bumped when a Malloy, driver or Publisher
  * change alters what a build writes on it (§2). Frozen: a bump is a new
  * entry here, never an edit elsewhere. An epoch is hashed only when it is
- * not the default (absent).
+ * not the default (absent). The first entry must settle how a `publisher` proxy is
+ * planned: a bind and a run know it as `publisher`, and its host knows the
+ * connection that it stands for by its own type.
  */
 export const DIALECT_EPOCHS: Readonly<Record<string, number>> = Object.freeze(
    {},
