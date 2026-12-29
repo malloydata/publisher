@@ -13,6 +13,7 @@ THE FENCES
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -49,6 +50,8 @@ to run a Malloy query against the model. Base the answer only on what the model 
 question, say so plainly and name the data that is missing rather than using something else in its place.
 
 Finish with the number or rows you found, and the final Malloy query you ran."""
+# Sent once, in the same conversation, to an agent that ended its turn and printed no query. It says nothing of right or wrong.
+FINISH = "Give your final answer now: the number or rows you found, and the final Malloy query you ran."
 
 
 def version() -> str:
@@ -60,20 +63,22 @@ def version() -> str:
 
 
 def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str | None = None, fence: tuple[str, ...] = (),
-               denied: tuple[str, ...] = ()) -> tuple[Rows, float]:
+               denied: tuple[str, ...] = (), folder: str | None = None, session: str | None = None) -> tuple[Rows, float]:
     """One agent, to its end: its events, and the seconds it took. The last event says how it ended. One that never
-    started, or was stopped by the clock, gets a last event that says so."""
+    started, or was stopped by the clock, gets a last event that says so. `session` goes on with that conversation,
+    which the CLI finds only from the `folder` it was started in."""
     servers = {SERVER: {"type": "http", "url": mcp_url}} if mcp_url else {}
     cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--max-turns", str(turns),
            "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers})]
     if fence:      # Only the hook allows a call. One that cannot run allows none: the CLI then refuses, for nobody is there to ask.
         hook = {"type": "command", "command": shlex.join([sys.executable, "-B", os.path.abspath(__file__), *fence])}
         cmd += ["--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": f"mcp__{SERVER}__.*", "hooks": [hook]}]}})]
+    cmd += ["--resume", session] if session else []
     cmd += ["--disallowedTools", *denied] if denied else []
     # A result over the CLI's limit is put in a file the agent cannot open, so the limit is set out of the way.
     env = {**os.environ, "MAX_MCP_OUTPUT_TOKENS": "200000", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     began, why, how = time.monotonic(), "", "no_result"
-    with tempfile.TemporaryDirectory(prefix="loop-agent-") as empty:
+    with contextlib.nullcontext(folder) if folder else tempfile.TemporaryDirectory(prefix="loop-agent-") as empty:
         try:
             p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=seconds, cwd=empty, env=env)
             out, why = p.stdout, p.stderr.strip()[-400:]
@@ -125,6 +130,9 @@ def steps_of(events: Rows) -> Rows:
         elif b.get("type") == "text" and who == "assistant" and b["text"].strip():
             flush()
             out.append({"kind": "said", "tool": None, "is_error": None, "text": b["text"]})
+        elif b.get("type") == "asked":      # `finish` put it there
+            flush()
+            out.append({"kind": "asked", "tool": None, "is_error": b["is_error"], "text": b["text"]})
     flush()
     return [{"step_n": n, **r} for n, r in enumerate(out, 1)]
 
@@ -161,11 +169,11 @@ def strayed(events: Rows, environment: str, package: str) -> list[str]:
     """How an answering agent left its fence, or nothing: a tool it held or called outside TOOLS, a package other
     or environment than the one asked about (another may hold these very rows, goldens and all), or no word of what it held."""
     may = {f"mcp__{SERVER}__{t}" for t in TOOLS}
-    began = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
+    began = [e for e in events if e.get("type") == "system" and e.get("subtype") == "init"]
     if not began:
         return ["it did not say what tools it held"]
     uses = [b for _, b in _blocks(events) if b.get("type") == "tool_use"]
-    return [*(f"it held {t}" for t in sorted(set(began.get("tools") or []) - may)),
+    return [*(f"it held {t}" for t in sorted({t for e in began for t in e.get("tools") or []} - may)),
             *(f"it called {t}" for t in sorted({b["name"] for b in uses} - may)),
             *(f"it named {what} {x}" for what, mine in (("package", package), ("environment", environment))
               for x in sorted(_named([b.get("input") for b in uses], what) - {mine}))]
@@ -217,6 +225,22 @@ def final_query(steps: Rows) -> str | None:
     return (printed or ran or [None])[-1]
 
 
+def finish(events: Rows, seconds: float, go_on: Callable[[str, int], tuple[Rows, float]]) -> tuple[Rows, float]:
+    """The events and seconds of an agent that ended its turn without printing a query, as every agent is told to, after
+    it was asked once for its final answer. `go_on(session, seconds left)` asks. When that fails, or brings no words, what
+    the agent said before stands, and the transcript still says that it was asked."""
+    end, words = events[-1], [b["text"] for who, b in _blocks(events) if who == "assistant" and b.get("type") == "text"]
+    if end.get("is_error") or end.get("subtype") != "success" or not end.get("session_id") or "```" in "".join(words) \
+            or could_not_work(events, steps_of(events)):
+        return events, seconds
+    more, took = go_on(end["session_id"], max(1, int(SECONDS - seconds)))
+    failed = bool(more[-1].get("is_error")) or not any(r["kind"] == "said" for r in steps_of(more))
+    asked = {"type": "user", "message": {"content": [{"type": "asked", "text": FINISH, "is_error": failed}]}}
+    # The CLI's cost is the whole conversation's: the follow-up's counts what came before it too.
+    last = {**(end if failed else more[-1]), "total_cost_usd": max(end.get("total_cost_usd") or 0, more[-1].get("total_cost_usd") or 0)}
+    return [*events[:-1], asked, *([] if failed else more[:-1]), last], round(seconds + took, 1)
+
+
 def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...]) -> Row:
     """One try at one question by one fresh agent: the columns of an answer row, its steps, and `why` when it did
     not end well. One that did not is asked once more, and the second try stands. One that ran out of time is not:
@@ -224,7 +248,10 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
     prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"])
     paid, out = 0.0, {}
     for _ in range(2):
-        events, seconds = run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], (at["environment"], at["package"]), denied)
+        with tempfile.TemporaryDirectory(prefix="loop-agent-") as folder:
+            def ask(text: str, limit: int, session: str | None = None, where: str = folder) -> tuple[Rows, float]:
+                return run_claude(text, model, limit, TURNS, at["mcp_url"], (at["environment"], at["package"]), denied, where, session)
+            events, seconds = finish(*ask(prompt, SECONDS), lambda session, left: ask(FINISH, left, session))
         end, steps = events[-1], steps_of(events)
         paid += end.get("total_cost_usd") or 0
         said = [r["text"] for r in steps if r["kind"] == "said"]

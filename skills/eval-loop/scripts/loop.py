@@ -868,6 +868,9 @@ def summary(s: State) -> str:
         out.append(f"The judge doubts the golden of {names_of(sorted(now), s.hidden)}. A person looks at those.")
     if then:
         out.append(f"With another version of the model, and not with this one, it doubted the golden of {names_of(sorted(then), s.hidden)}.")
+    asked = len(s.host.rows("transcript_step", run_id=r["run_id"], kind="asked"))
+    if asked:
+        out.append(f"{asked} of {len(s.host.rows('answer', run_id=r['run_id']))} answers had to be asked for: the agent had ended its turn without its final query.")
     if s.verdicts and not s.run:
         out.append(f"Still not right on every try: {', '.join(q for q in s.working if q not in s.right(best)) or 'none'}.")
     return hide("\n".join(out), s.held)

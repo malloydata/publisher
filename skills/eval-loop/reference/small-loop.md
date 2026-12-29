@@ -61,6 +61,8 @@ kept. It keeps at most as many edits as there are working questions, so it alway
 1. *Search.* Can an agent find the fields a right answer needs? No agent runs. The searches the agents sent are
    sent again on your edit. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
+   An agent that ends its turn without printing its query, on any model and any question, is asked once for its final
+   answer. What it says then stands. `status` says how many had to be asked.
 
 An edit the search stage dropped may be handed in once more in the answer stage: a better description can change an
 answer without changing a search. Save it again and submit it, with no `next` in between, since `next` puts it back.

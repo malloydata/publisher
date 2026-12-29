@@ -570,7 +570,7 @@ const searchTable = (searches) => table([
 /** The transcript is asked for only when it is opened: one query, for this try alone. */
 function transcript(where) {
   const tool = (s) => s.tool?.split('__').at(-1)
-  const step = (s) => h('li', {}, h('div', { cls: 'small muted' }, { said: 'The agent said', tool_call: `Called ${tool(s) || 'a tool'}` }[s.kind] ?? `${tool(s) || 'The tool'} returned`, s.is_error && [' ', tag('error', 'bad')]),
+  const step = (s) => h('li', {}, h('div', { cls: 'small muted' }, { said: 'The agent said', asked: 'The loop asked once for the final answer', tool_call: `Called ${tool(s) || 'a tool'}` }[s.kind] ?? `${tool(s) || 'The tool'} returned`, s.is_error && [' ', tag('error', 'bad')]),
     s.kind === 'said' ? long(s.text, text, 2000) : long(s.text))
   return later('Read the transcript', () => ask(rowsOf('transcript_steps', where, 'step_n, kind, tool, is_error, text', 'step_n')),
     (steps) => (steps.length ? h('ol', { cls: 'steps' }, steps.map(step)) : none('No transcript was saved for this try.')))

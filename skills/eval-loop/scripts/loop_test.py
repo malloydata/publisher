@@ -522,7 +522,7 @@ BOTH = ["mcp__publisher__get_context", "mcp__publisher__execute_query"]
 
 class AnsweringAgent(unittest.TestCase):
     def status(self, tools, *events, end=None):
-        events = [{"type": "system", "subtype": "init", "tools": tools}, *events, said("assistant", {"type": "text", "text": "it cannot be told"}),
+        events = [{"type": "system", "subtype": "init", "tools": tools}, *events, said("assistant", {"type": "text", "text": "it cannot be told:\n```\nrun: a\n```"}),
                   end or {"type": "result", "subtype": "success"}]
         with mock.patch.object(loop_agents, "run_claude", side_effect=lambda *a: (events, 1.0)) as asked:
             return loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())["status"], asked.call_count
@@ -544,6 +544,26 @@ class AnsweringAgent(unittest.TestCase):
         self.assertEqual(self.status(BOTH, end={"type": "result", "subtype": "timeout", "is_error": True}), ("cut_off", 1))
         with mock.patch.object(loop_agents.subprocess, "run", side_effect=loop_agents.subprocess.TimeoutExpired("claude", 1)):
             self.assertEqual(loop_agents.run_claude("p", "m", 1, 1)[0][-1]["subtype"], "timeout")
+
+    def test_one_that_ends_without_its_query_is_asked_once_for_its_final_answer(self):
+        """Whatever it says then stands, with a query or without one. When asking fails, what it said before stands."""
+        def turn(text, **end):
+            return [{"type": "system", "subtype": "init", "tools": BOTH}, *([said("assistant", {"type": "text", "text": text})] if text else []),
+                    {"type": "result", "subtype": "success", "session_id": "s1", "total_cost_usd": 1.0, **end}], 2.0
+        final = "42\n```\nrun: a\n```"
+        for then, text, failed in ((turn(final, total_cost_usd=1.5), f"Writing it up.\n\n{final}", False), (turn("It is 42.", total_cost_usd=1.5), "Writing it up.\n\nIt is 42.", False),
+                                   (turn("no such session", is_error=True, total_cost_usd=1.5), "Writing it up.", True), (turn("", total_cost_usd=1.5), "Writing it up.", True)):
+            with mock.patch.object(loop_agents, "run_claude", side_effect=[turn("Writing it up."), then]) as ran:
+                got = loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
+            first, second = (c.args for c in ran.call_args_list)
+            self.assertEqual((got["status"], got["answer_text"], got["usd"], got["answer_seconds"]), ("ok", text, 1.5, 4.0))
+            self.assertEqual([(r["text"], r["is_error"]) for r in got["steps"] if r["kind"] == "asked"], [(loop_agents.FINISH, failed)])
+            self.assertEqual((second[0], second[-1], first[-1]), (loop_agents.FINISH, "s1", None))
+            self.assertEqual((second[1], second[3:-1]), (first[1], first[3:-1]))      # the same model, tools, fence and folder
+            self.assertEqual(second[2], loop_agents.SECONDS - 2)
+        with mock.patch.object(loop_agents, "run_claude", side_effect=[turn(final)]) as ran:
+            loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
+        self.assertEqual(ran.call_count, 1)
 
     def test_what_it_is_started_with(self):
         """The real command line and prompt, taken from a stand-in `claude` on the path."""
@@ -1236,7 +1256,11 @@ class WholeRun(unittest.TestCase):
         best = s.answered_best()
         s.verdicts = [{"question_id": q, "try_n": 1, "outcome": "wrong", "model_version": v, "doubt": True}
                       for q, v in (("plain", best), ("summer", "another"))]
+        self.assertNotIn("had to be asked for", loop.summary(s))
+        s.host.load("transcript_step", [{"run_id": s.last["run_id"], "model_version": best, "question_id": "plain", "try_n": 1, "step_n": 9, "kind": "asked",
+                                         "tool": None, "is_error": False, "text": loop_agents.FINISH}])
         said = loop.summary(s)
+        self.assertRegex(said, r"\n1 of \d+ answers had to be asked for")
         self.assertIn("doubts the golden of plain. A person", said)
         self.assertIn("not with this one, it doubted the golden of summer.", said)
 

@@ -85,7 +85,7 @@ create table transcript_step (     -- [run_id, model_version, question_id, try_n
   question_id   varchar,
   try_n         integer,
   step_n        integer,           -- 1, 2, 3 ... in the order it happened.
-  kind          varchar,           -- said | tool_call | tool_result.
+  kind          varchar,           -- said | tool_call | tool_result | asked (the loop asked for the final answer. is_error: that brought none).
   tool          varchar,           -- the tool's name, for a call and its result.
   is_error      boolean,           -- the tool call failed.
   text          varchar            -- what was said, what was sent (JSON), or what came back. Whole; where the host cuts it, it says so.

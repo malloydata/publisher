@@ -12,3 +12,4 @@ The small evaluation loop fixes more of what it finds
 - Diagnose also lists questions that went wrong in recent runs of the same set, the most often wrong first. `submit` refuses to blame the agent when a needed field did not come back.
 - Propose says when a description is not enough and a new documented field or measure is the right edit.
 - The judge calls an answer right when its value matches the golden at the precision it gives, and names a skipped filter as a warning. Scoring notes that say the method matters still win.
+- An answering agent that ends its turn without giving its final query is asked once, in the same conversation, for its final answer. `status` says how many had to be asked, and the transcript shows it.
