@@ -90,6 +90,7 @@ contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored ta
 | [`sessions/`](./sessions/README.md)               | database sessions pooled per connection by the broker                                       |
 | [`syncs/`](./syncs/README.md)                     | an environment's dlt syncs                                                                  |
 | [`skills/`](./skills/README.md)                   | bundled and package skills                                                                  |
+| [`pipelines/`](./pipelines/README.md)             | what a pipeline's credential holds that is a secret                                         |
 | [`ingest/`](./ingest/README.md)                   | the work directory of the dlt child                                                         |
 | [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                                             |
 | [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`, retired manifest keys)                 |
