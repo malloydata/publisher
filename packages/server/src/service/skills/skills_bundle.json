@@ -1014,8 +1014,8 @@
                "size": 11413
             },
             "templates/results-package/index.malloy": {
-               "digest": "sha256:0176a1a6d15c081e875de9ba38cff2328d35959e45815f029338b4a19cc8e80a",
-               "size": 52363
+               "digest": "sha256:e206aca7a5ab0b8dbf179be0ba1fd85aa96511376bde4e8c0d86ddf9754551fb",
+               "size": 52466
             },
             "templates/results-package/public/app.css": {
                "digest": "sha256:46416fdda3691c15270606b374f2e92edd10a0f95c15e888a5d0135415efdbd3",

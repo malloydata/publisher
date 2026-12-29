@@ -709,8 +709,8 @@ extend {
     |#
     is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
 
-    #(doc) Whether a person has to look at the question's golden: in the newest finished run the judge doubted it on most tries, and nobody has changed, approved or retired it since. Filter on it for "which goldens wait for a person".
-    golden_waits is is_now and tries_doubted_current * 2 > tries_scored
+    #(doc) Whether a person has to look at the question's golden: in the newest finished run the judge doubted it on most tries, or on any try when that run waits for a person, and nobody has changed, approved or retired it since. Filter on it for "which goldens wait for a person".
+    golden_waits is is_now and (tries_doubted_current * 2 > tries_scored or (in_run.is_waiting and tries_doubted_current > 0))
 
     #(doc) Why the question failed, from the diagnosis, such as "field not documented". "not diagnosed" when a failing question has no diagnosis. Empty for a question that does not fail.
     cause is
