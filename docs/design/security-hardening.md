@@ -47,7 +47,8 @@ Every row of the two releases serves one of these. A change that breaks one fail
 1. **One door.** Text becomes a statement on a database in one module, and only a value that module made can be run.
 2. **Allow, never refuse by name.** What a caller or a package may do is a list of what is allowed. Anything else is
    refused, including what a later engine adds.
-3. **One reader.** The engine that will run a text is the one that parses it for the check. Publisher keeps no parser of
+3. **One reader.** The engine that will run a text, at the same version and with the same extensions loaded, is the one
+   that parses it for the check. Publisher keeps no parser of
    its own for SQL, and no normaliser of its own for a path the engine will open.
 4. **Three answers.** A check answers admit, refuse or unknown, and the type makes every caller handle unknown.
 5. **The engine's state is the state.** Publisher asks the engine whether it is locked, and keeps no mark of its own that
@@ -122,13 +123,14 @@ other text. So Publisher asks Malloy for the SQL and runs it itself. A spike sho
 
 - The executor compiles the query the governor passed with Malloy, builds a `CompiledStatement` from the prepared
   result, runs it through `Database`, and has Malloy wrap the rows in its `Result` (`Malloy.run` with the prepared
-  result). The executor is given the connection lookup. In 0.35.0 its input is what the governor returns today; G2, in
+  result and a connection, made in `service/sql/`, that runs that one statement once through `Database`). The executor is given the connection lookup. In 0.35.0 its input is what the governor returns today; G2, in
   0.36.0, narrows it to a `GovernedQuery` ([section 7](#7-one-governed-query)).
 - **A compiled statement is one statement.** The pinned Malloy (0.0.442) never calls the code that puts a statement
   before a query, in any dialect, so there is nothing to split off, and rule 1 of [admission](#on-duckdb) refuses a compiled text that holds more than one.
 - **One site runs a caller's compiled query:** `service/query/query_execution.ts`, which `sql_generation_sites.spec.ts`
   pins. The server does not use Malloy's streaming run, its cost estimate on a compiled query or its index search.
-  Builds and extract builds already take the SQL text and run it themselves.
+  Builds and extract builds already take the SQL text and run it themselves. `stream` and `estimate` take a
+  `CompiledStatement` for a later caller; none exists today.
 - The Malloy runtime is given a connection that can **read schemas only** (`schemaOf`, `schemaOfTable`); its run
   methods throw. Every place that builds a runtime today gets it from one factory.
 - **On DuckDB a `CompiledStatement` is parsed too,** as every statement on a locked instance is today. The parse holds
@@ -170,8 +172,8 @@ as `OwnStatement`s. The statement is admitted when all of these hold:
    every such object is readable for the connection type, and a name with more than one possible meaning is refused. A
    system view is readable only when listed. A reference with no match, such
    as a file path written as a table, is a reader call under rule 3.
-5. **Every function name is looked up the same way,** and is admitted only when every match is the engine's built-in or
-   a macro of Malloy's own. A macro the connection's `setupSQL` created is the operator's: it is admitted only when its
+5. **Every function name is looked up the same way,** and is admitted only when every match is the engine's built-in.
+   Malloy creates no macro. A macro the connection's `setupSQL` created is the operator's: it is admitted only when its
    name is in that connection's `allowedFunctions`.
 6. **The statement carries what it resolved.** An `AdmittedStatement` holds the catalog objects and functions its names
    matched, and `run` compares that list with the connection's scope and allowed list.
@@ -179,7 +181,8 @@ as `OwnStatement`s. The statement is admitted when all of these hold:
 **Paths are the engine's to judge.** Publisher does not compare a path in the text with the allowed directories: DuckDB's
 own allowed directories and paths are the authority, and a reader is allowed only on a connection where the engine
 confines paths. `allowedFunctions` cannot change that: a connection whose engine does not confine paths and whose
-`allowedFunctions` names a reader is refused as misconfigured. Each function in `readers` is listed by name, and the function catalog spec records for each one why it is
+`allowedFunctions` names a function that reads files (one in `readers`, or one the function catalog spec records as
+reading files) is refused as misconfigured. Each function in `readers` is listed by name, and the function catalog spec records for each one why it is
 there. Admission may say early that a literal path is outside the allowed ones, as a better message and
 never as the rule.
 
