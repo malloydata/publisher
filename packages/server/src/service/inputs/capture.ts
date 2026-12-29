@@ -187,6 +187,8 @@ export interface MissingInput extends RefusedInput {
     * it cannot be judged.
     */
    lacks: "schema" | "types";
+   /** An extract of the version writes it, and its query gave no columns. */
+   isExtractTarget?: true;
 }
 
 interface CaptureResult {
@@ -783,7 +785,10 @@ export class Capture {
       }
       for (const { error, ...target } of this.#targets.values()) {
          if (error !== undefined) {
-            missing.push(missingInput(target, "table_unreadable", error));
+            missing.push({
+               ...missingInput(target, "table_unreadable", error),
+               isExtractTarget: true,
+            });
          }
       }
       const paths = new Map<string, string[]>();

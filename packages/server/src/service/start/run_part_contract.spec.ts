@@ -184,27 +184,43 @@ it("fails by name where what is lacking is still away, and builds everything onc
    expect(await run()).toMatchObject({ status: DONE.status, built: ALL });
 }, 90_000);
 
-it("names the connection that a file reads and the environment does not have", async () => {
-   await stand.close();
-   stand = await heldServer(undefined, undefined, [duckdb("other")]);
-   const { server, directory } = stand;
-   const stored = (name: string, connection: string) =>
-      `#(materialize)
-source: ${name} is ${connection}.sql('SELECT 1 AS id') -> { select: id }`;
-   await server.publish({
-      "here.malloy": stored("here", "warehouse"),
-      "there.malloy": stored("there", "other"),
-   });
-   await server.store.deleteVersionContract(...KEY);
-   server.environment.updateConnections(
-      buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
-   );
-   await stand.restart();
-   expect(await run()).toMatchObject({ status: "FAILED", built: [] });
-   expect(await lastError()).toBe(
+it.each([
+   [
+      "alone",
+      {},
       'Nothing is built, since there.malloy could not be compiled: connection "other" is not configured, or cannot be opened.',
-   );
-}, 90_000);
+   ],
+   [
+      "beside a table that is away",
+      { "customers.malloy": FILES["customers.malloy"] },
+      /customers\.malloy, there\.malloy reads.*Table "customers".* Also, connection "other" is not configured, or cannot be opened\.$/s,
+   ],
+])(
+   "names a connection that the environment does not have, %s",
+   async (_, files, said) => {
+      await stand.close();
+      stand = await heldServer(undefined, undefined, [duckdb("other")]);
+      const { server, directory } = stand;
+      const stored = (name: string, connection: string) =>
+         `#(materialize)
+source: ${name} is ${connection}.sql('SELECT 1 AS id') -> { select: id }`;
+      await server.publish({
+         "here.malloy": stored("here", "warehouse"),
+         "there.malloy": stored("there", "other"),
+         ...files,
+      });
+      await server.store.deleteVersionContract(...KEY);
+      server.environment.updateConnections(
+         buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
+      );
+      await stand.restart();
+      expect(await run()).toMatchObject({ status: "FAILED", built: [] });
+      const error = await lastError();
+      if (typeof said === "string") expect(error).toBe(said);
+      else expect(error).toMatch(said);
+   },
+   90_000,
+);
 
 type Contract = "whole" | "lacks an input";
 type Moment = "as it was loaded" | "after a reload" | "after a restart";

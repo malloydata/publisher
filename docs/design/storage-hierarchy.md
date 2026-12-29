@@ -419,7 +419,7 @@ one plan by construction, and neither a run nor a request for the plan compiles 
   load does. What it reads is logged and not kept. A file that reads a table that is still not there fails the run, by the
   names of both, as in 0.31.0. With a whole contract the run succeeds, and lists the sources that read a missing table as
   refused. Where the origin of an extract does not answer, the extract's readers are planned over the columns of its copy,
-  and the extract alone is refused.
+  and the extract alone is refused, if its copy exists; otherwise the run fails.
 - **A file that does not compile.** Where the run's own reads show it, as when a column is gone, the run fails with the
   compiler's text. Where the version was loaded without the file, as after a Malloy that no longer takes it, the run builds
   the other files' tables and succeeds, as in 0.31.0. The run's record does not name the tables left out: its log names the

@@ -24,6 +24,7 @@ import {
 } from "../compile/saves/version_capture";
 import { UNVERSIONED } from "../core/identity";
 import { finishFinding, type FindingDraft } from "../inputs/binding_check";
+import { redactSecrets } from "../../redaction";
 import type { MissingInput } from "../inputs/capture";
 import { withPart } from "../inputs/capture_requests";
 import { keepsUntyped, type VersionContract } from "../inputs/contract";
@@ -237,23 +238,37 @@ export function refuseRun(
    throwIfBusy(missing);
    const files = refused.map(({ path }) => path);
    const columns = missing.filter(({ lacks }) => lacks !== "types");
+   const names = refused
+      .flatMap(({ inputs }) => inputs.map(({ connection }) => connection))
+      .filter((name) => !columns.some((c) => c.connectionName === name))
+      .map((name) => JSON.stringify(name));
+   const notOpened = `connection ${[...new Set(names)].sort().join(", ")} is not configured, or cannot be opened.`;
    if (columns.length === 0) {
-      const names = refused.flatMap(({ inputs }) =>
-         inputs.map(({ connection }) => JSON.stringify(connection)),
-      );
       throw new ModelCompilationError({
-         message: `Nothing is built, since ${files.sort().join(", ")} could not be compiled: connection ${[...new Set(names)].sort().join(", ")} is not configured, or cannot be opened.`,
+         message: `Nothing is built, since ${files.sort().join(", ")} could not be compiled: ${notOpened}`,
       });
    }
-   throw inputsRefused(environment, row, columns.map(inputRefused), {
+   // What an extract reads comes before the target that it writes.
+   const findings = [
+      ...columns.filter((c) => !c.isExtractTarget).map(inputRefused),
+      ...columns.filter((c) => c.isExtractTarget).map(targetNotKnown),
+   ];
+   throw inputsRefused(environment, row, findings, {
       what: "Nothing is built",
       since: `what ${files.sort().join(", ")} reads could not be read`,
-      or: "",
+      or: names.length > 0 ? ` Also, ${notOpened}` : "",
       suggestions: [
          "The findings say what could not be read, and why. Correct that, and run it again.",
       ],
    });
 }
+
+/** Of a run: no copy of the extract need be restored, for its query is what fails. */
+const targetNotKnown = (input: MissingInput): FindingDraft => ({
+   ...inputRefused(input),
+   message: `The columns of extract target ${JSON.stringify(redactSecrets(input.asked, "operator"))} on connection ${input.connectionName} are not known.`,
+   why: `The query of its extract does not compile. ${input.detail ?? ""}`.trim(),
+});
 
 /** Throws for a file whose text does not compile, and for `refusals`, which no load serves. */
 function refuseText(
