@@ -94,7 +94,13 @@ would do is a prediction until it is published.
    curl -s $P/PACKAGE/status       # built when "manifestBindingStatus" is "bound"
    ```
 
-   Until it is built, `next` says what is missing.
+   Publishing needs a higher `version` than the last one, and the build takes a moment: wait for `bound` before `next`.
+   Until then `next` says what is missing.
+
+   The built-in `duckdb` keeps stored tables in memory. After a server restart, run the materializations command
+   again, wait until `GET $P/PACKAGE/materializations/ID`, with the id it returned, says `MANIFEST_FILE_READY`, then
+   run `next`. Until then no query uses the table, and the reason a query gives is `NOT_BUILT`, although the package
+   status still says `bound`.
 4. **Measure.** After that, `next` starts a second run. It times the same queries on the version before the publish
    and on the new one, in turns, so a busy hour slows both. It says keep the table or go back. The old version has to
    stay published until this is done.
