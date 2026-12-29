@@ -2373,11 +2373,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rejudge", action="store_true",
                     help="reuse the saved answers but score them again, for a "
                          "judge or rubric change. Implies --rebuild")
-    ap.add_argument("--max-cost-usd", type=float, default=None,
-                    help="stop starting answerers once they have cost this "
-                         "much. Attempts already running finish, so the run "
-                         "can pass it by up to --parallel cases. The run is "
-                         "then aborted: it has no number and is not shared")
     ap.add_argument("--conducted", action="store_true",
                     help="this run is one step of a workflow R conducts (R measure and R "
                          "decide pass it). The report leaves out the diagnose and package "
@@ -2853,9 +2848,7 @@ def main(argv: list[str] | None = None) -> int:
         # median completed-case cost of 17 turns, and nothing in the run said
         # what the cap had been.
         maxTurns=a.max_turns, answererTimeout=a.timeout,
-        # The run's cost cap and how many answered at once: both decide which
-        # cases got answered, so a run that cannot say them cannot be compared.
-        maxCostUsd=a.max_cost_usd, parallel=a.parallel,
+        parallel=a.parallel,
         started=ledger.now(),
         judgeVersion=JUDGE_VERSION, rubricSha=RUBRIC_SHA,
         # The prompt the judge is actually SHOWN, hashed. `rubricSha` covers

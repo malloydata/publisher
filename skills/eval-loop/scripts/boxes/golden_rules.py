@@ -843,8 +843,7 @@ CONFIRM_OUTCOMES = {
 CONFIRM_FOR_A_PERSON = ("wrong", "cannot_tell", "disagreed")
 # Those after which an agent is asked again, by another run: none of them is a word on the golden.
 CONFIRM_ASK_AGAIN = ("unknown", "check_again", "unreadable")
-# The most confirming one golden may cost, all its tries together, and so what a budget must have left for it. The
-# trial of 2026-12-22 paid about $0.20 a golden.
+# What a confirming call that reports no cost is counted at. The trial of 2026-12-22 paid about $0.20 a golden.
 CONFIRM_USD = 1.0
 
 
@@ -1439,8 +1438,8 @@ CHANGE_ACTIONS = {
 # routes on that model version: the route check says "not checked", never a
 # stale "right by another route" or "nothing to find".
 AWAITING_REWRITE = "rewrite"
-# What one call of the golden agent to write routes again is expected to cost,
-# for the run's budget. Paid run 7 measured one call for two questions on the
+# What a call of the golden agent to write routes again that reports no cost is
+# counted at. Paid run 7 measured one call for two questions on the
 # storefront model at $0.22 (11 turns); a larger model or more questions cost
 # more, so this is an estimate with a little room.
 ROUTES_REWRITE_USD = 0.25

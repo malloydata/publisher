@@ -277,12 +277,6 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertEqual(self.defined(), [])
         self.assertIn("nothing to propose, and no agent was asked", self.err)
 
-    def test_a_budget_reached_leaves_the_run_as_it_ended(self):
-        with mock.patch.object(definitions, "DEFINE_USD", 1e6):
-            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
-        self.assertEqual(self.defined(), [])
-        self.assertIn("no definition proposed: Refused: proposing definitions", self.err)
-
     def test_the_kept_model_that_cannot_be_served_again_stops_the_run(self):
         def reload(*_):
             self.served.append(self.text())

@@ -135,7 +135,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `subject_field` | `subject_id` and `source` and `name` | 14 |  |
 | `target` | `environment` and `target` | 9 |  |
 | `verdict` | `scorecard_id` and `qid` | 50 |  |
-| `workflow` | `workflow_run_id` | 85 |  |
+| `workflow` | `workflow_run_id` | 84 |  |
 | `workflow_event` | kind and the kind's key | 57 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
@@ -285,7 +285,7 @@ resume with another one adds it: `0.1.13, 0.1.14`.
 ## Ending a step early
 
 `R end --status stopped --reason <code>` (or `--status skipped`). Use one of
-`logs_unreadable`, `no_questions`, `budget_reached`, `turn_limit`, `refused`,
+`logs_unreadable`, `no_questions`, `platform_limit`, `turn_limit`, `refused`,
 `check_invalid`, `nothing_to_do`, `blocked` when it fits; any other
 `lowercase_code` of at most 40 characters is stored too. A sentence is
 refused: put it in `--why "<text>"`, which the app shows beside the reason
@@ -351,7 +351,7 @@ that knows it (`state.json` lost, or another run resumed since) is read from
 the record by the same functions (`record.stored_pin`): its base, its noise
 replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
-The run's budget (`R begin --budget-usd`) and what it paid (`workflow_event` rows of kind `spend`) come
+What the run paid (`workflow_event` rows of kind `spend`) comes
 back too: its answers, judging, diagnosis, flip classifier and model reading, and every other agent call.
 R writes what a run folder holds the cost of as each command ends; what a script beside R paid (a diagnosis) is
 stored by the next command, `R flush` included. The total never falls on a resume: a run measured on two machines

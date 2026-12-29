@@ -2883,8 +2883,8 @@ test("a change's status, reason, kind and stop are said from its stored codes, i
 
 test("a step, a run's kinds, its title, a measurement's selection and a timeline row are said from their codes", async () => {
   const { kindStatusWords, runTitle, selectionWords, timelineWords } = await import('./words.js')
-  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'budget_reached' }),
-    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.budget_reached })
+  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'platform_limit' }),
+    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.platform_limit })
   assert.equal(kindStatusWords({ kind: 'report', status: 'stopped', reason: 'exit 3' }).reason_label, 'its command failed (exit 3)')
   assert.equal(runTitle('improve-quality,measure-latency'), 'Improve quality, then measure latency')
   assert.equal(runTitle(null), 'Run')

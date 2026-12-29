@@ -79,7 +79,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
 # run is never unable to end a step; add it here when it should read better.
 STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "no_questions": "there were no questions to work on",
-                     "budget_reached": "the budget was reached",
+                     "platform_limit": "a limit the platform sets was reached",
                      "turn_limit": "the turn limit was reached",
                      "refused": "a command refused to run",
                      "check_invalid": "the check came out invalid",
@@ -235,12 +235,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (snapshot_tree): the model the run keeps until a candidate is kept
         # (kept_tree). Empty with no model repository, and on another task.
         ("start_tree", "varchar", V),
-        # What the whole run may spend (`R begin --budget-usd`): every step
-        # that spends is refused once it would pass it (budget_refusal). And
-        # who conducts when it is not an agent session: `optimize` for
+        # Who conducts when it is not an agent session: `optimize` for
         # `eval.py optimize`, whose conductor calls are the transcripts the
-        # golden audit reads. Both empty when not set. A resume reads them.
-        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # golden audit reads. Empty when not set. A resume reads it.
+        ("conductor", "varchar", ("optimize", "")),
         # What a quality run works for (loop_rules.RUN_OBJECTIVES), set once at R begin. A resume reads it back.
         # Empty on another kind of run, and on a row written before it was stored: loop_rules.UNSTORED_OBJECTIVE.
         ("objective", "varchar", (*loop_rules.RUN_OBJECTIVES, "")),
@@ -352,7 +350,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # optimize`), one row a payment, written when it is charged. Of what a run
     # folder holds, named in `run_id`, what was paid since the last row, written
     # as the command that paid it ends (store_folder_spend). A resume
-    # adds them up again, so the run's spend and its budget do not undercount.
+    # adds them up again, so the run's spend does not undercount.
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
         ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("run_id", "varchar", V),

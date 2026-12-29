@@ -1,10 +1,10 @@
-<!-- Sampling, the A/A band, reading the disagreement set, sorting a question that changes result between tries, voided answers and the cost cap, when a check counts, and targeted fixes. Read this before quoting any number. -->
+<!-- Sampling, the A/A band, reading the disagreement set, sorting a question that changes result between tries, voided answers, when a check counts, and targeted fixes. Read this before quoting any number. -->
 
 # Measurement
 
 ## Sample widely, not repeatedly
 
-Spend the budget on more and more varied cases, not on repeats of the same
+Run more and more varied cases, not repeats of the same
 case. A borderline case can be rerun on its own; the whole set should not be.
 Do not report before and after as a score delta from single runs. Whether an
 edit is kept is decided by `keep-rule.md`.
@@ -153,8 +153,7 @@ its own tag and apart from the model's failures.
 
 - `aborted`: the runner stopped before trying every answer: four answers in a
   row failed, ran out of turns or found the server dead
-  (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the cost cap was reached
-  (`max_cost`), the served model changed (`model_moved`), or a sign-in was
+  (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the served model changed (`model_moved`), or a sign-in was
   refused.
 - `incomplete`: every answer was tried and the result still cannot be used:
   the package version moved during the run, more than `VOID_SHARE_LIMIT` (half)
@@ -170,24 +169,9 @@ being printed: the question is left out of it and named.
 `R check --recover` reads nothing in the set. The harness scores each answer
 it gives again the same way it scored the first, a holdout answer included.
 
-**What a run may spend.** `R measure` caps each run at its number of questions
-times the measured cost of one answer (the mean over the set's earlier runs,
-or `DEFAULT_ANSWER_USD` before any), times `CAP_MARGIN`, with a floor of
-`CAP_FLOOR_USD` (`measure_rules.cost_cap`). A flag after `--` sets it by hand:
-`R measure -- --max-cost-usd 30`. When `R begin` or `eval.py optimize` set a
-budget for the whole run, `R measure` refuses a run whose estimate would pass
-what is left; end the run as stopped, `budget_reached`. Answering voided
-answers again is bounded by the rules above, not by a run's cap, but it is
-held to that budget: when what is left cannot pay to answer them again,
-`R measure` leaves them voided and says so, and `R check --recover` refuses.
-Its cost counts toward the run's spend afterwards.
-
-`R judge-check` and `eval.py diagnose` take `--max-cost-usd` too. With none
-given, each caps itself at `measure_rules.calls_cap`: each judgement, or each
-diagnosing agent and the grouping agent, priced as one answer. Each refuses to
-start when its estimate passes the cap (`measure_rules.over_cap`). At the cap
-neither starts new work: it names what it did not do, stores no judge check
-and no findings, and exits 1.
+**What a run spent** is recorded and shown afterwards (`R show`, `R end`, the
+history app), voided answers and their second attempts included. It is never
+estimated beforehand, and no step is skipped for it.
 
 ## The check does this part
 

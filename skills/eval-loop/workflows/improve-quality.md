@@ -2,13 +2,13 @@
 
 Read `concepts.md` first.
 
-**One command.** `python3 eval.py optimize --set <set> --budget-usd <N>` runs
+**One command.** `python3 eval.py optimize --set <set>` runs
 this whole workflow unattended: the model reading, the baseline, the judge check, diagnose, each
 candidate with its reruns and repairs, the confirm check, `R definitions`, `R end`, `R push`,
 and the history app when `--package` names one. It calls the conductor agent
 only for judgement: which targets and what edit (step 2), and the written
 explanation the keep rule sometimes asks for. It stops by the loop's stop
-rules, or early when the budget would run out, a held-out golden was read, or
+rules, or early when a held-out golden was read or
 another conductor holds the lock. An edit that is not kept never stays in the
 model's files: however its candidate ends, an error or an interrupt included,
 the files go back to the last kept model and the server serves it. The same
@@ -25,7 +25,7 @@ there is refused. `R show` and `R end` print it.
   on every try, even when an agent found its fields only by a listing.
 - `first_search` (the default): right answers alone do not stop the run
   while the search phase is open. It goes on until that phase ends (step 2,
-  "The order"), or the budget is reached. When every question left
+  "The order"). When every question left
   has a cause no search change can act on (the server's, the agent's or the
   set's to fix), the run stops and names each working question with its cause
   and owner; held-out ones are counted. An edit kept at search still needs
@@ -85,8 +85,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    SCRIPT read_model.py ask --set <set> --record <out>`. It is read once per
    run, on the model the run starts from, before the base check, and not
    again after a kept edit: the next run reads the kept model as its base.
-   `R show` says the same. One agent call, $0.31 to $0.48 on the
-   storefront model. The script prints its cost,
+   `R show` says the same. One agent call. The script prints its cost,
    counts it in the run's spend, and keeps the transcript in
    `<out>/model-reader/`; `R show` lists what it found
    (`../reference/roles.md`, "Model reader"). Then check the published model:
@@ -113,7 +112,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    (`../reference/repair-agent.md`; with an agent set, `R decide` starts
    it) and carry on. Doubted on one try and matched on another: no repair;
    the question counts by its results, and if its tries disagree `R show`
-   lists it as unstable with its finding. Then `R judge-check`: about $1, and
+   lists it as unstable with its finding. Then `R judge-check`,
    free when an earlier run of this set with the same judge and goldens has
    one (`R show` names it). While `R
    candidate` refuses for mixed verdicts, start the repair agent for each
@@ -147,8 +146,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    searches again first: for each question an agent is given the question
    and `get_context` only, searches as an analyst would, and gives no
    answer (`scripts/search_probe.py`). The check then sends the probe's
-   tries, and says which tries it sent. The probe is a paid step, one
-   small agent call a question, behind the run's budget. It needs no
+   tries, and says which tries it sent. The probe is one
+   small agent call a question. It needs no
    answer run, so it also measures search before the base check: `R
    begin`, then `R measure --search --probe`. It is made on the base,
    before the first search change.
@@ -228,7 +227,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       row gave no question a better search outcome, or every question left
       is in the state left. Two such changes do not end it while a wrongly
       answered question has a missing field no change has aimed at; 10
-      changes or the budget always do. `R show` says what is left, by
+      changes always do. `R show` says what is left, by
       cause. To end it early, open an answer
       candidate with both `--skip-search "<why an answer run decides it>"`
       and `--why "<why the phase ends>"`, which must name each such question;
@@ -254,7 +253,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    and replies with its prompt's JSON (not eval-improve's report, and no
    ledger events). In the search phase its request names the questions to
    aim at, by cause (`aim`), and the script goes on until the first search
-   finds every question, the phase is stalled, or the budget is reached. Lines marked (person-run) are commands the script runs for it.
+   finds every question or the phase is stalled. Lines marked (person-run) are commands the script runs for it.
 
    1. **Diagnose and choose.**
       - (person-run) Read the dropped candidates for this target (the
@@ -355,8 +354,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       Before an edit is scored, `R measure` runs each golden's routes on it.
       When the edit changed the model's fields, it also has the golden agent
       write again the routes of the questions the edit aims at, and keeps a
-      route only when it gives the golden's value: one agent call, about
-      $0.25 (an estimate, inside the budget), which `R measure` prints. A question
+      route only when it gives the golden's value: one agent call,
+      which `R measure` prints. A question
       whose routes were not written reads "not checked", and `R show` gives
       the command that asks again. No golden changes, so no question is set
       aside. The routes are lines appended to the set's `routes.jsonl`
@@ -389,7 +388,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       hand and decides nothing. No answer run is paid for the searches. The routes
       step before them is paid for, the first time an edit that changed the model's
       fields is served: the golden agent writes the aimed questions' routes
-      again (about $0.25), once, and `R measure` then reuses them.
+      again, once, and `R measure` then reuses them.
    5. (person-run) **Decide:** `R decide` (`../reference/keep-rule.md`).
       Its reruns take minutes. If it is cut off, see `R show`, and run it
       again only if the candidate is still open.
@@ -469,7 +468,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    at the final check showed, or "not checked for overfit" with none. A
    describe, index or curate edit gets no overfit check, and the note says
    so. A note, never a rule; the app shows it too. Stopping before every candidate is decided: `R end --status
-   stopped --reason budget_reached` or `--reason turn_limit`. Then `R push`
+   stopped --reason platform_limit` or `--reason turn_limit`. Then `R push`
    (`R flush` where your host loads once a turn), for the repair agent's
    rows too. If it is refused, report the error; the rows stay in `<out>`.
 

@@ -72,7 +72,7 @@ class Account(unittest.TestCase):
                          (3, 1, 1, 1, "go_on"))
         self.assertEqual((a["gained"], a["rise_points"], a["gain_reached"]), (["q5", "q6"], 20.0, True))
         a = search_loop.account(base, steps, {kept.id: kept}, WORK, {"max_candidates": 3})
-        self.assertTrue(a["why"].startswith("3 candidates tried, the budget; the gain reached the bar"))
+        self.assertTrue(a["why"].startswith("3 candidates tried, the most it may; the gain reached the bar"))
 
     def test_a_gain_that_lost_a_found_item_or_rose_by_one_item_is_not_reached(self):
         base = card(5, "base")

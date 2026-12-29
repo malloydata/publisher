@@ -2,7 +2,7 @@
 
 The owner's decisions (the search-first design, "Decided"):
 
-- Stop on a budget, not a target share: up to `max_candidates` candidates
+- Stop on a number of candidates, not a target share: up to `max_candidates` candidates
   tried, and stalled when `no_gain_in_a_row` changes in a row gave no
   question a better search outcome.
 - An item is found when the first search of every stored try put every
@@ -169,7 +169,7 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
                                              len(lost), cfg)
     codes = loop_rules.stops(tried=len(tried), max_candidates=cfg["max_candidates"],
                              gains=[s["better"] for s in tried], max_no_gain=cfg["no_gain_in_a_row"])
-    ends = [{"candidates": f"{len(tried)} candidates tried, the budget",
+    ends = [{"candidates": f"{len(tried)} candidates tried, the most it may",
              "no_gain": f"stalled: {streak} changes in a row gave no question a better search outcome"}[k]
             for k in codes]
     if after["items"] and after["found"] == after["items"]:

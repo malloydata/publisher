@@ -310,8 +310,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # the server not there): void like the two above, never
                 # called contaminated (eval-loop's boxes/measure_rules.py).
                 "failed",
-                # An answer run's cost cap and how many answered at once.
-                "maxCostUsd", "parallel",
+                # How many of an answer run's questions were answered at once.
+                "parallel",
                 # The cases answered a second time because the first attempt
                 # was truncated, contaminated or failed (`run --recover`). A run that
                 # still lists a case above after that is `complete` with the
@@ -319,7 +319,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "recovered",
                 # Why an `aborted` run stopped: `four_strikes` (four
                 # consecutive attempts errored or found the server dead) or
-                # `max_cost` (answerers reached --max-cost-usd).
+                # `model_moved` (the served model changed while it ran).
                 "abortReason",
                 # Where this run's attempts CAME FROM. `spawned` is an
                 # answerer this harness ran; `logs` is a transcript rebuilt

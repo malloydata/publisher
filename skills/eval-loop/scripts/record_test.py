@@ -887,7 +887,7 @@ class ImproveQualityTest(Base):
 
     def test_r_show_prints_what_the_run_has_spent_by_step(self):
         """Paid run 7, item 11: no command printed the run's spend, so the conductor kept the tally by hand.
-        Diagnose was in no total at all, so the budget did not see it."""
+        Diagnose was in no total at all, so the run's total was short."""
         import ledger
         self.fake.attempt = {"cost_usd": 0.2}
         self.fake.score = {"judge_cost_usd": 0.1}
@@ -904,12 +904,12 @@ class ImproveQualityTest(Base):
                                         {"step": "diagnose of check 1's runs", "usd": 0.76}])
         self.assertIn("spent: $7.66 so far, by step, from what the scripts stored: check 1 (the base): answers $4.00, "
                       "judge $2.00 $6.00; the judge check $0.90; diagnose of check 1's runs $0.76", self.R("show")[1])
-        # The budget reads the same total: one sum, so the two cannot disagree.
+        # spent_usd reads the same total: one sum, so the two cannot disagree.
         a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 7.66)
 
     def test_the_spend_says_how_much_of_the_answers_and_the_judging_is_an_estimate(self):
-        """An answer cut off counted toward the budget at a guessed cost, and nothing said it was a guess."""
+        """An answer cut off counted in the spend at a guessed cost, and nothing said it was a guess."""
         self.fake.attempt = {"cost_usd": 0.2, "cost_estimated_usd": 0.05,
                              "recovered_from": {"cost_usd": 0.1, "cost_estimated_usd": 0.1}}
         self.fake.score = {"judge_cost_usd": 0.1, "judge_cost_estimated_usd": 0.02}
@@ -1283,9 +1283,9 @@ class ImproveQualityTest(Base):
         # A sentence is still refused, and the refusal names the codes.
         self.R("begin", "--task", "improve-quality")
         msg = self.refused("end", "--status", "stopped", "--reason", "The logs could not be read.")
-        self.assertIn("budget_reached", msg)
+        self.assertIn("platform_limit", msg)
         self.assertIn("turn_limit", msg)
-        for code in ("no_questions", "budget_reached", "turn_limit", "refused", "exit 3"):
+        for code in ("no_questions", "platform_limit", "turn_limit", "refused", "exit 3"):
             self.assertTrue(record.STEP_REASON.fullmatch(code), code)
 
     def test_the_app_says_why_a_step_stopped_in_words(self):
@@ -1712,8 +1712,7 @@ class TwoCommandsAtOnceTest(Base):
                 {"costUsd": 1.0, "judgeModel": "j", "repeat": 3, "sampled": 4, "sure": 4, "sureChanged": 0,
                  "changed": 0, "unstable": 0, "items": []}))
             return 0, ""
-        with mock.patch.multiple(check_judge, sample_answers=lambda run, n: list(range(4)),
-                                 judge_cost_per_answer=lambda run: 0.05, estimate=lambda *a, **k: (0.4, 2.0)), \
+        with mock.patch.multiple(check_judge, sample_answers=lambda run, n: list(range(4))), \
                 mock.patch.object(record, "call", call):
             self.R("judge-check")
         for k in ("end", "new", "resume"):
@@ -2619,7 +2618,7 @@ class ModelChangeTest(ModelRepoBase):
         before = model.read_text()
         model.write_text("source: s is t\n")
         self.R("measure")   # a half-measured check: it was never compared
-        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.R("end", "--status", "stopped", "--reason", "turn_limit")
         wf = self.state()["workflow"]
         c = self.state()["candidates"]["1"]
         self.assertEqual(c["last"], "undecided")
@@ -2648,7 +2647,7 @@ class ModelChangeTest(ModelRepoBase):
         wf = self.state()["workflow"]
         with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
                                                                     "it had before"):
-            msg = self.refused("end", "--status", "stopped", "--reason", "budget")
+            msg = self.refused("end", "--status", "stopped", "--reason", "turn_limit")
         self.assertIn(f"{wf}_c1's edit could not be put back (the line above says why), so the run is not ended", msg)
         self.assertIn("not served: the watching server still serves the load it had before", self.err)
         self.assertIsNotNone(self.state().get("step"))
@@ -2658,7 +2657,7 @@ class ModelChangeTest(ModelRepoBase):
         # records the change.
         seen = []
         with mock.patch.object(record, "reload_target", lambda *a_: seen.append(a_[2]) or None):
-            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget")[0], 0)
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "turn_limit")[0], 0)
         self.assertTrue(seen, "the put-back is tried again though the files already hold the base")
         self.assertEqual(model.read_text(), before)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
@@ -2686,7 +2685,7 @@ class ModelChangeTest(ModelRepoBase):
             self.assertFalse(record.serve_model(a, st, c, "candidate"))
         self.assertEqual(model.read_text(), "source: s is t\n", "the files were written before the check failed")
         self.assertEqual(self.state()["candidates"]["1"]["serving"], "unknown")
-        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.R("end", "--status", "stopped", "--reason", "turn_limit")
         self.assertEqual(model.read_text(), before, "R end puts the edit back")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
 
@@ -2705,7 +2704,7 @@ class ModelChangeTest(ModelRepoBase):
         (self.out / "state.json").write_text(json.dumps(st))
         later = "source: s is t\n-- written after the check\n"
         model.write_text(later)
-        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.R("end", "--status", "stopped", "--reason", "turn_limit")
         wf = self.state()["workflow"]
         self.assertEqual(model.read_text(), later, "the files nobody recorded are left as they are")
         self.assertIn(f"{wf}_c1: the model's files hold neither its recorded edit nor a model this run "
@@ -2733,8 +2732,8 @@ class ModelChangeTest(ModelRepoBase):
             model.write_text("half written\n")
             raise OSError("disk full")
         with mock.patch.object(record, "write_tree", half):
-            self.refused("end", "--status", "stopped", "--reason", "budget")
-        msg = self.refused("end", "--status", "stopped", "--reason", "budget")
+            self.refused("end", "--status", "stopped", "--reason", "turn_limit")
+        msg = self.refused("end", "--status", "stopped", "--reason", "turn_limit")
         self.assertIn(f"{wf}_c1's edit was being put back, and the model's files now hold neither its edit nor a "
                       f"model this run recorded", msg)
         self.assertIn("restore --source=", msg)
@@ -2744,7 +2743,7 @@ class ModelChangeTest(ModelRepoBase):
         self.assertFalse([r for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"])
         # Put back by hand: R end serves that model and records the change.
         model.write_text(before)
-        self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget")[0], 0)
+        self.assertEqual(self.R("end", "--status", "stopped", "--reason", "turn_limit")[0], 0)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
         self.assertIsNone(self.state().get("step"))
 
@@ -3932,15 +3931,13 @@ class TakeOverTest(AuditFixtures, Base):
         with mock.patch.object(record, "releases", lambda a, st, **kw: ["0.30.0"]), \
                 mock.patch.object(record.publisher_rest, "server_version", lambda base: self.now):
             self.stopped()
-            st = self.state()
-            (self.out / "state.json").write_text(json.dumps({**st, "budget_usd": 40.0}))
             before = (self.out / "state.json").read_text()
             from boxes import pin
             with self.served(), mock.patch.object(pin, "server_of", lambda s: argparse.Namespace(publisher="http://p")):
                 self.now = "0.31.0"
                 msg = self.refused("begin", "--take-over")
                 self.assertIn("now runs release 0.31.0, and this run's base was measured on 0.30.0", msg)
-                self.assertIn("--new --objective first_search --budget-usd 40. Its base check is measured on 0.31.0 (two runs of 11 question(s), about $5.50)", msg)
+                self.assertIn("--new --objective first_search. Its base check is measured on 0.31.0", msg)
                 self.assertIn("serve release 0.30.0 again, then R begin --take-over", msg)
                 self.assertEqual((self.out / "state.json").read_text(), before)
                 self.now = "0.30.0"
@@ -3985,7 +3982,7 @@ class TakeOverTest(AuditFixtures, Base):
         self.baseline()
         self.judged()
         self.R("candidate", "--targets", "q1", "--title", "t")
-        self.R("end", "--status", "stopped", "--reason", "budget_reached")
+        self.R("end", "--status", "stopped", "--reason", "platform_limit")
         with self.served():
             msg = self.refused("begin", "--take-over")
         self.assertIn("it opened 1 candidate(s), and an edit the stopped session chose is not taken over", msg)
@@ -3994,7 +3991,7 @@ class TakeOverTest(AuditFixtures, Base):
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         with self.served():
             self.assertIn("is still open, so it did not stop", self.refused("begin", "--take-over"))
-            self.R("end", "--status", "stopped", "--reason", "budget_reached")
+            self.R("end", "--status", "stopped", "--reason", "platform_limit")
             self.assertIn("no VALID check of the base model to keep", self.refused("begin", "--take-over"))
 
     def test_a_run_stopped_for_another_reason_says_a_fresh_session_can_go_on(self):
@@ -5812,10 +5809,10 @@ class SearchFirstTest(SearchFirstBase):
         self.assertTrue(waits[0].startswith("the repair agent for each golden the judge doubted in the baseline "
                                             "check, not settled yet (q5): start it if it is not running"), waits[0])
         self.assertIn(f"handing it q5, files in {self.out / 'repair' / 'q5'}, then carry on", waits[0])
-        self.assertTrue(waits[1].startswith("R judge-check: about $1"), waits)
+        self.assertTrue(waits[1].startswith("R judge-check: "), waits)
         self.R("repair", "--qid", "q5", "--clear", "--reason", "the golden, its rubric and the question all agree; "
                "the answers were wrong")
-        self.assertTrue(self.first_next().startswith("R judge-check: about $1"))
+        self.assertTrue(self.first_next().startswith("R judge-check: "))
         self.judged()
         self.assertEqual(self.first_next(), "the search check of the base: R measure --search")
         # 2.1, the search phase: a search edit for each open finding, each checked with no answer run paid for.
@@ -5972,8 +5969,8 @@ class SearchFirstTest(SearchFirstBase):
         cmd = (f"R exec -- EVAL diagnose --set {self.set} --run {runs / f'q-{wf}-1a'} --compare-run "
                f"{runs / f'q-{wf}-1b'} --both-arms --verdicts no_match --only q4,q5,q6")
         self.assertIn(cmd, shown)
-        # It names what it leaves out and why, and what it costs before it spends.
-        self.assertIn("3 questions not right on every try (q0 is left to the search edit aimed at it): about $2.00",
+        # It names what it leaves out and why.
+        self.assertIn("3 questions not right on every try (q0 is left to the search edit aimed at it)",
                       shown)
         self.R("exec", "--", *cmd.split()[3:])
         # Diagnosed once, R show stops asking.
@@ -6269,13 +6266,13 @@ class SearchFirstTest(SearchFirstBase):
                                      "no search change tried: q3")
         self.assertEqual(self.phase()["phase"], "answer")
 
-    def test_r_begin_says_what_the_run_works_for_what_it_can_cost_and_how_to_choose(self):
-        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--budget-usd", "9")
+    def test_r_begin_says_what_the_run_works_for_and_how_to_choose(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
         line = next(x for x in self.err.splitlines() if x.startswith("# this run works for"))
         for words in ("goes on with search when every answer is already right", "at most 10 search changes",
-                      "about $5.00 (two runs of 10 questions)", "base check, about the same again, and each answer "
-                      "edit cost extra", "budget is $9.00", "--objective answer_quality"):
+                      "--objective answer_quality"):
             self.assertIn(words, line)
+        self.assertNotIn("$", line)
         self.R("begin", "--task", "improve-quality", "--target", TARGET, "--new", "--objective", "answer_quality")
         self.assertIn("it stops once every answer is right. To choose otherwise, begin the run with --objective "
                       "first_search", self.err)
@@ -6409,7 +6406,7 @@ class SearchFirstTest(SearchFirstBase):
             msg = self.refused("end", *argv)
             self.assertIn(f"{cid}: kept on search only, and no check of every question measured it", msg)
             self.assertIn('R measure --why "<why the search phase ends>", R measure, R check, R decide. Then R end', msg)
-            self.assertIn("If that check cannot be made: R end --status stopped --reason budget_reached", msg)
+            self.assertIn("If that check cannot be made: R end --status stopped --reason blocked (or turn_limit, platform_limit, ", msg)
         self.assertTrue(self.state()["step"])
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
@@ -6423,7 +6420,7 @@ class SearchFirstTest(SearchFirstBase):
         self.assertNotIn("answers not checked", self.err)
 
     def test_a_confirm_check_measured_and_not_decided_is_next_decided_and_never_measured_again(self):
-        """R end and R show said to measure every question again, and with the budget spent the paid check was lost."""
+        """R end and R show said to measure every question again, and the paid check was lost."""
         cid = self.kept_with_a_question_open()
         self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
         self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": [], "net": 2}
@@ -6451,22 +6448,19 @@ class SearchFirstTest(SearchFirstBase):
                 st = record.State.load(self.out)
                 st["confirm"] = {**st["confirm"], **change}
                 self.assertEqual((record.undecided_check(st), record.open_step(None, st, "answer")), (None, []))
-        with self.subTest("the budget spent"):
-            st = record.State.load(self.out)
-            st["budget_usd"] = 0.01
-            st.save()
+        with self.subTest("ended by a limit the platform sets"):
             says_decide()
-            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget_reached")[0], 0)
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "platform_limit")[0], 0)
             self.assertIn(f"{cid}: kept on search only, answers measured (check 2, VALID) but not decided. R decide still "
                           f"decides it", self.err)
             self.assertNotIn("answers not checked", self.err)
             self.assertEqual(self.R("decide")[0], 0)   # after the end too, with nothing paid
             self.assertEqual((self.state()["confirm"]["decided"], len(self.answer_runs())), ("kept", paid))
 
-    def test_a_run_out_of_budget_ends_with_its_search_kept_edit_said_as_not_checked(self):
+    def test_a_run_the_platform_cut_short_ends_with_its_search_kept_edit_said_as_not_checked(self):
         cid = self.kept_with_a_question_open()
         with mock.patch.object(record, "compares_published", lambda a: True):
-            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget_reached")[0], 0)
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "platform_limit")[0], 0)
         self.assertIn(f"{cid}: kept on search only, answers not checked. Say so in your reply, and open no pull request "
                       f"for it. The next run on this package will stop until it is discarded from the draft.", self.err)
         self.assertNotIn("still needs publishing", self.err)
@@ -6549,7 +6543,7 @@ class SearchFirstTest(SearchFirstBase):
         self.assertIn("the stored tries were made on a server that searched as lexical (ranked by keywords, top hits "
                       "only), and the server now searches as lexical+model", self.err)
         self.assertIn("only each try's first search is like for like", self.err)
-        self.assertIn("R measure --search --probe (one small agent call a question, about $", self.err)
+        self.assertIn("R measure --search --probe (one small agent call a question; it replaces this check)", self.err)
 
     def test_a_server_that_searches_as_the_stored_tries_did_is_sent_them_and_nothing_is_said_of_a_probe(self):
         self.baseline()
@@ -6641,28 +6635,6 @@ class SearchFirstTest(SearchFirstBase):
         self.R("measure", "--search")
         self.assertEqual(self.state()["candidates"]["1"]["search"]["result"], "kept")
 
-    def test_the_probe_is_a_paid_step_behind_the_budget_and_goes_with_the_search_check(self):
-        self.questions()
-        started = self.probe_agent()
-        self.baseline()
-        self.assertIn("--probe makes the searches of the search check again", self.refused("measure", "--probe"))
-        st = record.State.load(self.out)
-        st["budget_usd"] = 0.0001
-        st.save()
-        said = self.refused("measure", "--search", "--probe")
-        self.assertIn("the search probe of 10 question(s) would cost about $", said)
-        self.assertIn("Reason code: budget_reached", said)
-        self.assertEqual(started, [])
-        # A probe is of the base: with a change open it is refused.
-        st = record.State.load(self.out)
-        st["budget_usd"] = 1000
-        st.save()
-        self.R("measure", "--search")
-        self.R("candidate", "--targets", "q3", "--title", "city")
-        self.assertIn("a change is checked with the searches its base was checked with",
-                      self.refused("measure", "--search", "--probe"))
-        self.assertEqual(started, [])
-
     def test_a_question_of_an_open_search_finding_is_a_target_of_a_search_candidate(self):
         self.baseline()
         wf = self.state()["workflow"]
@@ -6703,6 +6675,17 @@ class SearchFirstTest(SearchFirstBase):
         # The loop goes on where it stood: past its bar, and the city's finding still open.
         self.assertEqual(self.phase(), before_phase)
         self.assertEqual((before_phase["phase"], before_phase["waiting"]), ("search", [f"{wf}_c2"]))
+
+    def test_a_probe_goes_with_the_search_check_and_is_of_the_base(self):
+        self.questions()
+        started = self.probe_agent()
+        self.baseline()
+        self.assertIn("--probe makes the searches of the search check again", self.refused("measure", "--probe"))
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "city")
+        self.assertIn("a change is checked with the searches its base was checked with",
+                      self.refused("measure", "--search", "--probe"))
+        self.assertEqual(started, [])
 
 
 class SelectionTest(SelectionBase):
@@ -7777,8 +7760,7 @@ class ConfirmBase(Base):
         with contextlib.redirect_stdout(sys.stderr):
             verify_goldens.verify(self.set, "http://truth" if truth else "", "e", promote=True, qids=qids,
                                   minutes=float(words[words.index("--minutes") + 1]),
-                                  for_run=words[words.index("--for-run") + 1],
-                                  calls=int(words[words.index("--max-calls") + 1]) if "--max-calls" in words else None)
+                                  for_run=words[words.index("--for-run") + 1])
         return 0, ""
 
 
@@ -7944,7 +7926,7 @@ class RoutesForKeysTest(ConfirmBase):
         with mock.patch.object(golden_routes, "rewrite_cases", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.confirm_in("w1")
-        self.assertEqual(self.confirm_in("w2", budget_usd=0.1), ([], 1, 0.0))   # with nothing to pay a call from
+        self.assertEqual(self.confirm_in("w2"), ([], 1, 0.0))
         self.assertEqual(golden_routes.cases_by_qid(self.set)["q-dev"]["golden"]["status"], "verified")
         self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
 
@@ -7978,29 +7960,11 @@ class RoutesForKeysTest(ConfirmBase):
             self.confirm_in("w1")
         self.assertEqual(self.confirmed, [])
 
-    def test_each_golden_reserves_the_most_it_may_cost(self):
-        self.confirmable("q-0", "q-1", "q-2")
-        qids = ["q-0", "q-1", "q-2"]
-        self.assertEqual(self.confirm_in("w1", qids, budget_usd=2.1), (["q-2"], 2, 0.5))
-        self.assertEqual(self.confirm_in("w1", qids), ([], 3, 0.75))
-        self.confirmable("q-0")
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(self.confirm_in("w2", ["q-0"], budget_usd=0.9), ([], 3, 0.0))
-        self.assertIn("1 golden(s) not confirmed, so not scored", err.getvalue())
-
     def test_a_check_that_came_to_nothing_is_stored_provisional_and_not_for_a_person(self):
         self.verdict = "?"
         self.assertEqual(self.keys(), 0)
         self.assertEqual(set(self.stored().values()), {("provisional", "")})
         self.assertIn("2 golden(s) stay provisional", self.err)
-
-    def test_a_budget_too_small_confirms_nothing_and_says_so(self):
-        with mock.patch.object(golden_rules, "CONFIRM_USD", 1e6):
-            self.R("begin", "--new", "--task", "sample-logs", "--target", TARGET, "--budget-usd", "50")
-            self.R("sample-logs", "pick", "--rows", str(self.tmp / "q.json"), "--logs", str(self.logs), "--until", "2026-12-01")
-            self.assertEqual(self.keys(), 0)
-        self.assertEqual((self.confirmed, set(self.stored().values())), ([], {("needs_review", "unchecked")}))
-        self.assertIn("2 golden(s) not confirmed, so not scored", self.err)
 
     def test_goldens_left_when_the_turn_is_over_are_confirmed_by_the_next(self):
         self.cases = [self.case(f"q-{i}", "dev") for i in range(6)]
@@ -8463,15 +8427,6 @@ class FirstRoutesTest(ConfirmBase):
         self.begin()
         self.assertEqual(self.R("measure")[0], 0)
         self.assertIn("not written: the model server names no content hash", self.err)
-        # A budget the answers fit in and the routes with them do not: the answers are what it is for.
-        self.served = "c0ffee"
-        self.R("check", "--abandon")
-        self.begin("--new", "--budget-usd", str(len(QIDS) * record.DEFAULT_ANSWER_USD + 0.1))
-        with mock.patch.object(record, "answer_cost", lambda a: record.DEFAULT_ANSWER_USD):
-            self.assertEqual(self.R("measure")[0], 0)
-        self.assertIn("not written: the golden agent's routes for 8 question(s)", self.err)
-        self.assertIn("The baseline goes on", self.err)
-        self.assertEqual((self.asked, len(self.answer_runs())), ([], 2))
 
     def test_a_call_that_times_out_is_counted_as_an_estimate(self):
         import agent_harness
@@ -10842,39 +10797,6 @@ class RecoverTest(Base):
         self.R("measure")
         self.assertIn("answered on another", self.refused("measure"))
 
-    def test_recovery_stays_inside_the_budget(self):
-        # R measure's own recovery skips what the budget cannot pay for, and says so.
-        self.R("begin", "--task", "improve-quality", "--target", TARGET)
-        wf = self.state()["workflow"]
-        b = f"q-{wf}-1b"
-        self.fake.verdicts[b] = {**self.fake.default, "q3": None}
-        self.fake.reasons[b] = {"q3": "answerer_truncated"}
-        self.R("measure")
-        # Room for run b's answers, which then spend all of it.
-        ns = argparse.Namespace(out=self.out, workdir=self.work, set_dir=self.set)
-        st = record.State.load(self.out)
-        st["budget_usd"] = record.spent_usd(ns, st) + len(QIDS) * record.answer_cost(ns) + 0.001
-        st.save()
-        fake = self.fake
-
-        def call(words, env_file, capture=False):
-            rc = fake(words, env_file, capture)
-            if b in words and "--rebuild" not in words:
-                with (self.work / "runs" / b / "events.jsonl").open("a") as f:
-                    f.write(json.dumps({"kind": "attempt", "qid": "q0", "sample": 9, "cost_usd": 100}) + "\n")
-            return rc
-        record.call = call
-        calls = len(self.fake.calls)
-        self.R("measure")
-        self.assertEqual([c for c in self.fake.calls[calls:] if "--rebuild" in c], [])
-        self.assertIn("not answered again: it would cost about", self.err)
-        # R check --recover refuses it, as every paid step past the budget is.
-        self.R("check")
-        said = self.refused("check", "--recover")
-        self.assertIn(f"answering 1 voided answer(s) of {b} again would cost about", said)
-        self.assertIn("Reason code: budget_reached", said)
-        self.assertEqual([c for c in self.fake.calls[calls:] if "--rebuild" in c], [])
-
     def test_more_than_half_voided_is_refused(self):
         self.voided_baseline(qids=QIDS[:6], reason="contaminated")
         self.assertIn("broken harness", self.refused("check", "--recover"))
@@ -11053,7 +10975,7 @@ class ServedGuardTest(Base):
         (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
         self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
         # R show says what it holds: the latest index read for a measurement attempt. An attempt refused after
-        # that read (the budget, say) never ran, so the line does not say one ran on it.
+        # that read never ran, so the line does not say one ran on it.
         shown = self.R("show")[1] + self.err
         self.assertIn(f"latest index read for a measurement attempt: {line}", shown)
         self.assertNotIn("measurement ran on", shown)
@@ -13327,7 +13249,7 @@ class ResumeOnAnotherMachineTest(ModelRepoBase, SearchFirstBase):
 
     def test_the_spend_of_a_resumed_run_is_the_whole_run_s(self):
         """R show read $0.98 of about $13 after a resume: the answers, the judging, the diagnosis and the flip
-        classifier were in the folders of the first machine alone, so a budget would not have held."""
+        classifier were in the folders of the first machine alone, so the total fell."""
         import ledger
         self.to_the_answer_check()
         runs = self.work / "runs"
@@ -15336,7 +15258,7 @@ class HistoryModelTest(unittest.TestCase):
             # s: the workflow itself was ended stopped, with its reason.
             step("s", 1, "improve-quality", "started")
             command("s", 2, "stopped", "exit 1", "Check the setup")
-            step("s", 1, "improve-quality", "ended", status="stopped", reason="budget_reached")
+            step("s", 1, "improve-quality", "ended", status="stopped", reason="platform_limit")
             # b: the workflow step stopped, then the same task began again and finished: done.
             step("b", 1, "improve-quality", "started")
             step("b", 1, "improve-quality", "ended", status="stopped", reason="too_few_targets")
@@ -15361,7 +15283,7 @@ class HistoryModelTest(unittest.TestCase):
         # A kind takes its workflow step's status: a command that failed inside a workflow that ended done is
         # not a stop, whether it was run again or not.
         self.assertEqual([f"{r['workflow_run_id']}={r['status']}:{r['reason'] or ''}" for r in kinds],
-                         ["a=done:", "b=done:", "f=done:", "o=done:", "r=done:", "s=stopped:budget_reached"])
+                         ["a=done:", "b=done:", "f=done:", "o=done:", "r=done:", "s=stopped:platform_limit"])
         # The timeline says which try measured, which was the first attempt, and keeps a diagnosis its own label.
         # A workflow step with no label carries its task, which the app says (words.js timelineWords).
         self.assertEqual([f"{r['label'] or r['task']}|{r['status']}" for r in sorted(timeline, key=lambda r: r["seq"])],
@@ -16119,63 +16041,28 @@ class JudgeCheckTest(Base):
         before = record.spent_usd(a, record.State.load(self.out))
         self.R("judge-check")
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 1.25)
-        # It is a row of the run, so a resume still counts it and the budget does not undercount.
+        # It is a row of the run, so a resume still counts it.
         (row,) = self.rows("opt_spend__")
         self.assertEqual((row["what"], row["usd"]), ("judge_check", "1.25"))
         spent = record.spent_usd(a, record.State.load(self.out))
         self.resume()
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)), spent)
 
-    def test_a_runs_budget_and_what_it_spent_survive_a_resume(self):
-        self.checked = []
-
-        def costed(words, env_file, capture=False):
-            rc, out = self.fake_check(words, env_file, capture)
-            if words[:2] == ["SCRIPT", "check_judge.py"]:
-                out_ = pathlib.Path(words[words.index("--out") + 1])
-                out_.write_text(json.dumps({**json.loads(out_.read_text()), "costUsd": 2.0}))
-            return rc, out
-        record.call = costed
-        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--budget-usd", "3")
-        (wf,) = self.rows("opt_workflow__")
-        self.assertEqual((self.state()["budget_usd"], wf["budget_usd"]), (3.0, "3.0"))
-        self.R("measure"), self.R("measure"), self.R("check"), self.R("judge-check")
-        self.resume()
-        st = self.state()
-        self.assertEqual((st["budget_usd"], st["extra_usd"]), (3.0, 2.0))
-        # $2 of $3 is spent: a check of ten answers at the default cost would pass the budget.
-        self.R("candidate", "--targets", "q1", "--title", "t")
-        said = self.refused("measure")
-        self.assertIn("the run's budget has $1.00 left", said)
-        self.assertTrue(said.endswith("Reason code: budget_reached"), said[-60:])
-
-    def test_its_cost_cap_is_passed_on_and_a_capped_check_is_charged_and_refused(self):
-        seen = []
-
-        def capped(words, env_file, capture=False):
+    def test_a_judge_check_that_failed_is_charged_and_not_stored(self):
+        def failed(words, env_file, capture=False):
             if words[:2] != ["SCRIPT", "check_judge.py"]:
                 return self.fake(words, env_file, capture)
-            seen.append(words)
-            pathlib.Path(words[words.index("--out") + 1]).write_text(json.dumps(
-                {"costUsd": 0.6, "maxCostUsd": 0.5, "notJudged": ["q3"], "sampled": 1}))
+            pathlib.Path(words[words.index("--out") + 1]).write_text(json.dumps({"costUsd": 0.6, "sampled": 1}))
             return 1, ""
-        record.call = capped
+        record.call = failed
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
         a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
                                         "--workdir", str(self.work)])
         before = record.spent_usd(a, record.State.load(self.out))
-        msg = self.refused("judge-check", "--max-cost-usd", "0.5")
-        self.assertEqual(seen[0][-2:], ["--max-cost-usd", "0.5"])
-        self.assertIn("the judge check stopped at its cost cap ($0.60 spent, --max-cost-usd 0.5): 1 answer(s) "
-                      "not judged again (q3), so nothing is stored.", msg)
-        self.assertIn("Fix: R judge-check --again --max-cost-usd <a larger cap>", msg)
+        self.refused("judge-check")
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 0.6)
         self.assertEqual(self.rows("opt_judge_check__"), [])
-        # A held-out answer it left is counted.
-        (self.set / "cases.jsonl").write_text("".join(
-            json.dumps({"qid": q, "split": "holdout" if q == "q3" else "dev"}) + "\n" for q in QIDS))
-        self.assertIn("not judged again (1 held out), so", self.refused("judge-check", "--max-cost-usd", "0.5"))
 
     def test_a_held_out_mixed_verdict_is_counted_and_never_named(self):
         """The judge disagreeing with itself on a held-out answer says how that question was answered."""
@@ -16203,21 +16090,6 @@ class JudgeCheckTest(Base):
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.refused("judge-check")
-
-    def test_it_refuses_before_spending_when_its_estimate_passes_the_cap(self):
-        import check_judge
-        from unittest import mock
-        seen = []
-        record.call = lambda words, env_file, capture=False: seen.append(words) or self.fake(words, env_file, capture)
-        self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.R("measure")
-        seen.clear()
-        with mock.patch.object(check_judge, "sample_answers", lambda run, n: [{}] * 15), \
-                mock.patch.object(check_judge, "estimate", lambda run, n, k: (4.01, 6.03)):
-            msg = self.refused("judge-check", "--max-cost-usd", "2")
-        self.assertIn("the judge check expects about $4.01 for 15 answer(s), past its cost cap $2", msg)
-        self.assertIn("Fix: R judge-check --sample 7 or R judge-check --max-cost-usd 7", msg)
-        self.assertEqual([w for w in seen if w[:2] == ["SCRIPT", "check_judge.py"]], [])
 
     def earlier_check(self, store: pathlib.Path, judge_version: str, unstable: int = 0) -> None:
         """A judge check an earlier workflow run of this set stored in local storage."""
@@ -16260,7 +16132,7 @@ class JudgeCheckTest(Base):
         self.assertEqual(self.checked, [])
         self.assertIn("261201000000_aaaaaa", self.err)
 
-    def test_the_default_judge_check_is_a_sample_of_about_a_dollar_and_says_its_estimate(self):
+    def test_the_default_judge_check_is_a_sample_of_fifteen_answers_and_names_no_price(self):
         self.checked = []
         seen = []
 
@@ -16271,15 +16143,12 @@ class JudgeCheckTest(Base):
         import check_judge
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
-        with mock.patch.object(check_judge, "sample_answers", lambda run, n: [{}] * min(n, 10)):
+        with mock.patch.object(check_judge, "sample_answers", lambda run, n: [{}] * min(n, 40)):
             self.R("judge-check")
         words = next(w for w in seen if w[:2] == ["SCRIPT", "check_judge.py"])
-        # No judge cost recorded: each judgement priced as one answer, $0.25; two judgements an answer.
-        sample = record.measure_rules.judge_check_sample(None, 2, 10)
-        self.assertEqual((words[words.index("--sample") + 1], words[words.index("--repeat") + 1]),
-                         (str(sample), "2"))
-        self.assertEqual(sample, 2)
-        self.assertIn("# the judge check: 2 of 10 answers, each judged 2 times: about $1.00", self.err)
+        self.assertEqual((words[words.index("--sample") + 1], words[words.index("--repeat") + 1]), ("15", "2"))
+        self.assertIn("# the judge check: 15 of 40 answers, each judged 2 times", self.err)
+        self.assertNotIn("about $", self.err)
         self.assertEqual(self.rows("opt_judge_check__")[0]["judge_version"], self.judge_version_of_last())
 
     def judge_version_of_last(self):
@@ -17356,7 +17225,7 @@ class ModelLeftAsItWasTest(ModelRepoBase, SearchFirstBase):
         self.R("reject", "--reason", "other")
         self.R("undo")
         self.assertEqual(self.folder(), (self.BASE, self.FIXED))
-        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.R("end", "--status", "stopped", "--reason", "turn_limit")
         self.assertEqual(self.folder(), (self.BASE, self.FIXED))
         self.assertIsNone(self.state().get("owed"))
 

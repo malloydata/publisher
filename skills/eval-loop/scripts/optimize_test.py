@@ -206,7 +206,7 @@ class OptimizeBase(record_test.Base):
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 rc = optimize.main(["--set", str(self.set), "--out", str(self.out), "--workdir", str(self.work),
-                                    "--target", TARGET, "--budget-usd", "100", *extra])
+                                    "--target", TARGET, *extra])
         finally:
             self.err = err.getvalue()
         return rc
@@ -233,7 +233,7 @@ class RefusalIsNoVerdictTest(OptimizeBase):
         self.R("measure"), self.R("measure"), self.R("check")
         before = self.state()["candidates"]["1"]
         run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work,
-                                              env_file=pathlib.Path("/dev/null"), budget_usd=50))
+                                              env_file=pathlib.Path("/dev/null")))
         held = self.tmp / "held"
         p = subprocess.Popen([sys.executable, "-B", str(HERE / "record.py"), "exec", "--out", str(self.out), "--set",
                               str(self.set), "--", sys.executable, "-c",
@@ -593,12 +593,6 @@ class ModelReadingOptimizeTest(SearchOptimizeBase):
         self.assertIn("# optimize: model reader: 1 finding(s) stored, 0 claim(s) refuted; $0.80, 7 turns", self.err)
         self.assertIn("X3 AMBIGUOUS: measure:s:total: no word on which rows (not checked by a script)", self.err)
 
-    def test_a_budget_too_small_for_the_reading_stops_before_it_is_paid_for(self):
-        self.assertEqual(self.optimize("--budget-usd", "0.5"), optimize.EXIT_BUDGET)
-        self.assertEqual(self.reader_calls, [])
-        self.assertIn("the model reading would cost about $0.65", self.err)
-
-
 class SearchRetryBase(SearchOptimizeBase):
     """Two fields for search to find, and an edit for each that is dropped once before one is kept."""
     NEED = {"q1": [SearchOptimizeBase.REGION], "q2": [SearchOptimizeBase.REGION], "q3": [SearchOptimizeBase.CITY]}
@@ -661,8 +655,8 @@ class SearchRetryOptimizeTest(SearchRetryBase):
 class SearchClimbOptimizeTest(SearchRetryBase):
     """Unattended, the search phase is driven over the questions the first search did not find, by cause:
     each call hands the conductor the questions that share a cause, the cause and the kinds of edit that
-    act on it. It goes on until every such question is found, the phase is stalled, or the budget is
-    reached, and only then is the answer phase started."""
+    act on it. It goes on until every such question is found, or the phase is stalled,
+    and only then is the answer phase started."""
 
     def test_each_search_call_names_the_questions_their_cause_and_the_kinds_of_edit(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
@@ -800,10 +794,10 @@ class SearchClimbOptimizeTest(SearchRetryBase):
         self.kept_and_checked("the run's limit was reached (0 candidate(s) with an answer check, 21 calls")
 
     def test_an_edit_kept_at_search_is_reported_unchecked_when_the_run_is_cut_short(self):
-        """The budget, an error and an interrupt leave no room for the answer check: the edit is taken out of the
+        """A stop, an error and an interrupt leave no room for the answer check: the edit is taken out of the
         model, and the run says so."""
         real = optimize.Run.conductor
-        for cut, code in ((optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "spent"), optimize.EXIT_BUDGET),
+        for cut, code in ((optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted"), optimize.EXIT_SAFETY),
                           (RuntimeError("boom"), optimize.EXIT_REFUSED), (KeyboardInterrupt(), None)):
             with self.subTest(type(cut).__name__):
                 self.tearDown()
@@ -838,23 +832,6 @@ class SearchClimbOptimizeTest(SearchRetryBase):
         # Nothing was kept at search, and no reason was asked of anyone to leave it.
         self.assertEqual([c["last"] for c in self.state()["candidates"].values()], ["dropped", "dropped"])
         self.assertEqual({r["gates"] for r in self.rows("opt_candidate__")}, {""})
-
-    def test_the_search_phase_stops_when_the_budget_is_reached(self):
-        import optimize as opt
-        spent = record.spent_usd
-        calls = {"n": 0}
-
-        def over_after_the_first_search_call(a, st):
-            done = sum(1 for r in self.agent_calls if r.get("task") == "candidate")
-            return 1000.0 if done >= 1 else spent(a, st)
-        record.spent_usd = over_after_the_first_search_call
-        try:
-            self.assertEqual(self.optimize(), opt.EXIT_BUDGET, self.err)
-        finally:
-            record.spent_usd = spent
-        self.assertEqual(sum(1 for r in self.agent_calls if r.get("task") == "candidate"), 1)
-        self.assertIn("the budget is reached, so no more search changes are tried", self.err)
-
 
 class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):
@@ -1009,32 +986,24 @@ class OptimizeTest(OptimizeBase):
         self.assertEqual(self.fake.calls, [])
         self.assertEqual((self.out / "state.json").read_text(), '{"workflow": "2612')
 
-    def test_a_resume_of_an_unattended_run_keeps_its_budget_its_agent_spend_and_whose_calls_to_audit(self):
+    def test_a_resume_of_an_unattended_run_keeps_its_agent_spend_and_whose_calls_to_audit(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         before = self.state()
-        self.assertTrue(before["agent_usd"] > 0 and before["optimize"] and before["budget_usd"] == 100)
+        self.assertTrue(before["agent_usd"] > 0 and before["optimize"])
         (wf,) = self.rows("opt_workflow__")[-1:]
-        self.assertEqual((wf["conductor"], wf["budget_usd"]), ("optimize", "100.0"))
+        self.assertEqual(wf["conductor"], "optimize")
         self.assertAlmostEqual(sum(float(r["usd"]) for r in self.rows("opt_spend__") if r["what"] == "agent_call"),
                                before["agent_usd"])
         (self.out / "state.json").unlink()
         self.R("begin", "--resume", before["workflow"], "--rows", str(self.out), "--target", TARGET)
         after = self.state()
-        for k in ("agent_usd", "optimize", "budget_usd"):
+        for k in ("agent_usd", "optimize"):
             self.assertEqual(after.get(k), before.get(k), k)
         a = record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)),
                                json.loads((self.out / "optimize.json").read_text())["spent_usd"])
         # The golden audit still reads the conductor's own calls, one file a call.
         self.assertTrue(record.conductor_agent_files(a, record.State.load(self.out)))
-
-    def test_the_budget_stops_the_run_before_it_spends(self):
-        self.assertEqual(self.optimize("--budget-usd", "0.5"), optimize.EXIT_BUDGET)
-        self.assertFalse([w for w in self.fake.calls if w[:2] == ["EVAL", "run"]])
-        self.assertEqual(self.reader_calls, [])
-        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True" and r["seq"] == "1"]
-        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "budget_reached"))
-
 
     def test_a_candidate_whose_check_is_not_valid_is_undecided_never_dropped(self):
         # A measurement that is not valid decides nothing. The scheduled routine recorded such an edit as
@@ -1185,7 +1154,7 @@ class OptimizeTest(OptimizeBase):
 
 class UnconfirmedEditsTest(SearchRetryBase):
     """P1-5, for the edits kept at search: their answer check runs inside the same lifecycle. Left any way
-    but confirmed (dropped, undecided, the budget, an error), the model served is the one before them."""
+    but confirmed (dropped, undecided, a stop, an error), the model served is the one before them."""
 
     def served(self) -> list[str]:
         return [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
@@ -1231,15 +1200,15 @@ class UnconfirmedEditsTest(SearchRetryBase):
                          (n, None, 2, cf["reruns"]))
         self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs)
 
-    def test_a_budget_stop_at_the_confirm_check_serves_the_model_before_the_edits(self):
-        real = optimize.Run.afford
+    def test_a_stop_at_the_confirm_check_serves_the_model_before_the_edits(self):
+        real = optimize.check
 
-        def afford(run, questions, runs, what):
-            if record.confirm_due(run.st()) and what == "a check":
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "the confirm check would cost too much")
-            return real(run, questions, runs, what)
-        with mock.patch.object(optimize.Run, "afford", afford):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        def check(run, *select):
+            if record.confirm_due(run.st()):
+                raise optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
+            return real(run, *select)
+        with mock.patch.object(optimize, "check", check):
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.assertEqual((self.fake.serving, self.served()[-1]), ("baseline", "baseline"), self.err)
 
     def test_confirmed_edits_stay_served(self):
@@ -1293,30 +1262,35 @@ class UnconfirmedEitherRestore:
     """The ways out that leave different things to put back, so each is run with both ways of putting a model
     back: the serve command, and R writing the model's files."""
 
-    def test_the_budget_runs_out_in_the_search_phase_after_an_edit_was_kept(self):
-        """The reviewer's case: the region's edit is kept at search, and the budget is reached at the top
-        of the next pass. The run exits 2 with no confirm check; the edited model was still served."""
-        spent = record.spent_usd
+    def stop_once_an_edit_is_kept(self):
+        """The conductor's next call after an edit is kept at search raises a stop."""
+        real = optimize.Run.conductor
 
-        def over_once_an_edit_is_kept(a, st):
-            return 1000.0 if record.confirm_due(st) else spent(a, st)
-        with mock.patch.object(record, "spent_usd", over_once_an_edit_is_kept):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
-        self.assertIn("the budget is reached, so no more search changes are tried", self.err)
+        def conductor(run, task, *args):
+            if record.confirm_due(run.st()):
+                raise optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
+            return real(run, task, *args)
+        return mock.patch.object(optimize.Run, "conductor", conductor)
+
+    def test_a_stop_in_the_search_phase_after_an_edit_was_kept(self):
+        """The reviewer's case: the region's edit is kept at search, and the run stops at the top of the next
+        pass, with no confirm check; the edited model was still served."""
+        with self.stop_once_an_edit_is_kept():
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.no_unconfirmed_edit_is_served()
 
-    def test_the_budget_runs_out_inside_an_answer_candidate_s_check(self):
+    def test_a_stop_inside_an_answer_candidate_s_check(self):
         """The answer candidate is undone to its own base, which holds the edits kept at search: they must
         go too, since the run ends with no answer check of them."""
         self.edits.append(("candidate", ["q2"], {}))
-        real = optimize.Run.afford
+        real = optimize.check
 
-        def afford(run, questions, runs, what):
-            if run.st().open_candidate() and what == "a check":
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", f"{what} would cost too much")
-            return real(run, questions, runs, what)
-        with mock.patch.object(optimize.Run, "afford", afford):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+        def check(run, *select):
+            if run.st().open_candidate():
+                raise optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
+            return real(run, *select)
+        with mock.patch.object(optimize, "check", check):
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.no_unconfirmed_edit_is_served()
         # The answer candidate was still open when the run stopped: it ends undecided because the run ended,
         # never "open" with no decision (paid run 10's c3).
@@ -1346,10 +1320,10 @@ class UnconfirmedEitherRestore:
 
         def R(run, verb, *argv):
             if (verb, *argv) == ("measure", "--search") and run.st().open_candidate() and self.kept_at_search(run):
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
+                raise optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
             return real(run, verb, *argv)
         with mock.patch.object(optimize.Run, "R", R):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.no_unconfirmed_edit_is_served()
 
     def test_the_gate_refuses_the_confirm_check_itself(self):
@@ -1366,9 +1340,8 @@ class UnconfirmedEitherRestore:
         self.no_unconfirmed_edit_is_served()
 
     def test_the_restore_at_the_end_of_the_run_fails_and_is_the_stop_the_run_reports(self):
-        spent = record.spent_usd
         self.fail_the_restore()
-        with mock.patch.object(record, "spent_usd", lambda a, st: 1000.0 if record.confirm_due(st) else spent(a, st)):
+        with self.stop_once_an_edit_is_kept():
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
         self.assertIn("could not be put back", self.err)
@@ -1399,17 +1372,6 @@ class UnconfirmedAtEveryExitTest(UnconfirmedEitherRestore, UnconfirmedBase):
     """The serve command puts the model back. The rest of the ways out of optimize.candidates are here only:
     each leaves the same edits kept and no candidate open, and how the run stopped does not choose how the
     model is put back."""
-
-    def test_the_budget_runs_out_before_an_answer_candidate_s_check(self):
-        real = optimize.Run.afford
-
-        def afford(run, questions, runs, what):
-            if self.kept_at_search(run) and what.startswith("candidate"):
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", f"{what} would cost too much")
-            return real(run, questions, runs, what)
-        with mock.patch.object(optimize.Run, "afford", afford):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
-        self.no_unconfirmed_edit_is_served()
 
     def test_a_refusal_between_two_candidates(self):
         real = record.show_report
@@ -1571,23 +1533,12 @@ class SafetyStopTest(OptimizeBase):
         self.rc = self.optimize()
         self.stopped_for("lock_held")
 
-    def test_the_budget_and_the_judgement_are_read_by_code_too(self):
-        st = record.State()
-        st.update(budget_usd=1.0)
-        a = record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
-        with self.assertRaises(refusals.Refused) as e:
-            record.budget_refusal(a, st, 5.0, "a check")
-        self.assertEqual(e.exception.reason, "budget_reached")
-        self.assertIn("Reason code: budget_reached", str(e.exception))
+    def test_words_alone_stop_nothing(self):
+        """A refusal that only talks like a safety stop is an ordinary refusal: the code is read, not the words."""
         run = optimize.Run(record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work,
-                                                          env_file=None, budget_usd=1.0))
-        with mock.patch.object(record, "r_verb", side_effect=e.exception):
-            with self.assertRaises(optimize.Stop) as stop:
-                run.R("measure")
-        self.assertEqual((stop.exception.code, stop.exception.reason), (optimize.EXIT_BUDGET, "budget_reached"))
-        # Words alone stop nothing: a refusal that only talks like a safety stop is an ordinary refusal.
-        talk = refusals.Refused("another conductor holds this run's lock, read a held-out golden, budget "
-                              "budget_reached, asks for your judgement.", "nothing")
+                                                          env_file=None))
+        talk = refusals.Refused("another conductor holds this run's lock, read a held-out golden, "
+                              "asks for your judgement.", "nothing")
         with mock.patch.object(record, "r_verb", side_effect=talk):
             got = run.try_R("decide")
         self.assertEqual(got.reason, "")
@@ -1787,16 +1738,16 @@ class UnkeptEditTest(GitOptimizeBase):
             return real(run, *args, **kw)
         return mock.patch.object(optimize, name, fn)
 
-    def test_a_budget_stop_after_the_candidate_opened(self):
-        """The reviewer's case: the budget runs out at the candidate's check, once the agent has edited."""
-        real = optimize.Run.afford
+    def test_a_stop_after_the_candidate_opened(self):
+        """The reviewer's case: the run stops at the candidate's check, once the agent has edited."""
+        real = optimize.check
 
-        def afford(run, questions, runs, what):
+        def check(run, *select):
             if run.st().open_candidate():
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", f"{what} would cost too much")
-            return real(run, questions, runs, what)
-        with mock.patch.object(optimize.Run, "afford", afford):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+                raise optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
+            return real(run, *select)
+        with mock.patch.object(optimize, "check", check):
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.back_at_base()
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
@@ -1836,9 +1787,9 @@ class UnkeptEditTest(GitOptimizeBase):
 
     def test_a_rerun_that_fails(self):
         """R decide asks for reruns, and serving or running one fails: a stop out of the middle of the decision."""
-        boom = optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "the reruns would pass the budget")
+        boom = optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
         with self.after_the_candidate_opened("decide", boom):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.back_at_base()
         with mock.patch.object(record, "fill_reruns", side_effect=OSError("the rerun's run folder could not be written")):
             self.agent_calls.clear()
@@ -1864,8 +1815,8 @@ class UnkeptEditTest(GitOptimizeBase):
         self.assertEqual((self.repo / "m.malloy").read_text(), "edit\n")
 
     def test_a_restore_that_fails_is_the_stop_the_run_reports(self):
-        """The budget stops the run and the files cannot be put back: the run says the model is not at its base."""
-        boom = optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "too much")
+        """The run stops and the files cannot be put back: the run says the model is not at its base."""
+        boom = optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
         with self.after_the_candidate_opened("check", boom), \
                 mock.patch.object(record, "write_tree", side_effect=PermissionError("read-only")):
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
@@ -1882,10 +1833,10 @@ class UnkeptSearchEditTest(SearchOptimizeBase):
 
         def R(run, verb, *argv):
             if (verb, *argv) == ("measure", "--search") and run.st().open_candidate():
-                raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
+                raise optimize.Stop(optimize.EXIT_SAFETY, "lock_held", "planted")
             return real(run, verb, *argv)
         with mock.patch.object(optimize.Run, "R", R):
-            self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
+            self.assertEqual(self.optimize(), optimize.EXIT_SAFETY, self.err)
         self.assertEqual(self.fake.serving, "baseline", self.err)
         served = [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
         self.assertEqual(served[-1], "baseline")
@@ -1893,7 +1844,7 @@ class UnkeptSearchEditTest(SearchOptimizeBase):
 
 class PiecesTest(record_test.Base):
     """Each autonomy piece on its own: R show, the lock, publish-recording,
-    the cost cap, a reworded question, a repair's three derivations, serving
+    a reworded question, a repair's three derivations, serving
     by tree, and the default agent's reply parsing."""
 
     def setUp(self):
@@ -2032,19 +1983,6 @@ class PiecesTest(record_test.Base):
             record.read_lock = old
             os.environ.pop("R_HOLDER", None)
         self.assertEqual(json.loads((self.out / record.LOCK_NAME).read_text())["holder"], "other")
-
-    def test_the_cap_is_the_sets_size_times_the_measured_cost_with_a_margin(self):
-        self.fake.attempt = {"cost_usd": 0.4}
-        self.baseline()
-        runs = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
-        # No run measured yet: the default cost of an answer; then the measured one.
-        self.assertEqual(runs[0][runs[0].index("--max-cost-usd") + 1], f"{10 * 0.25 * 1.5:g}")
-        self.assertEqual(runs[1][runs[1].index("--max-cost-usd") + 1], f"{10 * 0.4 * 1.5:g}")
-        st = self.state()
-        st["budget_usd"] = 3
-        (self.out / "state.json").write_text(json.dumps(st))
-        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "describe")
-        self.assertIn("budget_reached", self.refused("measure"))
 
     def test_a_reworded_question_is_answered_again_alone_and_a_key_only_judged_again(self):
         self.baseline()

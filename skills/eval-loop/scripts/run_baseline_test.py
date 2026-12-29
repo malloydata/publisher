@@ -2412,7 +2412,7 @@ class TheRunSaysWhyItStopped(unittest.TestCase):
         def answer(case, a, art):
             return {"qid": case["qid"], "submitted": False, "final_query": None, "answer_text": said, "calls": [],
                     "error": "error_during_execution", "cost_usd": 0.0}
-        a = argparse.Namespace(parallel=1, max_cost_usd=None)
+        a = argparse.Namespace(parallel=1)
         out = io.StringIO()
         with mock.patch.object(ma, "run_answerer", side_effect=answer), contextlib.redirect_stdout(out):
             attempts, aborted, why = ma.answer_all([{"qid": f"q{i}"} for i in range(6)], a, pathlib.Path("."))
@@ -2429,7 +2429,7 @@ class TheServedModelMoves(unittest.TestCase):
     all the same, and was refused at its end with all of it paid for."""
 
     def args(self, **kw):
-        return argparse.Namespace(**{"parallel": 1, "max_cost_usd": None, "rebuild": False, "target": "local",
+        return argparse.Namespace(**{"parallel": 1, "rebuild": False, "target": "local",
                                      "publisher": "http://p", "environment": "e", "package": "p", "conducted": True,
                                      "served_at_start": {"sourceContentSha": "c1", "servedRevision": "r1"}, **kw})
 
@@ -2632,15 +2632,8 @@ class Recovery(unittest.TestCase):
         self.assertNotIn("recovered_from",
                          rb.attempt_event({"qid": "cut", "question": "q"}, att, "baseline", {}))
 
-    def test_the_cost_cap_stops_a_run_only_while_cases_remain(self):
-        f = ma.over_cost_cap
-        self.assertFalse(f(100.0, None, 1, 10))     # no cap
-        self.assertFalse(f(4.99, 5.0, 1, 10))
-        self.assertTrue(f(5.0, 5.0, 1, 10))
-        self.assertFalse(f(9.0, 5.0, 10, 10))       # the last case is in: nothing to stop
-
-    def test_answerers_still_running_when_the_cap_trips_are_kept_and_counted(self):
-        # Two workers. "fast" trips the cap while "slow" runs. The answerers
+    def test_answerers_still_running_when_the_run_aborts_are_kept_and_counted(self):
+        # Two workers. "fast" finds the served model changed while "slow" runs. The answerers
         # still running are held until the abort has cancelled the queue, so
         # none of them can start another case after it. Whether "fast"'s
         # freed worker took "mid" before the abort is a race between threads
@@ -2660,18 +2653,17 @@ class Recovery(unittest.TestCase):
             if case["qid"] in ("slow", "mid"):
                 cancelled.wait(5)
                 return {"qid": case["qid"], "submitted": True, "cost_usd": 0.25}
-            return {"qid": case["qid"], "submitted": True, "cost_usd": 1.0}
-        a = argparse.Namespace(parallel=2, max_cost_usd=0.5)
+            raise ma.ModelMoved("moved")
+        a = argparse.Namespace(parallel=2)
         cases = [{"qid": q} for q in ("slow", "fast", "mid", "never")]
         with mock.patch.object(ma, "run_answerer", side_effect=answer), \
                 mock.patch.object(rb.futures, "ThreadPoolExecutor", Pool), \
                 contextlib.redirect_stdout(io.StringIO()):
             attempts, aborted, why = ma.answer_all(cases, a, pathlib.Path("x"))
         self.assertTrue(cancelled.is_set())
-        self.assertEqual((aborted, why), (True, "max_cost"))
-        self.assertIn(sorted(attempts), (["fast", "slow"], ["fast", "mid", "slow"]))
-        self.assertEqual(sum(t["cost_usd"] for t in attempts.values()),
-                         1.0 + 0.25 * (len(attempts) - 1))
+        self.assertEqual((aborted, why), (True, "model_moved"))
+        self.assertIn(sorted(attempts), (["slow"], ["mid", "slow"]))
+        self.assertEqual(sum(t["cost_usd"] for t in attempts.values()), 0.25 * len(attempts))
 
     def test_what_may_be_left_out(self):
         f = rb.may_leave_out

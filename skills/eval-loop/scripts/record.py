@@ -54,13 +54,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     nothing
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
-  R judge-check [--run LABEL] [--sample N (default about $1 of answers)] [--repeat 2] [--again] [--max-cost-usd X]
+  R judge-check [--run LABEL] [--sample N] [--repeat 2] [--again]
                     judge a sample of a quality run's answers again and store
-                    how often a sure verdict changed; once per set version.
-                    It prints what it expects to spend (each judgement at
-                    what the run's judge spent per answer) and stops judging
-                    new answers at its cost cap (default that, with
-                    measure_rules.cost_cap's margin) and then stores nothing
+                    how often a sure verdict changed; once per set version
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
               [--edit-kind describe|structure|define|curate|index] [--attested-by "..." ...]
               [--target-ok QIDS] [--max-tries N] [--why "..."] [--skip-search "..."]
@@ -79,7 +75,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     or undecided (with a reason; more_runs asks for reruns).
                     When R can serve each
                     model ($R_SERVE, or eval.toml's [model] repo) it
-                    runs the reruns itself, inside the budget, and decides.
+                    runs the reruns itself, and decides.
                     It names each golden the decision held for repair and
                     repairs none: the Golden step does (record.repair_held,
                     which eval.py optimize runs next)
@@ -122,7 +118,7 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R pr --url U [--number N]
   R end [--status done|stopped|skipped] [--reason CODE] [--why "..."]
                     CODE says why a step stopped or was skipped, as one short
-                    code: logs_unreadable, no_questions, budget_reached,
+                    code: logs_unreadable, no_questions, platform_limit,
                     turn_limit, refused, check_invalid, nothing_to_do,
                     blocked, or `exit N`. Another lowercase_code is stored
                     too; a sentence is not. --why is the sentence: what
@@ -1216,7 +1212,7 @@ def show_report(a, st: State) -> dict:
                  "step": (st.get("step") or {}).get("task"),
                  "objective": objective_of(st) if st.get("last_task") == "improve-quality" else None,
                  "checks": [], "working": {}, "clusters": [],
-                 "candidates": [], "waiting_for": [], "budget": budget_line(a, st),
+                 "candidates": [], "waiting_for": [],
                  "spend": [{"step": label, "usd": usd} for label, usd in spend_by_step(a, st)],
                  "spent": spend_words(a, st), "proposals": proposal_lines(a, st)}
     base = str(st.get("baseline_check") or "")
@@ -1590,8 +1586,6 @@ def cmd_show(a) -> int:
         out.append(rep["void"]["line"])
     if rep["objective"]:
         out.append(objective_words(st))
-    if rep["budget"]:
-        out.append(f"budget: {rep['budget']}")
     if rep.get("spent"):
         out.append(f"spent: {rep['spent']}")
     out += [f"goldens: {x}" for x in rep["proposals"]]
@@ -2138,12 +2132,9 @@ def run_set(a) -> pathlib.Path:
 
 
 def say_objective(a, st: State) -> None:
-    """What an improve-quality run works for, as its step begins and before anything is paid for."""
+    """What an improve-quality run works for, as its step begins."""
     if a.task == "improve-quality":
-        b = st.get("budget_usd")
-        print("# this run works for " + loop_rules.objective_words(
-            objective_of(st), count_lines(a.set_dir / "cases.jsonl"), answer_cost(a), float(b) if b else None)
-              + ".", file=sys.stderr)
+        print(f"# this run works for {loop_rules.objective_words(objective_of(st))}.", file=sys.stderr)
 
 
 def begin(a) -> int:
@@ -2231,13 +2222,11 @@ def begin(a) -> int:
            "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None,
            "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
-           "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None,
+           "conductor": getattr(a, "conductor", None) or None,
            "objective": (getattr(a, "objective", None) or loop_rules.DEFAULT_OBJECTIVE) if quality else None,
            "record_shape": RECORD_SCHEMA_VERSION,
            # The set audit is the run's own: its columns on the run's row.
            **({**audit, "set_audit_at": now()} if audit is not None else {})}
-    if getattr(a, "budget_usd", None) is not None:
-        st["budget_usd"] = float(a.budget_usd)
     if row["objective"]:
         st["objective"] = row["objective"]
     if getattr(a, "conductor", None) == "optimize":
@@ -2590,8 +2579,8 @@ def take_over(a) -> int:
     why = take_over_refusal(st)
     fresh = f"start a new run: R begin --task {st.get('last_task') or '<task>'} --target {st.get('target')} --new"
     if TASK_KIND.get(st.get("last_task") or "") in QUALITY_TASK_KINDS:
-        # What the run began with goes on in the new one: neither is asked for again, nor silently changed.
-        fresh += f" --objective {objective_of(st)}" + (f" --budget-usd {st['budget_usd']:g}" if st.get("budget_usd") else "")
+        # What the run works for goes on in the new one: it is not asked for again, nor silently changed.
+        fresh += f" --objective {objective_of(st)}"
     if why:
         raise Refused(f"workflow run {wf} cannot be taken over: {why}.", fresh)
     objective_guard(a, wf, objective_of(st))
@@ -2644,9 +2633,8 @@ def take_over(a) -> int:
         raise Refused(f"the model server now runs release {now_}, and this run's base was measured on {began}: every "
                       f"later measurement would be refused, since a difference would not be the model's alone. Nothing "
                       f"is recorded, and no edit is lost: the run opened none.",
-                      f"{fresh}. Its base check is measured on {now_} (two runs of {n} question(s), about "
-                      f"${2 * n * answer_cost(a):.2f}). Or, to keep the paid check, serve release {began} again, then R begin "
-                      f"--take-over")
+                      f"{fresh}. Its base check is measured on {now_} (two runs of {n} question(s)). Or, "
+                      f"to keep the check this run has, serve release {began} again, then R begin --take-over")
     # What the run pinned when it began comes back from its own rows, never from the set as it is now.
     restore_pins(st, [r for r in stored_rows(a, "golden_pin") if r.get("workflow_run_id") == wf],
                  ([r for r in stored_rows(a, "workflow") if r.get("workflow_run_id") == wf] or [{}])[-1],
@@ -2804,7 +2792,7 @@ def resume(a) -> int:
                       "check the id (R ends every reply with it)")
     if not R["workflow"]:
         # The run's own row says which record shape began it, and holds what a rewrite of it keeps (its caveat,
-        # budget, origin): a resume without it would neither check the shape nor keep the row whole.
+        # origin): a resume without it would neither check the shape nor keep the row whole.
         raise Refused(f"no workflow row of workflow run {wf} in {rows_dir}: it says which record shape began the "
                       f"run, and a resume keeps it whole.",
                       f"R begin --resume {wf}, which fetches every row of the run, or begin a new run")
@@ -2853,9 +2841,8 @@ def resume(a) -> int:
               started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir),
               # The model an improve-latency run started from (kept_tree).
               **({"start_tree": wfrow["start_tree"]} if wfrow.get("start_tree") else {}),
-              # What the run may spend, and whether eval.py optimize conducts it (the golden audit then
-              # reads its conductor calls, golden_audit_gate).
-              **({"budget_usd": float(wfrow["budget_usd"])} if wfrow.get("budget_usd") else {}),
+              # Whether eval.py optimize conducts it (the golden audit then reads its conductor calls,
+              # golden_audit_gate).
               **({"objective": wfrow["objective"]} if wfrow.get("objective") else {}),
               **({"optimize": True} if wfrow.get("conductor") == "optimize" else {}))
     # Steps: the highest number used, the workflow steps begun, those ended.
@@ -3094,10 +3081,9 @@ def resume(a) -> int:
     resume_owed_serve(st, R["candidate_event"])
     if not wfrow.get("signoff_by"):
         # Every workflow row written since these were stored says who signs off: this one is older.
-        print(f"# the record of workflow run {wf} was written before a run's budget, its spend outside the run "
-              f"folders and the model's git trees were stored. So this run has no budget here; what its judge "
-              f"check, the golden agent's routes and any agent call cost is not in its spend; and R cannot tell "
-              f"which model's files it keeps (a latency run's kept-model guard says nothing).", file=sys.stderr)
+        print(f"# the record of workflow run {wf} was written before a run's spend outside the run folders "
+              f"and the model's git trees were stored. So what its judge check, the golden agent's routes and any "
+              f"agent call cost is not in its spend; and R cannot tell which model's files it keeps (a latency run's kept-model guard says nothing).", file=sys.stderr)
     st.save()
     # What a run ran with is every version that worked on it, in order: the machine that goes on may have another.
     import ledger
@@ -3577,7 +3563,7 @@ def check_kept_first(a, st: State) -> None:
     why = ' --why "<why the search phase ends>"' if ph["phase"] == "search" else ""
     steps = open_step(a, st, ph["phase"]) or [f"with every kept edit served: R measure{why}, R measure, R check, R decide"]
     n, only = undecided_check(st), f"{', '.join(unchecked)}: kept on {screen_words(st, unchecked)} only"
-    stop = "R end --status stopped --reason budget_reached (or turn_limit, blocked, or a code of your own)"
+    stop = "R end --status stopped --reason blocked (or turn_limit, platform_limit, or a code of your own)"
     if n:
         raise Refused(f"{only}. Check {n} measured every question with it and is VALID, but it is not decided, so this "
                       f"run is not done. The step stays open.",
@@ -5071,25 +5057,17 @@ def diagnose_plan(a, st: State, n: int) -> dict:
             arms.append(lab)
             covered |= new
     run_a = run_dir(a, first) if first else None
-    per = None
-    if run_a is not None and (run_a / "events.jsonl").is_file():
-        from ledger import read_jsonl
-        costs = [float(e.get("cost_usd") or 0) for e in read_jsonl(run_a / "events.jsonl")
-                 if e.get("kind") == "attempt"]
-        costs = [x for x in costs if x > 0]
-        per = sum(costs) / len(costs) if costs else None
-    usd = measure_rules.diagnose_cost(len(qids), per)[0] if qids else 0.0
     # Diagnose reads a run's own events (what its answerer called and got), which the record does not hold whole.
     gone = [lab for lab in (first, *arms) if lab and not (run_dir(a, lab) / "events.jsonl").is_file()]
     argv = None if not qids or run_a is None or not b_runs or gone else [
         "EVAL", "diagnose", "--set", str(a.set_dir), "--run", str(run_a),
         *(w for lab in arms for w in ("--compare-run", str(run_dir(a, lab)))), "--both-arms",
         "--verdicts", ",".join(DIAGNOSE_VERDICTS), "--only", ",".join(qids)]
-    return {"argv": argv, "qids": qids, "left": left, "usd": usd, "gone": gone if qids else []}
+    return {"argv": argv, "qids": qids, "left": left, "gone": gone if qids else []}
 
 
 def diagnose_words(a, st: State, n: int) -> str:
-    """The one command that diagnoses check `n`, with what it covers and costs."""
+    """The one command that diagnoses check `n`, with what it covers."""
     plan = diagnose_plan(a, st, n)
     if plan["gone"]:
         return (f"check {n} cannot be diagnosed here: diagnose reads the run folders of {', '.join(plan['gone'])}, "
@@ -5099,8 +5077,7 @@ def diagnose_words(a, st: State, n: int) -> str:
                 if plan["left"] else "nothing to diagnose: every working question was right on every try")
     left = (f" ({', '.join(plan['left'])} {'is' if len(plan['left']) == 1 else 'are'} left to the search edit "
             f"aimed at {'it' if len(plan['left']) == 1 else 'them'})" if plan["left"] else "")
-    return (f"R exec -- {' '.join(plan['argv'])}; {len(plan['qids'])} questions not right on every try{left}: "
-            f"about ${plan['usd']:.2f}")
+    return (f"R exec -- {' '.join(plan['argv'])}; {len(plan['qids'])} questions not right on every try{left}")
 
 
 confirm_due = loop_rules.confirm_due
@@ -6357,9 +6334,6 @@ def cmd_measure(a) -> int:
     return measure_quality(a, st, role, cand, cid, extra)
 
 
-# The cost cap's numbers and arithmetic are Measure's (boxes/measure_rules.py:
-# DEFAULT_ANSWER_USD, CAP_MARGIN, CAP_FLOOR_USD, cost_cap).
-from boxes.measure_rules import DEFAULT_ANSWER_USD, cost_cap  # noqa: E402
 RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 # A run folder that is a copy of another, and the run it copies: `<run>-cl<k>` (a doubt cleared, R repair
 # --clear), `<run>-rp<k>` and `<run>-ro<k>` (judged again on some questions), `<run>-rq<k>` (a reworded
@@ -6432,26 +6406,6 @@ def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[floa
     return ans, judge, n
 
 
-def answer_cost(a) -> float:
-    """The measured answerer cost of one answer: the mean over this set's
-    runs in the workdir, else DEFAULT_ANSWER_USD."""
-    runs = workdir(a) / "runs"
-    spent = n = 0.0
-    if runs.is_dir():
-        for d in runs.iterdir():
-            if d.is_dir() and not COPY_OF.match(d.name):
-                x, _, k = run_costs(d)
-                if x:
-                    spent, n = spent + x, n + k
-    return spent / n if n else DEFAULT_ANSWER_USD
-
-
-def run_cap(a, questions: int) -> float:
-    """A run's cost cap: its questions times the measured cost of one
-    answer, plus a margin."""
-    return cost_cap(questions, answer_cost(a))
-
-
 def flips_spent(run: pathlib.Path) -> float:
     """What classifying a check's flips cost: flip_triage.py keeps it in the check's run b
     (flips_cost.json). A copy of that run holds the same file and paid nothing more, so only a run that
@@ -6492,8 +6446,7 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     again for a repair, or abandoned); and each run set aside unfinished and
     run again. Each paid call is counted once: a run
     R copied (R repair --clear, a run judged again) adds only what was paid
-    to make the copy (run_costs). spent_usd is the sum, so the budget and
-    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'.
+    to make the copy (run_costs). spent_usd is the sum. A step that cost nothing is left out. `guessed` is run_costs'.
     A run measured before a resume, on a machine whose folders are not here, counts by its `spend` rows
     (spent_away)."""
     import read_model
@@ -6601,15 +6554,6 @@ def spent_usd(a, st: State) -> float:
     return round(sum(usd for _, usd in spend_by_step(a, st)), 2)
 
 
-def budget_line(a, st: State) -> str:
-    b = st.get("budget_usd")
-    if not b:
-        return ""
-    sp = spent_usd(a, st)
-    return f"${sp:.2f} spent of ${float(b):.2f}, ${max(float(b) - sp, 0):.2f} left" + (
-        f". {unstored_words(st)}" if unstored_words(st) else "")
-
-
 # What a run's own folder holds the cost of (the other kinds of spend are charged as they are paid: spend).
 RUN_SPEND = ("answers", "judging", "diagnosis", "flip_classifier")
 
@@ -6683,8 +6627,7 @@ def unstored_words(st: State) -> str:
     """The runs measured before a resume whose cost no row holds: the spend is then more than it says."""
     runs = st.get("spend_unstored") or []
     return (f"The spend shown is less than what was paid: the record holds no cost for {len(runs)} run(s) measured before the "
-            f"resume ({', '.join(runs)}), so their answers, judging and diagnosis are not in it, and a budget is "
-            f"held to what is") if runs else ""
+            f"resume ({', '.join(runs)}), so their answers, judging and diagnosis are not in it") if runs else ""
 
 
 def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
@@ -6754,38 +6697,11 @@ def restore_spend(a, st: State, rows: list[dict], candidates: list[dict], measur
         print(f"# {unstored_words(st)}.", file=sys.stderr)
 
 
-def budget_refusal(a, st: State, need: float, what: str) -> None:
-    """Refuse a step whose estimate would pass the run's budget. The
-    conductor ends the run as stopped, budget_reached."""
-    b = st.get("budget_usd")
-    if not b:
-        return
-    left = float(b) - spent_usd(a, st)
-    if need > left:
-        raise Refused(f"{what} would cost about ${need:.2f}, and the run's budget has ${max(left, 0):.2f} left "
-                      f"(${float(b):.2f} in all).", "R end --status stopped --reason budget_reached",
-                      reason="budget_reached")
-
-
-def with_cap(a, words: list[str], questions: int) -> list[str]:
-    """The run's command with its cost cap, unless the caller set one."""
-    if "--max-cost-usd" in words:
-        return words
-    return [*words, "--max-cost-usd", f"{run_cap(a, questions):g}"]
-
-
-def recover_affordable(a, st: State, answers: int) -> bool:
-    """Whether the run's budget has room to answer this many voided answers again."""
-    b = st.get("budget_usd")
-    return not b or answers * answer_cost(a) <= float(b) - spent_usd(a, st)
-
-
 def auto_recover(a, st: State, labels: list[str]) -> None:
     """Answer each voided answer of these runs once more, in place, before
     anyone checks them (`R check --recover`'s answering, run by R measure
     itself). A run with no voided answer is left alone; one with more than
-    half voided is left for R check, which says the harness is broken, and
-    so is one the run's budget cannot pay to answer again."""
+    half voided is left for R check, which says the harness is broken."""
     for label in labels:
         run = run_dir(a, label)
         if not (run / "run.json").is_file():
@@ -6793,11 +6709,6 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         voided, recovered = voided_attempts(run)
         todo = sorted(q for q in voided if q not in recovered)
         if not todo or 2 * len(voided) > max(len(answered_in(run)), 1):
-            continue
-        if not recover_affordable(a, st, len(todo)):
-            print(f"# {label}: {len(todo)} voided answer(s) not answered again: it would cost about "
-                  f"${len(todo) * answer_cost(a):.2f}, more than the run's budget has left ({budget_line(a, st)}). "
-                  f"R check says they are voided.", file=sys.stderr)
             continue
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
@@ -6891,18 +6802,15 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     size = len(p["members"]) if p.get("selection") == "focus" and p.get("members") else (
         len((json.loads(a.set_dir.joinpath("slices.json").read_text()).get(a.slice) or {}).get("qids") or [])
         if a.slice and (a.set_dir / "slices.json").is_file() else count_lines(a.set_dir / "cases.jsonl"))
-    budget_refusal(a, st, size * answer_cost(a), f"run {side} of check {p['n']}")
     if role == "candidate" and not early and not (run / "run.json").is_file():
         # Run b, or a run after the check opened: the golden's routes on the edit as served now, written
         # again where it changed the model's fields (GO7), before its answers are paid for and scored;
         # and the search check of an edit served since the check opened.
         routes_before_answers(a, st, cand)
         search_before_answers(a, st, cand)
-    words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--parallel", "5", "--recover",
-                         *(["--slice", a.slice] if a.slice else []),
-                         *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
-                     size)
+    words = [*eval_run(a, label), "--skip-golden-check", "--parallel", "5", "--recover",
+             *(["--slice", a.slice] if a.slice else []),
+             *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra]
     rc = 0
     set_aside_bound(a, label, "R measure again")
     moved_run_guard(a, st, run, label, "R measure again")
@@ -7932,8 +7840,7 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     if not st.cands() and judge_check_refusal(a, st):
         gate, said, fix = judge_check_refusal(a, st)
         if gate == "no_judge_check":
-            return out + [f"R judge-check: about ${measure_rules.JUDGE_CHECK_USD:.0f}, the judge check of this set "
-                          f"version and judge"]
+            return out + ["R judge-check: the judge check of this set version and judge"]
         return out + [f"{said} Fix: {fix}; or go ahead with R candidate --why \"<the reason>\", which leaves those "
                       f"questions out of its targets"]
     if not phase and not st.cands() and not st.get("search_none") and not (st.get("search") or {}).get("base"):
@@ -8317,12 +8224,11 @@ def measure_search(a, st: State) -> int:
                   + f"; {n['set']} from the set's own searchTargets (the runs held no search for them); {n['none']} "
                     f"with none (skipped)", file=sys.stderr)
             if differs:
-                est = search_probe_estimate(a)
                 print(f"# the stored tries were made on a server that searched as {measure_rules.mode_words(stored_mode)}, "
                       f"and the server now searches as {measure_rules.mode_words(s.search_mode)}. Their later "
                       f"searches and listings answered what the first search returned then, so only each try's "
                       f"first search is like for like. For fresh searches on this server: R measure --search "
-                      f"--probe (one small agent call a question, about ${est:.2f}; it replaces this check)",
+                      f"--probe (one small agent call a question; it replaces this check)",
                       file=sys.stderr)
         if not n["run"] and not n["set"]:
             # Stored, so R show stops offering a search check this run cannot make.
@@ -8462,12 +8368,6 @@ def measure_search(a, st: State) -> int:
     return 0
 
 
-def search_probe_estimate(a) -> float:
-    """What the search probe of this set should cost (search_probe.estimate_usd over every question)."""
-    import search_probe
-    return search_probe.estimate_usd(count_lines(a.set_dir / "cases.jsonl"), answer_cost(a))
-
-
 def probe_for(st: State, s) -> dict | None:
     """The search probe this run made of the model version and search mode now served, or None."""
     have = st.get("search_probe") or {}
@@ -8478,9 +8378,8 @@ def probe_for(st: State, s) -> dict | None:
 def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
     """R measure --search --probe: make the base's searches again on the server as it searches now
     (search_probe.py). One agent a question, given the question and get_context only, with the model
-    and the skills of the base's answer runs, so it searches as that answerer would. A paid step:
-    refused when its estimate passes the run's budget (the golden audit ran before this verb, as
-    before every paid step). Its calls are kept as a run of tries (`p-<workflow>-<n>`), which the
+    and the skills of the base's answer runs, so it searches as that answerer would. A paid step
+    (the golden audit ran before this verb, as before every paid step). Its calls are kept as a run of tries (`p-<workflow>-<n>`), which the
     search check then sends like any stored try; what it cost is charged to the run. Returns
     {"label", "content", "mode"}, kept in the state for the checks that follow."""
     from boxes import pin
@@ -8490,16 +8389,14 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
              if it.get("question")]
     if not items:
         raise Refused("no question of the set has a question text to probe with.", "R measure --search")
-    est = search_probe.estimate_usd(len(items), answer_cost(a))
-    budget_refusal(a, st, est, f"the search probe of {len(items)} question(s)")
     try:
         ran = json.loads((run_dir(a, base_run) / "run.json").read_text()) if base_run else {}
     except (OSError, ValueError):
         ran = {}
     n = st.take("probe_n")
     label = f"p-{st.wf}-{n}"
-    print(f"# search probe {label}: {len(items)} question(s), one agent call each with get_context only, about "
-          f"${est:.2f}", file=sys.stderr)
+    print(f"# search probe {label}: {len(items)} question(s), one agent call each with get_context only",
+          file=sys.stderr)
     note = search_probe.probe(items, run_dir(a, label), mcp_url=server.mcp_url, environment=server.environment,
                               package=server.package, model=ran.get("model") or search_probe.MODEL,
                               skills=ran.get("answererSkills") or [])
@@ -8702,9 +8599,8 @@ def first_pin_unknown(a, st: State) -> list[str]:
 def routes_before_answers(a, st: State, cand: int | None) -> None:
     """Before a candidate's answer run starts, its served model version has the golden's routes
     (routes_on_edit): the stored ones run on it, and those of the questions an edit that changed the
-    model's fields aims at are written again by the golden agent. It is done here, before the answers
-    are paid for, so the agent's cost is inside the budget and every try of the edit is scored against
-    the same routes. Only the set's routes files are written here; the record keeps them once the run
+    model's fields aims at are written again by the golden agent. It is done here, before the answers,
+    so every try of the edit is scored against the same routes. Only the set's routes files are written here; the record keeps them once the run
     names its Subject (routes_on_answer_path). Best effort: a check that cannot run says so."""
     from boxes import golden_rules, pin
     oc = st.cands().get(str(cand)) if cand is not None else None
@@ -9151,11 +9047,11 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
     (golden_routes.rerun): one that still gives the value carries over; one that no longer runs, or a
     value that moved, is listed. When the edit changed the model's fields, the routes of the questions it
     aims at are written again by the golden agent and checked by the script (golden_routes.rewrite, one
-    paid agent call inside the run's budget): the model may now define a term the old routes said it
+    paid agent call): the model may now define a term the old routes said it
     lacked, and a carried route would still say "nothing to find" and call the model's new field "another
     route". A question whose new routes do not give the golden's value keeps none, so its route check
     reads "not checked". No golden changes: routes are not part of its fixed part, so no question is set
-    aside. A check that cannot run says so and stops nothing; the budget does stop it."""
+    aside. A check that cannot run says so and stops nothing."""
     from boxes import golden_rules
     import golden_routes
     key = lambda fs: {(f.get("source"), f.get("name"), f.get("kind")) for f in fs or []}  # noqa: E731
@@ -9193,8 +9089,6 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
         st.save()
     got = None
     if res["ask"]:
-        budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD,
-                       f"the golden agent's rewrite of the routes of {len(res['ask'])} question(s) on the edit")
         work = a.out / "golden-agent" / f"{cand.get('id') or 'edit'}_{content_hash[:12]}"
         try:
             got = golden_routes.rewrite(a.set_dir, server, res["ask"], work,
@@ -9339,10 +9233,8 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     qs = rerun_questions(plan, side, i)
     print(f"# rerun {i} of {rerun_count(plan, side)}, round {plan['round']}, on {model}. Serve it before this run.",
           file=sys.stderr)
-    budget_refusal(a, st, len(qs) * answer_cost(a), f"rerun {i} on the {side}")
-    words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--parallel", "5", "--recover", "--only", ",".join(qs), *extra],
-                     len(qs))
+    words = [*eval_run(a, label), "--skip-golden-check",
+             "--parallel", "5", "--recover", "--only", ",".join(qs), *extra]
     rc = 0
     task = st.task()
     set_aside_bound(a, label, "R measure --rerun again")
@@ -10415,7 +10307,6 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
             print(f"# {label}: no voided answer to answer again" + (
                 f" ({len(voided)} stay voided after their second attempt)" if voided else ""), file=sys.stderr)
             continue
-        budget_refusal(a, st, len(todo) * answer_cost(a), f"answering {len(todo)} voided answer(s) of {label} again")
         meta = json.loads((run / "run.json").read_text())
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + named_voided(a, todo, voided), file=sys.stderr)
@@ -13328,7 +13219,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     2026-12-14): the held-out questions that passed every try before, failed with the edits, and had too
     few tries before to call them stable passes (decide_rules.confirm_quality's `rerun`). Each is tried
     again on the base, the model the confirm check's baseline check measured, as R decide reruns a
-    candidate's unsure questions (decide_rules.rerun_plan), inside the run's budget. R serves the base,
+    candidate's unsure questions (decide_rules.rerun_plan). R serves the base,
     runs them and puts the folder back as it was (model_put_back). Their runs are added to `cf["reruns"]`, which the next
     decide reads with the baseline check's. False when R cannot serve a model itself here; nothing is run.
 
@@ -13339,8 +13230,6 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
         return False
     round_ = int(cf.get("rounds") or 0) + 1
     top = kept[-1]
-    budget_refusal(a, st, sum(len(qs) for qs in plan) * answer_cost(a),
-                   f"the reruns confirm check {cf['check']} needs")
     if not serve_command(a) and not model_repo(a):
         return False
     task = st.task()
@@ -13355,8 +13244,8 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             taken = {r["run_id"] for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)}
             label = confirm_rerun_label(st.wf, int(cf["check"]), round_, i, taken)
             run = run_dir(a, label)
-            words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--parallel", "5",
-                                 "--recover", "--only", ",".join(qs)], len(qs))
+            words = [*eval_run(a, label), "--skip-golden-check", "--parallel", "5",
+                     "--recover", "--only", ",".join(qs)]
             set_aside_bound(a, label, "R decide again")
             moved_run_guard(a, st, run, label, "R decide again")
             set_aside_unfinished(a, st, run, len(qs))
@@ -13386,13 +13275,8 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
 
 
 def fill_reruns(a, st: State, n: int, c: dict) -> bool:
-    """Run the reruns R decide asked for, serving each model first, inside
-    the run's budget. False when R cannot serve a model itself: the conductor
-    then runs them."""
-    plan = c.get("plan") or {}
-    est = sum(len(qs) for side in ("candidate", "baseline") if plan.get(side)
-              for qs in ((plan.get("tries") or {}).get(side) or [plan[side]] * RERUNS)) * answer_cost(a)
-    budget_refusal(a, st, est, f"the {c['id']} reruns the keep rule asks for")
+    """Run the reruns R decide asked for, serving each model first.
+    False when R cannot serve a model itself: the conductor then runs them."""
     if not next_rerun(c):
         return True
     if not serve_command(a) and not model_repo(a):
@@ -13482,8 +13366,8 @@ def run_agent(words: list[str]) -> int:
 
 def agent_call(a, st: State, role: str, request: dict, name: str, what: str = "agent_call") -> dict | None:
     """One judgement call. Returns the agent's response, or None when no
-    agent is set. Its cost (`cost_usd` in the response) counts against the
-    run's budget, as `what` (SPEND_KINDS): eval.py optimize's own calls unless another command made it."""
+    agent is set. Its cost (`cost_usd` in the response) is charged to
+    the run, as `what` (SPEND_KINDS): eval.py optimize's own calls unless another command made it."""
     cmd = agent_command(a)
     if cmd is None:
         return None
@@ -14530,8 +14414,8 @@ def cmd_sample_logs(a) -> int:
         return 3
     # An agent that wrote none of them confirms each golden with a value. One it cannot confirm needs a person.
     if confirm_goldens(a, st, new, started):
-        print("# exit 3: too little of this turn is left, or of the budget to ask about them all at once, to have every "
-              "golden confirmed. Run R sample-logs keys again: nothing is paid for twice.", file=sys.stderr)
+        print("# exit 3: too little of this turn is left to have every golden confirmed. "
+              "Run R sample-logs keys again: nothing is paid for twice.", file=sys.stderr)
         return 3
     store_new_cases(a, st, new)
     for line in routes_for_keys_words(a, routes):
@@ -14541,16 +14425,13 @@ def cmd_sample_logs(a) -> int:
     return 0
 
 
-def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: float = 0.0) -> list[str]:
+def confirm_goldens(a, st: State, qids: list[str], started: float) -> list[str]:
     """Verify the goldens of `qids` the one way there is (verify_goldens.py --promote, a paid call for each that holds
     a value) and charge the run for it. What an agent said before is used where it still answers, free, and a run asks
-    about a golden once (confirm_golden.answers_now decides both). Returns those there was no time, or not yet the
-    budget, to ask about. Each call reserves the most it may cost, so a small budget asks a few in each turn. When it
-    cannot pay for one, none is asked, and it says so: they stay unverified. `reserve_usd` is what must be left in
-    the run's budget after it."""
+    about a golden once (confirm_golden.answers_now decides both). Returns those there was no time to ask
+    about."""
     import confirm_golden
     import golden_routes
-    from boxes import golden_rules
     cases = {q: c for q, c in golden_routes.cases_by_qid(a.set_dir).items() if q in qids}
     if not cases:
         return []
@@ -14569,32 +14450,18 @@ def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: 
         st["goldens_asking"] = {}
         st.save()
     charge()
-    waits, calls, broke = confirm_golden.awaiting(cases), None, ""
-    each = golden_rules.CONFIRM_USD
-    try:
-        if waits:
-            budget_refusal(a, st, each + reserve_usd, f"confirming one of {len(waits)} golden(s)"
-                           + (", with the answers that follow," if reserve_usd else ""))
-            if st.get("budget_usd"):
-                calls = int((float(st["budget_usd"]) - spent_usd(a, st) - reserve_usd + 1e-9) / each)
-    except Refused as exc:   # one whose verdict is kept still gets its status: that is free
-        calls, broke = 0, clip_line(str(exc))
+    waits = confirm_golden.awaiting(cases)
     left = max(0.0, a.minutes - (time.monotonic() - started) / 60)
     st["goldens_asking"] = {q: found(q).get("n", 0) for q in waits}
     st.save()
     try:
         call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
               "--set", str(a.set_dir), "--promote", "--for-run", st.wf, "--minutes", f"{left:.1f}",
-              *(["--max-calls", str(calls)] if calls is not None else []),
               *(w for q in cases for w in ("--qid", q))], a.env_file)
     finally:
         charge()
     unasked = [q for q in confirm_golden.awaiting(golden_routes.cases_by_qid(a.set_dir), waits)
                if found(q).get("by") != st.wf]
-    if broke:
-        if unasked:
-            print(f"# {len(unasked)} golden(s) not confirmed, so not scored: {broke}", file=sys.stderr)
-        return []
     # With none of them looked at it was not the time: it refused, and said why. A refusal may be settled before that.
     return unasked if any(found(q).get("by") == st.wf for q in waits) else []
 
@@ -14616,8 +14483,7 @@ def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | Non
                         "the sampled questions")
 
 
-def first_routes(a, st: State, want: list[str], name: str, started: float, whose: str,
-                 reserve_usd: float = 0.0) -> dict | None:
+def first_routes(a, st: State, want: list[str], name: str, started: float, whose: str) -> dict | None:
     """The routes of the goldens in `want` that have none on the served model version, from the one place
     that has them written for the first time (R sample-logs keys, and R measure before a baseline check).
     A question with a line on an earlier version, or one checked against a golden repaired since, has it
@@ -14630,7 +14496,7 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
 
     `name` names the one paid call: its folder under <out>/golden-agent, and its entry of `first_routes`
     in the state. It is made once: a call cut off is not made again, and a reply saved but not checked is
-    checked without asking again. `reserve_usd` is what must be left in the run's budget after it.
+    checked without asking again.
 
     Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
     it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
@@ -14692,9 +14558,6 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
                 batch["waited"] = True
                 st.save()
                 return None
-            budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD + reserve_usd,
-                           f"the golden agent's routes for {len(todo)} question(s) ({whose})"
-                           + (", with the answers that follow," if reserve_usd else ""))
             # Kept before the call: a turn cut off during it must not pay for it again.
             batch["asked"] = True
             st.save()
@@ -14767,8 +14630,7 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
     want = [c["qid"] for c in set_store.read_cases(a.set_dir)
             if ((c.get("golden") or {}).get("value") is not None or golden_rules.undefined_terms(c.get("golden")))
             and golden_rules.scorable(golden_rules.status_of(c.get("golden")))]
-    res = first_routes(a, st, want, f"{st.wf}_baseline", started, "the baseline check",
-                       reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a))
+    res = first_routes(a, st, want, f"{st.wf}_baseline", started, "the baseline check")
     if res is None:
         print("# exit 3: too little of this turn is left to have the goldens' first routes written before the "
               "baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
@@ -14780,8 +14642,7 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
     defined = [q for q, c in golden_routes.cases_by_qid(a.set_dir).items()
                if golden_rules.status_of(c.get("golden")) == "provisional"
                and ((c.get("golden") or {}).get("repair") or {}).get("act") == "defined"] if res["model"] else []
-    if defined and confirm_goldens(a, st, defined, started,
-                                   reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a)):
+    if defined and confirm_goldens(a, st, defined, started):
         print("# exit 3: too little of this turn is left to have the goldens the model now defines confirmed before "
               "the baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
         return False
@@ -15448,7 +15309,7 @@ def cmd_judge_check(a) -> int:
     on is the rubric's before it is the answerer's. After fixing those
     rubrics, --again judges the same run under them. The run is the last
     quality run this workflow run measured, unless --run names another. The
-    default sample costs about measure_rules.JUDGE_CHECK_USD. It prints the
+    default sample is measure_rules.JUDGE_CHECK_ANSWERS answers. It prints the
     questions with mixed verdicts; the table holds counts only."""
     st = State.load(a.out)
     st.wf
@@ -15468,36 +15329,18 @@ def cmd_judge_check(a) -> int:
     import check_judge
     repeat = a.repeat or measure_rules.JUDGE_CHECK_REPEAT
     available = len(check_judge.sample_answers(run, EVERY_ANSWER))
-    sample = a.sample or measure_rules.judge_check_sample(check_judge.judge_cost_per_answer(run), repeat, available)
+    sample = a.sample or measure_rules.JUDGE_CHECK_ANSWERS
     answers = len(check_judge.sample_answers(run, sample))
-    expected, default_cap = check_judge.estimate(run, answers, repeat)
-    too_much = measure_rules.over_cap(expected, a.max_cost_usd if a.max_cost_usd is not None else default_cap,
-                                      answers, "answer")
-    if too_much:
-        again = "--again " if a.again else ""
-        raise Refused(f"the judge check {too_much[0]}.",
-                      " or ".join(f"R judge-check {again}{f}" for f in too_much[1]))
-    budget_refusal(a, st, expected, "the judge check")
-    print(f"# the judge check: {answers} of {available} answers, each judged {repeat} times: about ${expected:.2f} "
-          f"(cap ${a.max_cost_usd if a.max_cost_usd is not None else default_cap:g}). A later run of this set with "
-          f"the same judge and goldens reuses it.", file=sys.stderr)
+    print(f"# the judge check: {answers} of {available} answers, each judged {repeat} times. A later run "
+          f"of this set with the same judge and goldens reuses it.", file=sys.stderr)
     report = run / "judge_check.json"
     report.unlink(missing_ok=True)  # an earlier check's: its spend is charged already
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
-                  "--sample", str(sample), "--repeat", str(repeat), "--out", str(report),
-                  *(["--max-cost-usd", f"{a.max_cost_usd:g}"] if a.max_cost_usd is not None else [])],
-                 a.env_file)
+                  "--sample", str(sample), "--repeat", str(repeat), "--out", str(report)], a.env_file)
     # The judge check writes no run of its own, so spent_usd cannot find its spend in runs/: it is charged
-    # here, once a check, whether or not the check may be stored (a part of a check is no check).
+    # here, once a check, whether or not the check may be stored.
     paid = json.loads(report.read_text()) if report.is_file() else {}
     spend(a, st, "judge_check", paid.get("costUsd") or 0)
-    capped = paid if rc != 0 else {}
-    if capped.get("notJudged"):
-        left = capped["notJudged"]
-        raise Refused(f"the judge check stopped at its cost cap (${float(capped.get('costUsd') or 0):.2f} spent, "
-                      f"--max-cost-usd {float(capped.get('maxCostUsd') or 0):g}): {len(left)} answer(s) not judged "
-                      f"again ({named_questions(a, left)}), so nothing is stored.",
-                      "R judge-check --again --max-cost-usd <a larger cap>")
     if rc != 0 or not report.is_file():
         raise Refused(f"check_judge.py exited {rc}" + ("" if report.is_file() else " and wrote no report") + ".",
                       "read its output above, fix, run again")
@@ -15557,7 +15400,7 @@ def judge_check_words(st: State, r: dict) -> str:
 
 # The judge check before a quality candidate (concepts.md, "The keep rule"):
 # a sample of a baseline run's answers judged again (measure_rules,
-# JUDGE_CHECK_USD and JUDGE_CHECK_REPEAT). More than
+# JUDGE_CHECK_ANSWERS and JUDGE_CHECK_REPEAT). More than
 # JUDGE_MIXED_MAX (score_rules) of them with mixed outcomes means rubrics to
 # fix first.
 EVERY_ANSWER = 1_000_000
@@ -15603,8 +15446,7 @@ def judge_check_refusal(a, st: State) -> tuple[str, str, str] | None:
     rows = judge_checks(a, st)
     if not rows:
         return ("no_judge_check", "this set version has no judge check with this judge: before blaming the "
-                "answerer, judge a sample of the baseline's answers again (about "
-                f"${measure_rules.JUDGE_CHECK_USD:.0f}).", "R judge-check")
+                "answerer, judge a sample of the baseline's answers again.", "R judge-check")
     last = rows[-1]
     if judge_mixed_share(last) > JUDGE_MIXED_MAX:
         mixed = judge_mixed_qids(a, st)
@@ -16328,7 +16170,6 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
                 search_ready(a, st)
                 ready = True
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
-            budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
             t = run_dir(a, tiny)
             # A step's command when a step is open; a repair after the run ended has none to write.
             task, seq = (st.get("step") or {}).get("task"), st.next_seq()
@@ -16337,8 +16178,7 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             if task:
                 write_step(a, st, seq, "started", task, command=True, run_id=tiny, label=said)
             try:
-                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid,
-                                                    "--skip-golden-check"], 1), t, seq, task, tiny, said,
+                rc = answer_run(a, st, [*eval_run(a, tiny), "--only", qid, "--skip-golden-check"], t, seq, task, tiny, said,
                                 "measure")
             except Refused as exc:
                 moved.append(str(exc).split("\nFix:")[0].removeprefix("Refused: "))
@@ -16997,8 +16837,6 @@ def parser() -> argparse.ArgumentParser:
                    help="hosted: loads wait for R flush, once a turn (also with --resume)")
     b.add_argument("--base-version", default="")
     b.add_argument("--request", default="")
-    b.add_argument("--budget-usd", type=float, default=None,
-                   help="what the whole workflow run may spend: a step that would pass it is refused")
     b.add_argument("--objective", choices=tuple(loop_rules.RUN_OBJECTIVES), default=None,
                    help=f"what a quality run works for, set once for the whole run (default "
                         f"{loop_rules.DEFAULT_OBJECTIVE}): first_search goes on after every answer is right, while "
@@ -17040,7 +16878,7 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("--probe", action="store_true",
                    help="quality, with --search and no open candidate: make the base's searches again first, on "
                         "the server as it searches now (the search probe: one agent call a question with "
-                        "get_context only, a paid step behind the budget), and send those in place of the "
+                        "get_context only), and send those in place of the "
                         "stored tries. For a server whose search mode changed since the answer runs")
     m.add_argument("--search", action="store_true",
                    help="quality: the search check. With no open candidate, of the base, with the searches "
@@ -17048,7 +16886,7 @@ def parser() -> argparse.ArgumentParser:
                         "candidate dropped here gets no answer run. On an open answer candidate it is the "
                         "check R measure runs before the answers, by hand: no answer run is paid for the searches, and when "
                         "the edit changed the model's fields the golden agent first writes the aimed "
-                        "questions' routes again (about $0.25, once for the edit)")
+                        "questions' routes again, once for the edit)")
     m.add_argument("--baseline-package", default=None, metavar="PACKAGE",
                    help="latency, with --confirm: replay this package on the same host first, as the "
                         "baseline the confirm is compared with (the untouched package beside a test one)")
@@ -17278,13 +17116,10 @@ def parser() -> argparse.ArgumentParser:
                           "any candidate")
     jc.add_argument("--run", default=None, help="the run's label; default the last quality run measured")
     jc.add_argument("--sample", type=int, default=0,
-                    help="how many answers to judge again; default as many as about $1 buys")
+                    help=f"how many answers to judge again; default {measure_rules.JUDGE_CHECK_ANSWERS}")
     jc.add_argument("--repeat", type=int, default=0,
                     help=f"how many times each; default {measure_rules.JUDGE_CHECK_REPEAT}")
     jc.add_argument("--again", action="store_true", help="even when this set version has a check")
-    jc.add_argument("--max-cost-usd", type=float, default=None,
-                    help="stop judging new answers once the judge has cost this much; nothing is stored "
-                         "then (default: check_judge.py's, measure_rules.calls_cap)")
 
     o = P("options", "the simulator's options")
     o.add_argument("--simulation", required=True, type=pathlib.Path)
