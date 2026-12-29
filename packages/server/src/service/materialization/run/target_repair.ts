@@ -113,7 +113,7 @@ export async function repairInterruptedRun(args: {
     */
    onSettledName?: () => void;
    onWritable?: <T>(
-      connectionName: string,
+      table: { connectionName: string; physicalTableName: string },
       connection: MalloyConnection,
       fn: (connection: MalloyConnection) => Promise<T>,
    ) => Promise<T>;
@@ -194,25 +194,26 @@ async function repairStoredTarget(
    const onWritable =
       args.onWritable ??
       (<T>(
-         _name: string,
+         _table: { connectionName: string; physicalTableName: string },
          c: MalloyConnection,
          fn: (c: MalloyConnection) => Promise<T>,
       ) => fn(c));
+   const table = {
+      connectionName: handles.connectionName,
+      physicalTableName: target.physicalTableName,
+   };
    let phase = target.phase;
    // A settle stopped between its two renames: finished (or undone) first,
    // whoever's run it was, so the name is not left empty.
    if (phase === "parked") {
       const parked = scratchNameOf(target.physicalTableName, run.id);
-      const finished = await onWritable(
-         handles.connectionName,
-         connection,
-         (connection) =>
-            finishParkedSettle({
-               connection,
-               physicalTableName: target.physicalTableName,
-               parked,
-               backup: (target.owes ?? []).find((name) => name !== parked),
-            }),
+      const finished = await onWritable(table, connection, (connection) =>
+         finishParkedSettle({
+            connection,
+            physicalTableName: target.physicalTableName,
+            parked,
+            backup: (target.owes ?? []).find((name) => name !== parked),
+         }),
       );
       if (finished.restored) args.onSettledName?.();
       owes.push(...finished.owes);
@@ -255,7 +256,7 @@ async function repairStoredTarget(
       sourceEntityId: target.sourceEntityId,
       physicalTableName: target.physicalTableName,
    };
-   return onWritable(handles.connectionName, connection, async (connection) => {
+   return onWritable(table, connection, async (connection) => {
       const dialect = connection.dialectName;
       const exec = async (sql: string) => {
          await connection.runSQL(sql);

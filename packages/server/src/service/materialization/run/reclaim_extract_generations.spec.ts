@@ -20,7 +20,8 @@ import { resetMaterializationTelemetryForTesting } from "../../../materializatio
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
-import { ownedTableMarkStatement } from "./table_ownership";
+import { backupNameOf } from "./build_table_names";
+import { ownedTableMarkSql, ownedTableMarkStatement } from "./table_ownership";
 
 const OLD = "orders__x0123456789abcdef";
 const KEPT = "events__x0123456789abcdef";
@@ -235,4 +236,66 @@ describe("a version's reclaim of its extract generations", () => {
          expect((await snapshots()).includes(g1)).toBe(!dropped);
       });
    }
+});
+
+describe("a version's reclaim of a table an earlier release built in a destination", () => {
+   const recorded = (physicalTableName: string): ManifestEntry =>
+      ({
+         sourceEntityId: "0123456789abcdef",
+         physicalTableName,
+         connectionName: "pg",
+         storageDestinationName: "lake",
+      }) as ManifestEntry;
+   const NAMED = "daily_totals";
+   const COPY = backupNameOf(NAMED, "0123456789abcdef");
+   const create = (name: string) => `CREATE TABLE lake.main.${name} (id INT)`;
+
+   it("keeps an unmarked one at an author's name, and does not owe it", async () => {
+      await lake.query(create(NAMED), create(COPY), "SELECT 1");
+      const deleted = await reclaim(
+         [run("r1", "1.0.0", [recorded(NAMED)])],
+         "1.0.0",
+      );
+      expect(deleted).toEqual(["r1"]);
+      expect(await tables()).toEqual([NAMED, COPY].sort());
+   });
+
+   it("drops one at an author's name marked as the package's there", async () => {
+      await lake.query(
+         create(NAMED),
+         create(COPY),
+         ownedTableMarkSql(
+            ["lake", "main", NAMED],
+            "e1/pkg",
+            "duckdb",
+            `lake.main.${NAMED}`,
+         ),
+         "SELECT 1",
+      );
+      await reclaim([run("r1", "1.0.0", [recorded(NAMED)])], "1.0.0");
+      expect(await tables()).toEqual([]);
+   });
+
+   it("keeps an unmarked copy beside one that is gone", async () => {
+      await lake.query(create(COPY), "SELECT 1");
+      await reclaim([run("r1", "1.0.0", [recorded(NAMED)])], "1.0.0");
+      expect(await tables()).toEqual([COPY]);
+   });
+
+   it("drops the package's own copy beside one that is gone", async () => {
+      await lake.query(
+         create(COPY),
+         ownedTableMarkSql(["lake", "main", COPY], "e1/pkg", "duckdb"),
+         "SELECT 1",
+      );
+      await reclaim([run("r1", "1.0.0", [recorded(NAMED)])], "1.0.0");
+      expect(await tables()).toEqual([]);
+   });
+
+   it("drops an unmarked one at a name Publisher chose, as before", async () => {
+      const own = "pkg__m__daily__p0123abcd";
+      await lake.query(create(own), "SELECT 1");
+      await reclaim([run("r1", "1.0.0", [recorded(own)])], "1.0.0");
+      expect(await tables()).toEqual([]);
+   });
 });

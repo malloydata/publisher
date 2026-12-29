@@ -64,8 +64,10 @@ describe("a run's statements at a table's site", () => {
          },
          connection,
       );
-      await atTableSite({ connectionName: "warehouse" }, context, (site) =>
-         site.run("SELECT 1"),
+      await atTableSite(
+         { connectionName: "warehouse", physicalTableName: "t" },
+         context,
+         (site) => site.run("SELECT 1"),
       );
       expect(options).toHaveLength(1);
       const metadata = (
@@ -80,8 +82,10 @@ describe("a run's statements at a table's site", () => {
          { compiled: { connections: new Map() } as never, environment },
          connection,
       );
-      await atTableSite({ connectionName: "warehouse" }, context, (site) =>
-         site.run("SELECT 1"),
+      await atTableSite(
+         { connectionName: "warehouse", physicalTableName: "t" },
+         context,
+         (site) => site.run("SELECT 1"),
       );
       expect(
          (options[0] as { queryMetadata?: unknown } | undefined)?.queryMetadata,
