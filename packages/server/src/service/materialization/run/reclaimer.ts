@@ -114,7 +114,13 @@ import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { redactSecrets } from "../../../redaction";
-import { packageOwner } from "./table_mark_sql";
+import { packageOwner, parseOwnedTableComment } from "./table_mark_sql";
+import {
+   headTableAddress,
+   quoted,
+   tablesOfAddress,
+   touchHeadSql,
+} from "./extract_catalog";
 import {
    markedElsewhere,
    markedFor,
@@ -145,6 +151,8 @@ import {
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import { destinationSchemaOf } from "../domain/storage_table_path";
+import { tableGeneration } from "../domain/extract_generation";
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { readRunHistory } from "./run_history";
 import { ManifestUnusableError } from "./manifest_loader";
 
@@ -627,7 +635,12 @@ function dropReach(
 async function reclaimStorageTable(
    environment: BuildEnvironment,
    destinationName: string,
-   table: { physicalTableName: string; leftoversOf?: string },
+   table: {
+      physicalTableName: string;
+      leftoversOf?: string;
+      /** Run in the drop's transaction (`dropStorageTable`); its refusal is thrown. */
+      check?: (session: DuckDBConnection) => Promise<void>;
+   },
    occasion: DropOccasion,
    materializationId?: string,
 ): Promise<boolean> {
@@ -654,11 +667,19 @@ async function reclaimStorageTable(
                  ],
               }
             : {}),
+         ...(table.check ? { check: table.check } : {}),
       });
       recordDropTables("success", "extract", occasion);
       logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
+      // The check refused, so no drop was asked for.
+      if (
+         err instanceof MaterializedTableDropRefusedError ||
+         err instanceof TableNotFoundError
+      ) {
+         throw err;
+      }
       recordDropTables("failed", "extract", occasion);
       logger.warn("Failed to drop a table in a storage destination", {
          ...context,
@@ -2227,6 +2248,8 @@ export class Reclaimer {
       materializationId?: string;
    }): Promise<"dropped" | "absent"> {
       const { destinationName, physicalTableName, packageName } = request;
+      const headOf = headTableAddress(physicalTableName);
+      if (headOf !== undefined) return this.dropOrphanHead(request, headOf);
       const where = `'${physicalTableName}' in destination '${destinationName}'`;
       const sameTable = (name: string) =>
          mayBeSameTable(name, physicalTableName);
@@ -2284,6 +2307,103 @@ export class Reclaimer {
                );
             }
             return "dropped";
+         },
+      });
+   }
+
+   /**
+    * A caller's drop of an extract's head table (`<address>__head`), once no
+    * generation table of `address` is left in the destination:
+    * `TABLE_IN_USE` while one is. No run records a head table, so it is the
+    * package's when its mark names the package, or, carrying no mark (an
+    * earlier release's), when a committed run of the package records a
+    * generation of the address there; `TableNotFoundError` otherwise. Read
+    * in the drop's own transaction, which first updates the head's row as a
+    * build's claim does: a build of the address on any server that commits
+    * meanwhile makes the drop conflict and check again, and one that commits
+    * after it fails, to be built again.
+    */
+   private async dropOrphanHead(
+      request: Parameters<Reclaimer["dropDestinationTable"]>[0],
+      address: string,
+   ): Promise<"dropped" | "absent"> {
+      const { environment, destinationName, physicalTableName, packageName } =
+         request;
+      const where = `'${physicalTableName}' in destination '${destinationName}'`;
+      const generationOf = (table: string | undefined) =>
+         tableGeneration(table?.toLowerCase(), address.toLowerCase());
+      return this.dropRecordedTable(request, {
+         where,
+         names: (name) => mayBeSameTable(name, physicalTableName),
+         place: (e) => entryDestination(e) === destinationName,
+         recordsHere: (e) =>
+            !isIngestedTable(e) &&
+            entryDestination(e) === destinationName &&
+            generationOf(e.physicalTableName) !== undefined,
+         kinds: ["boundStorageTableNames", "boundTableNames"],
+         archivedRunsHold: false,
+         drop: async ({ recorded, written }) => {
+            const notFound = () =>
+               new TableNotFoundError(
+                  `Table ${where} is not dropped (TABLE_NOT_FOUND): no head table there carries package ${packageName}'s mark, and no run record of the package names a generation of its address there, so nothing proves it is this package's.`,
+               );
+            const owner = packageOwner(
+               environment.getEnvironmentName(),
+               packageName,
+            );
+            let absent = false;
+            const check = async (session: DuckDBConnection) => {
+               const schema = destinationSchemaOf(
+                  environment.getStorageDestination(destinationName),
+               );
+               const tables = await tablesOfAddress(
+                  session,
+                  destinationName,
+                  schema,
+                  address,
+               );
+               const head = tables.find(
+                  (t) =>
+                     String(t.name).toLowerCase() ===
+                     physicalTableName.toLowerCase(),
+               );
+               absent = head === undefined;
+               if (head === undefined) {
+                  if (!recorded && !written) throw notFound();
+                  return;
+               }
+               const holder = parseOwnedTableComment(head.comment);
+               if (holder === undefined ? !recorded : holder !== owner) {
+                  throw notFound();
+               }
+               const left = tables.find(
+                  (t) => generationOf(String(t.name)) !== undefined,
+               );
+               if (left) {
+                  throw new MaterializedTableDropRefusedError(
+                     "TABLE_IN_USE",
+                     `Table ${where} is not dropped (TABLE_IN_USE): generation table '${String(left.name)}' of its address is still there, and the address's builds use the head table. Drop every generation of the address first.`,
+                  );
+               }
+               await session.runSQL(
+                  touchHeadSql(
+                     quoted(destinationName, schema, String(head.name)),
+                  ),
+               );
+            };
+            const dropped = await reclaimStorageTable(
+               environment,
+               destinationName,
+               { physicalTableName, check },
+               "caller",
+               request.materializationId,
+            );
+            if (!dropped) {
+               throw new Error(
+                  `Table ${where} could not be dropped; retry the drop.`,
+               );
+            }
+            return absent ? "absent" : "dropped";
          },
       });
    }
